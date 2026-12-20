@@ -1,0 +1,211 @@
+import { AGENT_PRESET_PREFIX, TEAM_PRESET_PREFIX } from './state.js'
+
+export function agentPresetId(agentId) { return AGENT_PRESET_PREFIX + agentId }
+export function teamPresetId(teamId) { return TEAM_PRESET_PREFIX + teamId }
+
+function personaPrefix(profile, team) {
+  const role = String(profile?.role || '').trim()
+  const lines = [`你是「${profile?.name || '智能体'}」，DeepSeek Harness 中的智能体。`]
+  if (role) lines.push('', role)
+  if (team) lines.push('', `你是固定团队「${team.name}」的负责人，直接与用户对话，并按需把工作交给团队成员。`,
+    '固定成员：'+team.roster.map(a=>a.name+(a.id===team.leader?'（负责人）':'')+(a.enabled?'':'（已停用）')).join('、')+'。只以自己的身份回复。不得扮演其他成员。需要其他成员回应时请实际调用 team_dispatch，如不可用请引导用户在群聊中 @ 成员。')
+  lines.push('', '请直接完成用户的需求，使用可用工具读写当前工作区；在需要时说明假设与结果。')
+  return lines.join('\n')
+}
+
+function basePlugins(profile, team) {
+  return [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: personaPrefix(profile, team) } },
+    { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
+    { id: 'time-context', name: '@deepseek-ai/dsh-time-context' },
+    { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', disabled: process.platform === 'win32' },
+    { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh', disabled: process.platform !== 'win32' },
+    { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' },
+    { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
+    { id: 'tool-jobs', name: '@deepseek-ai/dsh-tool-jobs' },
+    { id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem' },
+    { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
+    { id: 'command-goal', name: '@deepseek-ai/dsh-command-goal' },
+    { id: 'tool-goal', name: '@deepseek-ai/dsh-tool-goal' },
+    {
+      id: 'compaction', name: 'cordis:group', group: true,
+      isolate: { compaction: true, toolResultPruner: true },
+      config: [
+        { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' },
+        { id: 'command-compact', name: '@deepseek-ai/dsh-command-compact' },
+        { id: 'tool-result-pruner', name: '@deepseek-ai/dsh-compaction-tool-result-pruner', config: { thresholdChars: 8192, headChars: 4096, tailChars: 1024 } },
+      ],
+    },
+    {
+      id: 'delegation', name: 'cordis:group', group: true, isolate: { workflowEngine: true },
+      config: [
+        { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
+        { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
+        { id: 'tool-subagent-fork', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'fork', toolName: 'subagent_fork' } },
+      ],
+    },
+    { id: 'tool-ask-user', name: '@deepseek-ai/dsh-tool-ask-user' },
+    { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
+    { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },
+    { id: 'present', name: '@deepseek-ai/dsh-tool-present' },
+    { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' },
+  ]
+}
+
+function agentSignature(profile) {
+  return JSON.stringify([profile.id, profile.name, profile.role || '', profile.provider, profile.model, profile.effort || '', profile.channel || 'web'])
+}
+
+function teamSignature(team, leader, members) {
+  return JSON.stringify([team.id, team.name, team.role || '', team.leader,
+    leader && [leader.id, leader.name, leader.role || '', leader.provider, leader.model, leader.effort || '', leader.channel || 'web'],
+    members.map(m => [m.id, m.name, m.role || '', m.duty || '', m.provider, m.model])])
+}
+
+export class Presets {
+  constructor(ctx, db) {
+    this.ctx = ctx
+    this.db = db
+    this.registry = ctx.agentPresets
+    this.records = new Map()
+    this.chain = Promise.resolve()
+    this.ready = Promise.resolve()
+    this.disposed = false
+  }
+
+  start() {
+    this.ready = this.serialize(() => this.syncAll()).catch(error => {
+      this.ctx.logger?.warn?.('智能体与团队：注册预设失败：' + (error?.message || error))
+    })
+    return this.ready
+  }
+
+  serialize(fn) {
+    const run = this.chain.then(() => { if (this.disposed) return undefined; return fn() })
+    this.chain = run.catch(() => {})
+    return run
+  }
+
+  async syncAll() {
+    const profiles = this.db.profiles()
+    const keep = new Set()
+    for (const profile of profiles) {
+      if (profile.kind === 'agent') {
+        keep.add(agentPresetId(profile.id))
+        await this.syncAgent(profile)
+      } else if (profile.kind === 'team') {
+        keep.add(teamPresetId(profile.id))
+        await this.syncTeam(profile, profiles)
+      }
+    }
+    for (const id of [...this.records.keys()]) {
+      if (!keep.has(id)) await this.removeRecord(id)
+    }
+  }
+
+  async syncAgent(profile) {
+    const id = agentPresetId(profile.id)
+    if (profile.enabled === false) return this.removeRecord(id)
+    return this.register(id, agentSignature(profile), {
+      id,
+      name: profile.name,
+      description: `${profile.role ? String(profile.role).slice(0, 80) + ' · ' : ''}智能体与团队 · ${profile.provider} / ${profile.model}`,
+      order: 100,
+      plugins: basePlugins(profile, null),
+    })
+  }
+
+  async syncTeam(team, profiles = this.db.profiles()) {
+    const id = teamPresetId(team.id)
+    const leader = profiles.find(p => p.id === team.leader)
+    const members = (team.members || []).map(m => profiles.find(p => p.id === m.id)).filter(Boolean)
+    if (!leader || leader.enabled === false) return this.removeRecord(id)
+    const roster = members.map(m => ({
+      ...m,
+      duty: team.members.find(x => x.id === m.id)?.duty || '',
+    }))
+    return this.register(id, teamSignature(team, leader, roster), {
+      id,
+      name: `团队 · ${team.name}`,
+      description: `${team.role ? String(team.role).slice(0, 80) + ' · ' : ''}负责人：${leader.name}`,
+      order: 100,
+      plugins: basePlugins(leader, {...team,roster}),
+    })
+  }
+
+  async register(id, signature, definition) {
+    const current = this.records.get(id)
+    if (current?.signature === signature) return id
+    await this.removeRecord(id)
+    if (this.disposed) return undefined
+    try {
+      const dispose = await this.registry.register(definition)
+      let broken
+      try {
+        const rows = await this.registry.list()
+        broken = rows.find(row => row.id === id)?.broken
+      } catch {}
+      if (broken) {
+        try { await dispose() } catch {}
+        this.ctx.logger?.warn?.(`智能体与团队：预设 ${id} 未激活：${broken}`)
+        return undefined
+      }
+      this.records.set(id, { signature, dispose })
+      return id
+    } catch (error) {
+      this.ctx.logger?.warn?.(`智能体与团队：注册预设 ${id} 失败：${error?.message || error}`)
+      return undefined
+    }
+  }
+
+  async removeRecord(id) {
+    const record = this.records.get(id)
+    if (!record) return
+    this.records.delete(id)
+    try { await record.dispose?.() } catch {}
+  }
+
+  async ensureAgentById(agentId) {
+    await this.ready
+    return this.serialize(async () => {
+      const profile = this.db.profiles().find(p => p.id === agentId)
+      if (!profile || profile.kind !== 'agent' || profile.enabled === false) {
+        await this.removeRecord(agentPresetId(agentId))
+        return undefined
+      }
+      return this.syncAgent(profile)
+    })
+  }
+
+  async ensureTeamById(teamId) {
+    await this.ready
+    return this.serialize(async () => {
+      const profiles = this.db.profiles()
+      const team = profiles.find(p => p.id === teamId && p.kind === 'team')
+      if (!team) {
+        await this.removeRecord(teamPresetId(teamId))
+        return undefined
+      }
+      return this.syncTeam(team, profiles)
+    })
+  }
+
+  async syncById(id) {
+    await this.ready
+    return this.serialize(async () => {
+      const profile = this.db.profiles().find(p => p.id === id)
+      if (!profile) {
+        await this.removeRecord(agentPresetId(id))
+        await this.removeRecord(teamPresetId(id))
+        return undefined
+      }
+      return profile.kind === 'team' ? this.syncTeam(profile, this.db.profiles()) : this.syncAgent(profile)
+    })
+  }
+
+  async dispose() {
+    this.disposed = true
+    await this.chain.catch(() => {})
+    for (const id of [...this.records.keys()]) await this.removeRecord(id)
+  }
+}

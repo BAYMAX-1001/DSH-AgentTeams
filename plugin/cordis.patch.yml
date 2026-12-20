@@ -1,0 +1,3 @@
+- insert:
+    - id: local-agent-teams
+      name: dsh-agent-teams-local

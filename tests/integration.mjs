@@ -1,0 +1,151 @@
+import { spawn,execFileSync } from 'node:child_process'
+import { mock,steering,progress,advanced,peakNative } from './mock.mjs'
+import { mkdirSync, mkdtempSync, readFileSync,writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+const port=39182
+const host='http://127.0.0.1:'+port
+const cli=process.env.DSH_BIN || resolve('node_modules/@deepseek-ai/dsh/lib/bin.js')
+mkdirSync('.sandbox',{recursive:true})
+const home=process.argv.includes('--ui')?resolve('.sandbox/group-ui'):mkdtempSync(resolve('.sandbox/check-'))
+const env={...process.env,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',DSH_HOME:home,DSH_AGENTS_HOME:resolve('.sandbox/agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only'}
+const patch=resolve(home,'fixture.yml')
+const nested=process.argv.includes('--nested')
+writeFileSync(patch,readFileSync('tests/fixture.yml','utf8')+(nested?'\n- id: subagent\n  config:\n    maxDepth: 2\n':''))
+let cookie, server, output
+async function boot(){
+  output=''
+  server=spawn(process.execPath,[cli,'web','--patch',patch,...(process.argv.includes('--ui')?[]:['--no-open']),'--host','127.0.0.1','--port',String(port)],{env,windowsHide:true})
+  for(const stream of [server.stdout,server.stderr]) stream.on('data',chunk=>{output+=chunk.toString()})
+  try {
+    for(let i=0;i<130;i++){
+      if(server.exitCode!==null) throw Error('Server exited '+server.exitCode)
+      const url=output.match(/http:\/\/127\.0\.0\.1:39182\/\?token=[\w.%-]+/)?.[0]
+      if(url){
+        const resp=await fetch(url,{redirect:'manual'})
+        cookie=resp.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')
+        assert.ok(cookie,'Cookie missing '+resp.status)
+        return
+      }
+      await delay(500)
+    }
+    throw Error('Timed out')
+  } finally { console.log(output.replace(/token=\S+/g,'token=***').slice(-2000)) }
+}
+async function stop(){
+  if(server && server.exitCode===null){const ended=new Promise(r=>server.once('exit',r));server.kill();await ended}
+}
+async function api(action,p={}){
+ const r=await fetch(host+'/plugins/dsh-agent-teams-local/api',{method:'POST',headers:{cookie,origin:host,'x-dsh-teams':'1','content-type':'application/json'},body:JSON.stringify({action,...p})})
+ const body=await r.text()
+ if(!r.ok || !body.startsWith('{')) throw Error(r.status+' '+body.slice(0,300))
+ return JSON.parse(body)
+}
+try {
+  execFileSync(process.execPath,[cli,'plugin','--profile','web','add','./plugin','--offline','--ignore-scripts'],{env,windowsHide:true})
+  await boot()
+  const save=async profile=>(await api('save',{profile})).id
+  const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model})
+  const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
+  const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
+  const caps=(await api('list')).native
+  console.log('caps',caps)
+  assert.equal(caps.available,true)
+  const finish=async id=>{
+    let d
+    for(let i=0;i<120;i++){
+      await delay(200)
+      d=await api('detail',{id})
+      if(d.status!=='running')break
+    }
+    console.log(d.status,d.stages.map(s=>[s.name,s.state,s.stats?.tokens,s.stats?.error]),d.messages.filter(m=>m.kind==='notice').map(m=>m.text))
+    return d
+  }
+  const tree=await finish((await api('start',{owner:team,mode:'tree',text:'原生树检查',tree:[{agent:a,parent:lead,text:'主编审查'},{agent:b,parent:a,text:'校对格式'},{agent:c,parent:a,text:'清点字段'}]})).id)
+  const batch=await finish((await api('start',{owner:team,mode:'batch',text:'批量校对',batch:['甲','乙','丙','丁'],workers:[a,b],limit:2})).id)
+  assert.equal(tree.status,'done')
+  assert.equal(tree.native.done,3)
+  assert.equal(tree.native.logical,!nested)
+  if(nested)assert.equal(tree.stages.find(s=>s.native&&s.agent===b).parentSession,tree.stages.find(s=>s.native&&s.agent===a).session)
+  assert.equal(batch.status,'done')
+  assert.equal(batch.native.done,4)
+  assert.ok(batch.stages.every(s=>s.stats.tokens>0))
+  assert.equal(peakNative,2)
+  console.log('Tree & batch OK, actual overlapping requests',peakNative)
+
+  const failed=await finish((await api('start',{owner:team,mode:'batch',text:'检查重试',batch:['独立的成功项','NATIVE-RETRY-8'],workers:[a,b]})).id)
+  assert.equal(failed.status,'blocked')
+  assert.equal(failed.native.canRetry,true)
+  assert.equal(failed.native.done,1)
+  const first=failed.stages.find(s=>s.state==='done')
+  await api('retryNative',{id:failed.id,run:failed.run})
+  const fixed=await finish(failed.id)
+  assert.equal(fixed.status,'done')
+  assert.equal(fixed.stages.find(s=>s.slot===first.slot).attempt,1)
+  const id=(await api('start',{owner:team,text:'STEER-8 运行中投递'})).id
+  for(let i=0;i<80&&!steering;i++)await delay(100)
+  assert.ok(steering)
+  const snap=await api('detail',{id})
+  const step=snap.stages.find(s=>s.agent===a&&s.phase==='执行任务')
+  assert.equal(step.state,'running')
+  assert.ok(step.stats.started)
+  const direct={id,agent:a,run:snap.run,round:snap.collab.round,revision:snap.collab.revision,requestId:'delivery-1',text:'LIVE-SUPPLEMENT 请改为蓝色'}
+  const queued=await api('direct',direct)
+  assert.equal((await api('direct',direct)).mailId,queued.mailId)
+  const incoming=(await api('detail',{id})).messages.find(m=>m.mailId===queued.mailId)
+  console.log('投递',incoming.delivery, incoming.deliveryReason)
+  progress()
+  const delivered=await finish(id)
+  assert.equal(delivered.status,'done')
+  assert.ok(advanced)
+  assert.ok(!delivered.stages.some(s=>s.phase==='处理补充'))
+  assert.equal(delivered.messages.filter(m=>m.mailId===queued.mailId).length,1)
+  assert.equal(delivered.messages.find(m=>m.mailId===queued.mailId).delivery,'已整合')
+  const main=delivered.stages.find(s=>s.agent===a&&s.phase==='执行任务')
+  assert.ok(main.stats.elapsedMs>0&&main.stats.tokens===44)
+  const link=delivered.links.find(m=>m.agent===a)
+  console.log('sleep',link.power,link.canSleep)
+  assert.ok(link.canSleep)
+  const session=link.session
+  await api('power',{session,op:'sleep'})
+  const state=async()=> (await api('detail',{id})).links.find(m=>m.agent===a)
+  assert.equal((await state()).power,'asleep')
+  await api('power',{session,op:'wake'})
+  assert.equal((await state()).power,'awake')
+  await api('power',{session,op:'sleep'})
+  const follow=await finish((await api('start',{thread:id,target:a,text:'继续当前工作'})).id)
+  assert.equal(follow.status,'done')
+  assert.equal(follow.links.find(m=>m.agent===a).session,session)
+  assert.ok((await state()).canSleep)
+  console.log('Live delivery, retry and sleep OK')
+  let plan=await finish((await api('start',{owner:team,text:'复核协作控制',approval:true})).id)
+  const pid=plan.id,old={id:pid,run:plan.run,slot:plan.waiting.slot,yes:true}
+  const cmd=(slot,op,args={})=>({id:pid,run:plan.run,revision:plan.collab.revision,round:plan.collab.round,slot,op,...args})
+  const [one,two]=plan.stages.filter(s=>s.phase==='执行任务').map(s=>s.slot)
+  const get=slot=>plan.stages.find(s=>s.slot===slot)
+  const change=async (...args)=>{
+    await api('control',cmd(...args))
+    plan=await api('detail',{id:pid})
+  }
+  const stale=cmd(one,'release')
+  await change(one,'release')
+  assert.equal(get(one).claimed,false)
+  await assert.rejects(api('control',stale),/刷新/)
+  await assert.rejects(api('approve',old),/过期/)
+  await change(one,'claim',{target:c})
+  assert.equal(get(one).agent,c)
+  await change(one,'assign',{target:b})
+  assert.equal(get(one).agent,b)
+  assert.equal(get(two).agent,c)
+  await change(one,'scopes',{writeScopes:['shared/资料']})
+  await change(two,'scopes',{writeScopes:['SHARED/资料/a.md']})
+  assert.ok(get(one).conflicts.length&&get(two).conflicts.length)
+  await api('approve',{...old,slot:plan.waiting.slot})
+  const final=await finish(pid)
+  assert.equal(final.waiting.slot,'final')
+  await api('approve',{...old,slot:final.waiting.slot})
+  assert.equal((await finish(pid)).status,'done')
+  console.log('Plan / approval / conflict / reassignment OK')
+
+} catch(e){console.log(output.replace(/token=\S+/g,'token=***').slice(-1500));throw e}finally{await stop();mock.close()}

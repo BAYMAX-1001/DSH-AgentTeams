@@ -1,0 +1,216 @@
+import {nativeAccess} from './native-access.js'
+import {lstatSync,realpathSync} from 'node:fs'
+import {join,resolve,relative,isAbsolute,sep} from 'node:path'
+import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX} from './state.js'
+// Policy is additive to DSH. A plugin can veto a tool, never grant a DSH permission.
+export function limit(n,max=1e12) {
+  n=Number(n || 0)
+  return Number.isFinite(n) && n>=0 ? Math.min(n,max) : 0
+}
+const entries=s=>[...new Set((Array.isArray(s)?s:String(s||'').split(/[,，\s]+/)).map(x=>String(x).trim()).filter(Boolean))].slice(0,150)
+export function settings(p) {
+  return {allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
+    timeout:Math.round(Math.max(15,limit(p.timeout || 900,86400))),retries:Math.floor(limit(p.retries??1,3)),
+    policy:['none','read','custom','inherit'].includes(p.policy)?p.policy:'read',
+    tools:entries(p.tools),skills:entries(p.skills),mcp:entries(p.mcp),skillMode:p.skillMode||'selected',
+    mcpMode:p.mcpMode||'selected'}
+}
+export function schema(d) {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS notes(scope TEXT PRIMARY KEY,body TEXT NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS jobs(run TEXT PRIMARY KEY,thread TEXT,payload TEXT,heartbeat INTEGER,auto INTEGER DEFAULT 1, waiting TEXT, origin TEXT);
+    CREATE TABLE IF NOT EXISTS stages(run TEXT,slot TEXT,agent TEXT,seq INTEGER,state TEXT,request TEXT,attempt INTEGER,ts INTEGER,info TEXT,result TEXT,PRIMARY KEY(run,slot));
+    CREATE TABLE IF NOT EXISTS work_times(run TEXT,slot TEXT,agent TEXT,request TEXT,started INTEGER,ended INTEGER,tokens INTEGER,error TEXT,PRIMARY KEY(run,slot));
+    CREATE TABLE IF NOT EXISTS live_mail(id TEXT PRIMARY KEY,request TEXT,session TEXT,status TEXT);
+    CREATE INDEX IF NOT EXISTS live_mail_req ON live_mail(request,session);
+    CREATE TABLE IF NOT EXISTS managed_branches(session TEXT PRIMARY KEY,agent TEXT,preset TEXT,parent TEXT,cwd TEXT,updated INTEGER);
+    CREATE TABLE IF NOT EXISTS projects(run TEXT PRIMARY KEY REFERENCES jobs(run),context TEXT,approval INTEGER,nodes TEXT,round INTEGER DEFAULT 1,paused INTEGER DEFAULT 0,phase TEXT DEFAULT 'plan',revised INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS project_mail(id TEXT PRIMARY KEY,run TEXT REFERENCES projects(run),round INTEGER,src TEXT,dst TEXT,body TEXT,answer TEXT,state TEXT,request TEXT UNIQUE);
+    CREATE INDEX IF NOT EXISTS mail_project ON project_mail(run,round,state);
+    CREATE TABLE IF NOT EXISTS decisions(run TEXT,slot TEXT,answer TEXT,note TEXT,PRIMARY KEY(run,slot));
+    CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts INTEGER,thread TEXT,actor TEXT,action TEXT,detail TEXT,uniqueKey TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS prices(provider TEXT,model TEXT,inRate REAL,outRate REAL,budget INTEGER,costLimit REAL,PRIMARY KEY(provider,model));
+    CREATE TABLE IF NOT EXISTS meter(session TEXT,seq INTEGER,ts INTEGER,thread TEXT,owner TEXT,agent TEXT,provider TEXT,model TEXT,inTok INTEGER,outTok INTEGER,tokens INTEGER,fee REAL,PRIMARY KEY(session,seq));
+    CREATE INDEX IF NOT EXISTS usage_owner ON meter(owner,agent);
+    CREATE INDEX IF NOT EXISTS events_thread ON events(thread,id);
+    CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY,owner TEXT,thread TEXT,alias TEXT,scope TEXT,updated INTEGER);
+    CREATE TABLE IF NOT EXISTS pins(code TEXT PRIMARY KEY,owner TEXT,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS received(peer TEXT,msg TEXT,ts INTEGER,PRIMARY KEY(peer,msg));
+    CREATE TABLE IF NOT EXISTS shares(peer TEXT,owner TEXT,PRIMARY KEY(peer,owner));
+    CREATE TABLE IF NOT EXISTS qq_accounts(peer TEXT PRIMARY KEY,account TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS qq_targets(peer TEXT PRIMARY KEY,scope TEXT NOT NULL,targetId TEXT NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS bindings(session TEXT PRIMARY KEY,scope TEXT NOT NULL,owner TEXT,agent TEXT,thread TEXT,root TEXT,signature TEXT);
+    UPDATE stages SET state='blocked' WHERE state='invalid' AND
+      CASE WHEN json_valid(result) THEN json_extract(result,'$.decision')='blocked' ELSE 0 END;
+    CREATE TABLE IF NOT EXISTS delegated(thread TEXT PRIMARY KEY,room TEXT,parentRun TEXT,member TEXT,request TEXT UNIQUE);
+    CREATE INDEX IF NOT EXISTS delegated_room ON delegated(room);
+    CREATE TABLE IF NOT EXISTS team_rooms(team TEXT PRIMARY KEY,thread TEXT NOT NULL,workspace TEXT NOT NULL,workspaceId TEXT,created INTEGER,updated INTEGER);
+    CREATE TABLE IF NOT EXISTS team_members(team TEXT,agent TEXT,session TEXT,state TEXT,activity TEXT,updated INTEGER,PRIMARY KEY(team,agent));
+    INSERT OR IGNORE INTO bindings(session,scope,owner,agent,thread,root,signature)
+      SELECT m.session,'legacy',m.team,m.agent,r.thread,r.workspace,'' FROM team_members m JOIN team_rooms r ON r.team=m.team WHERE m.session IS NOT NULL;
+    UPDATE meter SET owner=(SELECT owner FROM bindings WHERE session=meter.session),
+      thread=(SELECT thread FROM bindings WHERE session=meter.session)
+      WHERE thread='' AND session IN (SELECT session FROM bindings WHERE scope IN ('legacy','room'));
+  `)
+  const cols=d.prepare('PRAGMA table_info(projects)').all()
+  for(const name of ['revision','planRevision'])if(!cols.some(c=>c.name===name))d.exec('ALTER TABLE projects ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 1')
+}
+export function audit(db,thread,actor,action,detail='',key=null) {
+  return !!db.sql('INSERT OR IGNORE INTO events(ts,thread,actor,action,detail,uniqueKey) VALUES(?,?,?,?,?,?)',
+    Date.now(),thread||'',actor||'Web',action,String(detail).slice(0,800),key).changes
+}
+export function note(db,scope) {return db.get('SELECT body FROM notes WHERE scope=?',scope)?.body||''}
+export function memo(db,scope,body) {
+  if(typeof body!=='string'||body.length>12000)throw Error('Invalid note length')
+  db.sql('INSERT OR REPLACE INTO notes VALUES(?,?,?)',scope,body.trim(),Date.now())
+  audit(db,scope,'Web','更新记忆',body.length+' 字')
+}
+export function pricing(db,p) {
+  db.sql('INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?)',p.provider,p.model,
+    limit(p.inRate),limit(p.outRate),limit(p.budget),limit(p.costLimit))
+  audit(db,'','Web','修改模型计价和预算',p.provider+' / '+p.model)
+}
+export function stats(db) {
+  const by=(group,select)=>db.all('SELECT '+select+',sum(tokens) tokens,sum(inTok) input,sum(outTok) output,sum(fee) fee,sum(fee IS NULL) unpriced,count(*) calls FROM meter GROUP BY '+group+' ORDER BY tokens DESC')
+  return {agents:by('agent','agent id'),owners:by('owner','owner id'),models:by('provider,model','provider,model'),
+    prices:db.all('SELECT * FROM prices'),events:db.all('SELECT * FROM events ORDER BY id DESC LIMIT 200')}
+}
+export function charge(db,session,ev,link) {
+  const usage=ev.data.usage, source=ev.data.message?.source
+  if(!usage || !source?.provider || !source.model)return
+  const input=limit(usage.inputTokens)+limit(usage.cacheReadTokens)+limit(usage.cacheWriteTokens)
+  const output=limit(usage.outputTokens), total=usage.totalTokens??input+output
+  const p=db.get('SELECT * FROM prices WHERE provider=? AND model=?',source.provider,source.model)
+  const fee=p&&(p.inRate||p.outRate)?(p.inRate*input+p.outRate*output)/1000000:null
+  const entry=db.sql('INSERT OR IGNORE INTO meter VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',session,ev.seq,ev.time||Date.now(),link.thread,link.owner,link.agent,source.provider,source.model,input,output,total,fee)
+  if(entry.changes&&link.thread&&!link.native)db.sql(`UPDATE work_times SET tokens=coalesce(tokens,0)+?
+    WHERE run=(SELECT run FROM threads WHERE id=?) AND agent=? AND ended IS NULL
+    AND EXISTS(SELECT 1 FROM stages s WHERE s.run=work_times.run AND s.request=work_times.request AND s.state='running')`,total,link.thread,link.agent)
+}
+export function gate(db,snap,a) {
+  const p=db.profiles()
+  const agent=p.find(m=>m.id===a.id), owner=p.find(m=>m.id===snap.id)
+  if(!agent?.enabled||!owner)return '成员已停用或档案已删除'
+  const checks=[[agent,'agent=?',[a.id],a.name]]
+  if(snap.kind==='team')checks.push([owner,'owner=?',[owner.id],owner.name])
+  const rates=db.get('SELECT * FROM prices WHERE provider=? AND model=?',a.provider,a.model)
+  if(rates)checks.push([rates,'provider=? AND model=?',[a.provider,a.model],a.model])
+  for(const [policy,where,params,name] of checks) {
+    if(!policy.budget&&!policy.costLimit)continue
+    const usage=db.get('SELECT sum(tokens) tokens,sum(fee) fee FROM meter WHERE '+where,...params)
+    if(policy.budget && usage.tokens>=policy.budget)return name+' 已达到 Token 预算'
+    if(policy.costLimit && !(rates?.inRate||rates?.outRate))return name+' 设置了费用预算，请先填写该模型单价'
+    if(policy.costLimit && usage.fee>=policy.costLimit)return name+' 已达到费用预算'
+  }
+  return ''
+}
+const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch','todo_write','ask_user_question'])
+const localFiles=new Set(['read','read_image','write','edit','glob','grep'])
+export function fileVeto(root,cwd,args={}){
+  const denied='仅可访问当前任务工作目录中的本地文件'
+  try{
+    const path=args.file_path??args.path??'.'
+    if(typeof path!=='string'||/^~|^[/\\]{2}|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(path)||path.replace(/^[A-Za-z]:/,'').includes(':'))return denied
+    if(!cwd||relative(realpathSync(root),realpathSync(cwd))!==''||lstatSync(root).isSymbolicLink())return denied
+    const rel=relative(root,resolve(cwd,path))
+    if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep))return denied
+    let entry=root
+    for(const part of rel.split(sep).filter(Boolean)){
+      if(/[. ]$/.test(part)||/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))return denied
+      entry=join(entry,part)
+      const meta=lstatSync(entry,{throwIfNoEntry:false})
+      if(!meta)break
+      if(meta.isSymbolicLink()||meta.isFile()&&meta.nlink!==1)return denied
+    }
+  }catch{return denied}
+}
+export function veto(p,name,args) {
+  if(!p?.enabled)return '该智能体已停用'
+  if(/^(?:qqbot_send|qq_send|gain_qq_tools|send_message$|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
+  if(name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
+  if(!p.policy)p={...settings(p),enabled:true}
+  if(p.policy==='none')return '仅允许文本和图片对话'
+  if(p.policy==='read'&&['team_send','team_inbox','team_reply'].includes(name))return
+  if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
+  if(name==='skill')return p.skillMode==='inherit'||p.skills?.includes(args?.name)?undefined:'此技能未授权'
+  if(name.startsWith('mcp__'))return p.mcpMode==='inherit'||p.mcp?.some(n=>name===n||name.startsWith('mcp__'+n+'__'))?undefined:'此 MCP 工具未授权'
+  if(p.policy==='read'&&!reads.has(name))return '该工具不在基础只读清单内'
+  if(p.policy==='custom'&&!p.tools?.includes(name))return '该工具未加入智能体的允许清单'
+  if(p.policy!=='inherit'&&/^(subagent|send_message|session_|plugin_manager|cordis_|workflow|schedule)/.test(name))return '受限模式不允许跨会话、委派或宿主管理'
+}
+
+// Room sessions are role-specific. Task links retain their immutable launch snapshot.
+export function signature(snap,a){
+  return JSON.stringify([snap.leader===a.id,a.id,a.name,a.role,a.duty,a.provider,a.model,a.effort])
+}
+export function bindSession(db,id,scope,snap,a,thread,root){
+  db.sql('INSERT OR REPLACE INTO bindings VALUES(?,?,?,?,?,?,?)',id,scope,snap.id,a.id,thread,root,signature(snap,a))
+}
+export function access(ctx,db,session){
+  if(!session?.id)return
+  const id=session.id
+  const native=nativeAccess(ctx,db,session)
+  if(native)return native
+  const task=db.get('SELECT l.agent,l.thread,t.owner,t.snapshot FROM links l JOIN threads t ON t.id=l.thread WHERE l.session=?',id)
+  const binding=task||db.get('SELECT * FROM bindings WHERE session=?',id)
+  const denied='当前会话的身份已失效，请从团队页或预设重新打开'
+  if(!binding){
+    const preset=session.header?.agentPreset||ctx.get?.('agentPresets')?.presetForSession?.(session)||''
+    if(preset.startsWith(AGENT_PRESET_PREFIX)||preset.startsWith(TEAM_PRESET_PREFIX))return {denied}
+    return
+  }
+  if(session.header?.origin==='subagent')return {denied}
+  const profiles=db.profiles()
+  const who=profiles.find(a=>a.id===binding.agent)
+  const owner=profiles.find(a=>a.id===binding.owner)
+  if(!who||!owner)return {...binding,denied}
+  const snap=task?JSON.parse(task.snapshot):db.snapshot(owner.id)
+  const a=snap.agents.find(m=>m.id===binding.agent)
+  const root=task?join(db.base,'workspaces',snap.kind==='team'?'teams':'agents',snap.id,task.thread):binding.root
+  const stale=!a||(!task&&(binding.signature!==signature(snap,a)||binding.scope==='legacy'||
+    binding.scope==='native-team'&&snap.leader!==binding.agent||
+    binding.scope==='room'&&!db.get('SELECT 1 FROM team_members WHERE team=? AND agent=? AND session=?',owner.id,a.id,id)))
+  return {...binding,root,who,a,snap,denied:stale?denied:!who.enabled?'成员已停用':null}
+}
+export function canDelegate(link,team){
+  return link&&!link.denied&&link.owner===team&&link.snap.kind==='team'&&link.snap.leader===link.agent&&
+    ['room','native-team'].includes(link.scope)&&!veto(link.who,'team_dispatch',{})
+}
+export function installPolicy(ctx,db) {
+  const identity=session=>access(ctx,db,session)
+  ctx.tools.guard(exec=>{
+    const link=identity(exec.agent?.session)
+    if(!link)return
+    const who=link.who
+    let reason=link.denied||veto(who,exec.name,exec.arguments)
+    if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
+    if(!reason&&['team_dispatch','team_dispatch_batch'].includes(exec.name)&&!canDelegate(link,link.owner))reason='仅当前团队负责人可委派'
+    if(!reason&&who.policy!=='inherit'){
+      if(exec.host||exec.parent?.host)reason='受限模式禁止切换远程执行主机'
+      else if(localFiles.has(exec.name)){
+        reason=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
+      }
+    }
+    const sub=exec.name==='skill'?' '+String(exec.arguments?.name||''):''
+    audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
+    return reason||undefined
+  })
+  ctx.on('tools/result',(exec,result)=>{
+    const link=identity(exec.agent?.session)
+    if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
+  },{global:true})
+  ctx.on('session/event',(session,event)=>{
+    if(event.type!=='assistant/message')return
+    const link=identity(session)
+    if(link?.agent)charge(db,session.id,event,link)
+  },{global:true})
+  ctx.on('agent/pre-step', async ({agent,modelSelection},next)=>{
+    const link=identity(agent.session)
+    if(link){
+      const a=link.a
+      const reason=link.denied||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
+      if(reason){audit(db,link.thread,a?.name,'拦截请求',reason);return {kind:'reject'}}
+    }
+    return next()
+  },{global:true})
+}

@@ -1,0 +1,12 @@
+.sandbox/
+node_modules/
+.env
+.env.*
+*.sqlite*
+*.log
+*.bak
+*.zip
+backups/
+.dsh/
+.DS_Store
+Thumbs.db

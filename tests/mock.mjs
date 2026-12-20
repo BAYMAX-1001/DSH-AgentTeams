@@ -1,0 +1,91 @@
+import http from 'node:http'
+export let held=false,overlap=false,steering=false,advanced=false,nativeRetry=0
+export let peakNative=0
+let activeNative=0
+const pair=Promise.withResolvers()
+const stepWaiter=Promise.withResolvers()
+export const progress=()=>stepWaiter.resolve()
+const batch=new Set(), ready=Promise.withResolvers()
+export const mock=http.createServer(async(req,res)=>{
+  const chunks=[]
+  for await(const chunk of req) chunks.push(chunk)
+  const input=JSON.parse(Buffer.concat(chunks).toString() || '{}')
+  const model = input.model || 'coder'
+  const recent=JSON.stringify(input.messages)
+  if(recent.includes('批量校对')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')){
+    peakNative=Math.max(peakNative,++activeNative)
+    if(activeNative===2)pair.resolve()
+    await Promise.race([pair.promise,new Promise(r=>setTimeout(r,2000).unref())])
+    activeNative--
+  }
+  if(recent.includes('NATIVE-RETRY-8')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')&&nativeRetry++===0){
+    res.writeHead(401,{'content-type':'application/json'})
+    return res.end(JSON.stringify({error:{message:'Fixture test failed',type:'invalid_api_key',code:'invalid_api_key'}}))
+  }
+  if (model==='denied') {
+    res.writeHead(401,{'content-type':'application/json'})
+    return res.end(JSON.stringify({error:{message:'Test credential rejected',type:'invalid_api_key',code:'invalid_api_key'}}))
+  }
+  const history=input.messages.filter(m=>m.role==='user' && JSON.stringify(m).includes('团队分派由宿主负责'))
+  const prompt=JSON.stringify(history.at(-1) || '')
+  if(!held&&prompt.includes('CRASH-CHECK')){
+    held=true
+    console.log('Crash fixture reached')
+    return
+  }
+  const image=input.messages.some(m=>Array.isArray(m.content)&&m.content.some(b=>b.type==='image_url'&&b.image_url?.url?.startsWith('data:image/')))
+  if(prompt.includes('两个成员配合')&&prompt.includes('你的任务：')){
+    batch.add(model)
+    if(batch.size===2)ready.resolve()
+    await Promise.race([ready.promise,new Promise(r=>setTimeout(r,2500).unref())])
+    if(batch.size===2)overlap=true
+    batch.delete(model)
+  }
+  if(!steering&&prompt.includes('STEER-8')&&prompt.includes('你的任务：')&&model==='vision'){
+    steering=true
+    await Promise.race([stepWaiter.promise,new Promise(r=>setTimeout(r,9000).unref())])
+  }
+  const supplemental=input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('LIVE-SUPPLEMENT'))
+  if(model==='vision'&&supplemental)advanced=true
+  const text = model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:'已核对成员交付'}) :
+    prompt?.includes('仅规划，不执行') ? JSON.stringify({tasks:[{member:'看图',task:'分析',after:[]},{member:'开发',task:'写代码',after:['看图']}]}) :
+    model+' '+(image ? 'image received' : 'text received')+' turns '+history.length
+  console.log('fixture',model,image,text.slice(0,70))
+  const base={id:'chatcmpl-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model}
+  const names=input.tools?.map(t=>t.function?.name)
+  const call=(name,args)=>{
+    console.log('Collaboration fixture',name,names?.includes(name))
+    res.writeHead(200,{'content-type':'text/event-stream'})
+    const f={name,arguments:JSON.stringify(args)}
+    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_'+name,type:'function',function:f}]},finish_reason:null}]})+'\n\n')
+    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
+    return res.end('data: [DONE]\n\n')
+  }
+  const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
+  if(!current.some(m=>m.role==='tool')){
+    if(current.some(m=>m.role==='user'&&JSON.stringify(m).includes('BATCH-CHECK'))&&names?.includes('team_dispatch_batch'))return call('team_dispatch_batch',{task:'两个成员配合',tasks:[{member:'看图',task:'整理图表',after:[]},{member:'开发',task:'实现接口',after:[]}]})
+    if(prompt.includes('MAIL-CHECK')&&model==='vision'&&names?.includes('team_send'))return call('team_send',{member:'开发',text:'接口格式是什么？'})
+    if(prompt.includes('MAIL-CHECK')&&names?.includes('team_reply'))return call('team_reply',{mailId:prompt.match(/编号 ([0-9a-f-]{36})/)?.[1],text:'格式为 JSON'})
+  }
+  if(input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('TEAM-DELEGATE'))&&!input.messages.some(m=>m.role==='tool')&&names?.includes('team_dispatch')){
+    console.log('Team dispatch fixture',names.slice(0,20))
+    res.writeHead(200,{'content-type':'text/event-stream'})
+    const f={name:'team_dispatch',arguments:JSON.stringify({member:'开发',task:'修复一个函数'})}
+    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_team',type:'function',function:f}]},finish_reason:null}]})+'\n\n')
+    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
+    return res.end('data: [DONE]\n\n')
+  }
+  res.writeHead(200,{'content-type':'text/event-stream'})
+  if((prompt.includes('TOOL-CHECK')||prompt.includes('TOOL-READ'))&&!input.messages.some(m=>m.role==='tool')){
+    console.log('Tool fixture',names?.slice(0,40))
+    if(names?.includes('read')){
+      const f={name:'read',arguments:JSON.stringify({file_path:prompt.includes('TOOL-READ')?'shared/input.txt':'../outside.txt'})}
+      res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_probe',type:'function',function:f}]},finish_reason:null}]})+'\n\n')
+      res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
+      return res.end('data: [DONE]\n\n')
+    }
+  }
+  for(const [delta,finish_reason] of [[{role:'assistant',content:text},null],[{},'stop']]) res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+  res.write('data: '+JSON.stringify({...base,choices:[],usage:{prompt_tokens:16,completion_tokens:6,total_tokens:22}})+'\n\n')
+  res.end('data: [DONE]\n\n')
+}).listen(39183,'127.0.0.1',()=>console.log('Mock ready'))

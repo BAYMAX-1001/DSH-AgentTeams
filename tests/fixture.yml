@@ -1,0 +1,28 @@
+- id: llm-pi-ai
+  config:
+    providers:
+      lab:
+        displayName: Test laboratory
+        apiKeyEnv: AGENT_TEAMS_FIXTURE_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:39183/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+        models:
+          - id: coder
+            name: Code Test
+            contextWindow: 131072
+            input: [text]
+          - id: vision
+            name: Vision Test
+            contextWindow: 131072
+            input: [text, image]
+          - id: denied
+            name: Denied Test
+            contextWindow: 131072
+            input: [text]
+- id: agent-default-model
+  config:
+    provider: lab
+    model: coder
