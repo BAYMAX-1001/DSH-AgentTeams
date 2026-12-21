@@ -1,0 +1,51 @@
+name: Package DSH-AgentTeams v0.39.0
+on:
+  push:
+    branches: ['release/v0.39.0']
+    paths: ['.github/workflows/package-039.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the published source and package it
+        env:
+          SOURCE: cf8135560c666919595fea83bcc84d856cd08627
+        run: |
+          set -eu
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/BAYMAX-1001/DSH-AgentTeams.git "$SOURCE"
+          test "$(git rev-parse "$SOURCE^{tree}")" = '2c0ef413ff724d644a26cc1ee06bab7c31acb0f5'
+          git archive --format=zip --prefix=DSH-AgentTeams-0.39.0/ -o DSH-AgentTeams-0.39.0-web.zip "$SOURCE" plugin qq-bridge.mjs
+          unzip -tq DSH-AgentTeams-0.39.0-web.zip
+          sha256sum DSH-AgentTeams-0.39.0-web.zip > SHA256SUMS.txt
+      - name: Publish v0.39.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cat > notes.md <<'RELEASE_NOTES'
+          ### 这版有什么变化
+          
+          - 在 DSH「设置 → QQ 会话」按标题、工作区或 Session ID 选择已有主会话。普通 QQ 消息进入所选会话，保留原来的聊天记录和定时任务目标。
+          - 团队成员支持并行处理和接力。负责人可查阅实际交付，右侧调用链展示执行状态、模型、用时和 Token 用量。
+          - 交付文件支持右侧预览。通过本机地址访问时，可以用系统应用打开已核验的原件，在文件管理器中定位或复制路径。
+          - 较早的已完成回复可以折叠，成员按需读取群聊历史。移除私聊助手和智能体的 QQ 机器人类型选项。
+          
+          ### 安装与升级
+          
+          下载下方的 **DSH-AgentTeams-0.39.0-web.zip**，解压后在包含 `plugin` 的目录运行
+          
+          ```sh
+          dsh plugin --profile web add ./plugin --offline --ignore-scripts
+          ```
+          
+          重载 DSH Web 并刷新。升级前请备份 `DSH_HOME/agent-teams-local`。
+          
+          QQ 集成为可选项。如需切换 QQ 会话，请先确认腾讯插件为 0.5.6，并在解压目录运行 `node qq-bridge.mjs --check` 和 `node qq-bridge.mjs --install`，然后重载 DSH。详见[使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.39.0/plugin/README.md)。
+          
+          此版本已通过 336 项测试。QQ 切换使用隔离数据测试，实际消息送达受机器人权限与网络状态影响。
+          RELEASE_NOTES
+          gh release create v0.39.0 DSH-AgentTeams-0.39.0-web.zip SHA256SUMS.txt --repo BAYMAX-1001/DSH-AgentTeams --target cf8135560c666919595fea83bcc84d856cd08627 --title 'DSH-AgentTeams v0.39.0 · QQ 会话切换与交付文件预览' --notes-file notes.md
