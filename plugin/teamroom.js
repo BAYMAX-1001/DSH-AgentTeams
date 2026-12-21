@@ -5,6 +5,10 @@ import { mkdirSync,lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { need, field, Notice } from './store.js'
 import { access, audit, bindSession, canDelegate, gate, signature } from './policy.js'
+import { GroupChat } from './group-chat.js'
+import { SessionBridge } from './session-bridge.js'
+import { TeamWorkspaces } from './workspace.js'
+import { assistantInfo } from './workspace-access.js'
 
 export class TeamRoom {
   constructor(db, runtime, presets, ctx, workspaceRegistry) {
@@ -14,8 +18,39 @@ export class TeamRoom {
     this.ctx = ctx
     this.workspaces = workspaceRegistry
     this.opening = new Map()
+    this.roomCreations = new Set()
     this.closing = false
+    this.workspace = new TeamWorkspaces(this)
+    this.sessions = new SessionBridge(this)
+    this.group = new GroupChat(this)
   }
+
+  workspaceInfo(p){return this.workspace.info(p)}
+  bindWorkspace(p){return this.workspace.bind(p)}
+  openWorkspace(p){return this.workspace.open(p)}
+  openTeam(teamId,session){return this.sessions.open(teamId,session)}
+  async sessionInfo(session,run){
+    const binding=this.sessions.binding(field(session,128))
+    if(binding?.scope!=='ws-assistant'){
+      const result=await this.sessions.info(session,run)
+      if(!run)await this.group.decorate(result)
+      return {...result,...assistantInfo(this.db.assistant(result.team))}
+    }
+    // A private speaker may have no position in the roster. Keep the leader
+    // command/feed path closed and read only this source's confirmed tasks.
+    need(run===undefined,'当前私聊无法打开其他会话的结果')
+    const observed=await this.sessions.inspect(session).catch(()=>null)
+    const route=this.workspace.route(observed||session)
+    need(route?.kind==='assistant'&&route.team===binding.owner,'私聊助手身份无法核实')
+    const identity=this.identity(session)
+    const denied=route.denied||(!observed?.header?'原私聊身份无法核实，请从工作区重新打开':undefined)
+    const windows=!denied&&!route.pending&&this.flow?.windows?.listTasks({session})
+    return {...route,...identity,denied,sessionId:session,approval:!!this.team(binding.owner)?.approval,
+      tasks:[],receipts:[],currentTask:null,...windows,messages:[],projects:[],legacy:false,canPost:false,
+      members:(identity.members||[]).map(m=>({...m,enabled:false,session:null,state:'idle'}))}
+  }
+  sessionPost(session,p){return this.sessions.post(session,p)}
+  installCommands(agent,teamId){return this.sessions.install(agent,teamId)}
 
   // Never infer a speaker from prose, a workspace path or a session title.
   identity(session) {
@@ -29,16 +64,28 @@ export class TeamRoom {
     const live=profiles.find(a=>a.id===binding.agent)
     const name=historical?.name||signature[2]||live?.name
     if(!name)return {}
-    const group=task?snap.kind==='team':['native-team','room','legacy'].includes(binding.scope)
+    const route=binding.scope?.startsWith('ws-')?this.workspace.route(session):null
+    const group=task?snap.kind==='team':!!route||['native-team','room','legacy'].includes(binding.scope)
     const speaker={id:binding.agent,name,avatar:this.db.portrait(binding.agent),
+      provider:historical?.provider||signature[5]||live?.provider,model:historical?.model||signature[6]||live?.model,
       isLeader:group&&(task?snap.leader===binding.agent:!!signature[0])}
     // Project sessions must not accidentally route project material into the shared room.
     const team=!task&&group&&profiles.find(a=>a.id===binding.owner&&a.kind==='team')
     if(!team)return {speaker}
-    const members=this.db.snapshot(team.id).agents.map(a=>({
-      id:a.id,name:a.name,enabled:a.enabled,model:a.model,isLeader:a.id===team.leader,avatar:this.db.portrait(a.id)
+    const current=this.db.snapshot(team.id)
+    const project=route?.kind==='task'&&this.db.get('SELECT snapshot FROM threads WHERE id=? AND owner=?',route.thread,team.id)
+    const roster=project?JSON.parse(project.snapshot):current
+    const members=roster.agents.map(a=>({
+      id:a.id,name:a.name,enabled:a.enabled&&!!current.agents.find(m=>m.id===a.id)?.enabled,model:a.model,
+      isLeader:a.id===roster.leader,avatar:this.db.portrait(a.id)
     }))
-    return {speaker,team:team.id,name:team.name,members}
+    const liveSession=this.ctx.agents?.get?.(session)?.session||this.ctx.sessions?.get?.(session)
+    const isTeamRoot=speaker.isLeader&&(!!route||['native-team','room'].includes(binding.scope))&&!['side','subagent'].includes(liveSession?.header?.origin)
+    const canPost=isTeamRoot&&route?.kind!=='assistant'&&this.sessions.current(binding,liveSession)
+    const assistant=route?.kind==='assistant'?
+      {assistantId:speaker.id,assistantName:speaker.name,assistantEnabled:!!live?.enabled&&!route.denied}:
+      assistantInfo(this.db.assistant(team.id))
+    return {...route,...assistant,speaker,team:team.id,name:team.name,members,isTeamRoot,canPost}
   }
 
   team(teamId) {
@@ -166,7 +213,9 @@ export class TeamRoom {
     const row = this.db.get('SELECT id,status,run,updated FROM threads WHERE id=?', room.thread)
     const detail = this.db.detail(room.thread)
     const members = this.members(teamId, team)
-    const pending=this.db.all("SELECT d.thread,d.member,t.title FROM delegated d JOIN threads t ON d.thread=t.id WHERE d.room=? AND t.status IN ('approval','running','recovering')",room.thread)
+    const pending=this.db.all("SELECT d.thread,d.member,t.title FROM delegated d JOIN threads t ON d.thread=t.id "+
+      "LEFT JOIN team_session_runs s ON s.thread=d.thread LEFT JOIN bindings b ON b.session=s.session "+
+      "WHERE d.room=? AND (s.run IS NULL OR b.scope='room' AND s.run=t.run) AND t.status IN ('approval','running','recovering')",room.thread)
     for(const m of members){
       const work=pending.find(x=>x.member===m.id)
       if(work){m.activity=work.title;m.state=this.db.get('SELECT status FROM threads WHERE id=?',work.thread).status}
@@ -183,7 +232,7 @@ export class TeamRoom {
 
   valid(id,snap,a){
     const b=this.db.get('SELECT * FROM bindings WHERE session=?',id)
-    return b?.scope==='room'&&b.owner===snap.id&&b.signature===signature(snap,a)&&b.root===this.workspacePath(snap.id)
+    return b?.scope==='room'&&b.owner===snap.id&&b.agent===a.id&&b.signature===signature(snap,a)&&b.root===this.workspacePath(snap.id)
   }
 
   async leaderSession(teamId) {
@@ -208,21 +257,40 @@ export class TeamRoom {
     const existing=this.db.get('SELECT session FROM team_members WHERE team=? AND agent=?',teamId,a.id)
     const api=this.runtime.ctx.sessionController
     if(existing?.session&&this.valid(existing.session,snap,a)){
-      const {agent}=await (this.runtime.branches?.resolve(existing.session)??api.resolveAgent(existing.session))
+      need(!this.sessions.archived(existing.session),'原会话已归档，请先在 DSH 中恢复')
+      // A first request after restart can arrive before the background preset
+      // sync. The host resolves the recorded preset *before* resuming an Agent.
+      if(!this.ctx.agents?.get?.(existing.session)){
+        const restored=a.id===snap.leader?await this.presets.ensureTeamById(teamId):await this.presets.ensureAgentById(a.id)
+        need(restored,'预设不可用，未恢复原会话')
+      }
+      const {agent,error}=await (this.runtime.branches?.resolve(existing.session)??api.resolveAgent(existing.session))
+      if(!agent)this.ctx.logger?.warn?.('智能体与团队：原会话恢复失败 '+String(error?.message||error?.code||''))
       need(agent,'原会话不可用，请先检查归档状态')
+      if(agent.session?.header&&a.id===snap.leader)
+        need(this.sessions.current(this.sessions.binding(existing.session),agent.session),'负责人原会话身份已变更，请核对会话和预设')
       return existing.session
     }
     const room=await this.ensureRoom(teamId)
     const preset=snap.leader===a.id?await this.presets.ensureTeamById(teamId):await this.presets.ensureAgentById(a.id)
     need(preset,'预设不可用，未创建默认会话')
-    const {sessionId}=snap.leader===a.id?
-      await api.create({cwd:room.workspace,agentPreset:preset}):
-      await this.runtime.createBranch(await this.leaderSession(teamId),room.workspace,preset,a)
+    let sessionId
+    if(snap.leader===a.id){
+      // A user may also start a new preset chat in this very same directory.
+      const reserved='session-'+randomUUID()
+      this.roomCreations.add(reserved)
+      try{({sessionId}=await api.create({sessionId:reserved,cwd:room.workspace,agentPreset:preset}))}
+      finally{this.roomCreations.delete(reserved)}
+    }else ({sessionId}=await this.runtime.createBranch(await this.leaderSession(teamId),room.workspace,preset,a))
     this.db.tx(()=>{
       bindSession(this.db,sessionId,'room',snap,a,room.thread,room.workspace)
       this.setMember(teamId,a.id,sessionId,'idle','')
     })
     await api.rename({sessionId,title:(a.name+' · '+snap.name).slice(0,60)})
+    // A leader may only ever receive commands, without a model turn. Persist
+    // its header and title now rather than waiting for a turn-end checkpoint.
+    const created=this.ctx.sessions?.get?.(sessionId)
+    if(created&&a.id===snap.leader)await this.ctx.sessions.flush?.(created)
     return sessionId
   }
 
@@ -247,6 +315,7 @@ export class TeamRoom {
     signal?.throwIfAborted()
     const link=access(this.ctx,this.db,session)
     need(canDelegate(link,teamId),'只有获得委派授权的当前负责人可以提交')
+    need(this.sessions.current(this.sessions.binding(session.id),session),'仅允许身份有效的负责人主会话委派')
     const why=gate(this.db,link.snap,link.a)
     need(!why,why)
     const member=batch?link.a:link.snap.agents.find(a=>a.id!==link.agent&&a.name===name)
@@ -258,13 +327,24 @@ export class TeamRoom {
     const parentRun=link.scope==='room'&&source.status==='running'?source.run:'native-'+randomUUID()
     const turn=session.snapshotEvents().findLast(e=>e.type==='turn/start')?.seq
     const request=JSON.stringify([session.id,turn,callId||randomUUID()])
-    const previous=this.db.get('SELECT thread FROM delegated WHERE request=?',request)
+    const previous=this.db.get('SELECT d.thread,s.run,s.session,j.auto FROM delegated d '+
+      'LEFT JOIN team_session_runs s ON s.thread=d.thread AND s.request=d.request '+
+      'LEFT JOIN jobs j ON j.run=s.run WHERE d.request=?',request)
+    if(previous){
+      need(previous.session===session.id,'旧委派来源无法确认，请查看任务记录')
+      const original=this.db.detail(previous.thread)
+      if(original.run!==previous.run){
+        need(previous.auto===0,'原委派已结束，请查看任务记录 '+previous.thread)
+        return original.messages.findLast(m=>m.run===previous.run&&m.kind==='reply')?.text||'已完成'
+      }
+    }
     if(!previous&&link.scope==='room'&&source.status==='running'){
       const duplicate=this.db.get("SELECT d.thread FROM delegated d JOIN threads t ON t.id=d.thread WHERE d.parentRun=? AND d.member=? AND t.status IN ('running','approval','recovering')",parentRun,member.id)
       if(duplicate)return '该成员已有待办，请查看任务 '+duplicate.thread
     }
     const id=previous?.thread||this.flow.start({owner:teamId,text,target:batch?undefined:member.id},models,null,
-      {batchPlan,delegate:{room:room.thread,parentRun,request,parentSession:session.header?.origin==='side'?undefined:session.id}})
+      {batchPlan,delegate:{room:room.thread,parentRun,request,parentSession:session.id,logRoom:link.scope==='room'},
+        onBegin:task=>this.sessions.record(task,session.id,'delegate',member.id,request)})
     const job=this.flow.active.get(id)
     const stop=()=>job?.controller.abort()
     signal?.addEventListener('abort',stop,{once:true})
@@ -285,7 +365,12 @@ export class TeamRoom {
       this.db.sql("UPDATE team_members SET state=?,activity=?,updated=? WHERE team=? AND state='running'",
         d.status==='blocked'?'blocked':'idle',String(reply?.text||d.messages.at(-1)?.text||'').slice(0,240),Date.now(),room.team)
     }
-    if(child&&d.status!=='approval'&&audit(this.db,child.room,'调度器','委派结果',d.status,run+'-'+d.status)){
+    const origin=child&&this.db.get('SELECT b.scope,s.run FROM team_session_runs s LEFT JOIN bindings b ON b.session=s.session WHERE s.thread=? AND s.request=?',id,child.request)
+    // A later user continuation in the same project is not a second delivery
+    // of the original delegation and must not flow into its parent transcript.
+    const roomResult=origin?origin.scope==='room'&&origin.run===run:
+      child&&this.db.get('SELECT run FROM jobs WHERE thread=? ORDER BY rowid LIMIT 1',id)?.run===run
+    if(child&&roomResult&&d.status!=='approval'&&audit(this.db,child.room,'调度器','委派结果',d.status,run+'-'+d.status)){
       this.db.log(child.room,{kind:d.status==='done'?'reply':'notice',run:child.parentRun,child:id,
         agentId:child.member,isLeader:d.snapshot.leader===child.member,name:d.snapshot.agents.find(a=>a.id===child.member)?.name,phase:'执行任务',
         text:d.status==='done'?reply?.text:'委派未交付，请查看任务记录'})
@@ -305,6 +390,6 @@ export class TeamRoom {
 
   async close(){
     this.closing=true
-    await Promise.allSettled([...this.opening.values()])
+    await Promise.allSettled([...this.opening.values(),...this.workspace.opening.values()])
   }
 }

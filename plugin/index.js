@@ -8,6 +8,11 @@ import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
 import {Presets} from './presets.js'
 import {TeamRoom} from './teamroom.js'
+import {assistantPlan,assistantOverview} from './assistant-plan.js'
+import {MemberHealth} from './member-health.js'
+import {Attention} from './attention.js'
+import {evidence} from './task-evidence.js'
+import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
 import {installTeamTool} from './team-tool.js'
 import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX,setTeamsState,getTeamsState} from './state.js'
@@ -15,14 +20,47 @@ import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX,setTeamsState,getTeamsState} from
 const path = '/plugins/dsh-agent-teams-local/api'
 export const inject = ['webServer','llm','sessionController','sessions','tools','skills','workingDirectory','agents','agentPresets','workspaceRegistry','sessionQuery']
 
+const taskChanges=new Set(['worker','approve','resume','control','stop','hold','rework','intervene','direct','upload','memo','retryNative'])
 export async function dispatch(db,flow,runtime,p,env={}) {
+  const write=taskChanges.has(p.action)
+  if(['listTasks','openTask','archiveTask','createTask','followTask','assistantPlan','assistantOverview','sourcePreview','sourceApply','sourceRollback'].includes(p.action))
+    await env.team.workspace.checkSource(p.session)
+  if(flow.windows&&(write||p.action==='detail'||p.action==='download'||p.action==='previewqq'&&p.thread)){
+    const id=field(p.action==='previewqq'?p.thread:p.id,50)
+    if(flow.windows.bindingForThread(id)){
+      const source=await env.team.workspace.checkSource(p.session)
+      if(write)need((p.thread==null||p.thread===id)&&!source.denied,'请核对原任务窗口')
+      if(p.action==='worker')need(source.active&&source.kind==='task'&&source.thread===id&&
+        p.run&&Number.isInteger(p.round)&&Number.isInteger(p.revision)&&p.slot&&p.agent,'请选择当前任务的执行步骤')
+    }
+    if(!flow.windows.guard({...p,id},{read:!write})){
+      const quick=db.get('SELECT c.session,t.run FROM team_session_runs s JOIN conversation_routes c ON c.session=s.session JOIN threads t ON t.id=s.thread WHERE s.thread=?',id)
+      if(quick){
+        need(quick.session===p.session,'只能从原工作区会话查看点名记录')
+        const origin=await env.team.workspace.checkSource(p.session)
+        need(origin&&!origin.denied&&!origin.archived&&!origin.pending,'请从原工作区重新打开')
+        if(write)need(quick.run===p.run,'操作已过期，请刷新任务')
+      }
+    }
+  }
   const afterSave=async id=>{
     try{ await env.presets?.serialize(()=>env.presets.syncAll()) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：同步预设失败：'+(e?.message||e)) }
     const saved=db.profiles().find(x=>x.id===id)
     if(saved?.kind==='team')try{ await env.team?.ensureRoom?.(id,saved) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：准备团队工作区失败：'+(e?.message||e)) }
   }
   switch (p.action) {
-    case 'list': return {profiles:db.profiles().map(a=>a.kind==='agent'?{...a,avatar:db.portrait(a.id)}:a),threads:db.list().filter(t=>!db.get('SELECT 1 FROM team_rooms WHERE thread=?',t.id)),models:await runtime.catalog(),...await runtime.capabilities(),native:flow.native.capabilities(),peers:flow.qq.list(),usage:stats(db)}
+    case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
+    case 'list': {
+      // Workspaces have their own session-specific list. Keep private task titles
+      // out of the legacy team's history and its "continue latest" shortcut.
+      const hidden=new Set(db.all('SELECT thread FROM team_rooms').map(r=>r.thread))
+      if(flow.windows){
+        for(const item of db.all("SELECT thread FROM workspace_tasks UNION SELECT s.thread FROM team_session_runs s JOIN conversation_routes c ON c.session=s.session"))hidden.add(item.thread)
+      }
+      return {profiles:db.profiles().map(a=>a.kind==='agent'?{...a,avatar:db.portrait(a.id)}:a),
+        threads:db.list().filter(t=>!hidden.has(t.id)),models:await runtime.catalog(),...await runtime.capabilities(),
+        native:flow.native.capabilities(),peers:flow.qq.list(),usage:stats(db)}
+    }
     case 'save': {
       const id=db.save(p.profile,await runtime.catalog())
       await afterSave(id)
@@ -36,10 +74,44 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     }
     case 'detail': {
       const d=db.detail(field(p.id,50))
-      const result=flow.live.decorate(flow.native.decorate(flow.collab.decorate(d)))
+      const workspace=flow.windows?.bindingForThread(d.id)
+      const traced=workspace?evidence(db,flow.live.decorate(d)):null
+      const result=flow.live.decorate(flow.native.decorate(flow.collab.decorate(traced?{...traced,stages:traced.stageHistory}:d)))
+      if(flow.windows)flow.windows.decorate(result)
+      if(result.window?.code&&result.window.session===p.session)
+        result.verifications=flow.windows.source.verify.history(d.id)
       return {...result,links:result.links.map(l=>({...l,...runtime.branches?.state(l.session)})),files:files(db,d)}
     }
+    case 'assistantOverview': return assistantOverview(flow.windows,p)
+    case 'assistantPlan': return assistantPlan(flow.windows,env.ctx,p)
+    case 'sourceVerify': case 'sourceCancel': return flow.windows.source.verify.handle(p)
+    case 'sourcePreview': case 'sourceApply': case 'sourceRollback': return flow.windows.source.handle(p)
+    case 'attention': case 'attentionOpen': case 'attentionRead': case 'watchSettings': return flow.attention.handle(p)
+    case 'groupMark': return env.team.group.mark(p)
+    case 'checkMembers': return flow.health.panel(p)
+    case 'workspaceInfo': {
+      const info=env.team.workspaceInfo(p)
+      if(flow.attention)for(const b of info.bindings){
+        b.unread=b.session?flow.attention.badge(b.session):0
+        b.privateUnread=b.assistantSession?flow.attention.badge(b.assistantSession):0
+      }
+      return info
+    }
+    case 'bindWorkspace': return env.team.bindWorkspace(p)
+    case 'openWorkspace': return env.team.openWorkspace(p)
+    case 'listTasks': case 'archiveTask': case 'openTask': return flow.windows[p.action](p)
+    case 'createTask': case 'followTask': return flow.windows[p.action](p,await runtime.catalog())
     case 'identity': return env.team.identity(field(p.session,128))
+    case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
+    case 'sessionInfo': {
+      const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined)
+      if(flow.attention&&data.active&&!data.denied&&!data.pending&&['team','assistant'].includes(data.kind))
+        data.unread=flow.attention.badge(p.session)
+      if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
+        data.health=flow.health.roster(p.session,data.bindingId)
+      return data
+    }
+    case 'sessionPost': return env.team.sessionPost(field(p.session,128),p)
     case 'team': {
       const room=await env.team.info(field(p.id,50))
       return {...room,members:room.members.map(m=>({...m,...runtime.branches?.state(m.session)}))}
@@ -47,6 +119,11 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'teamchat': return env.team.post(field(p.id,50),p)
     case 'teamsession': return env.team.ensureMemberSession(field(p.id,50),field(p.agent,50))
     case 'presets': return {presets: await env.ctx.agentPresets.list()}
+    case 'worker':
+      need(flow.windows?.bindingForThread(p.id),'请从工作区任务窗口操作')
+      flow.windows.source.assertEditable(p.id)
+      await flow.collab.worker(p)
+      return {}
     case 'control': flow.collab.control(p);return {}
     case 'hold': flow.collab.hold(p);return {}
     case 'retryNative': return flow.native.retry(p)
@@ -56,7 +133,9 @@ export async function dispatch(db,flow,runtime,p,env={}) {
       flow.live.deliver(mailId)
       return {mailId}
     }
-    case 'rework': flow.collab.rework(p);return {}
+    case 'rework':
+      if(flow.windows?.bindingForThread(p.id))flow.windows.source.assertEditable(p.id)
+      flow.collab.rework(p);return {}
     case 'intervene': flow.intervene(field(p.id,50),p.text);return {}
     case 'resume': flow.resume(field(p.id,50));return {}
     case 'approve': flow.approve(field(p.id,50),p.run,p.slot,p.yes===true,p.note);return {}
@@ -123,27 +202,62 @@ export function apply(ctx) {
   const team = new TeamRoom(db,runtime,presets,ctx,ctx.workspaceRegistry)
   flow.team=team
   team.flow=flow
+  flow.windows=new TaskWindows(flow,team.workspace)
+  flow.attention=new Attention(flow.windows)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx}
   setTeamsState(state)
-  installPolicy(ctx,db)
+  flow.health=new MemberHealth(team)
+  installPolicy(ctx,db,flow.health)
+  ctx.effect(()=>flow.attention.start(),'teams.attention')
   ctx.effect(()=>runtime.branches.listen(),'teams.idle')
   ctx.on('agent-teams/qq',payload=>flow.qq.receive(payload),{global:true})
-  ctx.on('agent/created',({agent,source})=>{
+  const installed=new WeakMap()
+  const configure=({agent,source},selected)=>{
     try{
-      if(agent.session?.header?.origin==='subagent')return
-      const id=agent.session?.header?.agentPreset || ctx.agentPresets.presetForSession(agent.session)
-      if(!id)return
+      if(!agent?.session||agent.session.header?.origin==='subagent')return
+      const id=selected??ctx.agentPresets.presetForSession(agent.session)??agent.session.header?.agentPreset
+      const previous=installed.get(agent)
+      if(previous?.id===id)return
+      installed.delete(agent)
+      previous?.release()
+      const isTeam=id?.startsWith(TEAM_PRESET_PREFIX)
+      if(isTeam||previous||selected)team.workspace.usePreset(agent.session,isTeam?id.slice(TEAM_PRESET_PREFIX.length):undefined)
+      if(!id||!isTeam&&!id.startsWith(AGENT_PRESET_PREFIX)){
+        if(selected&&previous?.originalModel&&!db.get('SELECT 1 FROM bindings WHERE session=?',agent.session.id))
+          agent.model.select(previous.originalModel)
+        return
+      }
+      const originalModel=previous?.originalModel??(isTeam&&source==='startup'?agent.model.current?.():undefined)
+      const disposers=[]
+      const keep=dispose=>{if(typeof dispose==='function')disposers.push(dispose)}
+      installed.set(agent,{id,originalModel,release(){
+        for(const off of disposers.splice(0).reverse()){
+          try{off()}catch(e){ctx.logger?.warn?.('智能体与团队：移除会话工具失败：'+e.message)}
+        }
+      }})
       const profiles=db.profiles()
+      const scoped=db.get("SELECT scope,owner,agent FROM bindings WHERE session=? AND scope LIKE 'ws-%'",agent.session.id)
       let profile=null
-      if(id.startsWith(AGENT_PRESET_PREFIX))profile=profiles.find(p=>p.id===id.slice(AGENT_PRESET_PREFIX.length)&&p.kind==='agent')
+      if(id.startsWith(AGENT_PRESET_PREFIX)){
+        profile=profiles.find(p=>p.id===id.slice(AGENT_PRESET_PREFIX.length)&&p.kind==='agent')
+        if(scoped?.scope==='ws-assistant'){
+          const route=team.workspace.route(agent.session)
+          if(!profile?.enabled||profile.id!==scoped.agent||!route||route.denied||route.kind!=='assistant'||route.team!==scoped.owner)return
+          keep(installTeamContext(agent.ctx,scoped.owner,agent.session))
+        }
+      }
       else if(id.startsWith(TEAM_PRESET_PREFIX)){
         const teamId=id.slice(TEAM_PRESET_PREFIX.length)
         const teamProfile=profiles.find(p=>p.id===teamId&&p.kind==='team')
         profile=teamProfile&&profiles.find(p=>p.id===teamProfile.leader&&p.kind==='agent')
         if(teamProfile){
-          try{installTeamContext(agent.ctx,teamId)}catch(e){ctx.logger?.warn?.('智能体与团队：注册团队上下文失败：'+(e?.message||e))}
-          try{installTeamTool(agent.ctx,teamId)}catch(e){ctx.logger?.warn?.('智能体与团队：注册团队工具失败：'+(e?.message||e))}
+          if(agent.session?.header?.origin!=='side'&&scoped?.scope!=='ws-assistant'){
+            try{keep(team.installCommands(agent,teamId))}catch(e){ctx.logger?.warn?.('智能体与团队：注册点名命令失败：'+(e?.message||e))}
+          }
+          try{keep(installTeamContext(agent.ctx,teamId,scoped?agent.session:null))}catch(e){ctx.logger?.warn?.('智能体与团队：注册团队上下文失败：'+(e?.message||e))}
+          if(scoped?.scope==='ws-team'&&agent.ctx.tools?.register)keep(team.group.install(agent))
+          if(!scoped)try{keep(installTeamTool(agent.ctx,teamId))}catch(e){ctx.logger?.warn?.('智能体与团队：注册团队工具失败：'+(e?.message||e))}
         }
       }
       if(!profile?.provider||!profile?.model)return
@@ -154,20 +268,42 @@ export function apply(ctx) {
         const snap=db.snapshot(nativeTeam?id.slice(TEAM_PRESET_PREFIX.length):profile.id)
         bindSession(db,session.id,nativeTeam?'native-team':'native',snap,snap.agents.find(a=>a.id===profile.id),'',session.header.cwd||ctx.workingDirectory.get(session))
       }
-      if(source!=='startup'||bound)return
+      if(source!=='startup'||(bound&&!scoped))return
       agent.model.select({provider:profile.provider,model:profile.model,...(profile.effort?{reasoningEffort:profile.effort}:{})})
     }catch(e){ ctx.logger?.warn?.('智能体与团队：设置预设模型失败：'+(e?.message||e)) }
+  }
+  ctx.on('agent/created',configure,{global:true})
+  // DSH recomposes an existing blank agent in place when its picker changes.
+  ctx.on('agent-preset/selected',(sid,preset)=>{
+    // Selecting a model appends a second session event. The session store
+    // disallows reentrant publication while the preset event is being emitted.
+    queueMicrotask(()=>{
+      if(team.closing)return
+      const agent=ctx.agents.get(sid)
+      if(agent&&ctx.agentPresets.presetForSession(agent.session)===preset)
+        configure({agent,source:'startup'},preset)
+    })
   },{global:true})
   ctx.effect(()=>{
+    // DSH can reopen an existing session before background recovery starts.
+    void presets.start()
+    for(const agent of ctx.agents.list?.()||[]){
+      if(db.get("SELECT 1 FROM bindings WHERE session=? AND scope='ws-team'",agent.session.id))
+        configure({agent,source:'resume'})
+    }
     const timer=setTimeout(()=>{
       flow.recover().catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
       team.start().catch(e=>ctx.logger?.warn?.('Team room start failed: '+(e?.message||e)))
-      presets.start().catch(e=>ctx.logger?.warn?.('Team preset start failed: '+(e?.message||e)))
     },1500)
-    return ()=>clearTimeout(timer)
+    return ()=>{
+      clearTimeout(timer)
+      for(const agent of ctx.agents.list?.()||[])installed.get(agent)?.release()
+    }
   },'teams.recovery')
   ctx.effect(() => async () => {
+    await flow.health.close()
     await flow.close()
+    await flow.windows.source.close()
     await runtime.branches.close()
     try{ await team.close() }catch{}
     try{ await presets.dispose() }catch{}

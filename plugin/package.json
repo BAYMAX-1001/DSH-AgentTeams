@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-teams-local",
-  "version": "0.8.0",
+  "version": "0.20.0",
   "description": "独立智能体与固定团队，复用 DSH 模型和会话。",
   "private": true,
   "type": "module",
@@ -20,7 +20,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-workspace"]
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-client-ui-primitives"]
     }
   },
   "scripts": {"test":"node --test ../tests/*.test.mjs"}

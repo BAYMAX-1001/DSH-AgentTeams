@@ -112,7 +112,7 @@ try {
   const t=await save({kind:'team',name:'测试团队',leader:l,members:[v,c,l].map(id=>({id,duty:id===c?'写代码':'协作'}))})
   for (const id of [c,v,l]) {
     const row=(await api('presets')).presets.find(p=>p.id==='agentteams-agent-'+id)
-    assert.ok(row&&!row.broken,'agent preset missing or broken: '+(row?.broken||'missing'))
+    assert.equal(row,undefined,'internal member appeared in the public preset roster')
   }
   const teamPreset=(await api('presets')).presets.find(p=>p.id==='agentteams-team-'+t)
   assert.ok(teamPreset&&!teamPreset.broken,'team preset missing or broken: '+(teamPreset?.broken||'missing'))

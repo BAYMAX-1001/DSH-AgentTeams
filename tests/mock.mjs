@@ -1,7 +1,12 @@
 import http from 'node:http'
 export let held=false,overlap=false,steering=false,advanced=false,nativeRetry=0
 export let peakNative=0
-let activeNative=0
+let activeNative=0,heldWorker=false,appendSent=false
+export let projectsOverlap=false, projectsMixed=false
+const inFlight=new Set(), projectPair=Promise.withResolvers()
+const queueWaiter=Promise.withResolvers()
+export const letProjectsFinish=()=>queueWaiter.resolve()
+export let waitingProjects=0, cancelledDispatched=false
 const pair=Promise.withResolvers()
 const stepWaiter=Promise.withResolvers()
 export const progress=()=>stepWaiter.resolve()
@@ -11,6 +16,12 @@ export const mock=http.createServer(async(req,res)=>{
   for await(const chunk of req) chunks.push(chunk)
   const input=JSON.parse(Buffer.concat(chunks).toString() || '{}')
   const model = input.model || 'coder'
+  if(JSON.stringify(input.messages).includes('QUEUE-CANCEL-11'))cancelledDispatched=true
+  if(JSON.stringify(input.messages).includes('QUEUE-HOLD-11')){
+    waitingProjects++
+    await Promise.race([queueWaiter.promise,new Promise(r=>setTimeout(r,15000).unref())])
+    waitingProjects--
+  }
   const recent=JSON.stringify(input.messages)
   if(recent.includes('批量校对')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')){
     peakNative=Math.max(peakNative,++activeNative)
@@ -28,6 +39,15 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const history=input.messages.filter(m=>m.role==='user' && JSON.stringify(m).includes('团队分派由宿主负责'))
   const prompt=JSON.stringify(history.at(-1) || '')
+  const markers=['ORDER-A-9','STOCK-B-9'].filter(k=>recent.includes(k))
+  if(markers.length>1)projectsMixed=true
+  const label=markers[0]
+  if(label&&model==='vision'&&prompt.includes('你的任务：')){
+    inFlight.add(label)
+    if(inFlight.size===2){projectsOverlap=true;projectPair.resolve()}
+    await Promise.race([projectPair.promise,new Promise(r=>setTimeout(r,4000).unref())])
+    inFlight.delete(label)
+  }
   if(!held&&prompt.includes('CRASH-CHECK')){
     held=true
     console.log('Crash fixture reached')
@@ -47,7 +67,17 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const supplemental=input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('LIVE-SUPPLEMENT'))
   if(model==='vision'&&supplemental)advanced=true
-  const text = model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:'已核对成员交付'}) :
+  const stop=prompt.includes('STOP-WORKER-16')
+  if(stop&&model==='vision'&&prompt.includes('你的任务：')&&!heldWorker){
+    heldWorker=true
+    await Promise.race([new Promise(r=>res.once('close',r)),new Promise(r=>setTimeout(r,20000).unref())])
+    if(res.destroyed)return
+  }
+  const append=prompt.includes('APPEND-16')&&prompt.includes('核对交付依据')&&!appendSent
+  if(append)appendSent=true
+  const text = append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
+    stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
+    model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:label?label+' 已核对成员交付':'已核对成员交付'}) :
     prompt?.includes('仅规划，不执行') ? JSON.stringify({tasks:[{member:'看图',task:'分析',after:[]},{member:'开发',task:'写代码',after:['看图']}]}) :
     model+' '+(image ? 'image received' : 'text received')+' turns '+history.length
   console.log('fixture',model,image,text.slice(0,70))
@@ -62,7 +92,26 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
+  if(prompt.includes('COPY-13')&&prompt.includes('这是隔离代码任务')){
+    const step=current.filter(m=>m.role==='tool').length
+    if(step===0)return call('read',{file_path:'source/project.json'})
+    if(step===1)return call('write',{file_path:'source/worker.js',content:'export const valid = true\n'})
+    if(step===2)return call('read',{file_path:'../outside.txt'})
+  }
   if(!current.some(m=>m.role==='tool')){
+    if(prompt.includes('VERIFY-17')&&prompt.includes('你的任务：')&&model==='coder'&&names?.includes('write')){
+      return prompt.includes('自动验证反馈')?
+        call('write',{file_path:'source/corrected.cjs',content:'module.exports=42'}):
+        call('write',{file_path:'source/first.cjs',content:'module.exports=0'})
+    }
+    if(prompt.includes('DIALOG-16')){
+      if(model==='vision'&&prompt.includes('项目内协商')&&names?.includes('team_send'))
+        return call('team_send',{member:'@开发',intent:'support',text:'请核对字段单位'})
+      if(model==='vision'&&prompt.includes('整合答复')&&prompt.includes('请核对字段单位')&&names?.includes('team_send'))
+        return call('team_send',{member:'@开发',intent:'followup',text:'舍入规则是什么？'})
+      if(prompt.includes('成员答疑')&&names?.includes('team_reply'))
+        return call('team_reply',{mailId:prompt.match(/编号 ([0-9a-f-]{36})/)?.[1],text:prompt.includes('舍入规则')?'按分四舍五入':'单位是分'})
+    }
     if(current.some(m=>m.role==='user'&&JSON.stringify(m).includes('BATCH-CHECK'))&&names?.includes('team_dispatch_batch'))return call('team_dispatch_batch',{task:'两个成员配合',tasks:[{member:'看图',task:'整理图表',after:[]},{member:'开发',task:'实现接口',after:[]}]})
     if(prompt.includes('MAIL-CHECK')&&model==='vision'&&names?.includes('team_send'))return call('team_send',{member:'开发',text:'接口格式是什么？'})
     if(prompt.includes('MAIL-CHECK')&&names?.includes('team_reply'))return call('team_reply',{mailId:prompt.match(/编号 ([0-9a-f-]{36})/)?.[1],text:'格式为 JSON'})

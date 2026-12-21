@@ -1,0 +1,348 @@
+import {createHash,randomUUID} from 'node:crypto'
+import {relative} from 'node:path'
+import {address} from './flow.js'
+import {access,gate,signature} from './policy.js'
+import {teamPresetId} from './presets.js'
+import {field,need,Notice} from './store.js'
+
+const commandName='agentteams-mention'
+const denied='当前会话不是可用的团队负责人会话，请从团队入口重新打开'
+const maxAttachment=6*1024*1024
+const active=new Set(['running','approval','recovering'])
+const visible=new Set(['user','reply','step','notice','approval','plan','intervention'])
+const samePath=(a,b)=>!!a&&!!b&&relative(a,b)===''
+const leaderBinding=b=>b&&['native-team','room','ws-team','ws-assistant','ws-task'].includes(b.scope)&&b.signature&&JSON.parse(b.signature)[0]===true
+
+// Commands receive DSH-admitted attachments, never arbitrary identifiers or
+// filesystem paths supplied by the browser. Keep the project's upload limits.
+export async function readAttachments(store,items,signal){
+  const output={},pictures=[]
+  let bytes=0
+  for(const item of items){
+    signal?.throwIfAborted()
+    const ref=item.attachment
+    need(store&&ref&&Number.isSafeInteger(ref.bytes)&&ref.bytes>=0&&ref.bytes<=maxAttachment,'附件不可用或超过 6 MB')
+    need(item.type==='image'||(item.type==='file'&&!output.file),'每条点名消息最多支持一个普通文件')
+    if(item.type==='image'){
+      bytes+=ref.bytes
+      need(pictures.length<8&&bytes<=maxAttachment,'点名每次最多 8 张图片，总计不超过 6 MB')
+      const {data}=await store.readImage(ref,signal)
+      need(data.byteLength===ref.bytes,'图片大小不符，请重试')
+      pictures.push({name:ref.name||'image',mediaType:ref.mediaType,data:Buffer.from(data).toString('base64')})
+    }else{
+      const chunks=[]
+      let size=0
+      for await(const chunk of store.readFileStream(ref,signal)){
+        size+=chunk.byteLength
+        need(size<=ref.bytes,'文件大小不符，请重试')
+        chunks.push(Buffer.from(chunk))
+      }
+      need(size===ref.bytes,'文件读取不完整，请重试')
+      output.file={name:ref.name,data:Buffer.concat(chunks).toString('base64')}
+    }
+  }
+  if(pictures.length)output.image=pictures.length===1?pictures[0]:pictures
+  return output
+}
+
+// Only references to plugin-owned jobs are stored here. Never append a
+// synthetic user/assistant turn, or copy a room transcript to a preset session.
+export class SessionBridge {
+  constructor(room){
+    this.room=room
+    this.db=room.db
+    this.ctx=room.ctx
+    this.commands=new WeakSet()
+    this.db.db.exec(
+      'CREATE TABLE IF NOT EXISTS team_session_runs('+
+      'run TEXT PRIMARY KEY REFERENCES jobs(run),thread TEXT NOT NULL REFERENCES threads(id),'+
+      'team TEXT NOT NULL,session TEXT NOT NULL,kind TEXT NOT NULL,member TEXT NOT NULL,'+
+      'request TEXT NOT NULL,fingerprint TEXT,created INTEGER NOT NULL,UNIQUE(session,request));'+
+      'CREATE INDEX IF NOT EXISTS session_runs_by_root ON team_session_runs(session,created);')
+    // 0.8 stored the actual initiating session in the tool request tuple.
+    // Bind only its original run, never later continuations of that thread.
+    this.db.sql(
+      "INSERT OR IGNORE INTO team_session_runs "+
+      "SELECT j.run,d.thread,r.team,b.session,'delegate',d.member,d.request,NULL,t.updated "+
+      "FROM delegated d JOIN team_rooms r ON r.thread=d.room JOIN threads t ON t.id=d.thread AND t.owner=r.team "+
+      "JOIN bindings b ON b.owner=r.team AND b.scope IN ('room','native-team') "+
+      "AND b.session=CASE WHEN json_valid(d.request) THEN json_extract(d.request,'$[0]') END "+
+      "JOIN jobs j ON j.rowid=(SELECT min(x.rowid) FROM jobs x WHERE x.thread=d.thread) WHERE j.origin IS NULL")
+  }
+
+  binding(id){
+    return this.db.get('SELECT * FROM bindings WHERE session=? AND NOT EXISTS(SELECT 1 FROM links WHERE session=?)',id,id)
+  }
+  archived(id){
+    return !!this.ctx.workspaceRegistry?.archivedSessionIds?.includes(id)
+  }
+  current(b,session){
+    if(!leaderBinding(b)||this.archived(b.session)||this.room.closing)return false
+    let route
+    if(b.scope.startsWith('ws-')){
+      route=this.room.workspace.route(session||b.session)
+      if(!route||route.denied||route.pending||route.archived||route.sessionId!==b.session)return false
+    }
+    const h=session?.header
+    if(h){
+      if(session.id!==b.session||h.id!==b.session||['side','subagent'].includes(h.origin))return false
+      if(!route?.presetRoot&&h.agentPreset!==teamPresetId(b.owner)||!samePath(b.root,h.cwd))return false
+      // DSH permits a blank session to change its active preset while retaining
+      // the original header. A changed composition must never inherit this role.
+      const live=this.ctx.sessions?.get?.(b.session)||this.ctx.agents?.get?.(b.session)?.session
+      if(live&&this.ctx.agentPresets?.presetForSession){
+        try{if(this.ctx.agentPresets.presetForSession(live)!==teamPresetId(b.owner))return false}
+        catch{return false}
+      }
+    }
+    const link=access(this.ctx,this.db,session||{id:b.session})
+    return !!(link&&!link.denied&&link.snap?.kind==='team'&&link.snap.leader===b.agent&&link.agent===b.agent&&link.owner===b.owner)
+  }
+  async inspect(id){
+    const session=this.ctx.agents?.get?.(id)?.session||this.ctx.sessions?.get?.(id)
+    if(session?.header)return session
+    const query=this.ctx.sessionQuery
+    if(!query?.observeSession)return
+    const observation=await query.observeSession(id)
+    try{
+      const header=observation.header
+      const preset=observation.projections?.values?.agentPreset
+      if(preset!==undefined&&preset!==header.agentPreset){
+        const r=this.room.workspace.route({id,header,observedPreset:preset})
+        need(r?.presetRoot&&!r.denied&&preset===teamPresetId(r.team),denied)
+      }
+      return {id,header,observedPreset:preset}
+    }finally{observation[Symbol.dispose]()}
+  }
+  async check(id,owner){
+    const b=this.binding(id)
+    need(leaderBinding(b)&&(!owner||owner===b.owner)&&!this.archived(id),denied)
+    const session=await this.inspect(id).catch(()=>null)
+    need(session&&this.current(b,session),denied)
+    return {session,b}
+  }
+
+  async open(teamId,session){
+    const team=this.room.team(teamId)
+    need(team,'团队不存在或已删除')
+    const route=session&&this.room.workspace.route(session)
+    if(route){
+      need(route.team===teamId&&route.kind==='team'&&!route.denied,denied)
+      return this.room.workspace.activate(session)
+    }
+    const room=await this.room.ensureRoom(teamId,team)
+    if(session){
+      const id=field(session,128)
+      const {b}=await this.check(id,teamId)
+      return {sessionId:id,team:teamId,workspace:b.root,workspaceId:b.scope==='room'?room.workspaceId:null,thread:room.thread}
+    }
+    const sessionId=await this.room.leaderSession(teamId)
+    return {sessionId,team:teamId,workspace:room.workspace,workspaceId:room.workspaceId,thread:room.thread}
+  }
+
+  // A room and two independently opened DSH preset conversations can all
+  // share the same team. The receiving root, not the team, owns each feed.
+  async info(id,run){
+    const sessionId=field(id,128)
+    const b=this.binding(sessionId)
+    need(leaderBinding(b),denied)
+    const session=await this.inspect(sessionId).catch(()=>null)
+    need(!['side','subagent'].includes(session?.header?.origin),denied)
+    const route=this.room.workspace.route(session||sessionId)
+    const canPost=!!session&&route?.kind!=='assistant'&&this.current(b,session)
+    const team=this.room.team(b.owner)
+    const room=!route&&this.room.room(b.owner)
+    const task=route?.kind==='task'
+    const args=task?[sessionId,b.owner,route.leader,route.thread,sessionId,b.owner]:[sessionId,b.owner]
+    const filter=run===undefined?'':' AND s.run=?'
+    if(filter)args.push(field(run,128))
+    // Task cards resolve against their own project, never the session that
+    // created it. In particular an assistant transcript cannot be joined here.
+    // Store.finish clears a completed job's payload. Only the original user
+    // message identifies a directed run, never a later in-flight correction.
+    const source=task?
+      "(SELECT j.run,j.thread,? session,? team,coalesce(json_extract(first.data,'$.toId'),?) member,'work' kind,first.time created "+
+      "FROM jobs j LEFT JOIN messages first ON first.seq=(SELECT m.seq FROM messages m WHERE m.thread=j.thread "+
+      "AND json_extract(m.data,'$.run')=j.run AND json_extract(m.data,'$.kind')='user' ORDER BY m.seq LIMIT 1) WHERE j.thread=?)":
+      'team_session_runs'
+    const scope=' FROM '+source+' s JOIN threads t ON t.id=s.thread AND t.owner=s.team '+
+      'JOIN jobs j ON j.run=s.run AND j.thread=s.thread AND j.origin IS NULL '
+    const where=' WHERE s.session=? AND s.team=?'+filter+(route?.kind==='assistant'?' AND 0':route?.kind==='team'?" AND s.kind IN ('mention','group')":'')
+    const rows=this.db.all('SELECT s.*,t.title,t.snapshot,t.run currentRun,t.status,t.updated,j.waiting,j.auto'+scope+where+' ORDER BY j.rowid',...args)
+    need(!filter||rows.length,'当前会话没有这项任务，无法打开其他会话的结果')
+    const byRun=new Map()
+    const latest=new Map()
+    const links=this.db.all('SELECT l.thread,l.agent,l.session,b.parent'+scope+
+      'JOIN links l ON l.thread=s.thread LEFT JOIN managed_branches b ON b.session=l.session'+where,...args)
+    for(const link of links)if(!link.parent||link.parent===sessionId)latest.set(link.thread+'/'+link.agent,link.session)
+    const projects=rows.map(row=>{
+      const snap=JSON.parse(row.snapshot)
+      const actor=snap.agents.find(a=>a.id===row.member)
+      const current=row.currentRun===row.run
+      const status=current?row.status:row.auto?'history':'done'
+      const project={thread:row.thread,run:row.run,kind:row.kind,member:row.member,name:actor?.name,model:actor?.model,
+        title:row.title,status,updated:current?row.updated:row.created,created:row.created,
+        waiting:current&&row.waiting?JSON.parse(row.waiting):null,
+        resumable:current&&['interrupted','blocked'].includes(status)&&!this.db.get("SELECT 1 FROM stages WHERE run=? AND state='blocked'",row.run),
+        sessionId:latest.get(row.thread+'/'+row.member)}
+      byRun.set(row.run,{snap,project})
+      return project
+    })
+    const messages=[]
+    const records=this.db.all('SELECT m.seq,m.time,m.data,s.run,s.thread,pm.state delivery'+scope+
+      "JOIN messages m ON m.thread=s.thread AND json_extract(m.data,'$.run')=s.run "+
+      "LEFT JOIN project_mail pm ON pm.run=s.run AND pm.id=json_extract(m.data,'$.mailId')"+where+' ORDER BY m.seq',...args)
+    for(const row of records){
+      const m=JSON.parse(row.data)
+      if(!visible.has(m.kind)||m.mailId&&(!task||m.kind!=='user'))continue
+      const {snap,project}=byRun.get(row.run)
+      const actor=snap.agents.find(a=>a.id===m.agentId)
+      const branch=actor&&latest.get(row.thread+'/'+actor.id)
+      messages.push({kind:m.kind,seq:row.seq,time:row.time,run:row.run,thread:row.thread,
+        status:project.status,text:m.text,name:actor?.name||m.name,agentId:actor?.id,isLeader:actor?.id===snap.leader,
+        phase:m.phase,model:actor?.model,provider:actor?.provider,toId:m.toId,to:m.to,
+        file:m.file,attachment:m.attachment,sessionId:branch,mailId:m.mailId,
+        delivery:row.delivery==='done'?'已整合':row.delivery==='cancelled'?'已取消':row.delivery?'已排队':m.delivery})
+    }
+    const liveTeam=team&&this.db.snapshot(team.id)
+    const roster=task&&rows.length?JSON.parse(rows[0].snapshot):liveTeam
+    const members=team?roster.agents.map(a=>{
+      const latestProject=projects.findLast(p=>p.member===a.id)
+      const busy=projects.findLast(p=>p.member===a.id&&active.has(p.status))
+      const lead=a.id===b.agent
+      const branch=lead?sessionId:task?latest.get(route.thread+'/'+a.id):latestProject?.sessionId
+      const running=branch&&this.ctx.agents?.get?.(branch)?.status==='running'
+      return {id:a.id,name:a.name,avatar:this.db.portrait(a.id),model:a.model,provider:a.provider,
+        enabled:canPost&&a.enabled&&!!liveTeam.agents.find(m=>m.id===a.id)?.enabled,isLeader:lead,duty:a.duty,session:branch||null,
+        state:running?'running':busy?.status||'idle',updated:latestProject?.updated||null}
+    }):[]
+    const legacy=b.scope==='room'&&!!room&&!!this.db.get('SELECT 1 FROM messages WHERE thread=?',room.thread)
+    const windows=route&&session?.header&&!route.pending&&!route.denied&&this.room.flow?.windows?.listTasks({session:sessionId})
+    return {...route,...windows,sessionId,team:b.owner,name:team?.name||'历史团队',leader:b.agent,thread:route?.thread||room?.thread,approval:!!team?.approval,
+      members,messages,projects,legacy,canPost}
+  }
+
+  record(task,session,kind,member,request,fingerprint=null){
+    this.db.sql('INSERT INTO team_session_runs VALUES(?,?,?,?,?,?,?,?,?)',
+      task.run,task.id,task.snap.id,session,kind,member,request,fingerprint,Date.now())
+  }
+
+  async post(id,p,invocation){
+    const sessionId=field(id,128)
+    const route=this.room.workspace.route(sessionId)
+    if(route){
+      need(!route.denied&&!route.pending&&!route.archived,route.denied||'请先恢复任务会话')
+      need(route.kind!=='assistant','私聊只接受普通消息，请确认摘要后创建团队任务')
+      need(p.mode==null,'请从工作区的新任务入口确认创建')
+      need((p.bindingId==null||p.bindingId===route.bindingId)&&(p.bindingRevision==null||p.bindingRevision===route.bindingRevision)&&
+        (p.workspaceId==null||p.workspaceId===route.workspaceId)&&(p.team==null||p.team===route.team)&&
+        (p.owner==null||p.owner===route.team)&&(p.session==null||p.session===sessionId),'工作区绑定已变更，请刷新后再操作')
+      need((p.thread==null||p.thread===route.thread)&&(p.run==null||p.run===route.run),'任务已更新，请刷新后重试')
+    }
+    const {b}=await this.check(sessionId,invocation?.team)
+    const snap=route?.kind==='task'?JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=?',route.thread).snapshot):this.db.snapshot(b.owner)
+    const work=p.mode==='work'
+    let {text,member}=address(snap,p)
+    if(p.quote){
+      need(route?.kind==='team'&&member&&route.bindingId===p.bindingId&&route.team===p.team&&
+        ['hand','forward','relay','reply'].includes(p.quote.kind),'请从原团队会话选择消息')
+      const m=(await this.room.group.feed(sessionId,route.bindingId)).find(x=>x.key===p.quote.key)
+      need(m&&!m.deleted&&m.version===p.quote.version,'引用的消息已改变，请重新选择')
+      const kind={hand:'交给负责人',forward:'转发',reply:'回复',relay:'接力'}[p.quote.kind]
+      need(p.quote.kind!=='hand'||member.id===snap.leader,'只能交给本群负责人')
+      text=field(text,3600)+'\n\n'+kind+' · '+m.name+'\n> '+m.text.slice(0,9600).replaceAll('\n','\n> ')
+      text=field(text,16000)
+    }
+    need(work?!member:!!member,work?'团队协作项目不能同时指定个人':'请用 @ 点名一位团队成员')
+    const actor=member||snap.agents.find(a=>a.id===snap.leader)
+    const parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
+      {image:p.image,file:p.file}
+    if(route?.kind==='task'){
+      const models=await this.room.runtime.catalog()
+      invocation?.signal?.throwIfAborted()
+      const fresh=this.room.workspace.verify(route.bindingId,sessionId)
+      need(fresh.run===route.run&&!fresh.archived&&fresh.thread===route.thread,'任务已更新，请刷新后重试')
+      const result=await this.room.flow.windows.followTask({session:sessionId,thread:route.thread,run:route.run,text,
+        target:actor.id,targetName:actor.name,requestId:p.requestId??invocation?.commandId??randomUUID(),
+        windowRevision:p.windowRevision??route.revision,revision:p.revision,round:p.round,...parts},models)
+      return {...result,team:b.owner}
+    }
+    const kind=work?'work':'mention'
+    const request=JSON.stringify(['user',field(p.requestId??invocation?.commandId??randomUUID(),180)])
+    const fingerprint=createHash('sha256').update(JSON.stringify([kind,text,actor.id,!!p.approval,parts.image,parts.file])).digest('hex')
+    const lookup=()=>{
+      const old=this.db.get('SELECT * FROM team_session_runs WHERE session=? AND request=?',sessionId,request)
+      if(!old)return
+      need(old.team===snap.id&&old.fingerprint===fingerprint,'相同的发送编号对应不同内容，请核对原任务')
+      return {team:old.team,thread:old.thread,run:old.run,target:actor.id,name:actor.name}
+    }
+    const previous=lookup()
+    if(previous)return previous
+    const models=await this.room.runtime.catalog()
+    const {session}=await this.check(sessionId,b.owner)
+    invocation?.signal?.throwIfAborted()
+    const again=lookup()
+    if(again)return again
+    const current=this.db.snapshot(b.owner)
+    const target=current.agents.find(a=>a.id===actor.id)
+    need(target&&signature(current,target)===signature(snap,actor)&&this.current(this.binding(sessionId),session),denied)
+    const why=gate(this.db,current,target)
+    need(!why,why)
+    if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sessionId,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
+    const thread=this.room.flow.start({owner:b.owner,text,target:member?.id,targetName:member?.name,approval:!!p.approval,...parts},models,null,{
+      parentSession:sessionId,groupTarget:!!p.quote,
+      onBegin:task=>{
+        this.record(task,sessionId,kind,actor.id,request,fingerprint)
+        if(p.quote)this.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',task.run,sessionId,p.quote.key,p.quote.kind)
+      }
+    })
+    return {team:b.owner,thread,run:this.db.get('SELECT run FROM threads WHERE id=?',thread).run,target:actor.id,name:actor.name}
+  }
+
+  install(agent,team){
+    const {session}=agent
+    if(!session?.id||['side','subagent'].includes(session.header?.origin)||this.commands.has(agent)||
+      this.binding(session.id)?.scope==='ws-assistant')return
+    const definition={
+      name:commandName,description:'点名一位固定团队成员执行任务，回复显示在本会话。',
+      input:{hint:'@成员 具体要求',attachments:true},
+      handler:async({agent:sender,rawInput,commandId,attachments=[],signal})=>{
+        try{
+          need(sender===agent&&sender.session===session&&!this.room.closing,denied)
+          signal?.throwIfAborted()
+          const value=field(rawInput,20000)
+          const p=value.startsWith('{')?JSON.parse(value):{text:value}
+          need(p&&typeof p.text==='string'&&!p.mode,'请用 @ 点名一位团队成员')
+          const result=await this.post(session.id,p,{team,commandId,attachments,signal})
+          // Only DSH-admitted references belong in the command receipt, never image bytes.
+          const pictures=attachments.filter(a=>a.type==='image').map(a=>a.attachment)
+          return {kind:'success',text:JSON.stringify(pictures.length?{...result,pictures}:result)}
+        }catch(error){
+          return {kind:'error',text:error instanceof Notice?error.message:'点名未确认，请检查本会话中的团队任务后重试'}
+        }
+      }
+    }
+    const register=ctx=>{
+      // A command is a log-only interaction. Acknowledgements on a blank
+      // leader have no subsequent turn-end checkpoint to make them durable.
+      const pending=new Set()
+      ctx.on?.('session/event',(owner,event)=>{
+        if(owner!==session)return
+        if(event.type==='command/run'&&event.data.name===commandName)pending.add(event.data.commandId)
+        if(event.type!=='command/done'||!pending.delete(event.data.commandId))return
+        queueMicrotask(async()=>{
+          if(this.room.closing)return
+          try{await this.ctx.sessions?.flush?.(owner)}
+          catch{this.ctx.logger?.warn?.('智能体与团队：点名记录暂未确认保存，可在团队任务中核对结果')}
+        })
+      })
+      return ctx.commands.register(definition)
+    }
+    const dispose=agent.ctx.inject?agent.ctx.inject(['commands'],register):register(agent.ctx)
+    this.commands.add(agent)
+    return ()=>{
+      this.commands.delete(agent)
+      return typeof dispose==='function'?dispose():dispose?.dispose?.()
+    }
+  }
+}

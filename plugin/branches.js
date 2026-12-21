@@ -118,7 +118,7 @@ export class Branches {
       const expected=observation.projections?.values?.agentPreset??h.agentPreset
       need(h.id===id&&h.origin==='side'&&!h.isSeeded&&h.parentSession===row.parent&&h.agentPreset===row.preset&&expected===row.preset
         &&realpathSync(h.cwd)===realpathSync(row.cwd),'分支来源或模型预设已发生变化')
-      const link=access(ctx,db,{id,header:h})
+      const link=access(ctx,db,{id,header:h},{wake:true})
       need(link?.a?.id===row.agent&&link.who?.enabled&&(!link.denied||link.scope==='native-root'),'成员身份已失效，暂不能唤醒')
       a=link.a
     }finally{observation[Symbol.dispose]()}

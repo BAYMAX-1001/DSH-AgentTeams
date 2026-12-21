@@ -32,11 +32,13 @@ export function prepareOutput(db,task,path){
 }
 export function files(db,detail) {
   const root=detail.cwd,out=[]
+  const code=detail.window?.code||db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_code_tasks'")&&db.get('SELECT 1 FROM workspace_code_tasks WHERE thread=?',detail.id)
   let checked=0
   function walk(dir,depth){
     if(depth>6||checked>=1500||out.length>=150)return
     for(const ent of readdirSync(dir,{withFileTypes:true})){
       if(++checked>1500||out.length>=150)break
+      if(code&&!depth&&ent.name.toLowerCase()==='source')continue
       if(ent.isSymbolicLink()||ent.name.startsWith('.')||ent.name==='node_modules')continue
       const p=join(dir,ent.name)
       if(!inside(root,p))continue

@@ -47,7 +47,8 @@ export class LiveWork {
       JOIN links l ON l.agent=s.agent AND l.thread=t.id
       WHERE l.session=? AND t.id=? AND t.status='running' AND s.slot=? AND s.agent=? AND s.request=? AND s.state='running'`,
       session,task.id,slot,m.dst,request)
-    if(!current||JSON.parse(current.info).phase!=='执行任务'||!JSON.parse(current.nodes).some(n=>n.id===a.id&&!n.held&&n.claimed!==false))return
+    if(!current||JSON.parse(current.info).phase!=='执行任务'||!JSON.parse(current.nodes).some(n=>
+      n.id===a.id&&!n.archived&&!n.workerState&&!n.held&&n.claimed!==false))return
     const events=agent.session.snapshotEvents()
     const primary=events.find(e=>e.type==='user/message'&&e.data.source?.rpcId===request)
     if(!primary||events.some(e=>e.seq>primary.seq&&e.type==='turn/end'))return
@@ -66,7 +67,7 @@ export class LiveWork {
   }
   verify(run,request,session,relevant){
     const receipts=new Set(this.db.all(`SELECT l.id FROM live_mail l JOIN project_mail m ON m.id=l.id
-      WHERE m.run=? AND l.request=? AND l.session=? AND m.src=''`,run,request,session).map(r=>r.id))
+      WHERE m.run=? AND l.request=? AND l.session=? AND m.src='' AND m.state!='cancelled'`,run,request,session).map(r=>r.id))
     const ids=[]
     const last=relevant.findLast(e=>e.type==='assistant/message')
     for(const e of relevant){
@@ -92,7 +93,8 @@ export class LiveWork {
       const record=mail.get(m.mailId)
       if(!record)return m
       if(record.state==='done')return {...m,delivery:'已整合',deliveryReason:record.status?'已核对本轮补充与成员回复':'成员已处理补充并更新交付'}
-      const n=stages.find(s=>s.claimed!==false&&s.agent===record.dst&&s.phase==='执行任务')
+      if(record.state==='cancelled')return {...m,delivery:'已取消',deliveryReason:'成员已停止，原补充不会转交给其他成员'}
+      const n=stages.find(s=>!s.archived&&s.claimed!==false&&s.agent===record.dst&&s.phase==='执行任务')
       const paused=d.collab?.paused||n?.held
       if(record.run!==d.run||!['approval','running'].includes(d.status))return {...m,delivery:'待核对',deliveryReason:'本轮已中断，尚未确认处理结果'}
       if(record.status==='accepted')return {...m,delivery:'已入收件箱',deliveryReason:'等待成员在下一步整合'}

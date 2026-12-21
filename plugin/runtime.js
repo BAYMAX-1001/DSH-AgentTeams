@@ -6,6 +6,15 @@ import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
 import { need, Notice, routeKey } from './store.js'
 
+// A recovered branch may have a new, unrelated turn. Never cancel it merely
+// because a previous request happened to use the same DSH session.
+function ownsTurn(agent,request){
+  const events=agent.session.snapshotEvents()
+  const input=events.findLast(e=>e.type==='user/message'&&e.data.source?.rpcId===request)
+  if(input)return !events.some(e=>e.type==='turn/end'&&e.seq>input.seq)
+  return [agent.inbox?.nextStep,agent.inbox?.nextTurn].some(q=>q?.some(m=>m.source?.rpcId===request))
+}
+
 export class DshRuntime {
   constructor(ctx, db, presets = null) { this.ctx = ctx; this.db = db; this.presets = presets; this.branches=new Branches(ctx,db) }
   async catalog() {
@@ -34,10 +43,11 @@ export class DshRuntime {
   // DSH's workspace tree excludes side conversations. Create a fresh, unseeded
   // branch so a worker never inherits the leader's messages, model or tools.
   // The native subagent origin would require the separate subagent delivery API.
-  async createBranch(parentSession,cwd,preset,a){
+  async createBranch(parentSession,cwd,preset,a,signal){
     const {agents,agentPresets}=this.ctx
     need(parentSession&&preset&&agents?.create&&agentPresets?.mount,'DSH 暂不支持创建独立的团队分支')
     const resolved=await agentPresets.resolve(preset)
+    signal?.throwIfAborted()
     need(resolved?.id===preset,'智能体预设不可用，未创建普通会话')
     const sessionId='session-'+randomUUID()
     const handle=await agents.create({
@@ -51,6 +61,34 @@ export class DshRuntime {
     this.branches.register(handle,a)
     return {sessionId}
   }
+  async drainStopped(task,slot){
+    const row=this.db.get("SELECT s.agent,s.request,l.session FROM stages s JOIN threads t ON t.run=s.run "+
+      "LEFT JOIN links l ON l.thread=t.id AND l.agent=s.agent WHERE t.id=? AND s.run=? AND s.slot=? AND s.state='stopping'",
+      task.id,task.run,slot)
+    need(row,'停止请求已变更，请核对项目进度')
+    const agent=row.session&&this.ctx.agents?.get?.(row.session)
+    if(!agent)return // Process restart, or cancellation before branch creation.
+    need(agent.session.id===row.session,'成员分支已变更，请核对原会话')
+    if(agent.status!=='idle'){
+      need(ownsTurn(agent,row.request),'原会话当前有其他任务，请核对后恢复')
+      await agent.cancel({kind:'user'})
+      await agent.whenIdle()
+    }
+    await this.ctx.sessions.flush(agent.session)
+    need(agent.status==='idle','原会话尚未退出，请稍后恢复')
+    const events=agent.session.snapshotEvents()
+    const input=events.find(e=>e.type==='user/message'&&e.data.source?.rpcId===row.request)
+    if(input)for(const ev of events){
+      if(ev.seq<=input.seq)continue
+      if(ev.type==='turn/end')break
+      if(ev.type==='assistant/message')charge(this.db,row.session,ev,{thread:task.id,owner:task.snap.id,agent:row.agent})
+    }
+    const handle=this.branches.owned.get(row.session)
+    if(handle?.agent===agent){
+      await handle.dispose()
+      this.branches.owned.delete(row.session)
+    }
+  }
   async request(task, a, text, image, signal, requestId=randomUUID(),meta) {
     const {sessionController: api, llm, sessions} = this.ctx
     const cfg = {provider:a.provider, model:a.model, ...(a.effort ? {reasoningEffort:a.effort} : {})}
@@ -60,18 +98,22 @@ export class DshRuntime {
     if (!link) {
       const cwd = prepare(this.db,task)
       const preset = await this.presets?.ensureAgentById?.(a.id)
+      signal.throwIfAborted()
       need(!this.presets||preset,'智能体预设不可用，请检查 DSH 预设状态')
       const webTeam=task.snap.kind==='team'&&!this.db.get('SELECT origin FROM jobs WHERE run=?',task.run)?.origin
       const {sessionId}=webTeam?
-        await this.createBranch(task.parentSession||await this.team.leaderSession(task.snap.id),cwd,preset,a):
+        await this.createBranch(task.parentSession||await this.team.leaderSession(task.snap.id),cwd,preset,a,signal):
         await api.create({cwd,...(preset?{agentPreset:preset}:{})})
       link = {session:sessionId}
       this.db.sql('INSERT INTO links VALUES(?,?,?)', task.id,a.id,sessionId)
+      signal.throwIfAborted()
       await api.rename({sessionId,title: (a.name + ' · ' + task.title.replace(/\s+/g,' ')).slice(0,60)})
     }
+    signal.throwIfAborted()
     const sessionId = link.session
     if(task.lobby)this.team.setMember(task.snap.id,a.id,sessionId,'running',task.title.slice(0,240))
     const {agent} = await this.branches.resolve(sessionId)
+    signal.throwIfAborted()
     need(agent, '无法恢复 DSH 会话，请检查原会话是否被归档或删除')
     const earlier=agent.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.source?.rpcId===requestId||e.type==='agent/inbox/spliced'&&e.data.inserted.some(m=>m.source?.rpcId===requestId))
     if(!earlier)need(agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length, a.name + ' 的原会话正忙，请稍后再试')
@@ -79,16 +121,22 @@ export class DshRuntime {
     if(!earlier)agent.model.select(cfg)
     need(routeKey(agent.model.current()) === routeKey(a), 'DSH 会话模型与绑定模型不一致')
     const start = earlier?0:agent.session.seq
-    const content = [{type:'text', text}, ...(image ? [image] : [])]
+    const content = [{type:'text', text}, ...(image ? [image].flat() : [])]
     signal.throwIfAborted()
     if(meta?.output)prepareOutput(this.db,task,meta.output)
     const dispose=projectTools(this.db,agent,task,a,requestId,meta,signal)
+    const leaveGroup=this.team?.group?.install(agent,{task,request:requestId,signal})
     let unwatch
-    const stop = () => agent.cancel({kind:'user'})
+    let cancelling
+    const stop=()=>{
+      if(cancelling||!ownsTurn(agent,requestId))return
+      // Retry verification in drainStopped if the host rejects cancellation.
+      try{cancelling=Promise.resolve(agent.cancel({kind:'user'})).catch(()=>{})}catch{}
+    }
     try {
-      if(!earlier)await api.prompt({sessionId,requestId,content,mode:'queue'}, signal)
-      if (signal.aborted) stop()
       signal.addEventListener('abort',stop,{once:true})
+      if(!earlier)await api.prompt({sessionId,requestId,content,mode:'queue'}, signal)
+      if(signal.aborted)stop()
       unwatch=this.live?.watch(agent,task,a,meta?.slot,requestId,signal)
       await agent.whenIdle()
       unwatch?.()
@@ -122,6 +170,18 @@ export class DshRuntime {
       const tokens = relevant.filter(e => e.type === 'assistant/message').map(e => e.data.usage).filter(Boolean)
       return {text:result,provider:last.source.provider,model:last.source.model,sessionId,applied,
         tokens:tokens.reduce((n,u) => n + (u.totalTokens ?? (u.inputTokens + u.outputTokens + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0))),0)}
-    } finally { signal.removeEventListener('abort',stop);unwatch?.();dispose() }
+    } finally {
+      signal.removeEventListener('abort',stop)
+      unwatch?.()
+      leaveGroup?.()
+      dispose()
+      if(signal.aborted){
+        // prompt() can reject as soon as its signal fires, before the host
+        // has finished the tool or model call. Keep the worker reserved.
+        stop()
+        await cancelling
+        if(agent.status!=='idle'&&ownsTurn(agent,requestId))await agent.whenIdle()
+      }
+    }
   }
 }

@@ -1,15 +1,17 @@
 import { spawn,execFileSync } from 'node:child_process'
-import { mock,steering,progress,advanced,peakNative } from './mock.mjs'
-import { mkdirSync, mkdtempSync, readFileSync,writeFileSync } from 'node:fs'
+import { mock,steering,progress,advanced,peakNative,projectsOverlap,projectsMixed } from './mock.mjs'
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync,writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 const port=39182
 const host='http://127.0.0.1:'+port
 const cli=process.env.DSH_BIN || resolve('node_modules/@deepseek-ai/dsh/lib/bin.js')
 mkdirSync('.sandbox',{recursive:true})
-const home=process.argv.includes('--ui')?resolve('.sandbox/group-ui'):mkdtempSync(resolve('.sandbox/check-'))
-const env={...process.env,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',DSH_HOME:home,DSH_AGENTS_HOME:resolve('.sandbox/agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only'}
+// The ordinary-folder fixture must not inherit a checkout's parent .git.
+const home=process.argv.includes('--ui')?resolve('.sandbox/group-ui'):realpathSync.native(mkdtempSync(resolve(tmpdir(),'dsh-agent-teams-test-')))
+const env={...process.env,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',DSH_HOME:home,DSH_AGENTS_HOME:resolve(home,'agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only'}
 const patch=resolve(home,'fixture.yml')
 const nested=process.argv.includes('--nested')
 writeFileSync(patch,readFileSync('tests/fixture.yml','utf8')+(nested?'\n- id: subagent\n  config:\n    maxDepth: 2\n':''))
@@ -52,18 +54,79 @@ try {
   const caps=(await api('list')).native
   console.log('caps',caps)
   assert.equal(caps.available,true)
-  const finish=async id=>{
+  const finish=async (id,session)=>{
     let d
     for(let i=0;i<120;i++){
       await delay(200)
-      d=await api('detail',{id})
+      d=await api('detail',{id,session})
       if(d.status!=='running')break
     }
     console.log(d.status,d.stages.map(s=>[s.name,s.state,s.stats?.tokens,s.stats?.error]),d.messages.filter(m=>m.kind==='notice').map(m=>m.text))
     return d
   }
-  const tree=await finish((await api('start',{owner:team,mode:'tree',text:'原生树检查',tree:[{agent:a,parent:lead,text:'主编审查'},{agent:b,parent:a,text:'校对格式'},{agent:c,parent:a,text:'清点字段'}]})).id)
-  const batch=await finish((await api('start',{owner:team,mode:'batch',text:'批量校对',batch:['甲','乙','丙','丁'],workers:[a,b],limit:2})).id)
+  if(process.argv.includes('--workspace')){
+    const {checkWorkspace}=await import('./check-workspace.mjs')
+    await checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop})
+  }else{
+  assert.deepEqual((await api('teamDirectory')).teams,[{id:team,name:'工作组'}])
+  const [root,reopen]=await Promise.all([api('openTeam',{id:team}),api('openTeam',{id:team})])
+  const session=root.sessionId
+  assert.ok(session)
+  assert.equal(reopen.sessionId,session)
+  assert.equal((await api('sessionInfo',{session})).canPost,true)
+  const ping={session,text:'@看图 核对文案',requestId:'mention-once'}
+  const [mention,duplicate]=await Promise.all([api('sessionPost',ping),api('sessionPost',ping)])
+  assert.equal(mention.run,duplicate.run)
+  assert.equal(mention.target,a)
+  await assert.rejects(api('sessionPost',{...ping,text:'@看图 修改文案'}))
+  const reply=await finish(mention.thread)
+  assert.equal(reply.status,'done')
+  const feed=await api('sessionInfo',{session,run:mention.run})
+  assert.equal(feed.projects.length,1)
+  assert.ok(feed.messages.some(m=>m.agentId===a&&m.model==='vision'&&m.text.includes('vision')))
+  await assert.rejects(api('sessionPost',{...ping,session:reply.links[0].session}))
+  const group=await api('sessionPost',{session,mode:'work',text:'协作检查',requestId:'project-once'})
+  assert.equal((await finish(group.thread)).status,'done')
+  assert.equal((await api('sessionInfo',{session})).projects.length,2)
+  const alt=(await save({kind:'team',name:'另一组',leader:lead,members:[lead,b].map(id=>({id}))}))
+  const other=(await api('openTeam',{id:alt})).sessionId
+  assert.notEqual(other,session)
+  await assert.rejects(api('openTeam',{id:alt,session}))
+  await assert.rejects(api('sessionInfo',{session:other,run:mention.run}))
+  assert.equal((await api('sessionInfo',{session:other})).messages.length,0)
+  console.log('Session routing, exactly-once submission and isolation OK')
+  // Two independent jobs on one team, same worker and identical attachment name.
+  const labels=['ORDER-A-9','STOCK-B-9']
+  const jobs=await Promise.all(labels.map(label=>api('sessionPost',{session,mode:'work',text:label,requestId:label,
+    file:{name:'request.txt',data:Buffer.from(label).toString('base64')}})))
+  assert.notEqual(jobs[0].thread,jobs[1].thread)
+  const results=await Promise.all(jobs.map(j=>finish(j.thread)))
+  assert.ok(projectsOverlap,'expected simultaneous work by two separate branches of the same member')
+  assert.equal(projectsMixed,false,'a model request contained both project markers')
+  const links=results.map(d=>d.links.map(l=>l.session))
+  assert.ok(links[0].length>=3&&links[1].length>=3&&!links[0].some(s=>links[1].includes(s)))
+  for(const [i,j] of jobs.entries()){
+    assert.equal(results[i].status,'done')
+    const content=readFileSync(resolve(home,'agent-teams-local/workspaces/teams',team,j.thread,'shared/request.txt'),'utf8')
+    assert.equal(content,labels[i])
+    const log=await api('sessionInfo',{session,run:j.run})
+    assert.ok(log.messages.some(m=>m.kind==='reply'&&m.text.includes(labels[i])))
+    assert.ok(!JSON.stringify(log.messages).includes(labels[1-i]))
+  }
+  console.log('Concurrent projects OK, same worker, separate sessions, files, context and replies')
+  const tree=await finish((await api('start',{owner:team,mode:'tree',nativeBoard:true,text:'原生树检查',tree:[{agent:a,parent:lead,text:'主编审查'},{agent:b,parent:a,text:'校对格式'},{agent:c,parent:a,text:'清点字段'}]})).id)
+  const batch=await finish((await api('start',{owner:team,mode:'batch',nativeBoard:true,text:'批量校对',batch:['甲','乙','丙','丁'],workers:[a,b],limit:2})).id)
+  for(const d of [tree,batch]){
+    console.log(d.native.board,d.stages.filter(s=>s.native).map(s=>[s.board?.status,s.board?.revision,s.board?.error]))
+    assert.equal(caps.boardAvailable,true)
+    assert.equal(d.native.board.state,'synced')
+    assert.equal(d.native.board.synced,d.native.total)
+    for(const s of d.stages.filter(s=>s.native)){
+      assert.equal(s.board.status,'completed')
+      assert.equal(s.board.revision,3)
+      assert.equal(s.board.ownerId,s.session)
+    }
+  }
   assert.equal(tree.status,'done')
   assert.equal(tree.native.done,3)
   assert.equal(tree.native.logical,!nested)
@@ -75,6 +138,7 @@ try {
   console.log('Tree & batch OK, actual overlapping requests',peakNative)
 
   const failed=await finish((await api('start',{owner:team,mode:'batch',text:'检查重试',batch:['独立的成功项','NATIVE-RETRY-8'],workers:[a,b]})).id)
+  assert.equal(failed.native.board.requested,false)
   assert.equal(failed.status,'blocked')
   assert.equal(failed.native.canRetry,true)
   assert.equal(failed.native.done,1)
@@ -107,16 +171,16 @@ try {
   const link=delivered.links.find(m=>m.agent===a)
   console.log('sleep',link.power,link.canSleep)
   assert.ok(link.canSleep)
-  const session=link.session
-  await api('power',{session,op:'sleep'})
+  const branch=link.session
+  await api('power',{session:branch,op:'sleep'})
   const state=async()=> (await api('detail',{id})).links.find(m=>m.agent===a)
   assert.equal((await state()).power,'asleep')
-  await api('power',{session,op:'wake'})
+  await api('power',{session:branch,op:'wake'})
   assert.equal((await state()).power,'awake')
-  await api('power',{session,op:'sleep'})
+  await api('power',{session:branch,op:'sleep'})
   const follow=await finish((await api('start',{thread:id,target:a,text:'继续当前工作'})).id)
   assert.equal(follow.status,'done')
-  assert.equal(follow.links.find(m=>m.agent===a).session,session)
+  assert.equal(follow.links.find(m=>m.agent===a).session,branch)
   assert.ok((await state()).canSleep)
   console.log('Live delivery, retry and sleep OK')
   let plan=await finish((await api('start',{owner:team,text:'复核协作控制',approval:true})).id)
@@ -147,5 +211,14 @@ try {
   await api('approve',{...old,slot:final.waiting.slot})
   assert.equal((await finish(pid)).status,'done')
   console.log('Plan / approval / conflict / reassignment OK')
+  await stop()
+  await boot()
+  assert.equal((await api('openTeam',{id:team})).sessionId,session)
+  const restored=await api('sessionInfo',{session,run:mention.run})
+  assert.equal(restored.canPost,true)
+  assert.deepEqual(restored.messages,feed.messages)
+  assert.equal((await api('sessionPost',ping)).run,mention.run)
+  console.log('Persistent conversation replay and reuse OK')
 
+  }
 } catch(e){console.log(output.replace(/token=\S+/g,'token=***').slice(-1500));throw e}finally{await stop();mock.close()}

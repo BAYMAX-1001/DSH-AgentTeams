@@ -1,4 +1,7 @@
+import {toolEvents} from './task-evidence.js'
 import {nativeAccess} from './native-access.js'
+import {workspaceRoute} from './workspace-access.js'
+import {codeToolVeto} from './source-policy.js'
 import {lstatSync,realpathSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep} from 'node:path'
 import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX} from './state.js'
@@ -85,7 +88,7 @@ export function charge(db,session,ev,link) {
   const entry=db.sql('INSERT OR IGNORE INTO meter VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',session,ev.seq,ev.time||Date.now(),link.thread,link.owner,link.agent,source.provider,source.model,input,output,total,fee)
   if(entry.changes&&link.thread&&!link.native)db.sql(`UPDATE work_times SET tokens=coalesce(tokens,0)+?
     WHERE run=(SELECT run FROM threads WHERE id=?) AND agent=? AND ended IS NULL
-    AND EXISTS(SELECT 1 FROM stages s WHERE s.run=work_times.run AND s.request=work_times.request AND s.state='running')`,total,link.thread,link.agent)
+    AND EXISTS(SELECT 1 FROM stages s WHERE s.run=work_times.run AND s.request=work_times.request AND s.state IN ('running','stopping'))`,total,link.thread,link.agent)
 }
 export function gate(db,snap,a) {
   const p=db.profiles()
@@ -126,11 +129,13 @@ export function fileVeto(root,cwd,args={}){
 }
 export function veto(p,name,args) {
   if(!p?.enabled)return '该智能体已停用'
-  if(/^(?:qqbot_send|qq_send|gain_qq_tools|send_message$|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
-  if(name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
+  if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
+  if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
+  if(name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
   if(p.policy==='read'&&['team_send','team_inbox','team_reply'].includes(name))return
+  if(['group_mention','group_history','group_progress','group_status'].includes(name))return
   if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
   if(name==='skill')return p.skillMode==='inherit'||p.skills?.includes(args?.name)?undefined:'此技能未授权'
   if(name.startsWith('mcp__'))return p.mcpMode==='inherit'||p.mcp?.some(n=>name===n||name.startsWith('mcp__'+n+'__'))?undefined:'此 MCP 工具未授权'
@@ -146,56 +151,115 @@ export function signature(snap,a){
 export function bindSession(db,id,scope,snap,a,thread,root){
   db.sql('INSERT OR REPLACE INTO bindings VALUES(?,?,?,?,?,?,?)',id,scope,snap.id,a.id,thread,root,signature(snap,a))
 }
-export function access(ctx,db,session){
+export function access(ctx,db,session,{wake=false}={}){
   if(!session?.id)return
   const id=session.id
   const native=nativeAccess(ctx,db,session)
   if(native)return native
-  const task=db.get('SELECT l.agent,l.thread,t.owner,t.snapshot FROM links l JOIN threads t ON t.id=l.thread WHERE l.session=?',id)
+  const task=db.get('SELECT l.agent,l.thread,t.owner,t.status,t.run,t.snapshot FROM links l JOIN threads t ON t.id=l.thread WHERE l.session=?',id)
   const binding=task||db.get('SELECT * FROM bindings WHERE session=?',id)
   const denied='当前会话的身份已失效，请从团队页或预设重新打开'
   if(!binding){
-    const preset=session.header?.agentPreset||ctx.get?.('agentPresets')?.presetForSession?.(session)||''
+    if(db.get('SELECT 1 FROM managed_branches WHERE session=?',id))return {denied}
+    const preset=session.observedPreset??ctx.get?.('agentPresets')?.presetForSession?.(session)??session.header?.agentPreset??''
     if(preset.startsWith(AGENT_PRESET_PREFIX)||preset.startsWith(TEAM_PRESET_PREFIX))return {denied}
     return
   }
   if(session.header?.origin==='subagent')return {denied}
+  let workspace
+  if(binding.scope?.startsWith('ws-')){
+    workspace=workspaceRoute(ctx,db,session)
+    if(!workspace||workspace.denied||workspace.pending||workspace.archived||workspace.team!==binding.owner)
+      return {...binding,denied:workspace?.denied||denied}
+  }
   const profiles=db.profiles()
   const who=profiles.find(a=>a.id===binding.agent)
   const owner=profiles.find(a=>a.id===binding.owner)
   if(!who||!owner)return {...binding,denied}
   const snap=task?JSON.parse(task.snapshot):db.snapshot(owner.id)
-  const a=snap.agents.find(m=>m.id===binding.agent)
+  const a=workspace?.kind==='assistant'?db.assistant(owner.id):snap.agents.find(m=>m.id===binding.agent)
+  // A cancelled or reassigned branch cannot act on the next member's
+  // behalf, even if DSH drains a queued tool call after cancellation.
+  // Waking a dormant branch restores the model only. Every subsequent
+  // turn and tool invocation must still pass the execution check.
+  if(!wake&&task&&task.agent!==snap.leader&&db.get('SELECT 1 FROM projects WHERE run=?',task.run)&&
+     (task.status!=='running'||!db.get("SELECT 1 FROM stages WHERE run=? AND agent=? AND state='running'",task.run,task.agent)))
+    return {...binding,denied:'该成员已不在执行此任务，请从当前任务重新指派'}
   const root=task?join(db.base,'workspaces',snap.kind==='team'?'teams':'agents',snap.id,task.thread):binding.root
-  const stale=!a||(!task&&(binding.signature!==signature(snap,a)||binding.scope==='legacy'||
+  // Recheck the parent when a worker starts a turn or invokes a tool. A
+  // stale managed branch may still be open in DSH after its project changed.
+  let project
+  if(task&&snap.kind==='team'&&db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_tasks'")){
+    const row=db.get('SELECT session,binding,archived,fallback FROM workspace_tasks WHERE thread=?',task.thread)
+    const parent=session.header?.parentSession
+    const route=parent&&workspaceRoute(ctx,db,parent)
+    if(row||route){
+      if(!route||route.pending||route.archived||route.denied||route.team!==owner.id||
+        task.status!=='running'||session.header.origin!=='side'||!owner.members.some(m=>m.id===binding.agent)||
+        session.header.agentPreset!==AGENT_PRESET_PREFIX+binding.agent||
+        ctx.workspaceRegistry?.archivedSessionIds?.includes(id))return {...binding,denied}
+      if(row){
+        if(row.archived||row.binding!==route.bindingId||(row.fallback?route.kind!=='team':
+          row.session!==parent||route.kind!=='task'||route.thread!==task.thread))return {...binding,denied}
+      }else if(route.kind!=='team'||!db.get("SELECT 1 FROM team_session_runs WHERE session=? AND thread=? AND kind IN ('mention','group')",parent,task.thread))
+        return {...binding,denied}
+      project=route
+    }
+  }
+  const stale=!a||a.id!==binding.agent||(!task&&(binding.signature!==signature(snap,a)||binding.scope==='legacy'||
     binding.scope==='native-team'&&snap.leader!==binding.agent||
     binding.scope==='room'&&!db.get('SELECT 1 FROM team_members WHERE team=? AND agent=? AND session=?',owner.id,a.id,id)))
-  return {...binding,root,who,a,snap,denied:stale?denied:!who.enabled?'成员已停用':null}
+  return {...binding,root,who,a,snap,workspace,project,denied:stale?denied:!who.enabled?'成员已停用':null}
 }
 export function canDelegate(link,team){
   return link&&!link.denied&&link.owner===team&&link.snap.kind==='team'&&link.snap.leader===link.agent&&
     ['room','native-team'].includes(link.scope)&&!veto(link.who,'team_dispatch',{})
 }
-export function installPolicy(ctx,db) {
+export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
+  const trace=toolEvents(db)
   ctx.tools.guard(exec=>{
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    let reason=link.denied||veto(who,exec.name,exec.arguments)
+    let reason=link.denied||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
+    if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
+    if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
+      reason='自测仅允许直接回复'
+    const groupTool=['group_mention','group_history','group_progress','group_status','group_self_check'].includes(exec.name)
+    if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
+    if(link.project?.kind==='team'&&/^(subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i.test(exec.name))
+      reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
+    if(link.workspace){
+      if(link.workspace.kind==='assistant')reason='私聊助手仅用于讨论，请确认摘要后再交给团队'
+      else if(link.workspace.kind==='team'&&groupTool){
+        if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
+        if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
+      }
+      else if(link.workspace.kind==='team'&&exec.name==='list_agents')reason='查看固定成员用 group_status，实际委派自测用 group_self_check'
+      else if(!['read','read_image','glob','grep'].includes(exec.name))reason='工作区会话仅可读取资料，请在独立任务中执行操作'
+    }
     if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
     if(!reason&&['team_dispatch','team_dispatch_batch'].includes(exec.name)&&!canDelegate(link,link.owner))reason='仅当前团队负责人可委派'
-    if(!reason&&who.policy!=='inherit'){
+    if(!reason&&(who.policy!=='inherit'||link.workspace)){
       if(exec.host||exec.parent?.host)reason='受限模式禁止切换远程执行主机'
       else if(localFiles.has(exec.name)){
         reason=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
       }
     }
-    const sub=exec.name==='skill'?' '+String(exec.arguments?.name||''):''
+    let local=''
+    if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
+      const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path
+      const cwd=ctx.workingDirectory.get(exec.agent.session)
+      if(typeof target==='string'&&!fileVeto(link.root,cwd,{path:target}))local=relative(link.root,resolve(cwd,target)).split(sep).join('/').slice(0,700)
+    }
+    trace.begin(exec,link,reason,local)
+    const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined
   })
   ctx.on('tools/result',(exec,result)=>{
+    trace.end(exec,result.isError)
     const link=identity(exec.agent?.session)
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
@@ -204,12 +268,18 @@ export function installPolicy(ctx,db) {
     const link=identity(session)
     if(link?.agent)charge(db,session.id,event,link)
   },{global:true})
-  ctx.on('agent/pre-step', async ({agent,modelSelection},next)=>{
+  ctx.on('agent/pre-step', async (step,next)=>{
+    const {agent,modelSelection}=step
     const link=identity(agent.session)
     if(link){
       const a=link.a
       const reason=link.denied||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
       if(reason){audit(db,link.thread,a?.name,'拦截请求',reason);return {kind:'reject'}}
+      if(health&&link.workspace?.kind==='team'){
+        const decision=await next()
+        try{return await health.annotate(step,decision,link.workspace)}
+        catch{return {kind:'reject'}}
+      }
     }
     return next()
   },{global:true})

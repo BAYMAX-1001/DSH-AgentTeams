@@ -7,9 +7,9 @@ function personaPrefix(profile, team) {
   const role = String(profile?.role || '').trim()
   const lines = [`你是「${profile?.name || '智能体'}」，DeepSeek Harness 中的智能体。`]
   if (role) lines.push('', role)
-  if (team) lines.push('', `你是固定团队「${team.name}」的负责人，直接与用户对话，并按需把工作交给团队成员。`,
-    '固定成员：'+team.roster.map(a=>a.name+(a.id===team.leader?'（负责人）':'')+(a.enabled?'':'（已停用）')).join('、')+'。只以自己的身份回复。不得扮演其他成员。需要其他成员回应时请实际调用 team_dispatch，如不可用请引导用户在群聊中 @ 成员。')
-  lines.push('', '请直接完成用户的需求，使用可用工具读写当前工作区；在需要时说明假设与结果。')
+  if (team) lines.push('', `你是固定团队「${team.name}」的负责人，直接与用户对话。插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。`,
+    '固定成员：'+team.roster.map(a=>a.name+(a.id===team.leader?'（负责人）':'')+(a.enabled?'':'（已停用）')).join('、')+'。只以自己的身份回复。不得扮演其他成员。工作区团队群用 group_mention 实际点名，其他会话按可用权限调用 team_dispatch。')
+  lines.push('', '请按当前会话规则处理用户的需求，仅在允许时使用工具读写工作区。需要时说明假设与结果。')
   return lines.join('\n')
 }
 
@@ -49,7 +49,7 @@ function basePlugins(profile, team) {
     { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },
     { id: 'present', name: '@deepseek-ai/dsh-tool-present' },
     { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' },
-  ]
+  ].filter(plugin => !team || plugin.id !== 'delegation')
 }
 
 function agentSignature(profile) {
@@ -59,7 +59,7 @@ function agentSignature(profile) {
 function teamSignature(team, leader, members) {
   return JSON.stringify([team.id, team.name, team.role || '', team.leader,
     leader && [leader.id, leader.name, leader.role || '', leader.provider, leader.model, leader.effort || '', leader.channel || 'web'],
-    members.map(m => [m.id, m.name, m.role || '', m.duty || '', m.provider, m.model])])
+    members.map(m => [m.id, m.name, m.role || '', m.duty || '', m.provider, m.model, m.enabled])])
 }
 
 export class Presets {
@@ -73,7 +73,31 @@ export class Presets {
     this.disposed = false
   }
 
+  // This DSH version has one display list shared by the picker and Settings.
+  // Keep definitions resolvable for worker launches, restores and individual chats.
+  installRoster() {
+    const registry = this.registry
+    if (this.restoreRoster || !registry?.list) return
+    const descriptor = Object.getOwnPropertyDescriptor(registry, 'list')
+    const list = registry.list
+    let active = true
+    const visible = async function (...args) {
+      const rows = await list.apply(this, args)
+      return active ? rows.filter(row => !row.id?.startsWith(AGENT_PRESET_PREFIX)) : rows
+    }
+    Object.defineProperty(registry, 'list', { configurable: true, writable: true, value: visible })
+    this.allPresets = () => list.call(registry)
+    this.restoreRoster = () => {
+      active = false
+      if (registry.list !== visible) return
+      if (descriptor) Object.defineProperty(registry, 'list', descriptor)
+      else delete registry.list
+    }
+  }
+
   start() {
+    try { this.installRoster() }
+    catch (e) { this.ctx.logger?.warn?.('无法隐藏内部成员预设：' + e.message) }
     this.ready = this.serialize(() => this.syncAll()).catch(error => {
       this.ctx.logger?.warn?.('智能体与团队：注册预设失败：' + (error?.message || error))
     })
@@ -127,7 +151,7 @@ export class Presets {
     return this.register(id, teamSignature(team, leader, roster), {
       id,
       name: `团队 · ${team.name}`,
-      description: `${team.role ? String(team.role).slice(0, 80) + ' · ' : ''}负责人：${leader.name}`,
+      description: `${team.role ? String(team.role).slice(0, 80) + ' · ' : ''}AgentTeams · 负责人 ${leader.name} · ${roster.length} 位成员`,
       order: 100,
       plugins: basePlugins(leader, {...team,roster}),
     })
@@ -142,7 +166,7 @@ export class Presets {
       const dispose = await this.registry.register(definition)
       let broken
       try {
-        const rows = await this.registry.list()
+        const rows = await (this.allPresets?.() ?? this.registry.list())
         broken = rows.find(row => row.id === id)?.broken
       } catch {}
       if (broken) {
@@ -205,6 +229,7 @@ export class Presets {
 
   async dispose() {
     this.disposed = true
+    this.restoreRoster?.()
     await this.chain.catch(() => {})
     for (const id of [...this.records.keys()]) await this.removeRecord(id)
   }

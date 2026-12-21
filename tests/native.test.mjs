@@ -12,6 +12,80 @@ import {nativeAccess} from '../plugin/native-access.js'
 import {agentPresetId} from '../plugin/presets.js'
 
 const models=['lead','group','alpha','beta'].map(model=>({provider:'local',model,efforts:[]}))
+
+// Session-local fake of the public Team API. It deliberately has no direct
+// journal write facility, and enforces live identity, revisions and blockers.
+function boardFixture(f,{version=7,onWrite,initiallyOn=false,capacity=256}={}){
+  const {ctx,roots,calls}=f
+  const boards=new Map(),writes=[]
+  const rootOf=a=>{
+    if(roots.get(a.id)===a)return a
+    const call=calls.find(c=>c.agent===a&&c.live)
+    if(!call)throw Object.assign(Error('not live'),{code:'UNAUTHORIZED'})
+    return rootOf(call.parent)
+  }
+  const state=a=>{
+    const root=rootOf(a)
+    if(!boards.has(root.id))boards.set(root.id,{enabled:initiallyOn,tasks:[]})
+    return boards.get(root.id)
+  }
+  function fail(code){throw Object.assign(Error(code),{code})}
+  const check=a=>state(a).enabled?state(a):fail('TEAM_DISABLED')
+  const event=(agent,action,task)=>{
+    const value={agent:agent.id,action,root:rootOf(agent).id,task:structuredClone(task)}
+    writes.push(value)
+    onWrite?.(value)
+    return value.task
+  }
+  ctx.agents={get:id=>roots.get(id)||calls.find(c=>c.agent.id===id&&c.live)?.agent}
+  ctx.subagents.rootOf=rootOf
+  ctx.sessions={async flush(){return true}}
+  ctx.sessionProjections={getProjections(session,keys){
+    assert.deepEqual(keys,['agentTeam'])
+    const board=state(roots.get(session.id))
+    return {values:{agentTeam:board},meta:{agentTeam:{registered:true,error:false,stateVersion:version}}}
+  }}
+  ctx.agentTeams={
+    isEnabled:a=>state(a).enabled,
+    async setEnabled(a,enabled,signal){
+      signal.throwIfAborted()
+      if(a!==rootOf(a)||a.session.header.origin!=='side')fail('TEAM_LEAD_REQUIRED')
+      state(a).enabled=enabled
+      event(a,'enabled')
+    },
+    listTasks:a=>structuredClone(check(a).tasks.filter(x=>x.status!=='deleted')),
+    getTask(a,id){return structuredClone(check(a).tasks.find(x=>x.id===id)||fail('TEAM_TASK_NOT_FOUND'))},
+    async createTask(a,req,signal){
+      signal.throwIfAborted()
+      const board=check(a)
+      if(board.tasks.length>=capacity)fail('TEAM_TASK_LIMIT')
+      if(req.blockedBy.some(id=>!board.tasks.find(t=>t.id===id)))fail('TEAM_TASK_NOT_FOUND')
+      const task={...structuredClone(req),subject:req.subject.trim(),description:req.description.trim(),id:'task-'+(board.tasks.length+1),revision:1,status:'pending'}
+      board.tasks.push(task)
+      return event(a,'create',task)
+    },
+    async updateTask(a,req,signal){
+      signal.throwIfAborted()
+      const board=check(a),task=board.tasks.find(x=>x.id===req.taskId)
+      if(!task)fail('TEAM_TASK_NOT_FOUND')
+      if(task.revision!==req.expectedRevision)fail('TEAM_TASK_STALE_REVISION')
+      if(req.action==='claim'||req.action==='reassign'){
+        if(task.blockedBy.some(id=>board.tasks.find(t=>t.id===id)?.status!=='completed'))fail('TEAM_TASK_BLOCKED')
+        if(task.status!=='pending')fail('TEAM_TASK_ALREADY_CLAIMED')
+        task.ownerId=req.action==='claim'?a.id:req.owner
+        task.status='in_progress'
+      }else if(req.action==='complete'||req.action==='release'){
+        if(task.status!=='in_progress'||(a!==rootOf(a)&&a.id!==task.ownerId))fail('TEAM_TASK_UNAUTHORIZED')
+        if(req.action==='release')delete task.ownerId
+        task.status=req.action==='complete'?'completed':'pending'
+      }else if(req.action==='edit')Object.assign(task,{subject:req.subject.trim(),description:req.description.trim()})
+      else fail('TEAM_TASK_INVALID_TRANSITION')
+      task.revision++
+      return event(a,req.action,task)
+    }
+  }
+  return {boards,writes}
+}
 function fixture(t,{depth=2,capacity=4,answer=()=>({}),running}={}){
   const dir=mkdtempSync(join(tmpdir(),'dsh-native-unit-'))
   const db=new Store(dir)
@@ -63,7 +137,7 @@ function fixture(t,{depth=2,capacity=4,answer=()=>({}),running}={}){
             if(decision.kind!=='enter')return {stopReason:'refusal',output:[]}
             call.promptText=decision.messages.flatMap(m=>m.content.map(b=>b.text)).join('\n')
             const gate=(name,args={})=>guards[0]({name,agent,arguments:args})
-            call.policy={file:gate('read',{file_path:'shared/data.txt'}),outside:gate('read',{file_path:'../private'}),write:gate('write'),shell:gate('run_code'),spawn:gate('subagent')}
+            call.policy={file:gate('read',{file_path:'shared/data.txt'}),outside:gate('read',{file_path:'../private'}),write:gate('write'),shell:gate('run_code'),spawn:gate('subagent'),board:gate('team_task_update'),send:gate('send_message')}
             const {timeout=5,stopReason='completed',source=agentOptions,text='result-'+agentOptions.model}=await answer(call)
             running?.(call)
             await delay(timeout,null,{signal:controller.signal})
@@ -128,7 +202,7 @@ test('native tree uses the live group leader, returns child reports and limits a
   assert.match(f.summaries[0],/result-group/)
   for(const [i,call] of f.calls.entries()){
     assert.equal(call.policy.file,undefined)
-    assert.ok(call.policy.write&&call.policy.spawn&&call.policy.outside&&call.policy.shell)
+    assert.ok(call.policy.write&&call.policy.spawn&&call.policy.outside&&call.policy.shell&&call.policy.board&&call.policy.send)
     assert.ok(nativeAccess(f.ctx,f.db,call.agent.session).denied)
     assert.equal(d.stages[i].stats.tokens,7)
     assert.equal(d.stages[i].session,call.childId)
@@ -324,6 +398,194 @@ test('member-specific denials remain effective inside the read-only ceiling',asy
   assert.ok(f.calls[0].policy.file)
   assert.equal(f.calls[1].policy.file,undefined)
   assert.ok(f.calls.every(c=>c.policy.write&&c.policy.spawn))
+})
+test('opt-in board mirrors nested dependencies and real child owners on its own project root only',async t=>{
+  const f=fixture(t),{boards,writes}=boardFixture(f)
+  assert.equal(f.flow.native.capabilities().boardAvailable,true)
+  const id=f.flow.start({...f.tree,nativeBoard:true,approval:true},models)
+  const pending=await f.finish(id)
+  assert.equal(pending.native.board.state,'pending')
+  assert.equal(writes.length,0)
+  f.flow.approve(id,pending.run,'plan',true)
+  const d=await f.finish(id)
+  assert.equal(d.status,'approval',JSON.stringify(d.messages))
+  assert.equal(d.native.board.state,'synced',JSON.stringify(d.native.board))
+  assert.equal(d.native.board.synced,3)
+  assert.equal(boards.size,1)
+  assert.equal(boards.has('fixed-team'),false)
+  assert.ok(writes.every(w=>w.root===d.native.rootSession))
+  const tasks=boards.get(d.native.rootSession).tasks
+  assert.equal(tasks.length,3)
+  for(const s of d.stages.filter(s=>s.native)){
+    const task=tasks.find(x=>x.id===s.board.id)
+    assert.equal(task.ownerId,s.session)
+    assert.match(task.description,/来源为固定团队工作台/)
+    assert.ok(task.description.includes(s.todo))
+    assert.ok(task.description.includes(d.run))
+    assert.equal(task.status,'completed')
+    assert.equal(task.revision,3)
+    assert.equal(s.board.revision,3)
+    assert.deepEqual(task.writeScopes,[])
+    assert.ok(writes.find(w=>w.action==='claim'&&w.task.id===task.id&&w.agent===s.session))
+  }
+  assert.deepEqual(tasks.find(t=>t.id===d.stages[0].board.id).blockedBy,d.stages.slice(1,3).map(s=>s.board.id))
+  const count=writes.length
+  f.flow.approve(id,pending.run,'final',true)
+  assert.equal((await f.finish(id)).status,'done')
+  assert.equal(writes.length,count)
+  const second=await f.finish(f.flow.start({...f.batch,batch:['x'],nativeBoard:true},models))
+  assert.equal(second.native.board.state,'synced')
+  assert.notEqual(second.native.rootSession,d.native.rootSession)
+  assert.equal(boards.get(second.native.rootSession).tasks.length,1)
+  assert.equal(boards.get(d.native.rootSession).tasks.length,3)
+})
+test('opt-out, missing service and unknown projection version preserve execution without changing Team mode',async t=>{
+  const f=fixture(t)
+  const run=flag=>f.finish(f.flow.start({...f.batch,batch:['one'],nativeBoard:flag},models))
+  assert.equal(f.flow.native.capabilities().boardAvailable,false)
+  const absent=await run(true)
+  assert.equal(absent.status,'done')
+  assert.equal(absent.native.board.state,'unavailable')
+  const {writes}=boardFixture(f,{version:99})
+  for(const flag of [false,undefined,'true']){
+    const d=await run(flag)
+    assert.equal(d.status,'done')
+    assert.equal(d.native.board.state,'off')
+  }
+  const unsupported=await run(true)
+  assert.equal(unsupported.status,'done')
+  assert.equal(unsupported.native.board.state,'unavailable')
+  assert.equal(writes.length,0)
+})
+test('retry reuses existing native task ids, releases failed work and leaves finished revisions alone',async t=>{
+  let fail=true
+  const f=fixture(t,{answer:c=>c.promptText.includes('task1')&&fail?{stopReason:'error'}:{}})
+  const {boards,writes}=boardFixture(f)
+  const id=f.flow.start({...f.batch,batch:['task1','task2'],nativeBoard:true},models)
+  const d=await f.finish(id)
+  const tasks=boards.get(d.native.rootSession).tasks
+  assert.equal(d.status,'blocked')
+  assert.equal(tasks[0].status,'pending')
+  assert.match(tasks[0].subject,/待重试/)
+  assert.equal(tasks[1].status,'completed')
+  const oldOwner=d.stages[0].session
+  fail=false
+  f.flow.native.retry({id,run:d.run})
+  const after=await f.finish(id)
+  assert.equal(after.status,'done')
+  assert.equal(after.native.board.synced,2)
+  assert.equal(writes.filter(w=>w.action==='create').length,2)
+  assert.equal(writes.filter(w=>w.action==='enabled').length,1)
+  assert.equal(tasks[1].revision,3)
+  assert.equal(tasks[0].status,'completed')
+  assert.doesNotMatch(tasks[0].subject,/待重试/)
+  assert.equal(tasks[0].ownerId,after.stages[0].session)
+  assert.notEqual(tasks[0].ownerId,oldOwner)
+})
+test('external revisions are preserved, never interpreted as local completion or overwritten',async t=>{
+  let boards
+  const f=fixture(t,{answer:c=>{
+    const task=boards.get(c.parent.id).tasks[0]
+    task.revision++
+    task.subject='external change'
+    return {}
+  }})
+  const fixtureBoard=boardFixture(f)
+  boards=fixtureBoard.boards
+  const d=await f.finish(f.flow.start({...f.batch,batch:['single'],nativeBoard:true},models))
+  assert.equal(d.status,'done')
+  assert.equal(d.native.board.state,'conflict')
+  assert.equal(d.native.board.conflicts,1)
+  assert.equal(boards.get(d.native.rootSession).tasks[0].subject,'external change')
+  assert.equal(fixtureBoard.writes.filter(w=>w.action==='complete').length,0)
+})
+test('a manually disabled board stays disabled when failed members retry',async t=>{
+  let boards,first=true
+  const f=fixture(t,{answer:c=>{
+    if(!first)return {}
+    first=false
+    boards.get(c.parent.id).enabled=false
+    return {stopReason:'error'}
+  }})
+  const b=boardFixture(f)
+  boards=b.boards
+  const id=f.flow.start({...f.batch,batch:['task1'],nativeBoard:true},models)
+  const d=await f.finish(id)
+  assert.equal(d.native.board.state,'disabled')
+  f.flow.native.retry({id,run:d.run})
+  const after=await f.finish(id)
+  assert.equal(after.status,'done')
+  assert.equal(after.native.board.enabled,false)
+  assert.equal(b.writes.filter(w=>w.action==='enabled').length,1)
+})
+test('uncertain DSH append is verified against the live task before flushing, never replayed',async t=>{
+  const f=fixture(t)
+  const {writes}=boardFixture(f,{initiallyOn:true,onWrite:w=>{
+    if(w.action!=='enabled')throw Object.assign(Error('uncertain'),{code:'TEAM_TASK_PERSISTENCE_UNCONFIRMED'})
+  }})
+  const d=await f.finish(f.flow.start({...f.batch,batch:['one'],nativeBoard:true},models))
+  assert.equal(d.status,'done')
+  assert.equal(d.native.board.state,'synced')
+  assert.deepEqual(writes.map(w=>w.action),['create','claim','complete'])
+})
+test('an exhausted DSH task board never blocks independent batch execution',async t=>{
+  const f=fixture(t),{writes}=boardFixture(f,{capacity:1})
+  const d=await f.finish(f.flow.start({...f.batch,batch:['one','two'],nativeBoard:true},models))
+  assert.equal(d.status,'done')
+  assert.equal(d.native.board.state,'partial')
+  assert.match(d.native.board.error,/上限/)
+  assert.equal(d.native.board.synced,1)
+  assert.equal(writes.filter(w=>w.action==='create').length,1)
+  assert.equal(f.calls.length,2)
+})
+test('a stopped activation releases its board owner, and resume reuses that same task',async t=>{
+  const started=Promise.withResolvers()
+  let slow=true
+  const f=fixture(t,{running:()=>started.resolve(),answer:()=>({timeout:slow?15000:2})})
+  const {writes,boards}=boardFixture(f)
+  const id=f.flow.start({...f.batch,batch:['wait'],nativeBoard:true},models)
+  await started.promise
+  f.flow.stop(id)
+  const d=await f.finish(id)
+  const task=boards.get(d.native.rootSession).tasks[0]
+  assert.equal(d.status,'interrupted')
+  assert.equal(task.status,'pending')
+  assert.equal(task.ownerId,undefined)
+  assert.match(task.subject,/已中断/)
+  assert.equal(f.flow.native.activations.size,0)
+  slow=false
+  f.flow.resume(id)
+  const after=await f.finish(id)
+  assert.equal(after.status,'done')
+  assert.equal(after.stages[0].board.id,task.id)
+  assert.equal(task.status,'completed')
+  assert.equal(writes.filter(w=>w.action==='create').length,1)
+  assert.equal(f.flow.native.activations.size,0)
+})
+test('a stale root instance has no authority to enable Team mode',async t=>{
+  const f=fixture(t),{writes}=boardFixture(f)
+  f.ctx.agents.get=id=>({id})
+  const d=await f.finish(f.flow.start({...f.batch,batch:['x'],nativeBoard:true},models))
+  assert.equal(d.status,'done')
+  assert.equal(d.native.board.state,'unauthorized')
+  assert.equal(writes.length,0)
+})
+test('a conflicting deleted board entry cannot be recreated on retry',async t=>{
+  let fail=true
+  const f=fixture(t,{answer:()=>fail?{stopReason:'error'}:{}})
+  const {boards,writes}=boardFixture(f)
+  const id=f.flow.start({...f.batch,batch:['one'],nativeBoard:true},models)
+  const d=await f.finish(id)
+  const original=boards.get(d.native.rootSession).tasks[0]
+  original.status='deleted'
+  original.revision++
+  fail=false
+  f.flow.native.retry({id,run:d.run})
+  const after=await f.finish(id)
+  assert.equal(after.status,'done')
+  assert.equal(after.native.board.conflicts,1)
+  assert.equal(writes.filter(w=>w.action==='create').length,1)
+  assert.equal(original.status,'deleted')
 })
 for(const complete of [true,false])test('cold restart '+(complete?'reuses an authenticated durable turn exactly once':'requires review of an ambiguous partial turn'),async t=>{
   const f=fixture(t,{answer:()=>({stopReason:'aborted'})})

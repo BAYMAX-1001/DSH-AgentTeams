@@ -1,0 +1,259 @@
+import {randomUUID} from 'node:crypto'
+import {relative} from 'node:path'
+import {audit,bindSession,signature} from './policy.js'
+import {field,need,Notice} from './store.js'
+import {agentPresetId,teamPresetId} from './presets.js'
+import {assistantInfo,workspaceRoot,workspaceRoute} from './workspace-access.js'
+
+const stale='工作区绑定已变更，请刷新后再操作'
+const missing='原工作区目录不可用，请先在 DSH 恢复该目录'
+const changed='原会话身份无法核实，已保留历史，请检查 DSH 会话和工作区'
+const key=value=>typeof value==='string'?value:value?.id
+
+// The registry owns paths and DSH owns ordinary sessions. Persist a reservation
+// before calling DSH so retries can reconcile the exact same session identity.
+export class TeamWorkspaces {
+  constructor(room){
+    this.room=room
+    this.db=room.db
+    this.ctx=room.ctx
+    this.opening=new Map()
+    this.db.db.exec(
+      'CREATE TABLE IF NOT EXISTS workspace_bindings('+
+      'id TEXT PRIMARY KEY,workspaceId TEXT NOT NULL,team TEXT NOT NULL,root TEXT NOT NULL,'+
+      'revision INTEGER NOT NULL,active INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(workspaceId,revision));'+
+      'CREATE UNIQUE INDEX IF NOT EXISTS current_workspace_team ON workspace_bindings(workspaceId) WHERE active=1;'+
+      'CREATE TABLE IF NOT EXISTS conversation_routes('+
+      'session TEXT PRIMARY KEY,binding TEXT NOT NULL REFERENCES workspace_bindings(id),'+
+      'kind TEXT NOT NULL,leader TEXT NOT NULL,thread TEXT REFERENCES threads(id),source TEXT,title TEXT NOT NULL,'+
+      'generation INTEGER NOT NULL,current INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL);'+
+      "CREATE UNIQUE INDEX IF NOT EXISTS current_team_entry ON conversation_routes(binding,kind) WHERE current=1 AND kind<>'task';"+
+      "CREATE UNIQUE INDEX IF NOT EXISTS task_window ON conversation_routes(thread) WHERE kind='task';")
+  }
+
+  get(binding){
+    const row=this.db.get('SELECT * FROM workspace_bindings WHERE id=?',key(binding))
+    if(!row)return
+    const roots=this.db.all("SELECT kind,session FROM conversation_routes WHERE binding=? AND current=1 AND kind<>'task'",row.id)
+    return {...row,...assistantInfo(this.db.assistant(row.team)),bindingId:row.id,active:!!row.active,workspace:row.root,
+      session:roots.find(r=>r.kind==='team')?.session||null,
+      assistantSession:roots.find(r=>r.kind==='assistant')?.session||null}
+  }
+  route(session){
+    return workspaceRoute(this.ctx,this.db,session)
+  }
+  verify(binding,session){
+    const route=this.route(session)
+    need(route&&route.bindingId===key(binding),stale)
+    need(!route.denied,route.denied)
+    need(!route.pending,'会话仍在恢复，请稍后刷新')
+    return route
+  }
+  // For a user request from a cold tab, verify the host's current preset
+  // projection as well. This is deliberately a read, never a model wake-up.
+  // TaskWindows separately checks whether an archived task can be restored.
+  async checkSource(sessionId){
+    const id=field(sessionId,128)
+    const route=this.route(id)
+    need(route&&!route.denied&&!route.pending,route?.denied||changed)
+    const source=await this.room.sessions.inspect(id).catch(()=>null)
+    need(source?.id===id&&source.header,changed)
+    return this.verify(route.bindingId,source)
+  }
+  info(p={}){
+    const id=p.workspaceId&&field(p.workspaceId,128)
+    const workspaces=(this.ctx.workspaceRegistry?.list?.()||[]).filter(w=>!id||w.id===id)
+      .map(w=>({id:w.id,name:w.title,path:w.path}))
+    const names=new Map(this.db.all("SELECT id,name FROM profiles WHERE kind='team'").map(row=>[row.id,row.name]))
+    const bindings=this.db.all('SELECT id,workspaceId FROM workspace_bindings WHERE active=1 ORDER BY created DESC')
+      .filter(b=>!id||b.workspaceId===id)
+      .map(b=>this.get(b.id)).map(b=>({...b,name:names.get(b.team)||'历史团队'}))
+    return {workspaces,bindings}
+  }
+  entry(workspaceId){
+    const w=this.ctx.workspaceRegistry?.get?.(workspaceId)
+    need(w?.id===workspaceId,'请先在 DSH 中选择已登记的工作区')
+    const root=workspaceRoot(w)
+    need(root,missing)
+    return {w,root}
+  }
+  roster(team){
+    const snap=this.db.snapshot(team)
+    const leader=snap.agents.find(a=>a.id===snap.leader)
+    need(snap.kind==='team'&&leader?.enabled,'团队或负责人不可用，请先检查成员设置')
+    return {snap,leader}
+  }
+  // A preset is local to a single DSH chat. active=1 remains the workspace
+  // default, active=2 is an explicit chat, with its own negative revision.
+  // DSH creates the agent just before it attaches a new session to the
+  // workspace. Every later access still checks the actual membership.
+  usePreset(session,team){
+    const {id,header:h}=session
+    if(!id||!h||h.id!==id||h.origin||h.parentSession||h.isSeeded||this.room.closing)return
+    const old=this.db.get("SELECT r.binding,b.team FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding WHERE r.session=? AND r.kind='team' AND b.active=2",id)
+    if(old?.team===team)return
+    if(old){
+      // DSH only permits changing the composition before the first turn.
+      // A command or another window can already have used a blank chat.
+      if(session.snapshotEvents?.().some(e=>['turn/start','user/message','command/run'].includes(e.type))||
+        this.db.get('SELECT 1 FROM team_session_runs WHERE session=? UNION SELECT 1 FROM conversation_routes WHERE binding=? AND session<>? UNION SELECT 1 FROM workspace_tasks WHERE binding=?',id,old.binding,id,old.binding))return
+      this.db.tx(()=>{
+        this.db.sql('DELETE FROM conversation_routes WHERE session=? AND binding=?',id,old.binding)
+        this.db.sql("DELETE FROM bindings WHERE session=? AND scope='ws-team'",id)
+        this.db.sql('DELETE FROM workspace_bindings WHERE id=? AND active=2',old.binding)
+        this.db.sql('DELETE FROM workspace_member_checks WHERE session=?',id)
+      })
+    }
+    if(!team||this.db.get('SELECT 1 FROM bindings WHERE session=? UNION SELECT 1 FROM links WHERE session=?',id,id))return
+    const root=workspaceRoot({path:h.cwd})
+    if(!root||this.room.roomCreations.has(id))return
+    const entries=(this.ctx.workspaceRegistry?.list?.()||[]).filter(w=>w.path&&relative(w.path,root)==='')
+    const w=entries.find(w=>w.sessionIds?.includes(id))||(entries.length===1?entries[0]:null)
+    if(!w||!workspaceRoot(w))return
+    const {snap,leader}=this.roster(team)
+    this.db.tx(()=>{
+      const binding=randomUUID(),now=Date.now()
+      const revision=this.db.get('SELECT coalesce(min(revision),0)-1 n FROM workspace_bindings WHERE workspaceId=? AND revision<0',w.id).n
+      this.db.sql('INSERT INTO workspace_bindings VALUES(?,?,?,?,?,2,?)',binding,w.id,team,root,revision,now)
+      this.db.sql("INSERT INTO conversation_routes VALUES(?,?,'team',?,NULL,NULL,?,1,1,'ready',?)",id,binding,snap.leader,'团队会话 · '+snap.name,now)
+      bindSession(this.db,id,'ws-team',snap,leader,'',root)
+    })
+  }
+  async bind(p){
+    const workspaceId=field(p.workspaceId,128),team=field(p.team,50)
+    const {root}=this.entry(workspaceId)
+    this.roster(team)
+    const binding=this.db.tx(()=>{
+      const active=this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND active=1',workspaceId)
+      if(active?.team===team){
+        need(relative(active.root,root)==='',missing)
+        return active.id
+      }
+      need(active?p.revision===active.revision:p.revision==null||p.revision===0,stale)
+      const id=randomUUID(),revision=(active?.revision||0)+1
+      if(active)this.db.sql('UPDATE workspace_bindings SET active=0 WHERE id=?',active.id)
+      this.db.sql('INSERT INTO workspace_bindings VALUES(?,?,?,?,?,1,?)',id,workspaceId,team,root,revision,Date.now())
+      audit(this.db,'','用户',active?'更换工作区团队':'绑定工作区团队',workspaceId+' · '+team)
+      return id
+    })
+    return this.open({workspaceId,kind:'team',bindingId:binding})
+  }
+  async open(p){
+    const workspaceId=field(p.workspaceId,128),kind=p.kind??'team'
+    need(['team','assistant'].includes(kind),'请选择团队会话或私聊助手')
+    const {root}=this.entry(workspaceId)
+    const row=p.bindingId?this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND id=? AND active IN (1,2)',workspaceId,p.bindingId):
+      this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND active=1',workspaceId)
+    need(row&&(!p.bindingId||p.bindingId===row.id)&&(p.revision==null||p.revision===row.revision)&&
+      (!p.team||p.team===row.team)&&relative(row.root,root)==='',stale)
+    const reserve=kind=>this.db.tx(()=>{
+      need(this.get(row.id).active,stale)
+      const {snap,leader}=this.roster(row.team)
+      const actor=kind==='assistant'?this.db.assistant(row.team):leader
+      need(actor?.enabled,'私聊助手不可用，请先检查团队设置')
+      if(kind==='assistant'&&p.assistantId!=null)need(p.assistantId===actor.id,stale)
+      // A private speaker is independent of the execution leader. Opening
+      // either root must not close the other or copy its prior conversation.
+      this.db.sql("UPDATE conversation_routes SET current=0 WHERE binding=? AND current=1 AND kind=? AND (leader<>? OR "+
+        'NOT EXISTS(SELECT 1 FROM bindings b WHERE b.session=conversation_routes.session AND b.agent=? AND b.signature=?))',
+        row.id,kind,leader.id,actor.id,signature(snap,actor))
+      const previous=this.db.get('SELECT session FROM conversation_routes WHERE binding=? AND kind=? AND current=1',row.id,kind)
+      return previous?.session||this.reserve(row,snap,actor,kind,kind==='team'?'团队会话 · '+snap.name:'私聊助手 · '+actor.name)
+    })
+    const main=await this.activate(reserve('team'))
+    return kind==='team'?main:this.activate(reserve(kind))
+  }
+  reserve(binding,snap,actor,kind,title,thread=null,source=null,session='session-'+randomUUID()){
+    need(!this.room.closing&&!!session&&!this.db.get('SELECT 1 FROM bindings WHERE session=? UNION SELECT 1 FROM links WHERE session=?',session,session),changed)
+    need(!this.ctx.sessions?.get?.(session)&&!this.ctx.agents?.get?.(session),changed)
+    const generation=this.db.get('SELECT coalesce(max(generation),0)+1 n FROM conversation_routes WHERE binding=? AND kind=?',binding.id,kind).n
+    this.db.sql("INSERT INTO conversation_routes VALUES(?,?,?,?,?,?,?,?,1,'reserved',?)",
+      session,binding.id,kind,snap.leader,thread,source,title.slice(0,100),generation,Date.now())
+    bindSession(this.db,session,'ws-'+kind,snap,actor,thread||'',binding.root)
+    return session
+  }
+  // Called inside Store.begin so the task, request and window share a commit.
+  reserveTask(binding,thread,title,sourceSession,reservedId){
+    const b=this.get(binding)
+    need(b?.active,stale)
+    const source=this.verify(b,sourceSession)
+    need(source.kind==='team'||source.kind==='assistant','请从团队或助手会话创建任务')
+    const prior=this.db.get("SELECT * FROM conversation_routes WHERE thread=? AND kind='task'",thread)
+    if(prior){
+      need(prior.binding===b.id&&prior.source===sourceSession,stale)
+      return {session:prior.session,sessionId:prior.session}
+    }
+    const row=this.db.get('SELECT owner,snapshot FROM threads WHERE id=?',thread)
+    need(row?.owner===b.team,stale)
+    const snap=JSON.parse(row.snapshot),leader=snap.agents.find(a=>a.id===snap.leader)
+    need(leader?.enabled&&leader.id===source.leader,stale)
+    const session=this.reserve(b,snap,leader,'task',field(title,300),thread,sourceSession,reservedId)
+    return {session,sessionId:session}
+  }
+  async taskSession(binding,thread,title,sourceSession){
+    const row=this.db.get("SELECT * FROM conversation_routes WHERE thread=? AND kind='task'",thread)
+    need(row&&row.binding===key(binding)&&(!sourceSession||row.source===sourceSession),stale)
+    return this.activate(row.session)
+  }
+  async activate(id){
+    if(this.opening.has(id))return this.opening.get(id)
+    const job=this.restore(id)
+    this.opening.set(id,job)
+    try{return await job}finally{this.opening.delete(id)}
+  }
+  async restore(id){
+    const check=()=>{
+      const route=this.route(id)
+      need(!this.room.closing&&route&&!route.denied,route?.denied||changed)
+      return route
+    }
+    const route=check()
+    const api=this.ctx.sessionController
+    const personal=route.kind==='assistant'&&this.db.assistant(route.team)?.explicit
+    const preset=personal?await this.room.presets.ensureAgentById(route.assistantId):await this.room.presets.ensureTeamById(route.team)
+    need(preset===(personal?agentPresetId(route.assistantId):teamPresetId(route.team)),'团队或助手预设不可用，未创建替代会话')
+    const row=this.db.get('SELECT * FROM conversation_routes WHERE session=?',id)
+    const entry=this.ctx.workspaceRegistry.get(route.workspaceId)
+    check()
+    let existing=this.ctx.sessions?.get?.(id)||this.ctx.agents?.get?.(id)?.session
+    if(!existing&&(row.state!=='reserved'||entry.sessionIds.includes(id))){
+      try{existing=await this.room.sessions.inspect(id)}
+      catch(error){
+        // An uncertain creation may only retry on an authoritative miss.
+        need(row.state==='creating'&&error?.code==='SESSION_QUERY_SESSION_NOT_FOUND',changed)
+      }
+    }
+    check()
+    try{
+      if(!existing){
+        need(row.state!=='ready'&&!route.archived,changed)
+        this.db.sql("UPDATE conversation_routes SET state='creating' WHERE session=?",id)
+        const result=await api.create({sessionId:id,workspaceId:route.workspaceId,agentPreset:preset})
+        need(result.sessionId===id&&(!result.agentPreset||result.agentPreset===preset),changed)
+      }else{
+        need(existing.header&&!this.route(existing)?.denied,changed)
+      }
+      const handle=this.ctx.agents?.get?.(id)|| (await api.resolveAgent(id)).agent
+      need(handle?.session?.id===id&&handle.session.header&&!this.route(handle.session)?.denied,changed)
+      if(!entry.sessionIds.includes(id)){
+        need(route.pending&&entry.attachSession,changed)
+        await entry.attachSession(id)
+      }
+      if(route.pending){
+        await api.rename({sessionId:id,title:row.title})
+        await this.ctx.sessions.flush(handle.session)
+        check()
+        need(entry.sessionIds.includes(id),changed)
+        this.db.sql("UPDATE conversation_routes SET state='ready' WHERE session=?",id)
+      }
+      return this.verify(route.binding,id)
+    }catch(error){
+      if(error instanceof Notice)throw error
+      const current=check()
+      const notice=new Notice('DSH 未确认会话打开，已保留原编号，请稍后重试')
+      if(current.kind==='task'&&!current.archived&&['session/agent-busy','session/writer-held','TIMEOUT'].includes(error?.code))
+        notice.allowWorkspaceFallback=true
+      throw notice
+    }
+  }
+}

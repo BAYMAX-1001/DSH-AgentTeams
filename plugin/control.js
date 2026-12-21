@@ -33,6 +33,7 @@ export function overlap(a,b){
 // The public task identity stays fixed. Only the evidence key changes when a
 // branch is reworked. Projects created before this format use the original id.
 export const stageKey=n=>n.slot.replace(/-\d+$/,'-'+n.version)
+export const outputPath=(run,p,n)=>'deliverables/'+run.slice(0,8)+'/member-'+(p.nodes.indexOf(n)+1)+'-v'+n.version
 export const label=n=>n.claimed?n.name:'待认领（原 '+n.name+'）'
 export const upstream=(p,n)=>n.depends.map(slot=>p.nodes.find(node=>node.slot===slot))
 export function restoreNodes(nodes){
@@ -46,21 +47,43 @@ export function restoreNodes(nodes){
   return nodes
 }
 export function planText(p){
-  return p.nodes.map(n=>label(n)+' · '+n.todo+(n.after.length?'（等待 '+n.after.join('、')+'）':'')+
+  const reason=p.nodes.find(n=>n.addedRound===p.round)?.appendReason
+  return (reason?'追加原因 · '+reason+'\n':'')+p.nodes.map(n=>(n.archived?'已完成 · ':'')+label(n)+' · '+n.todo+(n.after.length?'（等待 '+n.after.join('、')+'）':'')+
     (n.writeScopes.length?' · 计划写入 '+n.writeScopes.join('、'):'')+(n.reason?' · '+n.reason:'')).join('\n')
 }
 export function stageInfo(n,a){
-  return JSON.stringify({name:a.name,model:a.model,provider:a.provider,phase:'执行任务',after:n.after,todo:n.todo,version:n.version})
+  return JSON.stringify({name:a.name,model:a.model,provider:a.provider,phase:'执行任务',after:n.after,todo:n.todo,
+    version:n.version,round:n.round||1,assignmentSlot:n.slot})
+}
+export function project(db,run){
+  const p=db.get('SELECT * FROM projects WHERE run=?',run)
+  if(p)p.nodes=restoreNodes(JSON.parse(p.nodes))
+  return p
+}
+export function saveNodes(db,p){
+  need(db.sql('UPDATE projects SET nodes=?,revision=revision+1 WHERE run=? AND revision=?',JSON.stringify(p.nodes),p.run,p.revision).changes,
+    '任务进度已变更，请刷新后重试')
+}
+export function pending(db,p,snap){
+  let seq=db.get('SELECT coalesce(max(seq),0) n FROM stages WHERE run=?',p.run).n
+  for(const n of p.nodes){
+    const a=snap.agents.find(a=>a.id===n.id)
+    db.sql("INSERT OR IGNORE INTO stages VALUES(?,?,?,?,'pending',NULL,0,?,?,NULL)",p.run,stageKey(n),a.id,++seq,Date.now(),stageInfo(n,a))
+  }
+}
+export function bumpWindow(db,d){
+  if(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_tasks'"))
+    db.sql("UPDATE workspace_tasks SET revision=revision+1,updated=? WHERE thread=?",Date.now(),d.id)
 }
 
 // A queued message is addressed to a person. Never silently move it to a
 // replacement, and never start a second assignment in the same worker session.
-export function taskRows(db,d,p,editable){
+export function taskRows(db,d,p,editable,executions){
   const rows=new Map(d.stages.map(s=>[s.slot,s]))
-  const assigned=new Map(p.nodes.filter(n=>n.claimed).map(n=>[n.id,n]))
-  const busy=new Set()
+  const assigned=new Map(p.nodes.filter(n=>!n.archived&&n.claimed).map(n=>[n.id,n]))
+  const busy=new Set(d.stages.filter(s=>s.state==='stopping').map(s=>s.agent))
   if(editable){
-    for(const m of db.all("SELECT src,dst FROM project_mail WHERE run=? AND round=? AND state!='done'",p.run,p.round)){
+    for(const m of db.all("SELECT src,dst FROM project_mail WHERE run=? AND round=? AND state IN ('queued','answered')",p.run,p.round)){
       busy.add(m.src)
       busy.add(m.dst)
     }
@@ -69,15 +92,19 @@ export function taskRows(db,d,p,editable){
   // not load every profile's memory or expose a newly added role to an old run.
   const live=new Set(editable?db.all(
     "SELECT r.agent FROM roster r JOIN profiles a ON a.id=r.agent JOIN profiles t ON t.id=r.team "+
-    "WHERE r.team=? AND a.kind='agent' AND json_extract(a.data,'$.enabled')=1 AND r.agent<>json_extract(t.data,'$.leader')",
-    d.snapshot.id).map(r=>r.agent):[])
+    "WHERE r.team=? AND a.kind='agent' AND json_extract(a.data,'$.enabled')=1 AND r.agent<>json_extract(t.data,'$.leader') "+
+    "AND json_extract(t.data,'$.leader')=?",d.snapshot.id,d.snapshot.leader).map(r=>r.agent):[])
   const roster=d.snapshot.agents.filter(a=>a.id!==d.snapshot.leader&&live.has(a.id))
   const state=n=>rows.get(stageKey(n))?.state
-  const canEdit=n=>editable&&state(n)==='pending'&&!rows.get(stageKey(n)).attempt&&(!n.claimed||!busy.has(n.id))
+  const canEdit=n=>editable&&!n.archived&&!n.workerState&&state(n)==='pending'&&!rows.get(stageKey(n)).attempt&&(!n.claimed||!busy.has(n.id))
   // Completed main steps may still write a corrected result to integrate mail.
-  const mayWrite=n=>state(n)!=='done'||n.claimed&&busy.has(n.id)
+  const mayWrite=n=>!n.archived&&(state(n)!=='done'||n.claimed&&busy.has(n.id))
   return new Map(p.nodes.map(n=>{
     const canAssign=canEdit(n)
+    const worker=!!executions&&editable&&n.claimed&&!n.archived
+    const canStop=worker&&!n.workerState&&state(n)==='running'&&executions.get(n.id)?.slot===stageKey(n)
+    const stopped=worker&&n.workerState==='stopped'&&state(n)==='stopped'&&!executions.has(n.id)
+    const workerCandidates=stopped?roster.filter(a=>!assigned.has(a.id)&&!busy.has(a.id)&&!executions.has(a.id)).map(a=>a.id):[]
     const candidates=canAssign?roster.filter(a=>{
       const current=assigned.get(a.id)
       return !current||current!==n&&n.claimed&&canEdit(current)&&roster.some(a=>a.id===n.id)
@@ -89,7 +116,9 @@ export function taskRows(db,d,p,editable){
       if(path)conflicts.push(label(peer)+' · '+path)
     }
     return [stageKey(n),{slot:n.slot,stageSlot:stageKey(n),agent:n.id,name:n.name,held:n.held,claimed:n.claimed,
-      revision:n.revision,writeScopes:n.writeScopes,conflicts,canAssign,candidates}]
+      revision:n.revision,writeScopes:n.writeScopes,conflicts,canAssign,candidates,depends:n.depends,
+      version:n.version,archived:!!n.archived,outputPath:outputPath(p.run,p,n),
+      canStop,canRetry:stopped&&live.has(n.id),canReassign:!!workerCandidates.length,workerCandidates}]
   }))
 }
 
@@ -113,7 +142,7 @@ export function changeTask(db,d,p,cmd,validate){
     need(claim?!node.claimed:cmd.op==='assign'&&node.claimed,'认领或改派状态已变化，请刷新后重试')
     const target=claim?(cmd.target??node.id):cmd.target
     need(row.candidates.includes(target),'请选择可接手任务的团队执行成员')
-    const other=p.nodes.find(n=>n.claimed&&n.id===target)
+    const other=p.nodes.find(n=>!n.archived&&n.claimed&&n.id===target)
     const assign=(task,id)=>{
       const member=d.snapshot.agents.find(a=>a.id===id)
       validate(member)
@@ -124,6 +153,11 @@ export function changeTask(db,d,p,cmd,validate){
     assign(node,target)
     title=claim?node.name+' 认领任务':other?before+' 与 '+node.name+' 互换任务':before+' 的任务改派给 '+node.name
   }
+  refreshAssignments(db,d,p,changed)
+  return title+' · '+node.todo.slice(0,150)
+}
+
+export function refreshAssignments(db,d,p,changed){
   for(const n of p.nodes){
     const after=upstream(p,n).map(label)
     if(!changed.has(n)&&after.every((name,i)=>name===n.after[i]))continue
@@ -134,5 +168,4 @@ export function changeTask(db,d,p,cmd,validate){
     need(db.sql("UPDATE stages SET agent=?,info=?,ts=? WHERE run=? AND slot=? AND state='pending'",n.id,info,Date.now(),p.run,stageKey(n)).changes,
       '任务进度已变更，请刷新后重试')
   }
-  return title+' · '+node.todo.slice(0,150)
 }
