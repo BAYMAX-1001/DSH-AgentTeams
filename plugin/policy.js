@@ -1,4 +1,5 @@
 import {toolEvents} from './task-evidence.js'
+import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 import {resultTurn} from './group-dispatch.js'
 import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
@@ -113,10 +114,11 @@ export function gate(db,snap,a) {
 const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch','todo_write','ask_user_question'])
 const localFiles=new Set(['read','read_image','write','edit','glob','grep'])
 const leaderTools=new Set([...localFiles,'apply_patch','pwsh','bash','shell','job_list','job_read','job_kill'])
-function soloRequest(session){
-  const latest=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')
+export function soloRequest(session,anchor){
+  const latest=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&
+    (!anchor||'u:'+e.data.id===anchor))
   const text=latest?.data?.content?.filter(p=>p.type==='text').map(p=>p.text).join('\n')||''
-  return /(?:不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不要再|别再)\s*(?:再|继续|向他人|让别人)?\s*(?:分给|交给|派给|转给|分配|分派|委派|委托|派单|派活|调度|转派|转交|调用(?:其他|子)|找人)|(?:由你|你自己|你来|你)\s*(?:独自|单独|亲自)|你自己\s*(?:来|处理|执行|完成)|(?:do not|don't|no)\s+delegat/i.test(text.split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
+  return /(?:不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不要再|别再)\s*(?:再|继续|向他人|让别人)?\s*(?:分工|分给|交给|派给|转给|分配|分派|委派|委托|派发|派单|派活|调度|转派|转交|调用(?:其他|子|成员|团队)|找人|让(?:其他)?成员)|(?:由你|你自己|你来|你)\s*(?:独自|单独|亲自)|你自己\s*(?:来|处理|执行|完成)|(?:do not|don't|no|never)\s+delegat/i.test(text.split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
 }
 export function fileVeto(root,cwd,args={}){
   const denied='仅可访问当前任务工作目录中的本地文件'
@@ -140,7 +142,7 @@ export function veto(p,name,args) {
   if(!p?.enabled)return '该智能体已停用'
   if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
   if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
-  if(name==='group_plan'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
+  if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
   if(p.policy==='read'&&['team_send','team_inbox','team_reply','group_send','group_inbox','group_reply'].includes(name))return
@@ -197,11 +199,13 @@ export function access(ctx,db,session,{wake=false}={}){
   const root=task?join(db.base,'workspaces',snap.kind==='team'?'teams':'agents',snap.id,task.thread):binding.root
   // Recheck the parent when a worker starts a turn or invokes a tool. A
   // stale managed branch may still be open in DSH after its project changed.
-  let project
+  let project,automation
   if(task&&snap.kind==='team'&&db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_tasks'")){
     const row=db.get('SELECT session,binding,archived,fallback FROM workspace_tasks WHERE thread=?',task.thread)
     const parent=session.header?.parentSession
     const route=parent&&workspaceRoute(ctx,db,parent)
+    automation=automationJob(db,task.run)
+    if(automation&&!automationAllowed(db,automation,route,binding.agent))return {...binding,denied}
     if(row||route){
       if(!route||route.pending||route.archived||route.denied||route.team!==owner.id||
         task.status!=='running'||session.header.origin!=='side'||!owner.members.some(m=>m.id===binding.agent)||
@@ -218,11 +222,26 @@ export function access(ctx,db,session,{wake=false}={}){
   const stale=!a||a.id!==binding.agent||(!task&&(binding.signature!==signature(snap,a)||binding.scope==='legacy'||
     binding.scope==='native-team'&&snap.leader!==binding.agent||
     binding.scope==='room'&&!db.get('SELECT 1 FROM team_members WHERE team=? AND agent=? AND session=?',owner.id,a.id,id)))
-  return {...binding,root,who,a,snap,workspace,project,denied:stale?denied:!who.enabled?'成员已停用':null}
+  return {...binding,root,who,a,snap,workspace,project,automation:!!automation,denied:stale?denied:!who.enabled?'成员已停用':null}
 }
 export function canDelegate(link,team){
   return link&&!link.denied&&link.owner===team&&link.snap.kind==='team'&&link.snap.leader===link.agent&&
     ['room','native-team'].includes(link.scope)&&!veto(link.who,'team_dispatch',{})
+}
+// A model's decision on a receipt cannot grant a fresh branch broad access.
+// Only a relay or a revision may write a new file in its own deliverables/.
+function reviewVeto(ctx,db,link,exec){
+  const job=db.get("SELECT request FROM team_session_runs WHERE run=? AND request LIKE '[\"leader-review\",%'",link.run)
+  if(!job)return
+  const action=JSON.parse(job.request)[1]
+  if(!exec.host&&!exec.parent?.host){
+    if(['group_history','group_read_attachment','read','read_image','glob','grep'].includes(exec.name))return
+    const path=exec.arguments?.file_path
+    if(['relay','rework'].includes(action)&&['write','edit'].includes(exec.name)&&typeof path==='string'&&
+      relative(link.root,resolve(link.root,path)).startsWith('deliverables'+sep)&&
+      !fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),{path}))return
+  }
+  return '负责人回执的后续分工仅限核对原资料，接力和返工只能在本分支 deliverables/ 中交付新文件。其他操作请用户确认。'
 }
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
@@ -232,23 +251,28 @@ export function installPolicy(ctx,db,health) {
     if(!link)return
     const who=link.who
     let reason=link.denied||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
+    if(link.automation&&(!automationTool(exec.name)||exec.host||exec.parent?.host))
+      reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
     if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
-    if(!reason&&link.project?.kind==='team')reason=effortGuard(db,link,exec)
+    if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
     if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
       reason='自测仅允许直接回复'
-    const groupTool=['group_plan','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
+    const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
+    if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
+      reason='仅本群主会话负责人可以在当前任务回执中验收'
     if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
     if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
     if(link.project?.kind==='team'&&/^(subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i.test(exec.name))
       reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
     if(link.workspace){
       const main=link.scope==='ws-team'&&link.workspace.kind==='team'&&link.agent===link.snap?.leader
-      if(main&&resultTurn(exec.agent.session)&&!['group_history','group_status'].includes(exec.name))
-        reason='团队任务回执仅用于汇总，不能作为新授权'
+      const receipt=main&&resultTurn(exec.agent.session)
+      if(receipt&&!['group_history','group_status','group_read_attachment','group_review'].includes(exec.name))
+        reason='团队任务回执仅用于原请求的验收和汇总，不能作为新授权'
       if(link.workspace.kind==='team'&&groupTool){
         if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
         if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
-        if(main&&['group_mention','group_self_check','group_plan','group_send'].includes(exec.name)&&soloRequest(exec.agent.session))
+        if(main&&['group_mention','group_self_check','group_plan','group_send','group_review'].includes(exec.name)&&soloRequest(exec.agent.session,receipt?.source.anchor))
           reason='用户要求你亲自处理，请在主会话完成，不要转派或请求其他成员协助'
       }
       else if(link.workspace.kind==='team'&&exec.name==='list_agents')reason='查看固定成员用 group_status，实际委派自测用 group_self_check'

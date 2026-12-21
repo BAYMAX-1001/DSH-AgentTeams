@@ -43,6 +43,7 @@ function fixture(t){
     disconnect(){if(graph.changed===this.callback)delete graph.changed}
   }
   let loaded,sourceOfMention,cursor=0,store
+  const triggerSources=new Map()
   const React={
     Fragment:'fragment',
     createElement:(type,props,...children)=>({type,props:props||{},children}),
@@ -90,7 +91,7 @@ function fixture(t){
     }},
     sidebarRightTabs:{register:()=>()=>{}},
     sidebarRight:{mounted:{getSnapshot:()=>sid},active:()=>undefined,isExpanded:()=>false,openTab:(...p)=>navigation.push(p)},
-    inputTriggers:{registerSource:src=>{sourceOfMention=src;return ()=>{}}},
+    inputTriggers:{registerSource:src=>{triggerSources.set(src.name,src);sourceOfMention=src;return ()=>{}}},
     sessions:{binding:id=>id===sid?{ctx:sessionContext}:undefined},
     conversation:{input:{for:()=>({state:{getSnapshot:()=>input}})}},
     remote:{commands:{execute:async(...args)=>{remote.push(args);return {ok:true,value:{result:command.outcome}}}}}
@@ -126,7 +127,7 @@ function fixture(t){
     assert.ok(s,'missing slot '+key)
     return mount(s.component,{...s.o.inject?.(id),...props})
   }
-  return {sid,slot,mount,ctx,slots,identity,sourceOfMention,remote,sessionContext,calls,opens,navigation,input,feed,command,replies,graph}
+  return {sid,slot,mount,ctx,slots,identity,sourceOfMention,triggerSources,remote,sessionContext,calls,opens,navigation,input,feed,command,replies,graph}
 }
 
 test('team composer can insert a second recipient, relay or explicitly replace without losing the chip',async t=>{
@@ -145,6 +146,66 @@ test('team composer can insert a second recipient, relay or explicitly replace w
     dock.render()
   }
   assert.deepEqual(out,[['，@小鱼 ',6,6],['，然后 @小鱼 ',6,6],['@小鱼 ',0,1]])
+})
+
+test('native @ task selection keeps the draft editable, pins A despite B, and fails closed after completion or restore',async t=>{
+  const f=workspaceFixture(t),{sid,feed,ctx,input,sourceOfMention,sessionContext,remote}=f
+  feed.group=['A','B'].map(run=>({kind:'user',run,text:'原要求 '+run}))
+  feed.projects=['A','B'].map(run=>({run,member:'writer',thread:'thread-'+run,status:'running',
+    receipt:{actions:['supplement'],version:'v-'+run,label:'已接单'}}))
+  const invoked=[],session={sessionId:sid,running:true}
+  const field={state:{getSnapshot:()=>input},focus(){},beginCommand(claim,span){
+    assert.deepEqual([span.start,span.end,span.draftRev],[0,1,input.draftRev])
+    input.draft=claim.token+input.draft.slice(input.claim.token.length)
+    input.claim=claim;input.draftRev++;invoked.push(claim)
+    return true
+  }}
+  ctx.conversation.input.for=()=>field
+  f.replies.groupControl=p=>({thread:p.thread,run:p.run,member:p.member,noteId:'note42',status:'queued'})
+  Object.assign(input,{draft:'@小鱼 已有草稿',phase:'claimed',attachmentIds:[],
+    claim:await sourceOfMention.matchClaim({sessionId:sid},'@小鱼')})
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input,session,useAccess:()=>true})
+  await flush();dock.render();await flush();dock.render()
+  const choose=()=>childView(f,childView(f,dock,'BusyTeamInput'),'MemberWork')
+  const picker=choose()
+  assert.match(picker.scope.text,/继续原任务.*另开一单.*已接单.*原要求 B.*已接单.*原要求 A/)
+  const a=picker.scope.nodes.find(n=>n.props['data-work-run']==='A').children[0]
+  input.attachmentIds=['picture'];a.props.onClick()
+  assert.equal(invoked.length,0)
+  input.attachmentIds=[];a.props.onClick()
+  assert.match(input.draft,/^\/补充@小鱼〔#A〕.*已有草稿/)
+  const fixed=input.claim
+  input.draft+='，再补一句'
+  feed.projects.reverse()
+  await assert.rejects(fixed.submit('补充',sessionContext,[{type:'image'}]),/附件/)
+  await assert.rejects(fixed.submit('补充，@小鲸 看看',sessionContext),/多人/)
+  await assert.rejects(fixed.submit('补充',{}),/重新选择/)
+  assert.equal(f.calls.filter(p=>p.action==='groupControl').length,0)
+  const submitted=await fixed.submit('已有草稿，再补一句',sessionContext)
+  assert.equal(submitted.kind,'success')
+  assert.deepEqual(f.calls.filter(p=>p.action==='groupControl'),[{action:'groupControl',op:'supplement',
+    session:sid,team:'a',bindingId:'bind1',member:'writer',thread:'thread-A',run:'A',version:'v-A',
+    text:'已有草稿，再补一句',confirmed:true}])
+  const restore=f.triggerSources.get('agentteams-supplement')
+  assert.equal(restore.trigger,'/')
+  assert.equal(await restore.matchEnter({sessionId:sid},'/goal 普通命令'),undefined)
+  const reloaded=await restore.matchClaim({sessionId:sid},fixed.token)
+  assert.equal(reloaded.token,fixed.token)
+  await assert.rejects(reloaded.submit('重新打开',sessionContext),/重新选择/)
+  await assert.rejects(restore.matchEnter({sessionId:sid},input.draft),/重新选择/)
+  Object.assign(feed.projects.find(p=>p.run==='A'),{status:'done',receipt:{actions:['rework'],version:'done',label:'已交付'}})
+  await assert.rejects(fixed.submit('不能改投',sessionContext),/重新选择/)
+  assert.equal(f.calls.filter(p=>p.action==='groupControl').length,1)
+  assert.equal(remote.length,0)
+  const ended=choose()
+  assert.match(ended.scope.text,/已交付.*重新选择.*不会自动改投/)
+  ended.scope.nodes.find(n=>n.type==='button'&&n.label==='另开一单').props.onClick()
+  assert.equal(input.draft,'@小鱼 已有草稿，再补一句')
+  assert.equal(input.claim.name,'agentteams-writer')
+  input.phase='submitting'
+  await input.claim.submit('另一个任务',sessionContext,[{type:'image',data:'AA=='}])
+  assert.equal(remote.length,1)
+  assert.equal(remote[0][2][0].type,'image')
 })
 
 test('workflow panel edits one draft including dependencies, then confirms only the displayed version',async t=>{
@@ -181,6 +242,127 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
 })
 
+function planFixture42(t){
+  const f=workspaceFixture(t)
+  const version=(id,ordinal,current=true)=>({run:id+ordinal,ordinal,current,available:true,status:'done',
+    excerpt:id+' 第 '+ordinal+' 次交付',files:[{name:id+'.md',bytes:111,digest:id+ordinal+'abcdef012345'}]})
+  const tasks=[['E',['D']],['X',['A']],['D',['C','Y']],['B',['A']],['C',['B']],['A',[]],['Y',[]]]
+    .map(([id,after])=>({id,member:'writer',task:'要求 '+id,after,kind:'general',acceptance:[],model:'',tools:[],
+      run:id+'2',thread:id+'2-thread',status:'done',versions:[version(id,1,false),version(id,2)]}))
+  const w={id:'plan',anchor:'w:plan',goal:'核对多步计划',draft:[],version:4,state:'done',tasks}
+  const projects=tasks.flatMap(s=>s.versions.map(v=>({run:v.run,thread:v.run+'-thread',workflow:w.id,node:s.id,
+    member:s.member,sessionId:v.run+'-original',status:'done',receipt:{label:'已交付'}})))
+  Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[w],workflowTemplates:[],projects})
+  const describe=(id,i=1)=>{
+    const t=tasks.find(t=>t.id===id)
+    return {id,task:t.task,...t.versions[i]}
+  }
+  const preview=(includeSource=false)=>({id:'plan',version:4,run:'C1',source:describe('C',0),includeSource,
+    affected:(includeSource?['C','D','E']:['D','E']).map(id=>describe(id)),
+    preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
+  const mount=async()=>{
+    const v=childView(f,await f.side(),'WorkflowPanel')
+    await press(v,'at26-knowledge')
+    return v
+  }
+  return {...f,w,preview,mountPanel:mount}
+}
+
+test('workflow DAG follows direct and indirect edges in both directions without marking siblings or co-inputs',async t=>{
+  const f=planFixture42(t),panel=await f.mountPanel()
+  const diagram=()=>childView(f,panel,'WorkflowGraph')
+  const step=(view,id)=>view.scope.nodes.find(n=>n.props['data-workflow-pick']===id)
+  const card=id=>panel.scope.nodes.find(n=>n.props['data-workflow-node']===id)
+  step(diagram(),'C').props.onClick();panel.render()
+  const graph=diagram()
+  for(const [id,relation,distance] of [['A','upstream',2],['B','upstream',1],['C','selected',0],
+    ['D','downstream',1],['E','downstream',2],['X','other'],['Y','other']]){
+    for(const element of [card(id),step(graph,id)]){
+      assert.equal(element.props['data-relation'],relation)
+      assert.equal(element.props['data-distance'],distance)
+    }
+  }
+  const edges=graph.scope.nodes.filter(n=>n.props['data-from'])
+  assert.equal(edges.find(n=>n.props['data-from']==='Y').props['data-relation'],'other')
+  assert.equal(edges.find(n=>n.props['data-to']==='X').props['data-relation'],'other')
+  assert.equal(edges.find(n=>n.props['data-to']==='E').props['data-relation'],'downstream')
+  graph.find('at42-call').props.onClick()
+  assert.deepEqual({...f.navigation.at(-1)[1].params},{run:'C2',thread:'C2-thread'})
+  card('A').children[0].props.onClick();panel.render()
+  assert.equal(card('X').props['data-relation'],'downstream')
+  assert.equal(card('Y').props['data-relation'],'other')
+  assert.equal(card('A').props['data-relation'],'selected')
+  card('A').children[0].props.onClick();panel.render()
+  assert.equal(card('X').props['data-relation'],undefined)
+})
+
+test('old delivery preview exposes files, keeps the exact old run and binds one confirmation to the chosen scope',async t=>{
+  const f=planFixture42(t)
+  f.w.tasks[0].versions[1].reference={run:'C1',ordinal:1}
+  const events=()=>f.calls.filter(p=>p.action==='groupWorkflow')
+  f.replies.groupWorkflow=p=>p.op==='previewRerun'?f.preview(p.includeSource):{id:'plan',version:5,state:'active'}
+  const view=await f.mountPanel()
+  assert.match(view.find('at42-source').label,/基于 C · 第 1 版/)
+  view.find('at42-source').props.onClick()
+  assert.equal(f.navigation.at(-1)[1].params.run,'C1')
+  const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')
+  const buttons=old.children.find(c=>c?.props?.className==='at9-links').children
+  buttons[0].props.onClick()
+  assert.deepEqual({...f.navigation.at(-1)[1].params},{run:'C1',thread:'C1-thread'})
+  await buttons[1].props.onClick();view.render()
+  assert.deepEqual(events(),[{action:'groupWorkflow',session:f.sid,team:'a',bindingId:'bind1',
+    op:'previewRerun',id:'plan',version:4,run:'C1',includeSource:false}])
+  const panel=()=>view.find('at42-preview')
+  assert.match(panel().label,/C 第 1 版.*C.md.*C1abcdef.*将重跑 2 步.*D.md.*E.md.*保留不动.*X.*须按原要求审批/s)
+  fill(view,'重跑说明（可选）','核对格式')
+  const toggle=view.scope.nodes.find(n=>n.type==='label'&&n.label==='连本步一起重做').children[0]
+  await toggle.props.onChange({target:{checked:true}});await flush();view.render()
+  assert.equal(events().length,2)
+  assert.equal(events()[1].op,'previewRerun')
+  assert.equal(events()[1].includeSource,true)
+  assert.equal(control(view,'重跑说明（可选）').props.value,'核对格式')
+  assert.match(panel().label,/将重跑 3 步.*C · 第 2 版/)
+  const submit=view.find('at42-confirm')
+  assert.equal(submit.props.disabled,false)
+  await Promise.all([submit.props.onClick(),submit.props.onClick()]);view.render()
+  assert.equal(events().length,3)
+  assert.deepEqual(events()[2],{action:'groupWorkflow',session:f.sid,team:'a',bindingId:'bind1',op:'rerun',
+    id:'plan',version:4,run:'C1',includeSource:true,token:'include',confirmed:true,note:'核对格式'})
+  assert.equal(panel(),undefined)
+})
+
+test('blocked previews, server failures, withdrawn files and stale revisions never dispatch a replay',async t=>{
+  const f=planFixture42(t)
+  let result={...f.preview(),token:undefined,affected:[],blocked:'没有已执行的下游'}
+  f.replies.groupWorkflow=()=>{if(result instanceof Error)throw result;return result}
+  const view=await f.mountPanel()
+  const choose=async()=>{
+    const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')
+    await old.children.find(c=>c?.props?.className==='at9-links').children[1].props.onClick()
+    view.render()
+  }
+  await choose()
+  assert.match(view.find('at42-preview').label,/没有已执行的下游/)
+  assert.ok(view.find('at42-confirm').props.disabled)
+  result=new Error('需要先审批');await choose()
+  assert.match(view.find('at42-preview').label,/连本步一起重做.*需要先审批/)
+  assert.ok(view.find('at42-confirm').props.disabled)
+  result=f.preview()
+  result.affected[0]={...f.w.tasks.find(t=>t.id==='X').versions[1],id:'X',task:'要求 X'}
+  result.preserved=result.preserved.map(id=>id==='X'?'D':id)
+  await choose()
+  assert.match(view.find('at42-preview').label,/重跑范围与所选版本不一致/)
+  assert.ok(view.find('at42-confirm').props.disabled)
+  result=f.preview();await choose()
+  assert.ok(!view.find('at42-confirm').props.disabled)
+  f.w.tasks.find(t=>t.id==='C').versions[0].available=false;view.render()
+  assert.ok(view.find('at42-confirm').props.disabled)
+  assert.doesNotMatch(view.scope.text,/C 第 1 次交付/)
+  f.w.tasks.find(t=>t.id==='C').versions[0].available=true;f.w.version++;view.render()
+  assert.ok(view.find('at42-confirm').props.disabled)
+  assert.equal(f.calls.filter(c=>c.op==='rerun').length,0)
+})
+
 test('knowledge editor defaults to the current chat and stores only the confirmed fields',async t=>{
   const f=workspaceFixture(t)
   f.feed.group=[]
@@ -196,6 +378,51 @@ test('knowledge editor defaults to the current chat and stores only the confirme
   await press(notes,'at26-save')
   assert.deepEqual(f.calls.find(p=>p.action==='groupMemory'),{action:'groupMemory',op:'save',title:'配色',text:'海蓝色',
     session:f.sid,team:f.feed.team,bindingId:f.feed.bindingId,scope:'group',confirmed:true})
+})
+
+test('the knowledge panel previews source-bound conclusions and confirms edits and pause explicitly',async t=>{
+  const f=workspaceFixture(t)
+  const source={key:'m:1',run:'run1',stamp:'s1',author:'小鱼',time:100}
+  const item={source,title:'简报字号',text:'简报使用小四号。'}
+  const message={key:source.key,run:source.run,kind:'reply',text:'结论：简报使用小四号。'}
+  f.feed.group=[message]
+  let saved
+  const mutations=[]
+  f.replies.groupNotes=()=>({items:saved?[saved]:[]})
+  f.replies.groupMemory=p=>{
+    if(p.op==='suggest'){
+      assert.equal(p.confirmed,undefined)
+      return {items:[item]}
+    }
+    mutations.push(p)
+    saved=p.op==='save'?{...p,id:'n1',version:1}:{...saved,paused:p.op==='pause',version:2}
+    return {id:'n1'}
+  }
+  const view=childView(f,await f.side(),'Knowledge')
+  await press(view,'at26-knowledge')
+  await flush();view.render()
+  await press(view,'at45-suggest')
+  assert.match(view.scope.text,/尚未保存.*小鱼.*查看原回复.*结论：简报使用小四号/)
+  await press(view,'at45-use')
+  assert.doesNotMatch(view.scope.text,/全部群聊/)
+  fill(view,'知识内容','简报标题用小四号。')
+  message.deleted=true;view.render()
+  assert.ok(view.find('at26-save').props.disabled)
+  message.deleted=false;view.render()
+  assert.deepEqual(mutations,[])
+  await press(view,'at26-save')
+  assert.deepEqual(mutations[0],{action:'groupMemory',op:'save',session:f.sid,team:f.feed.team,bindingId:'bind1',
+    confirmed:true,scope:'group',source,title:item.title,text:'简报标题用小四号。'})
+  await press(view,'at45-toggle')
+  assert.equal(mutations.length,1)
+  assert.equal(view.find('at26-save').label,'确认停用')
+  await press(view,'at26-save')
+  assert.deepEqual(mutations[1],{action:'groupMemory',op:'pause',session:f.sid,team:f.feed.team,bindingId:'bind1',
+    confirmed:true,id:'n1',version:1})
+  assert.match(view.scope.text,/已停用 · 简报字号/)
+  message.deleted=true;view.render()
+  assert.doesNotMatch(view.scope.text,/小四号/)
+  assert.ok(view.find('at45-delete')&&!view.find('at45-toggle'))
 })
 
 test('the native mailbox displays directed messages, delivery receipts and replies outside the public feed',async t=>{
@@ -265,6 +492,22 @@ test('native work controls and quality confirmations bind to the selected group 
   fill(q,'核验依据 1','人工核对界面正常')
   await press(q,'at9-primary')
   assert.deepEqual(f.calls.find(c=>c.action==='groupQuality'),{...root,action:'groupQuality',run:'r',version:2,evidence:['人工核对界面正常']})
+})
+
+test('leader decisions link only the exact adjacent delivery in the same call tree',async t=>{
+  const f=workspaceFixture(t),{feed}=f
+  feed.group=[{key:'u:root',mine:true,text:'检查报告'}]
+  feed.projects=['first','next','other'].map(run=>({run,member:'writer',thread:run,name:'小鱼',status:'done',
+    kind:'group',created:100,execution:run==='first'?{leaderReview:{action:'review',reason:'核对引用',nextRun:'next'}}:
+      {followupOf:'first',leaderReview:{action:'accept',reason:'出处已核对',nextRun:'other'}}}))
+  feed.callChains=[{key:'u:root',source:'u:root',created:100,nodes:['first','next'].map(run=>({run,via:'dispatch'}))}]
+  const pane=await f.side({run:'first'}),tree=childView(f,pane,'CallTree')
+  assert.match(tree.scope.text,/负责人 · 交叉复核.*核对引用.*后续分工/)
+  await press(tree,'at44-review-link')
+  pane.render()
+  const updated=childView(f,pane,'CallTree')
+  assert.match(updated.scope.text,/上一次交付.*验收通过.*出处已核对/)
+  assert.doesNotMatch(updated.scope.text,/后续分工/)
 })
 
 test('call tree is a compact summary and opens only the actual member session on click',async t=>{

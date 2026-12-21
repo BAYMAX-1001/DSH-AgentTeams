@@ -48,16 +48,25 @@ export function installTeamContext(ctx,teamId,session=null){
     }
   })
   if(!session||!ctx.systemPrompt.context)return section
+  // DSH assembles and refreshes runtime context after it claims an input,
+  // before committing user/message. Observe only this agent's claimed user
+  // input. Never inspect the next queued turn or a worker's inbox.
+  let claimed
+  const off=ctx.on?.('agent/inbox/claimed',({agent,message,turn})=>{
+    if(agent.session!==session)return
+    claimed=message.source?.kind==='user'&&message.id?{turn,key:'u:'+message.id,
+      text:message.content.filter(p=>p.type==='text').map(p=>p.text).join('\n').slice(0,4000)}:undefined
+  })
   const context=ctx.systemPrompt.context({
     name:'agentteams:task-progress',order:65,interpolate:false,required:true,
     text:()=>{
       try{
         const info=resolveRoute(session,teamId)
         if(!info)return ''
-        if(info.route.kind==='team')return getTeamsState()?.team?.group?.leaderContext(session)||''
+        if(info.route.kind==='team')return getTeamsState()?.team?.group?.leaderContext(session,claimed)||''
         return taskContext(info.db,info.route)
       }catch{return ''}
     }
   })
-  return ()=>{context();section()}
+  return ()=>{off?.();context();section()}
 }

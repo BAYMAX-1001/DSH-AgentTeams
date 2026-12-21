@@ -163,7 +163,13 @@ export class Attention{
     }
   }
   start(){
-    const tick=()=>{try{this.tick()}catch{this.windows.flow.runtime?.ctx?.logger?.warn?.('团队巡检失败，请检查本地数据库。')}}
+    const tick=()=>{
+      const flow=this.windows.flow
+      // Explicit work rules have their own switch. Disabling the passive
+      // reminder scan must neither enable nor cancel a work rule.
+      flow.automation?.tick()?.catch(()=>flow.runtime?.ctx?.logger?.warn?.('团队自动化检查失败，请核对本地数据库。'))
+      try{this.tick()}catch{flow.runtime?.ctx?.logger?.warn?.('团队巡检失败，请检查本地数据库。')}
+    }
     const first=setTimeout(tick,2500),timer=setInterval(tick,15000)
     timer.unref?.()
     return ()=>{clearTimeout(first);clearInterval(timer)}

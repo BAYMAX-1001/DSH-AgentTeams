@@ -207,6 +207,63 @@ test('recovery seals a lost turn without replay, then checks the old branch and 
   assert.equal(f.calls.at(-1).member.id,f.c)
 })
 
+test('progress, quote and native replies carry exact identities across injected context and interruptions',async t=>{
+  const f=fixture(t)
+  const a=await f.post(f.a,{text:'第一项'})
+  await f.wait(a)
+  const b=await f.post(f.a,{text:'另一项'})
+  await f.wait(b)
+  f.db.sql('INSERT INTO group_progress VALUES(?,?,?,?)',a.run,'progress','第一项已核对',Date.now())
+  const key='m:'+f.receive(a).replySeq
+  f.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',b.run,'main',key,'reply')
+  const prompt=(id,kind='user')=>({type:'user/message',data:{id,source:{kind},content:[{type:'text',text:id}]}})
+  const answer=id=>({type:'assistant/message',data:{message:{id,content:[{type:'text',text:id}]}}})
+  const events=[{type:'turn/start'},prompt('Q1'),prompt('ctx','runtime-context'),prompt('skill','skill-catalog'),
+    prompt('clock','time-context'),answer('A1'),prompt('Q2'),answer('A2'),{type:'turn/end'},
+    {type:'turn/start'},answer('unknown'),prompt('Q3'),prompt('other','internal'),answer('automated')]
+  const feed=f.room.group.timeline('main',f.db.snapshot(f.team),events)
+  const byKey=k=>feed.find(m=>m.key===k)
+  const p=feed.find(m=>m.kind==='progress')
+  assert.deepEqual([p.run,p.thread,p.anchor],[a.run,a.thread,'r:'+a.run])
+  assert.equal(feed.find(m=>m.kind==='user'&&m.run===b.run).sourceKey,key)
+  assert.equal(byKey('a:A1').originKey,'u:Q1')
+  assert.equal(byKey('a:A2').originKey,'u:Q2')
+  assert.equal(byKey('a:unknown').originKey,undefined)
+  assert.equal(byKey('a:automated').originKey,undefined)
+  assert.equal(f.room.group.timeline('other',f.db.snapshot(f.team)).length,0)
+})
+
+test('priority is bound to the exact job and receipt, never interrupts or resumes a paused request',async t=>{
+  const f=fixture(t),release=Promise.withResolvers(),entered=Promise.withResolvers()
+  f.execute=async()=>{if(f.calls.length===2)entered.resolve();await release.promise}
+  const a=await f.post(f.a,{text:'第一项'}),b=await f.post(f.a,{text:'第二项'})
+  try{
+    await entered.promise
+    assert.equal(f.receive(a).priority,'normal')
+    await f.act(b,'pause')
+    const p=f.action(b,'priority',{priority:'high',member:f.a})
+    for(const change of [{member:f.b},{member:undefined},{thread:a.thread},{run:a.run},{priority:'__proto__'},
+      {priority:'urgent'},{confirmed:false},{session:'other',bindingId:f.room.workspace.route('other').bindingId}]){
+      await assert.rejects(f.control.act({...p,...change}),Notice)
+    }
+    const state=await f.control.act(p)
+    assert.equal(state.priority,'high')
+    assert.equal(f.receive(b).paused,true)
+    assert.equal(f.receive(a).priority,'normal')
+    assert.equal(f.receive(b).priority,'high')
+    assert.equal(f.control.ordered([a,b])[0].run,b.run)
+    await assert.rejects(f.control.act({...p,priority:'low'}),Notice)
+    await f.act(a,'priority',{member:f.a,priority:'high'})
+    assert.equal(f.control.ordered([a,b])[0].run,a.run)
+    assert.equal(f.calls.length,2)
+    assert.ok(f.calls.every(c=>!c.signal.aborted))
+    await f.act(b,'continue')
+  }finally{release.resolve()}
+  await Promise.all([f.wait(a),f.wait(b)])
+  assert.equal(f.receive(b).state,'done')
+  await assert.rejects(f.act(b,'priority',{member:f.a,priority:'low'}),Notice)
+})
+
 test('pause holds downstream work and a mid-turn supplement runs exactly once on continue',async t=>{
   const f=fixture(t)
   const started=Promise.withResolvers(),finish=Promise.withResolvers()
@@ -233,6 +290,59 @@ test('pause holds downstream work and a mid-turn supplement runs exactly once on
   await f.wait(next)
   assert.equal(f.receive(next).op,'rework')
   assert.match(f.calls[2].prompt,/只改标题/)
+})
+
+test('the native composer supplements exactly the selected active run even after a newer task for that same member',async t=>{
+  const f=fixture(t),release=Promise.withResolvers(),entered=Promise.withResolvers()
+  f.agents.get('main').status='running'
+  f.execute=async()=>{
+    if(f.calls.length===2)entered.resolve()
+    await release.promise
+  }
+  const one=await f.post(f.a,{text:'封面与标题'})
+  const two=await f.post(f.a,{text:'附录索引'})
+  try{
+    await entered.promise
+    const note=f.action(one,'supplement',{member:f.a,text:'标题用小二号'})
+    for(const patch of [{member:f.b},{member:null},{confirmed:false},{run:two.run},{thread:two.thread},
+      {run:two.run,thread:two.thread},{session:'other',bindingId:f.room.workspace.route('other').bindingId}]){
+      await assert.rejects(f.control.act({...note,...patch}),Notice)
+    }
+    const results=await Promise.allSettled([f.control.act(note),f.control.act(note)])
+    const success=results.filter(r=>r.status==='fulfilled')
+    assert.equal(success.length,1)
+    const result=success[0].value
+    assert.deepEqual(result,{member:f.a,thread:one.thread,run:one.run,noteId:f.receive(one).supplements[0].id,status:'queued'})
+    assert.equal(f.receive(one).supplements.length,1)
+    assert.equal(f.receive(two).supplements.length,0)
+    const view=await f.room.sessionInfo('main')
+    assert.equal(view.projects.length,2)
+    assert.equal(view.group.find(m=>m.noteId===result.noteId).run,one.run)
+  }finally{release.resolve()}
+  await Promise.all([f.wait(one),f.wait(two)])
+  assert.equal(f.calls.filter(c=>c.prompt.includes('标题用小二号')&&c.task.run===one.run).length,1)
+  assert.equal(f.calls.filter(c=>c.prompt.includes('标题用小二号')&&c.task.run===two.run).length,0)
+  assert.equal(f.receive(one).supplements[0].status,'done')
+  await assert.rejects(f.act(one,'supplement',{member:f.a,text:'不应改投'}),Notice)
+  assert.equal((await f.room.sessionInfo('main')).projects.length,2)
+})
+
+test('a selected approval task accepts an amendment without bypassing plan or final review',async t=>{
+  const f=fixture(t)
+  const one=await f.post(f.a,{text:'必须先审阅',approval:true})
+  await f.wait(one)
+  const p=f.action(one,'supplement',{member:f.a,text:'标题用小二号'})
+  const saved=await f.control.act(p)
+  assert.equal(saved.status,'queued')
+  assert.match(f.db.detail(one.thread).waiting.details,/标题用小二号/)
+  assert.equal(f.calls.length,0)
+  f.flow.approve(one.thread,one.run,'plan',true)
+  await f.wait(one)
+  assert.equal(f.calls.length,1)
+  assert.match(f.calls[0].prompt,/标题用小二号/)
+  assert.equal(f.db.detail(one.thread).waiting.slot,'final')
+  await assert.rejects(f.control.act(p),Notice)
+  await assert.rejects(f.act(one,'supplement',{member:f.a,text:'不应跳过审批'}),Notice)
 })
 
 test('stop drains the owned request and approval is never inherited by a fresh run',async t=>{

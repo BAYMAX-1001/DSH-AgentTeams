@@ -147,7 +147,7 @@ export class QQ {
     const reply=async s=>send(String(s).slice(0,1700))
     const bound=db.get('SELECT * FROM peers WHERE peer=?',peer)
     if(nativeSession&&command&&(!bound||/^[!！](?:团队|team)\s+配对(?:\s|$)/i.test(content))){
-      await reply('请直接发送普通消息。要选择已有会话，请由 DSH 所有者打开「设置 → QQ 会话」。')
+      await reply('请直接发送普通消息。要选择已有会话，请由 DSH 所有者打开「设置 → 消息渠道」并选择 QQ。')
       return true
     }
     const owner=bound?db.profiles().find(p=>p.id===bound.owner):null

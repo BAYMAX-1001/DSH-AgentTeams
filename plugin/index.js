@@ -10,10 +10,13 @@ import {bindSession,installPolicy,pricing,stats,memo} from './policy.js'
 import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
 import {qqSessions,qqStatus} from './qq-sessions.js'
+import {channelSessions} from './channels.js'
+import {roomSnapshot} from './group-snapshot.js'
 import {Presets} from './presets.js'
 import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
 import {Attention} from './attention.js'
+import {GroupAutomation} from './group-automation.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -91,11 +94,15 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'sourceVerify': case 'sourceCancel': return flow.windows.source.verify.handle(p)
     case 'sourcePreview': case 'sourceApply': case 'sourceRollback': return flow.windows.source.handle(p)
     case 'attention': case 'attentionOpen': case 'attentionRead': case 'watchSettings': return flow.attention.handle(p)
+    case 'groupAutomation': return flow.automation.handle(p)
     case 'groupMark': return env.team.group.mark(p)
     case 'groupFile': return env.team.group.media.download(p)
+    case 'groupSharedFile': return env.team.group.media.downloadShared(p)
     case 'groupFileLocation': return env.team.group.media.location(p)
     case 'qqSessions': return qqSessions(env,db)
-    case 'switchQQSession': return qqSessions(env,db,p)
+    case 'switchQQSession': return channelSessions(env,db,{...p,type:'qq'})
+    case 'channelSessions': return channelSessions(env,db)
+    case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
     case 'groupLocate': return env.team.group.monitor.locate(p)
@@ -131,7 +138,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
         data.unread=flow.attention.badge(p.session)
       if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
         data.health=flow.health.roster(p.session,data.bindingId)
-      return data
+      return roomSnapshot(env,data,p)
     }
     case 'sessionPost': return env.team.sessionPost(field(p.session,128),p)
     case 'team': {
@@ -227,6 +234,7 @@ export function apply(ctx) {
   team.flow=flow
   flow.windows=new TaskWindows(flow,team.workspace)
   flow.attention=new Attention(flow.windows)
+  flow.automation=new GroupAutomation(team)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx}
   setTeamsState(state)
@@ -327,6 +335,7 @@ export function apply(ctx) {
     }
   },'teams.recovery')
   ctx.effect(() => async () => {
+    flow.automation.close()
     team.group.dispatch.close()
     await flow.health.close()
     team.group.monitor.close()

@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {runInNewContext} from 'node:vm'
+import {Store} from '../plugin/store.js'
+import {roomSnapshot} from '../plugin/group-snapshot.js'
+const ui=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
+const start=ui.indexOf('function unpack49(')
+const unpack=runInNewContext(ui.slice(start,ui.indexOf('const refresh=async(sid',start))+';unpack49')
+const sample=()=>({sessionId:'s',bindingId:'b',team:'t',kind:'team',canPost:true,active:true,
+  members:[{name:'作者'}],projects:[{run:'job',status:'running'}],group:Array.from({length:320},(_,i)=>({id:i,text:'日常项目状态'.repeat(75)}))})
+const wire=o=>JSON.parse(JSON.stringify(o))
+test('unchanged snapshots skip replacement, a changed row or deleted attachment only sends the affected data',()=>{
+  const original=sample(),env={},first=roomSnapshot(env,original,{protocol:1})
+  assert.equal(first.format,'full')
+  const old={revision:first.revision,data:unpack({},wire(first))}
+  const next=data=>wire(roomSnapshot(env,data,{protocol:1,revision:old.revision}))
+  const same=next(original)
+  assert.equal(same.format,'same')
+  assert.strictEqual(unpack(old,same),old.data)
+  const edited=sample()
+  edited.group[7]={id:7,deleted:true}
+  edited.group.pop()
+  edited.projects[0].status='done'
+  edited.unread=2
+  const diff=next(edited)
+  assert.equal(diff.format,'delta')
+  const result=unpack(old,diff)
+  assert.strictEqual(result.group[3],old.data.group[3])
+  assert.deepEqual(wire(result),edited)
+  const size=o=>Buffer.byteLength(JSON.stringify(o))
+  assert.ok(size(diff)<size(first)/10)
+  console.log('snapshot bytes',size(first),size(same),size(diff))
+  assert.throws(()=>unpack({...old,revision:'wrong'},diff),/已失效/)
+  assert.throws(()=>unpack({...old,data:{...original,group:[]}},diff),/已失效/)
+})
+test('no reusing a snapshot across sessions, owner bindings, restarts, denied scopes or evicted revisions',()=>{
+  const data=sample(),env={}
+  const {revision}=roomSnapshot(env,data,{protocol:1}),request={protocol:1,revision}
+  for(const key of ['team','sessionId','bindingId'])assert.equal(roomSnapshot(env,{...data,[key]:'new'},request).format,'full')
+  assert.equal(roomSnapshot({},data,request).format,'full')
+  for(const values of [{kind:'task'},{pending:true},{archived:true},{canPost:false},{active:false},{denied:'已移除'}]){
+    const input={...data,...values}
+    assert.equal(roomSnapshot(env,input,request),input)
+  }
+  for(let i=0;i<33;i++)roomSnapshot(env,{...data,group:[],unread:i},{protocol:1})
+  assert.equal(roomSnapshot(env,data,request).format,'full')
+  assert.equal(roomSnapshot(env,data,{}),data)
+})
+test('SQL statement reuse is bounded, current across writes and safe on rollback',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'snapshot49-')),db=new Store(dir)
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true})})
+  const q='SELECT ? AS sample'
+  assert.equal(db.get(q,'private A').sample,'private A')
+  assert.equal(db.all(q,'private B')[0].sample,'private B')
+  const sql='SELECT value FROM a49'
+  db.db.exec('CREATE TABLE a49(value TEXT)')
+  assert.equal(db.get(sql),undefined)
+  assert.throws(()=>db.tx(()=>{db.sql('INSERT INTO a49 VALUES(?)','temporary');assert.equal(db.get(sql).value,'temporary');throw Error('undo')}),/undo/)
+  assert.equal(db.get(sql),undefined)
+  db.sql('INSERT INTO a49 VALUES(?)','confirmed')
+  assert.equal(db.get(sql).value,'confirmed')
+  for(let i=0;i<300;i++)assert.equal(db.get('SELECT '+i+' n').n,i)
+  assert.ok(db.reads.size<=192)
+})
+test('errors back off and successful polls recover, unchanged snapshots do not redraw',async()=>{
+  const delays=[],views=[],sid='s',st={view:{sid},listeners:new Set([v=>views.push(v)])}
+  let failing=true
+  const env={},data=sample()
+  const refresh=runInNewContext(ui.slice(start,ui.indexOf('function useRoom(',start))+';refresh',{
+    streams:new Map([[sid,st]]),disposed:false,document:{hidden:false},api:async(_,p)=>{
+      if(failing)throw Error('offline')
+      return roomSnapshot(env,data,p)
+    },currentRun:s=>s==='running',isWorkspace:()=>true,clearTimeout(){},setTimeout:(_,ms)=>delays.push(ms)
+  })
+  for(let i=0;i<4;i++)await refresh(sid)
+  failing=false
+  await refresh(sid)
+  await refresh(sid)
+  assert.deepEqual(delays,[7500,15000,30000,30000,1200,1200])
+  assert.equal(views.length,5)
+  assert.equal(st.failures,0)
+})

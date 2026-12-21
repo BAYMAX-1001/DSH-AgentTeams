@@ -274,7 +274,9 @@ export class SessionBridge {
     }
     const input=Object.freeze({role:'user',id:randomUUID(),source:Object.freeze({kind:'user',rpcId}),
       content:Object.freeze(content.map(part=>Object.freeze(part)))})
-    const send=()=>agent.status==='running'?agent.steer(input):agent.followup(input)
+    const submit=()=>agent.status==='running'?agent.steer(input):agent.followup(input)
+    const media=this.room.group?.media
+    const send=()=>media?.sendLeader?media.sendLeader(sid,route.bindingId,actor.id,input,parts,submit):submit()
     if(admit)admit(send)
     else send()
     return receipt
@@ -312,7 +314,14 @@ export class SessionBridge {
       need(m&&!m.deleted&&m.version===p.quote.version,'引用的消息已改变，请重新选择')
       const kind={hand:'交给负责人',forward:'转发',reply:'回复',relay:'接力'}[p.quote.kind]
       need(p.quote.kind!=='hand'||member.id===snap.leader,'只能交给本群负责人')
-      text=field(text,3600)+'\n\n'+kind+' · '+m.name+'\n> '+m.text.slice(0,9600).replaceAll('\n','\n> ')
+      let edition=''
+      if(p.quote.ordinal!==undefined){
+        const {indices,ordinal}=p.quote
+        const file=Array.isArray(indices)&&indices.length===1&&m.media?.find(f=>f.index===indices[0])
+        need(file&&Number.isSafeInteger(ordinal)&&ordinal>0&&m.fileVersions?.[file.index]===ordinal,'所选文件版本已失效，请重新选择')
+        edition=' · 「'+file.name+'」第 '+ordinal+' 版'
+      }
+      text=field(text,3600)+'\n\n'+kind+' · '+m.name+edition+'\n> '+m.text.slice(0,9600).replaceAll('\n','\n> ')
       text=field(text,16000)
     }
     need(work?!member:!!member,work?'团队协作项目不能同时指定个人':'请用 @ 点名一位团队成员')

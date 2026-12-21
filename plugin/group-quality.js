@@ -77,7 +77,7 @@ export class GroupQuality{
     this.view?.set(id,!remaining.length)
     return !remaining.length
   }
-  stamp(run,step){
+  stamp(run,step,historical=false){
     const parts=[step.task,step.kind,criteria(step)]
     const seen=new Set()
     const stack=[run]
@@ -86,7 +86,7 @@ export class GroupQuality{
       if(seen.has(id))continue
       seen.add(id)
       const current=this.step(id)
-      if(!current||!current.current||current.session!==step.session||current.workflow!==step.workflow)return null
+      if(!current||id===run&&!current.current&&!historical||current.session!==step.session||current.workflow!==step.workflow)return null
       const reply=this.reply(id,step.session)
       if(!reply?.text||reply.deleted||reply.owner!==step.team)return null
       const files=this.db.all('SELECT name,digest FROM group_media WHERE session=? AND run=? AND seq=? ORDER BY idx',step.session,id,reply.seq)

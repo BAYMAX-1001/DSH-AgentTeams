@@ -1,6 +1,6 @@
-import {audit,charge,gate,signature} from './policy.js'
+import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
-import {field,need,Notice,routeKey} from './store.js'
+import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
 
 const stale='原群、分支或成员已变化，请回到原群刷新后核对'
@@ -132,6 +132,11 @@ export class GroupMonitor{
     const args=[data.sessionId,data.team]
     const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
     const projects=new Map(data.projects.map(p=>[p.run,p]))
+    const decisions=new Map(),previous=new Map()
+    for(const {run,action,reason,nextRun} of this.group.review.decisions(...args)){
+      decisions.set(run,{action,reason,nextRun})
+      if(nextRun)previous.set(nextRun,run)
+    }
     for(const chain of data.callChains)for(const node of chain.nodes){
       nodes.set(node.run,{...node,goal:chain.key,source:chain.source})
       if(node.via==='delegate'&&projects.get(node.run)?.status==='running'){
@@ -196,20 +201,26 @@ export class GroupMonitor{
         toolCount:r.toolCount,tools:tools.get(p.run)||[],
         context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null},
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
-        actions:[...r.actions]}
+        leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
       // The compaction capability, version and branch ID are owner-only.
       p.compact=this.capability(p)
     }
   }
-  async status(sid,args={}){
+  async status(sid,args={},anchor){
     const offset=offsetOf(args)
     const run=args.run==null?null:field(args.run,128)
     const source=this.group.current(sid)
     const data=await this.room.sessionInfo(sid)
+    const catalog=await this.room.runtime.catalog()
     this.group.current(sid,source.bindingId)
     need(data.canPost&&data.team===source.team&&data.sessionId===sid,stale)
     const roster=this.room.flow.health.roster(sid,source.bindingId)
-    const entries=data.projects.filter(p=>p.execution&&(!run||run===p.run))
+    const snap=this.db.snapshot(source.team)
+    // Count every active job in this root, independent of the details page.
+    // A result turn may see aggregate load but only its own task details.
+    const load=new Map(roster.map(m=>[m.id,{running:0,queued:0,approval:0,recovering:0}]))
+    for(const p of data.projects)if(live.has(p.status)&&load.has(p.member))load.get(p.member)[p.status]++
+    const entries=data.projects.filter(p=>p.execution&&(!run||run===p.run)&&(!anchor||p.anchor===anchor))
       .sort((a,b)=>Number(live.has(b.status))-Number(live.has(a.status))||b.created-a.created)
     const visible=entries.slice(offset,offset+pageSize)
     if(run)need(visible.length,'本群找不到该任务号')
@@ -220,9 +231,19 @@ export class GroupMonitor{
         if(q)x.quality={status:q.status,label:short(q.label),issue:short(q.issues?.[0])}
       }
     }
-    return roster.map(member=>({...member,
-      executions:visible.filter(p=>p.member===member.id).map(p=>p.execution),
-      nextOffset:entries.length>offset+pageSize?offset+pageSize:null}))
+    return roster.map(member=>{
+      const actor=snap.agents.find(a=>a.id===member.id)
+      let model
+      try{model=route(actor,catalog)}catch(error){if(!(error instanceof Notice))throw error}
+      const available=actor.enabled&&!!model&&(!actor.vision||!!model.image)&&!gate(this.db,snap,actor)
+      const tools=['read','read_image','glob','grep','write','edit','web_search','web_fetch','pwsh','bash']
+      return {...member,role:short(actor.role,500),duty:short(actor.duty,500),provider:actor.provider,
+        effort:actor.effort||null,enabled:actor.enabled,modelAvailable:!!model,vision:!!model?.image,
+        policy:actor.policy,permittedTools:tools.filter(name=>!veto(actor,name,{})),load:load.get(actor.id),
+        assignable:available&&!member.leader&&!veto(snap.agents.find(a=>a.id===snap.leader),'team_dispatch',{}),
+        executions:visible.filter(p=>p.member===member.id).map(p=>p.execution),
+        nextOffset:entries.length>offset+pageSize?offset+pageSize:null}
+    })
   }
   service(){return this.ctx.get?this.ctx.get('compaction'):this.ctx.compaction}
   // Owner Web endpoints only. They are never injected into a prompt, the

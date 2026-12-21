@@ -202,8 +202,8 @@ test('idle leader leaves native input and @ claims intact while management opens
 })
 
 test('the room keeps polling running or queued background members without a live leader turn',async()=>{
-  const data=room(),st={listeners:new Set([()=>{}])},delays=[]
-  const refresh=runInNewContext(part('const refresh=async(sid,force=false)','function useRoom(')+';refresh',{
+  const data=room(),st={view:{sid},listeners:new Set([()=>{}])},delays=[]
+  const refresh=runInNewContext(part('function unpack49(','function useRoom(')+';refresh',{
     streams:new Map([[sid,st]]),disposed:false,document:{hidden:false},api:async()=>data,
     currentRun:status=>status==='running',isWorkspace:()=>true,clearTimeout(){},setTimeout:(_,ms)=>delays.push(ms)
   })

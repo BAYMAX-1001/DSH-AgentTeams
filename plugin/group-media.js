@@ -51,7 +51,7 @@ function nativeMedia(events){
 // every identity against the original plugin job and the public user row.
 function legacyPictures(db,sid,team,events,items,saved){
   const starts=new Map(),seen=new Set(),users=new Map()
-  for(const msg of items)if(msg.kind==='user'&&msg.mine&&!msg.deleted&&!msg.agent&&!saved.has(msg.key))
+  for(const msg of items)if(msg.kind==='user'&&msg.mine&&!msg.agent&&!saved.has(msg.key))
     users.set(msg.run,msg)
   if(!users.size)return
   for(const {type,data} of events){
@@ -168,11 +168,28 @@ export class GroupMedia{
         bytes INTEGER NOT NULL,mediaType TEXT,ref TEXT,digest TEXT NOT NULL,parents TEXT NOT NULL,
         PRIMARY KEY(session,run,seq,idx));
       CREATE TABLE IF NOT EXISTS group_media_data(
-        session TEXT NOT NULL,digest TEXT NOT NULL,data BLOB NOT NULL,PRIMARY KEY(session,digest));`)
+        session TEXT NOT NULL,digest TEXT NOT NULL,data BLOB NOT NULL,PRIMARY KEY(session,digest));
+      CREATE TABLE IF NOT EXISTS group_leader_media(
+        session TEXT NOT NULL,item TEXT NOT NULL,team TEXT NOT NULL,binding TEXT NOT NULL,
+        lineage TEXT NOT NULL,PRIMARY KEY(session,item));`)
   }
 
   decorate(sid,snap,items,events=[]){
     const native=nativeMedia(events),saved=new Map()
+    // A file handed to the main DSH agent is committed as user/message,
+    // but it is still a copy. Restore the original withdrawal chain.
+    const handed=native.size?this.db.all('SELECT * FROM group_leader_media WHERE session=?',sid):[]
+    const binding=handed.length&&this.group.current(sid).bindingId
+    for(const entry of handed){
+      const batch=native.get(entry.item)
+      if(!batch)continue
+      const lineage=JSON.parse(entry.lineage)
+      if(entry.team!==snap.id||entry.binding!==binding||batch.length!==lineage.length){
+        native.delete(entry.item)
+        continue
+      }
+      batch.forEach((row,i)=>Object.assign(row,lineage[i]))
+    }
     // seq=0 is the launch message which Store.begin appends after onBegin.
     // Never associate a later correction or a private project message with it.
     const rows=this.db.all(`SELECT gm.*,CASE WHEN gm.seq=0 THEN
@@ -187,12 +204,23 @@ export class GroupMedia{
       saved.get(key).push({...row,ref:row.ref&&JSON.parse(row.ref),parents:JSON.parse(row.parents)})
     }
     if(events.some(e=>e.type==='command/done'))legacyPictures(this.db,sid,snap.id,events,items,saved)
-    const visible=new Set(items.filter(m=>!m.deleted).map(m=>m.key))
-    for(const m of items){
-      if(m.deleted)continue
+    const visible=new Set(items.filter(m=>!m.deleted).map(m=>m.key)),ordinals=new Map()
+    // Count original publications in feed order, including withdrawn slots.
+    // A mark revision, a transfer or a leader's link is never a new edition.
+    const ordered=items.filter(m=>native.has(m.key)||saved.has(m.key)).sort((a,b)=>a.time-b.time)
+    for(const m of ordered){
       const batch=native.get(m.key)||saved.get(m.key)?.filter(r=>r.run===m.run&&(r.seq?m.kind==='reply':m.kind==='user'))
       if(!batch?.length)continue
-      const rows=batch.map(row=>valid(row)&&row.parents.every(p=>visible.has(p))?row:null)
+      const rows=batch.map((row,index)=>{
+        if(!valid(row)||!row.parents.every(p=>visible.has(p)))return null
+        if(!row.parents.length){
+          const name=row.name.normalize('NFC'),ordinal=(ordinals.get(name)||0)+1
+          ordinals.set(name,ordinal)
+          if(!m.deleted)(m.fileVersions??={})[index]=ordinal
+        }
+        return row
+      })
+      if(m.deleted)continue
       this.sources.set(m,rows)
       const media=rows.map((r,i)=>r&&meta(r,i)).filter(Boolean)
       if(media.length)m.media=media
@@ -266,6 +294,28 @@ export class GroupMedia{
     return {...meta(row,request.index),data:data.toString('base64')}
   }
 
+  // User uploads and native leader attachments stay separate from the
+  // frozen member-delivery endpoint. Neither a path nor a ref is an input.
+  async downloadShared({session:sid,bindingId,team,key,run,index,version,ordinal}){
+    need(typeof sid==='string'&&bindingId&&Number.isSafeInteger(index)&&index>=0&&
+      Number.isSafeInteger(ordinal)&&ordinal>0,unavailable)
+    const check=()=>need(this.group.current(sid,bindingId).team===team,stale)
+    check()
+    await this.group.room.sessions.check(sid,team)
+    const entries=(await this.group.feed(sid,bindingId)).filter(m=>m.key===key)
+    const m=entries[0]
+    need(entries.length===1&&!m.deleted&&m.version===version&&m.run===run&&m.fileVersions?.[index]===ordinal&&
+      (m.mine||key.startsWith('a:'))&&m.kind!=='reply',unavailable)
+    const row=this.sources.get(m)?.[index]
+    need(row&&!row.parents.length&&(row.ref||row.session===sid&&row.run===run&&row.seq===0),unavailable)
+    const data=await this.bytes(sid,row)
+    await this.group.room.sessions.check(sid,team)
+    check()
+    const mark=this.db.get('SELECT version,data FROM group_marks WHERE session=? AND item=?',sid,key)
+    need((mark?.version||0)===version&&!JSON.parse(mark?.data||'{}').deleted,unavailable)
+    return {...meta(row,index),data:data.toString('base64')}
+  }
+
   async location(request){
     const {row,data,m}=await this.resolveDelivery(request)
     // Never open a path supplied by a client, an edited link or a new
@@ -286,6 +336,24 @@ export class GroupMedia{
     if(!ref)this.db.sql('INSERT OR IGNORE INTO group_media_data VALUES(?,?,?)',sid,hash,data)
     this.db.sql('INSERT INTO group_media VALUES(?,?,?,?,?,?,?,?,?,?,?)',sid,run,seq,idx,part.type,part.name,
       data.length,part.mediaType||null,ref?JSON.stringify(ref):null,hash,JSON.stringify(parents))
+  }
+
+  // Keep only provenance and integrity information. DSH owns the bytes.
+  // The inbox call is synchronous and may already be in a control transaction.
+  sendLeader(sid,binding,leader,input,parts,send){
+    const transfer=this.transfers.get(parts)
+    if(!transfer)return send()
+    need(transfer.sid===sid&&transfer.binding===binding&&transfer.target.id===leader&&
+      transfer.rows.length===input.content.length-1,stale)
+    this.validate(transfer)
+    const key='u:'+input.id
+    const lineage=transfer.rows.map(row=>({parents:[...row.parents,transfer.key],digest:row.digest}))
+    this.db.sql('INSERT INTO group_leader_media VALUES(?,?,?,?,?)',sid,key,transfer.team,binding,JSON.stringify(lineage))
+    try{return send()}
+    catch(e){
+      this.db.sql('DELETE FROM group_leader_media WHERE session=? AND item=?',sid,key)
+      throw e
+    }
   }
 
   // Called inside Store.begin, after the receiving run has been bound. Only

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {Store,Notice} from '../plugin/store.js'
 import {TeamRoom} from '../plugin/teamroom.js'
@@ -23,7 +23,7 @@ function fixture(t){
     const call={task,member,prompt,request,signal,meta,branch}
     calls.push(call)
     await f.execute?.(call)
-    return {text:'交付 '+member.name,model:member.model,provider:member.provider,sessionId:branch,tokens:7}
+    return {text:f.reply?.(call)??'交付 '+member.name,model:member.model,provider:member.provider,sessionId:branch,tokens:7}
   }}
   let flow=new Flow(db,runtime),room=new TeamRoom(db,runtime,{},ctx)
   flow.team=room
@@ -126,6 +126,28 @@ test('DAG edges unlock immediately without a stage barrier, retries release only
   assert.equal((await f.room.sessionInfo('main')).callChains.length,1)
   assert.deepEqual((await f.room.sessionInfo('other')).workflows,[])
   await assert.rejects(f.act(w.tasks[1],'rework',{text:'再试'}),Notice)
+})
+
+test('ready successors inherit priority without bypassing a busy member or a prerequisite',async t=>{
+  const f=fixture(t),release=Promise.withResolvers(),park=Promise.withResolvers()
+  f.execute=async({member,task})=>{
+    if(member.id!==f.c)await release.promise
+    else if(f.w.step(task.run).node==='hold')await park.promise
+  }
+  const draft=await f.draft([node('A',f.a),node('B',f.b),node('hold',f.c),
+    node('C',f.c,['A']),node('D',f.c,['B'])])
+  await f.command('confirm',draft)
+  const [a,b]=f.list()[0].tasks
+  try{
+    await f.act(b,'priority',{member:f.b,priority:'high'})
+    release.resolve()
+    await Promise.all([f.wait(a),f.wait(b)])
+    assert.equal(f.calls.length,3)
+    assert.equal(f.list()[0].tasks[4].run,undefined)
+  }finally{release.resolve();park.resolve()}
+  await f.drain()
+  assert.deepEqual(f.calls.slice(-2).map(x=>f.w.step(x.task.run).node),['D','C'])
+  assert.equal(f.list()[0].state,'done')
 })
 
 test('pool never steals named work, honours model filters, waits for an idle member and permits appending with approval',async t=>{
@@ -260,4 +282,173 @@ test('quality result gates dependants, explicit opt-in adds just one fix and rev
   assert.equal(w.state,'done')
   assert.equal(f.calls.length,5)
   assert.equal(f.w.repair(w.tasks[1].run),false)
+})
+
+async function graph42(f,options={}){
+  const draft=await f.draft([node('A',f.a,[],{acceptance:['检查附件']}),node('B',f.b),
+    node('C',f.c,['A'],{acceptance:['核对原文']}),node('D',f.a,['C','B'])],options)
+  await f.command('confirm',draft)
+  await f.drain()
+  return f.list()[0]
+}
+function reports42(f){
+  const paths=[]
+  f.reply=({task})=>{
+    if(f.w.step(task.run).node==='A'){
+      const dir=join(f.db.base,'workspaces','teams',f.team,task.id,'deliverables')
+      mkdirSync(dir,{recursive:true})
+      const file=join(dir,'result.md')
+      paths.push(file)
+      writeFileSync(file,'revision '+paths.length)
+      return '原始报告第'+paths.length+'版 deliverables/result.md\n验收1：通过 | 文件核对成功'
+    }
+    return '检查已完成\n验收1：通过 | 有原文依据'
+  }
+  return paths
+}
+const preview42=(f,run,includeSource=false)=>f.command('previewRerun',{
+  id:f.list()[0].id,version:f.list()[0].version,run,includeSource})
+
+test('versioned rework previews transitive impact, keeps unrelated results and binds every edge to its original file version',async t=>{
+  const f=fixture(t),files=reports42(f)
+  const initial=await graph42(f)
+  const [a,b,c,d]=initial.tasks
+  assert.equal(initial.state,'done')
+  const preview=await preview42(f,a.run,true)
+  assert.deepEqual(preview.affected.map(s=>s.id),['A','C','D'])
+  assert.deepEqual(preview.preserved,['B'])
+  assert.equal(preview.source.files[0].name,'result.md')
+  assert.equal(f.calls.length,4)
+  await assert.rejects(f.command('rerun',{...preview,confirmed:false}),Notice)
+  await assert.rejects(f.command('rerun',{...preview,includeSource:false}),Notice)
+  await assert.rejects(f.command('rerun',{...preview,run:b.run}),Notice)
+  const one={...preview,note:'只修正标题'}
+  const race=await Promise.allSettled([f.command('rerun',one),f.command('rerun',one)])
+  assert.equal(race.filter(r=>r.status==='fulfilled').length,1)
+  await f.drain()
+  const revised=f.list()[0]
+  assert.equal(revised.state,'done',JSON.stringify(revised.tasks.map(r=>r.reason)))
+  const [a2,b2,c2,d2]=revised.tasks
+  assert.equal(f.calls.length,7)
+  assert.equal(b2.run,b.run)
+  assert.notEqual(a2.run,a.run)
+  assert.equal(a2.versions.length,2)
+  assert.notEqual(a2.versions[0].files[0].digest,a2.versions[1].files[0].digest)
+  assert.match(f.calls[4].prompt,/原始报告第1版/)
+  assert.match(f.calls[4].prompt,/只修正标题/)
+  assert.match(f.calls[5].prompt,/原始报告第2版/)
+  assert.deepEqual(f.w.step(c.run).afterRuns,[a.run])
+  assert.deepEqual(f.w.step(d.run).afterRuns,[c.run,b.run])
+  assert.deepEqual(f.w.step(d2.run).afterRuns,[c2.run,b.run])
+  await f.restart()
+  const history=await preview42(f,a.run)
+  assert.equal(history.source.ordinal,1)
+  assert.deepEqual(history.affected.map(s=>s.id),['C','D'])
+  const reads=[]
+  f.execute=async({task,prompt,member})=>{
+    if(f.w.step(task.run).node!=='C')return
+    const source=prompt.match(/"source":"(m:\d+)"/)?.[1]
+    const index=Number(prompt.match(/"index":(\d+)/)?.[1])
+    const result=await f.room.group.media.read('main',source,member,{index})
+    reads.push(JSON.parse(result.text).text)
+  }
+  await f.command('rerun',history)
+  await f.drain()
+  assert.deepEqual(reads,['revision 1'])
+  const [a3,b3,c3,d3]=f.list()[0].tasks
+  assert.equal(f.calls.length,9)
+  assert.equal(a3.run,a2.run)
+  assert.equal(b3.run,b.run)
+  assert.deepEqual(f.w.step(c3.run).afterRuns,[a.run])
+  assert.deepEqual(c3.versions.at(-1).reference,{run:a.run,ordinal:1})
+  assert.match(f.calls[7].prompt,/原始报告第1版/)
+  assert.doesNotMatch(f.calls[7].prompt,/原始报告第2版/)
+  assert.equal(c3.quality.status,'passed')
+  assert.deepEqual(f.w.step(d3.run).afterRuns,[c3.run,b.run])
+  assert.equal(f.list()[0].state,'done')
+  await f.restart()
+  assert.equal(f.calls.length,9)
+  assert.equal(files.length,2)
+  assert.deepEqual(f.db.all('PRAGMA foreign_key_check'),[])
+})
+
+test('rerun rejects withdrawn, edited, cross-session or changed files before consuming a single slot',async t=>{
+  const f=fixture(t),files=reports42(f)
+  const [a,b,c,d]=(await graph42(f)).tasks
+  const p=await preview42(f,a.run)
+  assert.ok((await preview42(f,d.run)).blocked)
+  await assert.rejects(f.command('rerun',{...p,token:'invalid'}),Notice)
+  await assert.rejects(f.command('rerun',{...p,session:'other',bindingId:f.room.workspace.route('other').bindingId}),Notice)
+  writeFileSync(files[0],'tampered')
+  await assert.rejects(f.command('rerun',p),Notice)
+  writeFileSync(files[0],'revision 1')
+  const original=f.db.get("SELECT seq FROM messages WHERE thread=? AND json_extract(data,'$.kind')='user' LIMIT 1",a.thread)
+  for(const key of ['m:'+original.seq,f.list()[0].anchor]){
+    f.db.sql('INSERT INTO group_marks VALUES(?,?,?,?)','main',key,1,'{"edited":true}')
+    await assert.rejects(f.command('rerun',p),Notice)
+    f.db.sql('DELETE FROM group_marks WHERE session=? AND item=?','main',key)
+  }
+  const row=f.w.step(c.run)
+  const message=f.room.group.plan.answer(row)
+  f.db.sql('INSERT INTO group_marks VALUES(?,?,?,?)','main','m:'+message.seq,1,'{"deleted":true}')
+  await assert.rejects(f.command('rerun',p),Notice)
+  assert.equal(f.list()[0].tasks[2].versions[0].available,false)
+  assert.equal(f.list()[0].tasks[2].versions[0].excerpt,'')
+  assert.equal(f.calls.length,4)
+  assert.deepEqual(f.list()[0].tasks.map(t=>t.run),[a.run,b.run,c.run,d.run])
+})
+
+test('upgrading a finished plan preserves its original inputs and leaves no side effects after an invalid confirmation',async t=>{
+  const f=fixture(t)
+  reports42(f)
+  const w=await graph42(f)
+  const [a,b,c,d]=w.tasks
+  // Simulate a v0.41 store before the per-execution dependency table existed.
+  f.db.db.exec('DROP TABLE group_workflow_inputs')
+  await f.restart()
+  assert.equal(f.calls.length,4)
+  const p=await preview42(f,a.run,true)
+  await assert.rejects(f.command('rerun',{...p,note:'新'.repeat(2001)}),Notice)
+  assert.equal(f.list()[0].version,w.version)
+  assert.equal(f.db.get('SELECT COUNT(*) n FROM group_workflow_inputs').n,0)
+  await f.command('rerun',{...p,note:'仅此轮核对标题格式'})
+  await f.drain()
+  assert.deepEqual(f.w.step(c.run).afterRuns,[a.run])
+  assert.deepEqual(f.w.step(d.run).afterRuns,[c.run,b.run])
+  assert.equal(f.list()[0].state,'done')
+  const historical=await preview42(f,a.run,true)
+  await f.command('rerun',historical)
+  await f.drain()
+  assert.doesNotMatch(f.calls[7].prompt,/仅此轮核对标题格式/)
+  assert.doesNotMatch(f.calls[8].prompt,/仅此轮核对标题格式/)
+  assert.equal(f.list()[0].tasks[1].run,b.run)
+  assert.equal(f.list()[0].state,'done')
+})
+
+test('reruns retain the original approval even if the team setting has since been relaxed',async t=>{
+  const f=fixture(t)
+  const team=f.db.profiles().find(p=>p.id===f.team)
+  f.db.save({...team,approval:true},models)
+  const draft=await f.draft([node('A',f.a),node('B',f.b,['A'])])
+  await f.command('confirm',draft)
+  await f.drain()
+  const approve=async(index,slot)=>{
+    const row=f.list()[0].tasks[index]
+    assert.equal(row.status,'approval')
+    f.flow.approve(row.thread,row.run,slot,true)
+    await f.drain()
+  }
+  for(const i of [0,1])for(const slot of ['plan','final'])await approve(i,slot)
+  assert.equal(f.list()[0].state,'done')
+  f.db.save({...f.db.profiles().find(p=>p.id===f.team),approval:false},models)
+  const p=await preview42(f,f.list()[0].tasks[0].run)
+  assert.equal(p.approval,true)
+  await f.command('rerun',p)
+  await f.drain()
+  assert.equal(f.calls.length,2)
+  await approve(1,'plan')
+  assert.equal(f.calls.length,3)
+  assert.ok((await preview42(f,p.run)).blocked)
+  await approve(1,'final')
+  assert.equal(f.list()[0].state,'done')
 })

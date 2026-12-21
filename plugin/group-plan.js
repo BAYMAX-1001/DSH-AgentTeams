@@ -278,7 +278,9 @@ export class GroupPlan {
     return {task,input}
   }
   advance(root){
-    for(const row of this.rows(root)){
+    const pending=this.rows(root).filter(r=>r.status==='queued'||r.skipped)
+    const ranked=this.room.group.control?.ordered?.(pending)??pending
+    for(const row of ranked.sort((a,b)=>a.stage-b.stage)){
       if(this.room.closing||this.room.flow.closing)return
       if(row.status!=='queued'&&!row.skipped)continue
       // Atomically claim a queued step. Concurrent settlement or recovery

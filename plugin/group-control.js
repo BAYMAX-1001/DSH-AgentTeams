@@ -8,7 +8,8 @@ const busy='原成员仍在执行或有待处理消息，请等待退出后核�
 const paused='这条分支已暂停后续派发，请用户在群内继续'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const retryable=new Set(['interrupted','blocked','cancelled'])
-const operations={retry:'重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工',stop:'停止',pause:'暂停后续',continue:'继续',supplement:'补充要求'}
+const priorities={high:1,normal:0,low:-1}
+const operations={retry:'重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工',stop:'停止',pause:'暂停后续',continue:'继续',supplement:'补充要求',priority:'调整优先级'}
 
 // Surface a diagnosis, never the host's raw error, a tool argument or a model trace.
 const failures=[
@@ -47,6 +48,9 @@ export class GroupControl{
       CREATE TABLE IF NOT EXISTS group_controls(
         run TEXT PRIMARY KEY REFERENCES team_session_runs(run), revision INTEGER DEFAULT 0,
         paused INTEGER DEFAULT 0, stopped INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS group_priorities(
+        run TEXT PRIMARY KEY REFERENCES team_session_runs(run),
+        level TEXT NOT NULL CHECK(level IN ('high','normal','low')));
       CREATE TABLE IF NOT EXISTS group_replacements(
         previousRun TEXT PRIMARY KEY REFERENCES team_session_runs(run),
         run TEXT NOT NULL UNIQUE REFERENCES team_session_runs(run),op TEXT NOT NULL);
@@ -116,9 +120,22 @@ export class GroupControl{
     return this.db.get(`SELECT r.run,r.thread,r.team,r.kind,r.member,r.session,r.request AS command,
       t.status,t.updated,j.waiting,g.anchor,g.sender,g.parent,g.chain`+scope+' AND r.run=? AND r.session=?',run,sid)
   }
+  priority(run){
+    return this.db.get('SELECT level FROM group_priorities WHERE run=?',run)?.level||'normal'
+  }
+  rank(run){return priorities[this.priority(run)]}
+  // Only order work that has not started. Equal priorities retain the
+  // scheduler's existing order. Never displace in-flight model requests.
+  ordered(rows){
+    return rows.map(row=>({row,rank:this.rank(row.run)})).sort((a,b)=>b.rank-a.rank).map(x=>x.row)
+  }
+  wakeWaiting(sid){
+    for(const wake of this.ordered([...this.waiters].filter(w=>w.sid===sid)))wake()
+  }
   receipt(row,team){
     const {db}=this,{run,thread,member,status,session}=row
     const ctrl=db.get('SELECT * FROM group_controls WHERE run=?',run)
+    const priority=this.priority(run)
     const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
     const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
@@ -168,7 +185,8 @@ export class GroupControl{
     if(main)set('replaced','已交给负责人','接管要求已发到主会话，原分支记录保留。')
     else if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
     else if(!ctrl?.stopped&&['running','approval','queued'].includes(status)){
-      if(!checking&&(!approval||approval==='plan'))state.actions.push('supplement')
+      if(!checking&&supplements.length<10&&(!approval||approval==='plan'))state.actions.push('supplement')
+      if(!checking&&!scopeHold?.stopped&&approval!=='final')state.actions.push('priority')
       if(!checking&&status!=='approval'&&!scopeHold?.paused)state.actions.push(held?'continue':'pause')
       state.actions.push('stop')
     }else if(!checking&&!this.room.flow.active.has(thread)&&(retryable.has(status)||state.state==='done')){
@@ -190,12 +208,12 @@ export class GroupControl{
     const changed=inputs.some(i=>i.mark&&(JSON.parse(i.mark).deleted||JSON.parse(i.mark).edited))
     if(changed||scopeHold?.stopped||scopeHold?.paused)state.actions=state.actions.filter(a=>!['retry','reassign','rework','takeover'].includes(a))
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
-    return {...state,accepted,acceptedAt:stages.find(s=>s.accepted!=null)?.accepted??null,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
+    return {...state,priority,accepted,acceptedAt:stages.find(s=>s.accepted!=null)?.accepted??null,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
       started:stages[0]?.started,ended:last?.ended,request:last?.request,replySeq:reply?.seq,
       elapsedMs:stages.reduce((sum,s)=>sum+(s.started?Math.max(0,(s.ended??(status==='running'?now:row.updated))-s.started):0),0),
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,
       warning:toolCount?'原分支已调用工具，请先核对结果，避免重复操作。':'',
-      version:digest([run,status,row.updated,ctrl,scopeHold,prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
+      version:digest([run,status,row.updated,ctrl,priority,scopeHold,prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
         last?.request,last?.state,accepted,toolCount,supplements,team.agents.map(a=>[a.id,a.revision,a.duty])])}
   }
   decorate(data){
@@ -243,6 +261,7 @@ export class GroupControl{
     need(root.team===p.team&&root.bindingId===p.bindingId&&room.sessions.current(room.sessions.binding(p.session),session),stale)
     const row=this.row(p.session,p.run)
     need(row&&row.thread===p.thread&&row.team===p.team,stale)
+    need(p.member===undefined||p.member===row.member,stale)
     const snap=this.db.snapshot(p.team)
     const receipt=this.receipt(row,snap)
     need(receipt.version===p.version&&receipt.actions.includes(p.op),stale)
@@ -381,7 +400,7 @@ export class GroupControl{
           signal.removeEventListener('abort',wake)
           resolve()
         }
-        this.waiters.add(wake)
+        this.waiters.add(Object.assign(wake,{run,sid}))
         signal.addEventListener('abort',wake,{once:true})
       })
     }
@@ -393,11 +412,19 @@ export class GroupControl{
     const {op,run,thread}=p
     const stop=op==='stop'
     const text=op==='supplement'?field(p.text,4000):''
-    let active
+    let active,noteId
     db.tx(()=>{
       const {row,snap}=this.validate(p,session)
+      // A composer chip pins both a member and a specific run. Never infer a
+      // destination from the member's most recent branch or start a new job.
+      if(op==='supplement'&&p.member!==undefined)
+        need(p.member===row.member&&p.confirmed===true&&!this.isStopped(p.session,run),stale)
+      if(op==='priority'){
+        need(p.member===row.member&&p.confirmed===true&&typeof p.priority==='string'&&Object.hasOwn(priorities,p.priority),stale)
+        need(!this.isStopped(p.session,run),stale)
+      }
       const d=db.detail(thread),member=d.snapshot.agents.find(m=>m.id===row.member)
-      if(!stop&&op!=='pause'){
+      if(!stop&&op!=='pause'&&op!=='priority'){
         room.group.validateExecution({snap:d.snapshot,parentSession:p.session,run},member)
         const why=gate(db,snap,member)
         need(!why,why)
@@ -406,6 +433,11 @@ export class GroupControl{
       if(row.status==='running')need(active&&!active.controller.signal.aborted,stale)
       db.sql('INSERT OR IGNORE INTO group_controls(run) VALUES(?)',run)
       db.sql('UPDATE group_controls SET revision=revision+1 WHERE run=?',run)
+      if(op==='priority'){
+        db.sql('INSERT INTO group_priorities VALUES(?,?) ON CONFLICT(run) DO UPDATE SET level=excluded.level',run,p.priority)
+        audit(db,thread,'用户',operations[op],member.name+' · '+({high:'高',normal:'普通',low:'低'})[p.priority])
+        return
+      }
       if(stop){
         db.sql('UPDATE group_controls SET stopped=1,paused=0 WHERE run=?',run)
         db.sql("UPDATE group_notes SET status='cancelled' WHERE run=? AND status='queued'",run)
@@ -419,7 +451,7 @@ export class GroupControl{
         }
       }else if(op==='supplement'){
         need(db.get('SELECT count(*) n FROM group_notes WHERE run=?',run).n<10,'本次补充已达上限，请另行点名')
-        const noteId=randomUUID()
+        noteId=randomUUID()
         db.sql("INSERT INTO group_notes(id,run,body,status) VALUES(?,?,?,'queued')",noteId,run,text)
         db.log(thread,{kind:'intervention',run,phase:'补充要求',name:'用户',text,noteId})
         if(row.status==='approval'&&d.waiting.slot==='plan'){
@@ -430,10 +462,11 @@ export class GroupControl{
       db.sql('UPDATE threads SET updated=? WHERE id=? AND run=?',Date.now(),thread,run)
       audit(db,thread,'用户',operations[op],member.name)
     })
+    if(op==='priority')return {run,thread,member:p.member,priority:p.priority}
     if(stop)active?.controller.abort()
-    for(const wake of [...this.waiters])wake()
+    this.wakeWaiting(p.session)
     room.group.plan?.settle?.(run)
     if(stop)room.group.dispatch?.settle(run)
-    return {run,thread}
+    return noteId&&p.member!==undefined?{run,thread,member:p.member,noteId,status:'queued'}:{run,thread}
   }
 }

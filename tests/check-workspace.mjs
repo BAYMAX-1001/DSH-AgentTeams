@@ -302,9 +302,19 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   const file=await api('groupFile',request)
   assert.equal((await api('groupFileLocation',request)).relativePath,'deliverables/报告 38.md')
   assert.ok((await api('qqSessions')).sessions.some(s=>s.id===reportRoot.session))
+  assert.ok((await api('channelSessions')).sessions.some(s=>s.id===reportRoot.session))
+  const first49=await api('sessionInfo',{session:reportRoot.session,protocol:1})
+  assert.equal(first49.format,'full')
+  const poll49=()=>api('sessionInfo',{session:reportRoot.session,protocol:1,revision:first49.revision})
+  const stable49=await poll49()
+  assert.ok(['delta','same'].includes(stable49.format))
   assert.equal(Buffer.from(file.data,'base64').toString(),'# 交付报告\n\n**完成**')
   await assert.rejects(api('groupFile',{...request,session:other}))
   await api('groupMark',{...request,op:'delete',confirmed:true})
+  const changed49=await poll49()
+  assert.equal(changed49.format,'delta')
+  assert.ok(changed49.delta.group.some(m=>m?.key===meta.key&&m.deleted))
+  console.log('Channel targets and withdrawal through incremental room snapshots OK')
   await assert.rejects(api('groupFile',request))
   await assert.rejects(api('groupFileLocation',request))
   console.log('DSH Web groupFile authorized Markdown delivery, cross-session isolation and deletion OK')
@@ -354,4 +364,56 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
     assert.equal(complete41.filter(m=>m.kind==='reply'&&m.text.includes('RESULT41-'+tag)).length,1)
   }
   console.log('DSH Web async same-member overlap, distinct results B before A, original anchors OK')
+  const plan42=(op,params)=>api('groupWorkflow',{...reportRoot,...params,op})
+  const proposed=await plan42('draft',{goal:'检查分支间的文件引用',tasks:[
+    {id:'first',member:author,task:'FILE-38'},
+    {id:'parallel',member:b,task:'核对文案'},
+    {id:'review',member:b,after:['first'],task:'核对附件'},
+    {id:'final',member:lead,after:['parallel','review'],task:'汇总附件与文案'}
+  ]})
+  const done42=async()=>{
+    let w
+    for(let i=0;i<140;i++){
+      w=(await view()).workflows.find(v=>v.id===proposed.id)
+      if(w.state==='done')return w
+      await delay(150)
+    }
+    assert.fail(JSON.stringify(w.tasks.map(t=>[t.id,t.status,t.reason])))
+  }
+  await plan42('confirm',{...proposed,confirmed:true})
+  const original42=await done42()
+  const first42=original42.tasks[0].run
+  const preview42=await plan42('previewRerun',{id:original42.id,version:original42.version,run:first42,includeSource:false})
+  assert.deepEqual(preview42.affected.map(t=>t.id),['review','final'])
+  assert.equal(preview42.source.files[0].name,'报告 38.md')
+  const confirm42={id:original42.id,version:original42.version,run:first42,includeSource:false,token:preview42.token}
+  await assert.rejects(plan42('rerun',confirm42))
+  await plan42('rerun',{...confirm42,confirmed:true,note:'请复核交付'})
+  await assert.rejects(plan42('rerun',{...confirm42,confirmed:true}))
+  const revised42=await done42()
+  assert.deepEqual(revised42.tasks.map(t=>t.versions.length),[1,1,2,2])
+  assert.deepEqual(revised42.tasks.map((t,i)=>t.run===original42.tasks[i].run),[true,true,false,false])
+  const listed42=await view()
+  assert.deepEqual(listed42.projects.find(p=>p.run===revised42.tasks[3].run).parents,
+    [original42.tasks[1].run,revised42.tasks[2].run])
+  assert.deepEqual(listed42.projects.find(p=>p.run===original42.tasks[3].run).parents,
+    [original42.tasks[1].run,original42.tasks[2].run])
+  console.log('DSH Web preview, pinned file version and selective workflow rerun OK')
+  await api('sessionPost',{...reportRoot,target:lead,text:'ASK44-REVIEW 请报告作者给出数值，交看图复核后汇总。',requestId:'cross-check-44'})
+  const group44=await wait41('review did not return to its original request',ms=>answered(ms,'SUMMARY44-OK'))
+  const root44=group44.find(m=>m.mine&&m.text.includes('ASK44-REVIEW'))
+  const summary44=group44.filter(m=>m.text.includes('SUMMARY44-OK')&&m.key.startsWith('a:'))
+  assert.equal(summary44.length,1)
+  assert.equal(summary44[0].replyTo,root44.key)
+  const report44=await view()
+  const branches44=report44.projects.filter(p=>p.anchor===root44.key)
+  assert.equal(branches44.length,2)
+  const initial44=branches44.find(p=>p.member===author)
+  const verified44=branches44.find(p=>p.member===a)
+  assert.equal(verified44.execution.followupOf,initial44.run)
+  assert.equal(initial44.execution.leaderReview.action,'review')
+  assert.equal(initial44.execution.leaderReview.nextRun,verified44.run)
+  assert.equal(verified44.execution.leaderReview.action,'accept')
+  assert.equal(group44.filter(m=>m.kind==='reply'&&m.anchor===root44.key).length,2)
+  console.log('DSH Web two different workers, leader review, acceptance, original root and single summary OK')
 }

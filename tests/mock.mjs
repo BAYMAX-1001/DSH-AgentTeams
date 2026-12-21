@@ -104,7 +104,31 @@ export const mock=http.createServer(async(req,res)=>{
     }else dispatch41.overlap=dispatch41.waiting
     reply41='RESULT41-'+task41[1]
   }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
-  const text = reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+  // Use the actual receipt rather than a synthetic run id. Validate that
+  // the reviewer receives the report and both return to the same leader.
+  const read=m=>typeof m.content==='string'?m.content:(m.content||[]).map(part=>part.text||'').join('\n')
+  const req44=input.messages.findLastIndex(m=>m.role==='user'&&/ASK44-REVIEW|TASK44-(?:VERIFY|WRITE)/.test(read(m)))
+  let reply44,invoke44
+  if(req44>=0){
+    const request=read(input.messages[req44])
+    const called=input.messages.slice(req44+1).some(m=>m.role==='tool')
+    if(request.includes('【团队任务回执】')){
+      const run=request.match(/"results":\[\{.*?"run":"([^"]+)"/)?.[1]
+      const accept=request.includes('VERIFY44-OK')
+      reply44=called?(accept?'SUMMARY44-OK':'ACK44-REVIEW'):'PENDING44'
+      if(!called&&run&&request.includes('VALUE44-128')){
+        const d=accept?{run,action:'accept',reason:'核对结果与原始交付一致'}:
+          {run,action:'review',reason:'TASK44-VERIFY 检查交付数值与原要求是否一致',member:'看图'}
+        invoke44=['group_review',{decisions:[d]}]
+      }
+    }else if(model==='vision'){
+      reply44=request.includes('TASK44-VERIFY')?(recent.includes('VALUE44-128')?'VERIFY44-OK':'VERIFY44-MISSING'):'VALUE44-128'
+    }else if(request.includes('ASK44-REVIEW')){
+      reply44='ACK44-SUBMITTED'
+      if(!called)invoke44=['group_mention',{tasks:[{member:'报告作者',task:'TASK44-WRITE 提交原始数值'}]}]
+    }
+  }
+  const text = reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
@@ -123,7 +147,8 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
-  if(ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
+  if(invoke44)return call(...invoke44)
+  if(!reply44&&ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
   if(markdown&&!reply41&&!input.messages.some(m=>m.role==='tool'))
     return call('write',{file_path:'deliverables/报告 38.md',content:'# 交付报告\n\n**完成**'})
   if(prompt.includes('COPY-13')&&prompt.includes('这是隔离代码任务')){

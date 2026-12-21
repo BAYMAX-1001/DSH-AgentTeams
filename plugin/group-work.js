@@ -124,7 +124,7 @@ export class GroupWork{
       return {anchor:key,mode,affected:runs.length}
     })
     for(const controller of abort)controller.abort()
-    for(const wake of [...control.waiters])wake()
+    control.wakeWaiting(sid)
     for(const run of runs)room.group.plan.settle(run)
     room.group.dispatch?.wake(sid)
     await room.group.workflow?.wake(sid)

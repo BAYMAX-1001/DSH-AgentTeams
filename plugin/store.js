@@ -62,8 +62,21 @@ export class Store {
       this.finish(row.id, row.run, 'recovering', '上次进程中断，正在检查已完成步骤。')
     }
   }
-  all(q, ...args) { return this.db.prepare(q).all(...args) }
-  get(q, ...args) { return this.db.prepare(q).get(...args) }
+  // Snapshot assembly repeats the same reads across all team members. Reuse
+  // only positional read statements, never query results or bound values.
+  reads=new Map()
+  readStatement(q,n){
+    if(q.length>4096||!/^\s*(?:SELECT|WITH)\b/i.test(q))return this.db.prepare(q)
+    const key=n+' '+q
+    const saved=this.reads.get(key)
+    if(saved){this.reads.delete(key);this.reads.set(key,saved);return saved}
+    const stmt=this.db.prepare(q)
+    if(this.reads.size>=192)this.reads.delete(this.reads.keys().next().value)
+    this.reads.set(key,stmt)
+    return stmt
+  }
+  all(q, ...args) { return this.readStatement(q,args.length).all(...args) }
+  get(q, ...args) { return this.readStatement(q,args.length).get(...args) }
   sql(q, ...args) { return this.db.prepare(q).run(...args) }
   tx(fn) {
     this.db.exec('BEGIN IMMEDIATE')
@@ -208,5 +221,5 @@ export class Store {
       if (result.changes && reason) this.log(id,{kind:'notice',run,text:reason})
     })
   }
-  close() { this.db.close() }
+  close() { this.reads.clear(); this.db.close() }
 }

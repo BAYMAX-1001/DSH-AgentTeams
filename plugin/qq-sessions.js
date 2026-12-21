@@ -35,14 +35,14 @@ function peers(routes){
   }
   return list
 }
-const active=agent=>!!agent&&(agent.status!=='idle'||!!agent.inbox?.nextTurn?.length||!!agent.inbox?.nextStep?.length)
+export const active=agent=>!!agent&&(agent.status!=='idle'||!!agent.inbox?.nextTurn?.length||!!agent.inbox?.nextStep?.length)
 function busy(ctx,route,key,id){
   const {manager:m,turnTracker,pending}=route
   const record=m.sessions.get(key)
   return [...pending].some(v=>v.key===key)||m.inflight.has(key)||m.disposing.has(key)||
     !!(record&&(record.sessionId!==id||active(record.agent)))||!!turnTracker.turns?.has(id)||!!active(ctx.agents.get(id))
 }
-function targets({ctx,team},db,records){
+export function targets({ctx,team},db,records){
   const spaces=new Map(),archived=new Set(ctx.workspaceRegistry.archivedSessionIds)
   for(const w of ctx.workspaceRegistry.list())for(const id of w.sessionIds)spaces.set(id,w.title)
   const list=[]
@@ -60,18 +60,24 @@ function targets({ctx,team},db,records){
   }
   return list.sort((a,b)=>b.created-a.created)
 }
+export function qqSources(ctx,routes){
+  return peers(routes).map(({peer,label,group,session,route,key})=>({peer,label,group,session,busy:busy(ctx,route,key,session)}))
+}
+export async function withTitles(ctx,sessions){
+  const titles=await ctx.sessionQuery.readTitleSnapshots(sessions.map(s=>s.id))
+  const byId=new Map(titles.filter(t=>t.status==='fulfilled').map(t=>[t.sessionId,t.value?.title?.title]))
+  return sessions.map(s=>({...s,title:byId.get(s.id)||'未命名会话'}))
+}
 export async function qqSessions(env,db,change){
   const {ctx}=env
   const records=await ctx.sessionQuery.listSessions()
-  const routes=qqGateways(ctx),all=peers(routes)
+  const routes=qqGateways(ctx)
   const sessions=targets(env,db,records)
-  if(!change){
-    const titles=await ctx.sessionQuery.readTitleSnapshots(sessions.map(s=>s.id))
-    const byId=new Map(titles.filter(t=>t.status==='fulfilled').map(t=>[t.sessionId,t.value.title?.title]))
-    return {installed:routes.length>0,
-      sources:all.map(({peer,label,group,session,route,key})=>({peer,label,group,session,busy:busy(ctx,route,key,session)})),
-      sessions:sessions.map(s=>({...s,title:byId.get(s.id)||'未命名会话'}))}
-  }
+  if(!change)return {installed:routes.length>0,sources:qqSources(ctx,routes),sessions:await withTitles(ctx,sessions)}
+  return switchQQ(ctx,routes,sessions,change)
+}
+export function switchQQ(ctx,routes,sessions,change){
+  const all=peers(routes)
   // No yield after the compare-and-swap check. Reject stale tabs, unknown QQ
   // sources, and collisions (the gateway's reverse index is one-to-one).
   const matches=all.filter(x=>x.peer===change.peer)
