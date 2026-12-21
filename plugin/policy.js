@@ -131,11 +131,11 @@ export function veto(p,name,args) {
   if(!p?.enabled)return '该智能体已停用'
   if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
   if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
-  if(name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
+  if(name==='group_plan'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
-  if(p.policy==='read'&&['team_send','team_inbox','team_reply'].includes(name))return
-  if(['group_mention','group_history','group_progress','group_status'].includes(name))return
+  if(p.policy==='read'&&['team_send','team_inbox','team_reply','group_send','group_inbox','group_reply'].includes(name))return
+  if(['group_mention','group_history','group_progress','group_status','group_read_attachment','group_knowledge'].includes(name))return
   if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
   if(name==='skill')return p.skillMode==='inherit'||p.skills?.includes(args?.name)?undefined:'此技能未授权'
   if(name.startsWith('mcp__'))return p.mcpMode==='inherit'||p.mcp?.some(n=>name===n||name.startsWith('mcp__'+n+'__'))?undefined:'此 MCP 工具未授权'
@@ -177,7 +177,7 @@ export function access(ctx,db,session,{wake=false}={}){
   const owner=profiles.find(a=>a.id===binding.owner)
   if(!who||!owner)return {...binding,denied}
   const snap=task?JSON.parse(task.snapshot):db.snapshot(owner.id)
-  const a=workspace?.kind==='assistant'?db.assistant(owner.id):snap.agents.find(m=>m.id===binding.agent)
+  const a=snap.agents.find(m=>m.id===binding.agent)
   // A cancelled or reassigned branch cannot act on the next member's
   // behalf, even if DSH drains a queued tool call after cancellation.
   // Waking a dormant branch restores the model only. Every subsequent
@@ -226,13 +226,13 @@ export function installPolicy(ctx,db,health) {
     if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
     if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
       reason='自测仅允许直接回复'
-    const groupTool=['group_mention','group_history','group_progress','group_status','group_self_check'].includes(exec.name)
+    const groupTool=['group_plan','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
+    if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
     if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
     if(link.project?.kind==='team'&&/^(subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i.test(exec.name))
       reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
     if(link.workspace){
-      if(link.workspace.kind==='assistant')reason='私聊助手仅用于讨论，请确认摘要后再交给团队'
-      else if(link.workspace.kind==='team'&&groupTool){
+      if(link.workspace.kind==='team'&&groupTool){
         if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
         if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
       }
@@ -275,9 +275,12 @@ export function installPolicy(ctx,db,health) {
       const a=link.a
       const reason=link.denied||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
       if(reason){audit(db,link.thread,a?.name,'拦截请求',reason);return {kind:'reject'}}
-      if(health&&link.workspace?.kind==='team'){
+      if(health&&(link.workspace?.kind==='team'||link.project?.kind==='team')){
         const decision=await next()
-        try{return await health.annotate(step,decision,link.workspace)}
+        try{
+          const view=link.workspace?await health.annotate(step,decision,link.workspace):decision
+          return health.team?.group?.mail?.inject(step,view)??view
+        }
         catch{return {kind:'reject'}}
       }
     }

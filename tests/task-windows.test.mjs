@@ -23,7 +23,7 @@ async function fixture(t,request){
   const team=name=>db.save({kind:'team',name,leader:lead,members:[{id:lead},{id:worker}]},models)
   const owner=team('shared team')
   const registry=new Map()
-  for(const id of ['one','two']){
+  for(const id of ['one','two','third']){
     const path=join(root,id)
     mkdirSync(path)
     registry.set(id,{id,path,sessionIds:[],async attachSession(session){this.sessionIds.push(session)}})
@@ -53,21 +53,21 @@ async function fixture(t,request){
   const windows=flow.windows=new TaskWindows(flow,workspace)
   t.after(async()=>{await flow.close();db.close();rmSync(root,{recursive:true,force:true})})
   const [one,two]=await Promise.all(['one','two'].map(workspaceId=>workspace.bind({workspaceId,team:owner})))
-  const assistant=await workspace.open({workspaceId:'one',kind:'assistant'})
+  const third=await workspace.bind({workspaceId:'third',team:owner})
   const create=(session,text,extra={})=>windows.createTask({session,text,requestId:text,confirmed:true,...extra},models)
   const finish=async id=>{await flow.active.get(id)?.job;return windows.decorate(flow.live.decorate(flow.collab.decorate(db.detail(id))))}
   return {db,flow,workspace,windows,ctx,team,owner,lead,worker,created,calls,create,finish,
-    one:one.session,two:two.session,assistant:assistant.session}
+    one:one.session,two:two.session,third:third.session}
 }
-test('one team in two workspaces gets isolated task sessions, messages, attachments and source receipts',async t=>{
+test('one team in three workspaces gets isolated task sessions, messages, attachments and source receipts',async t=>{
   const f=await fixture(t)
   const [a,b,c]=await Promise.all([
     f.create(f.one,'alpha',{title:'库存 A',file:attachment('alpha')}),
     f.create(f.two,'beta',{requestId:'alpha',file:attachment('beta')}),
-    f.create(f.assistant,'private',{requestId:'alpha'})
+    f.create(f.third,'private',{requestId:'alpha'})
   ])
   assert.equal(new Set([a.session,b.session,c.session]).size,3)
-  for(const [task,source,text] of [[a,f.one,'alpha'],[b,f.two,'beta'],[c,f.assistant,'private']]){
+  for(const [task,source,text] of [[a,f.one,'alpha'],[b,f.two,'beta'],[c,f.third,'private']]){
     const d=await f.finish(task.id)
     assert.equal(d.status,'done',JSON.stringify(d.messages))
     assert.equal(d.window.sourceSession,source)
@@ -400,7 +400,7 @@ test('code preview rejects changed files, syntax errors and unbound roots',async
 test('attention separates roots, persists reads, and never passes private text into a report',async t=>{
   const f=await fixture(t)
   const group=await f.create(f.one,'sensitive body',{title:'team delivery',target:f.worker})
-  const mine=await f.create(f.assistant,'private body',{title:'my delivery',target:f.worker})
+  const mine=await f.create(f.third,'private body',{title:'my delivery',target:f.worker})
   const elsewhere=await f.create(f.two,'elsewhere',{target:f.worker})
   for(const item of [group,mine,elsewhere])await f.finish(item.id)
   let monitor=new Attention(f.windows)
@@ -412,14 +412,14 @@ test('attention separates roots, persists reads, and never passes private text i
   assert.equal(inbox.daily[0].deliveries.length,1)
   assert.doesNotMatch(JSON.stringify(inbox),/my delivery|private body|sensitive body|elsewhere|answer-/)
   const a=inbox.alerts[0],p={thread:a.thread,token:a.token,run:a.run}
-  await assert.rejects(call({session:f.assistant,...p,action:'attentionRead'}))
+  await assert.rejects(call({session:f.third,...p,action:'attentionRead'}))
   await assert.rejects(call({session:f.two,...p,action:'attentionOpen'}))
   await assert.rejects(call({session:group.session}))
   await assert.rejects(call({session:f.one,bindingId:f.workspace.route(f.two).bindingId}))
   assert.equal((await call({...p,action:'attentionRead'})).unread,0)
   monitor=new Attention(f.windows)
   assert.equal((await call()).alerts[0].seen,true)
-  assert.equal(monitor.badge(f.assistant),1)
+  assert.equal(monitor.badge(f.third),1)
   const cmd={session:group.session,thread:group.thread,run:group.run,requestId:'follow',text:'again',target:f.worker}
   const next=await f.windows.followTask(cmd,models)
   await f.finish(group.id)

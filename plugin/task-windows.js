@@ -92,7 +92,7 @@ export class TaskWindows{
     this.checkScope(p,r)
     const task=r.kind==='task'
     need(row.owner===r.team&&(task?r.thread===row.thread&&p.session===row.session:
-      ['team','assistant'].includes(r.kind)&&row.source===p.session),inaccessible)
+      r.kind==='team'&&row.source===p.session),inaccessible)
     if(!read){
       this.source.assertFree(id)
       need(row.run===p.run&&(p.windowRevision==null||p.windowRevision===row.revision)&&
@@ -122,7 +122,7 @@ export class TaskWindows{
     this.checkScope(p,route)
     const binding=route.bindingId||route.binding
     const task=route.kind==='task'
-    need(task||['team','assistant'].includes(route.kind),inaccessible)
+    need(task||route.kind==='team',inaccessible)
     const rows=this.db.all(rowSQL+'WHERE w.binding=? AND t.owner=? AND '+(task?'w.thread=? AND w.session=?':'w.source=?')+
       ' ORDER BY max(w.updated,t.updated) DESC,w.rowid DESC',binding,route.team,...(task?[route.thread,p.session]:[p.session]))
     const tasks=rows.map(row=>this.summary(row,route.workspaceId))
@@ -269,7 +269,7 @@ export class TaskWindows{
     need(p.verify===undefined||p.code===true&&['once','repair'].includes(p.verify),'请在代码任务中确认自动验证选项')
     const req=this.request(p,'create')
     const route=this.route(req.session)
-    need(route.active&&['team','assistant'].includes(route.kind),'请从当前团队会话或助手入口确认新任务')
+    need(route.active&&route.kind==='team','请从当前团队会话确认新任务')
     this.checkScope(p,route)
     if(req.prior){
       const row=this.guard({id:req.prior.thread,session:req.session},{read:true})

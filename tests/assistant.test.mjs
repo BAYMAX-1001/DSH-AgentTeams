@@ -7,8 +7,8 @@ import {randomUUID} from 'node:crypto'
 import {apply} from '../plugin/index.js'
 import {getTeamsState} from '../plugin/state.js'
 import {agentPresetId,teamPresetId} from '../plugin/presets.js'
-import {access,canDelegate} from '../plugin/policy.js'
-import {assistantProgress} from '../plugin/team-context.js'
+import {installTeamContext} from '../plugin/team-context.js'
+import {replyGuidance} from '../plugin/reply-guidance.js'
 
 const models=['执行','咨询'].map(model=>({model,provider:'mock',efforts:[{id:'high'}]}))
 
@@ -74,195 +74,136 @@ function fixture(t){
   const helper=create('小助理',{model:'咨询',avatar:'face-3',effort:'high',role:'分析可行性',memory:'绝不注入助手记忆'})
   const owner=save({kind:'team',name:'设计组',leader:lead,members:[{id:lead,duty:'决策'},{id:worker}],assistant:helper})
   const bind=(workspaceId='one')=>room.bindWorkspace({workspaceId,team:owner})
-  const open=(workspaceId='one')=>room.openWorkspace({workspaceId,kind:'assistant'})
-  const task=async(session,title)=>{
-    const result=await flow.windows.createTask({session,title,requestId:randomUUID(),confirmed:true,
-      text:'私有正文'+title,target:worker},models)
-    await flow.active.get(result.thread)?.job
-    assert.equal(db.detail(result.thread).status,'done')
-    return result
-  }
-  return {db,room,ctx,agents,guard,hooks,presets,calls,save,edit,profile,lead,worker,helper,owner,bind,open,task}
+  return {db,room,ctx,agents,guard,hooks,presets,calls,save,edit,profile,lead,worker,helper,owner,bind}
 }
 
-test('an independent private preset speaks as itself without taking over leadership or joining projects',async t=>{
+test('direct answers apply to both presets, restored chats and legacy teams without disabling delegation',async t=>{
   const f=fixture(t)
-  const group=await f.bind(),chat=await f.open(),second=await f.bind('two'),another=await f.open('two')
-  assert.notEqual(chat.session,another.session)
-  assert.notEqual(group.session,second.session)
-  assert.equal((await f.open()).session,chat.session)
-  const agent=f.agents.get(chat.session)
-  assert.equal(agent.session.header.agentPreset,agentPresetId(f.helper))
-  assert.equal(f.agents.get(group.session).session.header.agentPreset,teamPresetId(f.owner))
-  assert.match(f.presets.get(agentPresetId(f.helper)).plugins[0].config.prefix,/分析可行性/)
-  assert.doesNotMatch(f.presets.get(teamPresetId(f.owner)).plugins[0].config.prefix,/小助理|分析可行性/)
-  assert.deepEqual(agent.selected,{provider:'mock',model:'咨询',reasoningEffort:'high'})
-  assert.deepEqual(agent.commands,[])
-  const info=await f.room.sessionInfo(chat.session),identity=f.room.identity(chat.session)
-  for(const current of [group,chat,identity,info,f.room.workspaceInfo().bindings[0],await f.room.sessionInfo(group.session)]){
-    assert.equal(current.assistantId,f.helper)
-    assert.equal(current.assistantName,'小助理')
-    assert.equal(current.assistantEnabled,true)
+  const {session}=await f.bind()
+  await f.room.presets.ensureAgentById(f.worker)
+  const prefix=id=>f.presets.get(id).plugins.find(p=>p.id==='persona').config.prefix
+  assert.match(replyGuidance,/直接给出答案.*不要主动提及内部技能名、工具名/)
+  assert.match(replyGuidance,/真实回执.*失败.*待审批.*明确询问技术细节.*据实回答/)
+  for(const id of [agentPresetId(f.worker),teamPresetId(f.owner)]){
+    assert.ok(prefix(id).includes(replyGuidance))
+    assert.doesNotMatch(prefix(id),/group_mention|team_dispatch/)
   }
-  for(const current of [identity,info]){
-    assert.equal(current.leader,f.lead)
-    assert.equal(current.canPost,false)
-    assert.deepEqual(current.speaker,{id:f.helper,name:'小助理',avatar:'face-3',model:'咨询',provider:'mock',isLeader:false})
-    assert.deepEqual(current.members.map(m=>m.id),[f.lead,f.worker])
+  const main=f.agents.get(session)
+  assert.ok(main.rules().includes(replyGuidance))
+  const read=(id,live)=>{
+    let rules
+    installTeamContext({systemPrompt:{section(def){rules=def.text}}},id,live)
+    return rules()
   }
-  assert.deepEqual(info.messages,[])
-  assert.deepEqual(info.projects,[])
-  const link=access(f.ctx,f.db,agent.session)
-  assert.equal(link.denied,null)
-  assert.equal(link.a.id,f.helper)
-  assert.equal(canDelegate(link,f.owner),false)
-  assert.deepEqual(link.snap.agents.map(a=>a.id),[f.lead,f.worker])
-  for(const name of ['read','glob','write','team_dispatch','team_send','subagent','skill','run_code','mcp__test__tool']){
-    assert.match(f.guard({agent,name,arguments:{name:'私聊不进入审计'}}),/私聊/)
-  }
-  assert.doesNotMatch(JSON.stringify(f.db.all('SELECT detail FROM events')),/私聊不进入审计/)
-  await assert.rejects(f.room.sessionPost(chat.session,{text:'@成员 不可发送'}),/私聊/)
-  assert.equal(f.calls.length,0)
-  const result=await f.task(chat.session,'仅明确确认的摘要')
-  assert.equal(f.room.identity(result.session).speaker.id,f.lead)
-  assert.ok(f.calls.length&&f.calls.every(c=>c.parent===result.session&&c.id!==f.helper))
-  assert.doesNotMatch(JSON.stringify(f.db.detail(result.id).snapshot),/小助理|分析可行性|绝不注入助手记忆/)
-  assert.deepEqual((await f.room.sessionInfo(group.session)).tasks,[])
-  assert.deepEqual((await f.room.sessionInfo(another.session)).tasks,[])
-  assert.equal((await f.room.sessionInfo(chat.session)).receipts[0].thread,result.thread)
-  await assert.rejects(f.room.sessionInfo(chat.session,result.run),/其他会话/)
+  const history='已用 `group_mention` 实际 @ 两位成员。'
+  main.session.events=[{type:'assistant/message',data:{message:{id:'old',content:[{type:'text',text:history}]}}}]
+  const restored=read(f.owner,main.session)
+  assert.match(restored,/group_self_check/)
+  assert.match(restored,/group_mention/)
+  assert.ok(restored.endsWith(replyGuidance))
+  assert.ok(!restored.includes(history))
+  assert.equal(main.session.snapshotEvents()[0].data.message.content[0].text,history)
+  const legacy=read(f.owner)
+  assert.match(legacy,/team_dispatch_batch/)
+  assert.ok(legacy.endsWith(replyGuidance))
+  assert.equal(read('missing'),'')
+  assert.match(read('other',main.session),/无法确认/)
 })
 
-test('private identities retire immediately on speaker, role, model or enablement changes, even if reverted',async t=>{
+test('task windows and member turns retain technical questions, code, raw replies and receipts',async t=>{
   const f=fixture(t)
-  const group=await f.bind(),first=await f.open()
-  assert.throws(()=>f.edit(f.owner,{assistant:'missing'}),/已启用/)
-  assert.throws(()=>f.edit(f.owner,{assistant:f.owner}),/已启用/)
-  assert.throws(()=>f.db.remove(f.profile(f.helper)),/私聊助手/)
-  f.edit(f.helper,{avatar:'face-4'})
-  assert.equal(f.room.identity(first.session).speaker.avatar,'face-4')
-  assert.equal((await f.open()).session,first.session)
-  const oldClient=f.profile(f.owner)
-  delete oldClient.assistant
-  f.save(oldClient)
-  assert.equal(f.profile(f.owner).assistant,f.helper)
-  f.edit(f.owner,{assistant:f.worker})
-  f.edit(f.owner,{assistant:f.helper})
-  assert.ok(f.room.workspace.route(first.session).denied)
-  assert.equal(f.room.workspaceInfo().bindings[0].assistantSession,null)
-  let chat=await f.open()
-  assert.notEqual(chat.session,first.session)
-  for(const change of [{role:'新角色'},{model:'执行'},{effort:''},{name:'助理改名'}]){
-    const before=chat
-    f.edit(f.helper,change)
-    assert.ok(f.room.workspace.route(before.session).denied)
-    assert.ok(access(f.ctx,f.db,f.agents.get(before.session).session).denied)
-    assert.equal((await f.room.sessionInfo(before.session)).canPost,false)
-    assert.equal(f.agents.get(before.session).progress(),'')
-    await assert.rejects(f.room.workspace.checkSource(before.session))
-    await assert.rejects(f.task(before.session,'不可复用'))
-    chat=await f.open()
-    assert.notEqual(chat.session,before.session)
-    assert.equal((await f.bind()).session,group.session)
+  const {session}=await f.bind()
+  const flow=f.room.flow
+  const text='请解释这行代码：`group_mention({tasks})`，用了什么工具？'
+  const answer='这里调用的是 `group_mention`。'
+  const prompts=[]
+  f.room.runtime.request=async(_task,a,prompt)=>{
+    prompts.push([a.id,prompt])
+    return {text:answer,model:a.model,provider:a.provider}
   }
-  assert.equal(f.room.identity(first.session).speaker.name,'小助理')
-  f.edit(f.helper,{enabled:false})
-  assert.ok(f.room.workspace.route(chat.session).denied)
-  assert.equal(f.room.workspaceInfo().bindings[0].assistantEnabled,false)
-  await assert.rejects(f.open(),/私聊助手不可用/)
-  assert.throws(()=>f.edit(f.owner,{assistant:f.helper}),/已启用/)
-  assert.equal((await f.bind()).session,group.session)
-  f.edit(f.helper,{enabled:true})
-  assert.notEqual((await f.open()).session,chat.session)
-  f.edit(f.owner,{assistant:f.worker})
-  const memberChat=await f.open()
-  assert.equal(memberChat.leader,f.lead)
-  assert.equal(f.room.identity(memberChat.session).speaker.id,f.worker)
-  assert.equal(f.agents.get(memberChat.session).session.header.agentPreset,agentPresetId(f.worker))
-  f.edit(f.owner,{assistant:f.lead})
-  const explicit=await f.open()
-  assert.equal(f.agents.get(explicit.session).session.header.agentPreset,agentPresetId(f.lead))
-  f.edit(f.owner,{assistant:''})
-  f.db.sql("UPDATE profiles SET data=json_remove(data,'$.assistant') WHERE id=?",f.owner)
-  assert.equal(f.profile(f.owner).assistant,'')
-  const legacy=await f.open()
-  assert.notEqual(legacy.session,explicit.session)
-  assert.equal(legacy.assistantId,f.lead)
-  assert.equal(f.agents.get(legacy.session).session.header.agentPreset,teamPresetId(f.owner))
-  assert.equal((await f.room.sessionInfo(legacy.session)).speaker.id,f.lead)
-  assert.equal(f.calls.length,0)
+  const task=await flow.windows.createTask({session,text,target:f.worker,requestId:randomUUID(),confirmed:true},models)
+  await flow.active.get(task.thread)?.job
+  const window=f.agents.get(task.session)
+  assert.ok(window.rules().includes(replyGuidance))
+  assert.ok(window.progress().includes(text))
+  assert.ok(window.progress().includes(answer))
+  await flow.windows.followTask({thread:task.thread,session:task.session,run:task.run,text,target:f.lead,requestId:randomUUID()},models)
+  await flow.active.get(task.thread)?.job
+  assert.deepEqual(prompts.map(([id])=>id),[f.worker,f.lead])
+  for(const [,prompt] of prompts)assert.ok(prompt.includes(replyGuidance)&&prompt.includes(text))
+  const detail=f.db.detail(task.thread)
+  assert.equal(detail.status,'done')
+  assert.deepEqual(detail.messages.filter(m=>m.kind==='reply').map(m=>m.text),[answer,answer])
+  assert.deepEqual(flow.windows.listTasks({session}).receipts.map(r=>[r.status,r.text]),[['done',answer],['done',answer]])
+})
+
+test('old assistant assignments stay inert, do not leak into profiles and cannot block standalone removal',async t=>{
+  const f=fixture(t)
+  assert.equal('assistant' in f.profile(f.owner),false)
+  f.db.sql("UPDATE profiles SET data=json_set(data,'$.assistant',?) WHERE id=?",f.helper,f.owner)
+  const a=await f.bind()
+  assert.equal('assistant' in f.profile(f.owner),false)
+  assert.equal('assistantSession' in f.room.workspace.get(a.bindingId),false)
+  assert.equal('assistantId' in f.room.identity(a.session),false)
   f.db.remove(f.profile(f.helper))
+  assert.equal(f.profile(f.helper),undefined)
+  f.edit(f.owner,{assistant:'deleted-id'})
+  assert.equal(f.db.get("SELECT json_type(data,'$.assistant') old FROM profiles WHERE id=?",f.owner).old,null)
+  assert.equal((await f.room.sessionInfo(a.session)).canPost,true)
 })
 
-test('private model, budget, active preset and independent source are enforced again on every turn',async t=>{
+for(const inherited of [true,false])test('retired private history rejects model steps, tools and delegation with inherited preset='+inherited,async t=>{
   const f=fixture(t)
-  await f.bind()
-  const chat=await f.open(),agent=f.agents.get(chat.session)
+  const main=await f.bind()
+  const id='session-'+randomUUID(),actor=inherited?f.lead:f.helper
+  const preset=inherited?teamPresetId(f.owner):agentPresetId(f.helper)
+  const ws=f.ctx.workspaceRegistry.get('one')
+  const original=f.db.get('SELECT * FROM bindings WHERE session=?',main.session)
+  f.db.sql("INSERT INTO conversation_routes VALUES(?,?,'assistant',?,NULL,NULL,?,1,1,'ready',?)",id,main.bindingId,f.lead,'historical',Date.now())
+  f.db.sql("INSERT INTO bindings VALUES(?,'ws-assistant',?,?,?,?,?)",id,f.owner,actor,'',ws.path,original.signature)
+  await ws.attachSession(id)
+  const session={id,header:{id,cwd:ws.path,agentPreset:preset}}
+  const agent={session,model:{select(){assert.fail('no private model selection')}},ctx:{}}
+  f.agents.set(id,agent)
+  f.hooks.get('agent/created')({agent,source:'startup'})
+  assert.ok(f.room.workspace.route(id).denied)
+  assert.equal(f.room.identity(id).isTeamRoot,false)
+  const modelSelection={model:f.profile(actor).model,provider:'mock'}
+  assert.deepEqual(await f.hooks.get('agent/pre-step')({agent,modelSelection},()=>true),{kind:'reject'})
+  assert.ok(f.guard({agent,name:'read',arguments:{}}))
+  await assert.rejects(f.room.sessionPost(id,{text:'@成员 私密内容'}))
+  await assert.rejects(f.room.sessionInfo(id))
+  await assert.rejects(f.room.flow.windows.createTask({session:id,requestId:'old',text:'do not transfer',confirmed:true},models))
+  await assert.rejects(f.room.openWorkspace({workspaceId:'one',kind:'assistant'}))
+  assert.equal(f.calls.length,0)
+  assert.equal(f.db.get('SELECT title FROM conversation_routes WHERE session=?',id).title,'historical')
+  assert.equal((await f.bind()).session,main.session)
+})
+
+test('team model, changing preset and budget remain enforced after removing the private role',async t=>{
+  const f=fixture(t)
+  f.edit(f.lead,{budget:3})
+  const main=await f.bind(),agent=f.agents.get(main.session)
   const step=modelSelection=>f.hooks.get('agent/pre-step')({agent,modelSelection},()=>true)
   assert.equal(await step(agent.selected),true)
-  assert.deepEqual(await step({provider:'mock',model:'执行'}),{kind:'reject'})
-  agent.session.preset=teamPresetId(f.owner)
+  assert.deepEqual(await step({provider:'mock',model:'咨询'}),{kind:'reject'})
+  agent.session.preset=agentPresetId(f.helper)
   assert.deepEqual(await step(agent.selected),{kind:'reject'})
-  assert.equal(agent.progress(),'')
-  await assert.rejects(f.open())
-  await assert.rejects(f.room.workspace.checkSource(chat.session))
-  assert.ok((await f.room.sessionInfo(chat.session)).denied)
   delete agent.session.preset
   assert.equal(await step(agent.selected),true)
-  f.edit(f.helper,{budget:3})
   f.hooks.get('session/event')(agent.session,{type:'assistant/message',seq:1,data:{
-    usage:{totalTokens:3},message:{source:agent.selected,content:'私聊正文不计入用量记录'}
+    usage:{totalTokens:3},message:{source:agent.selected,content:'正文不计入用量记录'}
   }})
   assert.deepEqual(await step(agent.selected),{kind:'reject'})
-  const charge=f.db.get('SELECT * FROM meter WHERE session=?',chat.session)
-  assert.equal(charge.agent,f.helper)
+  const charge=f.db.get('SELECT * FROM meter WHERE session=?',main.session)
+  assert.equal(charge.agent,f.lead)
   assert.equal(charge.owner,f.owner)
-  assert.equal(charge.thread,'')
-  assert.doesNotMatch(JSON.stringify(charge),/私聊正文/)
-})
-
-test('assistant progress is limited to recent title and status data for this root and current private source',async t=>{
-  const f=fixture(t)
-  const group=await f.bind(),first=await f.open(),other=await f.bind('two')
-  await f.task(first.session,'旧私聊不可见')
-  f.edit(f.helper,{role:'新咨询角色'})
-  const current=await f.open(),agent=f.agents.get(current.session)
-  const main=await f.task(group.session,'团队标题'),mine=await f.task(current.session,'我的标题')
-  const hidden=await f.task(group.session,'已归档不可见')
-  await f.task(other.session,'其他工作区不可见')
-  f.room.flow.windows.archiveTask({session:group.session,thread:hidden.id,archived:true,run:hidden.run,windowRevision:1})
-  const instructions=agent.rules()
-  assert.match(instructions,/最多 8 项/)
-  assert.match(instructions,/禁止使用工具/)
-  assert.ok(instructions.includes('### 任务 1 · 任务名称\n- **说明** 具体要求与交付物\n- **验收** 可核对的验收条件'))
-  assert.match(instructions,/从任务 1 开始依次递增/)
-  assert.doesNotMatch(instructions,/```json/)
-  assert.doesNotMatch(instructions,/团队标题|我的标题/)
-  const summary=agent.progress()
-  assert.match(summary,/团队标题/)
-  assert.match(summary,/我的标题/)
-  assert.doesNotMatch(summary,/不可见|私有正文|仅限任务窗口的答复|绝不注入助手记忆/)
-  for(const id of [f.owner,group.session,current.session,mine.id,main.run])assert.ok(!summary.includes(id))
-  const progress=assistantProgress(f.db,current,f.ctx)
-  assert.equal(progress.length,2)
-  assert.ok(progress.every(p=>p.status==='done'&&p.steps>=1&&p.completed===p.steps))
-  assert.deepEqual(assistantProgress(f.db,{...current,team:'other'},f.ctx),[])
-  assert.deepEqual(assistantProgress(f.db,{...current,bindingId:other.bindingId},f.ctx),[])
-  assert.deepEqual(assistantProgress(f.db,{...current,session:group.session},f.ctx),[])
-  assert.equal(f.agents.get(group.session).progress(),'')
-  f.ctx.workspaceRegistry.archivedSessionIds.push(mine.session)
-  assert.doesNotMatch(agent.progress(),/我的标题/)
-  f.ctx.workspaceRegistry.archivedSessionIds.pop()
-  f.ctx.workspaceRegistry.archivedSessionIds.push(group.session)
-  assert.doesNotMatch(agent.progress(),/团队标题/)
-  assert.match(agent.progress(),/我的标题/)
-  f.ctx.workspaceRegistry.archivedSessionIds.push(current.session)
-  assert.equal(agent.progress(),'')
+  assert.doesNotMatch(JSON.stringify(charge),/正文/)
 })
 
 test('chat leaves the decision to the leader, manual probes remain metered and deduplicated',async t=>{
   const f=fixture(t)
-  const r=await f.bind(),other=await f.bind('two'),priv=await f.open()
+  const r=await f.bind(),other=await f.bind('two')
   const requests=[]
   f.ctx.llm={async *stream(p){
     requests.push(p)
@@ -278,7 +219,6 @@ test('chat leaves the decision to the leader, manual probes remain metered and d
   }
   const example='测试团队成员是否存活'
   await step('不要'+example)
-  await step(example,priv.session)
   await step(example,r.session,'runtime-context')
   const state=await step('团队成员状态')
   assert.match(JSON.stringify(state),/未检测/)
@@ -300,7 +240,6 @@ test('chat leaves the decision to the leader, manual probes remain metered and d
   const health=f.room.flow.health
   const check={confirmed:true,session:r.session,bindingId:r.bindingId}
   await assert.rejects(health.panel({...check,confirmed:false}))
-  await assert.rejects(health.panel({...check,session:priv.session}))
   await assert.rejects(health.panel({...check,session:other.session}))
   assert.ok(health.roster(other.session,other.bindingId).every(m=>!m.checked))
   assert.ok((await health.panel(check)).members.every(m=>m.checked))

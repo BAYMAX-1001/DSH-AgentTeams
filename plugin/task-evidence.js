@@ -12,7 +12,7 @@ export function toolEvents(db){
   const active=new WeakMap()
   return {
     begin(exec,link,reason,path=''){
-      if(!link.project||!link.thread||!link.agent||link.project.kind!=='task')return
+      if(!link.project||!link.thread||!link.agent||!['task','team'].includes(link.project.kind)||link.denied)return
       const row=db.get("SELECT s.run,s.slot,s.request FROM stages s JOIN threads t ON t.run=s.run "+
         "WHERE t.id=? AND s.agent=? AND s.state='running' AND s.request IS NOT NULL AND t.status='running' ORDER BY s.ts DESC LIMIT 1",link.thread,link.agent)
       if(!row)return

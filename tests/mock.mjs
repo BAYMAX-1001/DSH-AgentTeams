@@ -9,6 +9,9 @@ export const letProjectsFinish=()=>queueWaiter.resolve()
 export let waitingProjects=0, cancelledDispatched=false
 const pair=Promise.withResolvers()
 const stepWaiter=Promise.withResolvers()
+const followWaiter=Promise.withResolvers()
+export const finishNativeStep=()=>followWaiter.resolve()
+export let waitingNative=false
 export const progress=()=>stepWaiter.resolve()
 const batch=new Set(), ready=Promise.withResolvers()
 export const mock=http.createServer(async(req,res)=>{
@@ -23,6 +26,10 @@ export const mock=http.createServer(async(req,res)=>{
     waitingProjects--
   }
   const recent=JSON.stringify(input.messages)
+  if(recent.includes('WAIT-NATIVE-35')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')){
+    waitingNative=true
+    await Promise.race([followWaiter.promise,new Promise(r=>setTimeout(r,10000).unref())])
+  }
   if(recent.includes('批量校对')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')){
     peakNative=Math.max(peakNative,++activeNative)
     if(activeNative===2)pair.resolve()
@@ -75,7 +82,10 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const append=prompt.includes('APPEND-16')&&prompt.includes('核对交付依据')&&!appendSent
   if(append)appendSent=true
-  const text = append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
+  const markdown=input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('FILE-38'))
+  const text = markdown?'已交付 `deliverables/报告 38.md`':
+    recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
+    append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
     model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:label?label+' 已核对成员交付':'已核对成员交付'}) :
     prompt?.includes('仅规划，不执行') ? JSON.stringify({tasks:[{member:'看图',task:'分析',after:[]},{member:'开发',task:'写代码',after:['看图']}]}) :
@@ -92,6 +102,8 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
+  if(markdown&&!input.messages.some(m=>m.role==='tool'))
+    return call('write',{file_path:'deliverables/报告 38.md',content:'# 交付报告\n\n**完成**'})
   if(prompt.includes('COPY-13')&&prompt.includes('这是隔离代码任务')){
     const step=current.filter(m=>m.role==='tool').length
     if(step===0)return call('read',{file_path:'source/project.json'})

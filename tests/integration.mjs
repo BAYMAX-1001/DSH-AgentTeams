@@ -14,7 +14,15 @@ const home=process.argv.includes('--ui')?resolve('.sandbox/group-ui'):realpathSy
 const env={...process.env,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',DSH_HOME:home,DSH_AGENTS_HOME:resolve(home,'agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only'}
 const patch=resolve(home,'fixture.yml')
 const nested=process.argv.includes('--nested')
-writeFileSync(patch,readFileSync('tests/fixture.yml','utf8')+(nested?'\n- id: subagent\n  config:\n    maxDepth: 2\n':''))
+const local=process.argv.includes('--local')
+let config=readFileSync('tests/fixture.yml','utf8')
+if(local){
+  const port=Number(process.env.DSH_TEST_MODEL_PORT)
+  const model=process.env.DSH_TEST_MODEL
+  assert.ok(Number.isInteger(port)&&port>0&&port<=65535&&/^[\w./:-]+$/.test(model||''))
+  config=config.replace(':39183/v1',':'+port+'/v1').replaceAll('coder',JSON.stringify(model))
+}
+writeFileSync(patch,config+(nested?'\n- id: subagent\n  config:\n    maxDepth: 2\n':''))
 let cookie, server, output
 async function boot(){
   output=''
@@ -48,6 +56,10 @@ try {
   execFileSync(process.execPath,[cli,'plugin','--profile','web','add','./plugin','--offline','--ignore-scripts'],{env,windowsHide:true})
   await boot()
   const save=async profile=>(await api('save',{profile})).id
+  if(local){
+    const {checkLocal}=await import('./check-local.mjs')
+    await checkLocal({api,save,model:process.env.DSH_TEST_MODEL})
+  }else{
   const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
   const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
@@ -136,6 +148,27 @@ try {
   assert.ok(batch.stages.every(s=>s.stats.tokens>0))
   assert.equal(peakNative,2)
   console.log('Tree & batch OK, actual overlapping requests',peakNative)
+  const probe=await import('./mock.mjs')
+  assert.equal(caps.followAvailable,true)
+  const followId=(await api('start',{owner:team,mode:'tree',text:'验证原生补充',tree:[{agent:a,parent:lead,text:'WAIT-NATIVE-35'}]})).id
+  for(let i=0;i<100&&!probe.waitingNative;i++)await delay(100)
+  assert.ok(probe.waitingNative)
+  const liveNative=await api('detail',{id:followId})
+  const n=liveNative.stages.find(s=>s.native)
+  assert.ok(n.canFollow)
+  const supplement={id:followId,run:liveNative.run,slot:n.slot,child:n.session,text:'EXTRA-NATIVE-35',version:0}
+  await assert.rejects(api('followNative',{...supplement,run:'stale'}))
+  assert.equal((await api('followNative',supplement)).accepted,true)
+  await assert.rejects(api('followNative',supplement))
+  probe.finishNativeStep()
+  const followed=await finish(followId)
+  const result=followed.stages.find(s=>s.native)
+  assert.equal(result.session,n.session)
+  assert.equal(result.follow?.[0].received,true)
+  assert.equal(result.result,'补充已生效')
+  assert.equal(followed.status,'done')
+  await assert.rejects(api('followNative',{...supplement,version:1}))
+  console.log('Live native steering received in original fixed-model session OK')
 
   const failed=await finish((await api('start',{owner:team,mode:'batch',text:'检查重试',batch:['独立的成功项','NATIVE-RETRY-8'],workers:[a,b]})).id)
   assert.equal(failed.native.board.requested,false)
@@ -220,5 +253,6 @@ try {
   assert.equal((await api('sessionPost',ping)).run,mention.run)
   console.log('Persistent conversation replay and reuse OK')
 
+  }
   }
 } catch(e){console.log(output.replace(/token=\S+/g,'token=***').slice(-1500));throw e}finally{await stop();mock.close()}

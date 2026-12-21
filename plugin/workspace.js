@@ -2,8 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {relative} from 'node:path'
 import {audit,bindSession,signature} from './policy.js'
 import {field,need,Notice} from './store.js'
-import {agentPresetId,teamPresetId} from './presets.js'
-import {assistantInfo,workspaceRoot,workspaceRoute} from './workspace-access.js'
+import {teamPresetId} from './presets.js'
+import {workspaceRoot,workspaceRoute} from './workspace-access.js'
 
 const stale='工作区绑定已变更，请刷新后再操作'
 const missing='原工作区目录不可用，请先在 DSH 恢复该目录'
@@ -34,10 +34,8 @@ export class TeamWorkspaces {
   get(binding){
     const row=this.db.get('SELECT * FROM workspace_bindings WHERE id=?',key(binding))
     if(!row)return
-    const roots=this.db.all("SELECT kind,session FROM conversation_routes WHERE binding=? AND current=1 AND kind<>'task'",row.id)
-    return {...row,...assistantInfo(this.db.assistant(row.team)),bindingId:row.id,active:!!row.active,workspace:row.root,
-      session:roots.find(r=>r.kind==='team')?.session||null,
-      assistantSession:roots.find(r=>r.kind==='assistant')?.session||null}
+    const main=this.db.get("SELECT session FROM conversation_routes WHERE binding=? AND current=1 AND kind='team'",row.id)
+    return {...row,bindingId:row.id,active:!!row.active,workspace:row.root,session:main?.session||null}
   }
   route(session){
     return workspaceRoute(this.ctx,this.db,session)
@@ -140,30 +138,25 @@ export class TeamWorkspaces {
   }
   async open(p){
     const workspaceId=field(p.workspaceId,128),kind=p.kind??'team'
-    need(['team','assistant'].includes(kind),'请选择团队会话或私聊助手')
+    need(kind==='team','仅可打开团队会话')
     const {root}=this.entry(workspaceId)
     const row=p.bindingId?this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND id=? AND active IN (1,2)',workspaceId,p.bindingId):
       this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND active=1',workspaceId)
     need(row&&(!p.bindingId||p.bindingId===row.id)&&(p.revision==null||p.revision===row.revision)&&
       (!p.team||p.team===row.team)&&relative(row.root,root)==='',stale)
-    const reserve=kind=>this.db.tx(()=>{
+    const main=this.db.tx(()=>{
       need(this.get(row.id).active,stale)
       const {snap,leader}=this.roster(row.team)
-      const actor=kind==='assistant'?this.db.assistant(row.team):leader
-      need(actor?.enabled,'私聊助手不可用，请先检查团队设置')
-      if(kind==='assistant'&&p.assistantId!=null)need(p.assistantId===actor.id,stale)
-      // A private speaker is independent of the execution leader. Opening
-      // either root must not close the other or copy its prior conversation.
       this.db.sql("UPDATE conversation_routes SET current=0 WHERE binding=? AND current=1 AND kind=? AND (leader<>? OR "+
         'NOT EXISTS(SELECT 1 FROM bindings b WHERE b.session=conversation_routes.session AND b.agent=? AND b.signature=?))',
-        row.id,kind,leader.id,actor.id,signature(snap,actor))
+        row.id,kind,leader.id,leader.id,signature(snap,leader))
       const previous=this.db.get('SELECT session FROM conversation_routes WHERE binding=? AND kind=? AND current=1',row.id,kind)
-      return previous?.session||this.reserve(row,snap,actor,kind,kind==='team'?'团队会话 · '+snap.name:'私聊助手 · '+actor.name)
+      return previous?.session||this.reserve(row,snap,leader,kind,'团队会话 · '+snap.name)
     })
-    const main=await this.activate(reserve('team'))
-    return kind==='team'?main:this.activate(reserve(kind))
+    return this.activate(main)
   }
   reserve(binding,snap,actor,kind,title,thread=null,source=null,session='session-'+randomUUID()){
+    need(kind==='team'||kind==='task','无效的会话类型')
     need(!this.room.closing&&!!session&&!this.db.get('SELECT 1 FROM bindings WHERE session=? UNION SELECT 1 FROM links WHERE session=?',session,session),changed)
     need(!this.ctx.sessions?.get?.(session)&&!this.ctx.agents?.get?.(session),changed)
     const generation=this.db.get('SELECT coalesce(max(generation),0)+1 n FROM conversation_routes WHERE binding=? AND kind=?',binding.id,kind).n
@@ -177,7 +170,7 @@ export class TeamWorkspaces {
     const b=this.get(binding)
     need(b?.active,stale)
     const source=this.verify(b,sourceSession)
-    need(source.kind==='team'||source.kind==='assistant','请从团队或助手会话创建任务')
+    need(source.kind==='team','请从团队会话创建任务')
     const prior=this.db.get("SELECT * FROM conversation_routes WHERE thread=? AND kind='task'",thread)
     if(prior){
       need(prior.binding===b.id&&prior.source===sourceSession,stale)
@@ -209,9 +202,8 @@ export class TeamWorkspaces {
     }
     const route=check()
     const api=this.ctx.sessionController
-    const personal=route.kind==='assistant'&&this.db.assistant(route.team)?.explicit
-    const preset=personal?await this.room.presets.ensureAgentById(route.assistantId):await this.room.presets.ensureTeamById(route.team)
-    need(preset===(personal?agentPresetId(route.assistantId):teamPresetId(route.team)),'团队或助手预设不可用，未创建替代会话')
+    const preset=await this.room.presets.ensureTeamById(route.team)
+    need(preset===teamPresetId(route.team),'团队预设不可用，未创建替代会话')
     const row=this.db.get('SELECT * FROM conversation_routes WHERE session=?',id)
     const entry=this.ctx.workspaceRegistry.get(route.workspaceId)
     check()

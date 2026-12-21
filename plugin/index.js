@@ -1,14 +1,17 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { writeFileSync,renameSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import manifest from './package.json' with {type:'json'}
 import { Store, need, Notice, field } from './store.js'
 import { DshRuntime } from './runtime.js'
 import { Flow } from './flow.js'
 import {bindSession,installPolicy,pricing,stats,memo} from './policy.js'
 import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
+import {qqSessions,qqStatus} from './qq-sessions.js'
 import {Presets} from './presets.js'
 import {TeamRoom} from './teamroom.js'
-import {assistantPlan,assistantOverview} from './assistant-plan.js'
 import {MemberHealth} from './member-health.js'
 import {Attention} from './attention.js'
 import {evidence} from './task-evidence.js'
@@ -20,10 +23,10 @@ import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX,setTeamsState,getTeamsState} from
 const path = '/plugins/dsh-agent-teams-local/api'
 export const inject = ['webServer','llm','sessionController','sessions','tools','skills','workingDirectory','agents','agentPresets','workspaceRegistry','sessionQuery']
 
-const taskChanges=new Set(['worker','approve','resume','control','stop','hold','rework','intervene','direct','upload','memo','retryNative'])
+const taskChanges=new Set(['worker','approve','resume','control','stop','hold','rework','intervene','direct','upload','memo','retryNative','followNative'])
 export async function dispatch(db,flow,runtime,p,env={}) {
   const write=taskChanges.has(p.action)
-  if(['listTasks','openTask','archiveTask','createTask','followTask','assistantPlan','assistantOverview','sourcePreview','sourceApply','sourceRollback'].includes(p.action))
+  if(['listTasks','openTask','archiveTask','createTask','followTask','sourcePreview','sourceApply','sourceRollback'].includes(p.action))
     await env.team.workspace.checkSource(p.session)
   if(flow.windows&&(write||p.action==='detail'||p.action==='download'||p.action==='previewqq'&&p.thread)){
     const id=field(p.action==='previewqq'?p.thread:p.id,50)
@@ -39,7 +42,10 @@ export async function dispatch(db,flow,runtime,p,env={}) {
         need(quick.session===p.session,'只能从原工作区会话查看点名记录')
         const origin=await env.team.workspace.checkSource(p.session)
         need(origin&&!origin.denied&&!origin.archived&&!origin.pending,'请从原工作区重新打开')
-        if(write)need(quick.run===p.run,'操作已过期，请刷新任务')
+        if(write){
+          need(quick.run===p.run,'操作已过期，请刷新任务')
+          if(origin.kind==='team')need(p.action==='approve','请在群聊调用链中选择对应的成员和操作')
+        }
       }
     }
   }
@@ -82,18 +88,33 @@ export async function dispatch(db,flow,runtime,p,env={}) {
         result.verifications=flow.windows.source.verify.history(d.id)
       return {...result,links:result.links.map(l=>({...l,...runtime.branches?.state(l.session)})),files:files(db,d)}
     }
-    case 'assistantOverview': return assistantOverview(flow.windows,p)
-    case 'assistantPlan': return assistantPlan(flow.windows,env.ctx,p)
     case 'sourceVerify': case 'sourceCancel': return flow.windows.source.verify.handle(p)
     case 'sourcePreview': case 'sourceApply': case 'sourceRollback': return flow.windows.source.handle(p)
     case 'attention': case 'attentionOpen': case 'attentionRead': case 'watchSettings': return flow.attention.handle(p)
     case 'groupMark': return env.team.group.mark(p)
+    case 'groupFile': return env.team.group.media.download(p)
+    case 'groupFileLocation': return env.team.group.media.location(p)
+    case 'qqSessions': return qqSessions(env,db)
+    case 'switchQQSession': return qqSessions(env,db,p)
+    case 'groupCompact': return env.team.group.monitor.compact(p)
+    case 'groupOverview': return env.team.group.monitor.overview(p)
+    case 'groupLocate': return env.team.group.monitor.locate(p)
+    case 'groupControl': return env.team.group.control.act(p)
+    case 'groupWork': return env.team.group.control.work.act(p)
+    case 'groupQuality': return env.team.group.quality.confirm(p)
+    case 'groupWorkflow': return env.team.group.workflow.act(p)
+    case 'groupMemory': return env.team.group.memory.act(p)
+    case 'groupNotes': {
+      const source=await env.team.workspace.checkSource(field(p.session,128))
+      need(source.kind==='team'&&source.team===p.team&&source.bindingId===p.bindingId,'请返回原团队会话')
+      await env.team.sessions.check(p.session,p.team)
+      return {items:env.team.group.memory.list(p.session,p.bindingId)}
+    }
     case 'checkMembers': return flow.health.panel(p)
     case 'workspaceInfo': {
       const info=env.team.workspaceInfo(p)
       if(flow.attention)for(const b of info.bindings){
         b.unread=b.session?flow.attention.badge(b.session):0
-        b.privateUnread=b.assistantSession?flow.attention.badge(b.assistantSession):0
       }
       return info
     }
@@ -105,7 +126,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
     case 'sessionInfo': {
       const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined)
-      if(flow.attention&&data.active&&!data.denied&&!data.pending&&['team','assistant'].includes(data.kind))
+      if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
         data.unread=flow.attention.badge(p.session)
       if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
         data.health=flow.health.roster(p.session,data.bindingId)
@@ -127,6 +148,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'control': flow.collab.control(p);return {}
     case 'hold': flow.collab.hold(p);return {}
     case 'retryNative': return flow.native.retry(p)
+    case 'followNative': return flow.native.follow(p)
     case 'power': return runtime.branches.power(field(p.session,128),p.op)
     case 'direct': {
       const mailId=flow.collab.direct(p)
@@ -208,10 +230,13 @@ export function apply(ctx) {
   const state={db,flow,runtime,presets,team,controller:team,ctx}
   setTeamsState(state)
   flow.health=new MemberHealth(team)
+  ctx.on('session/event',(session,event)=>team.group.monitor.observe(session,event),{global:true})
   installPolicy(ctx,db,flow.health)
   ctx.effect(()=>flow.attention.start(),'teams.attention')
   ctx.effect(()=>runtime.branches.listen(),'teams.idle')
-  ctx.on('agent-teams/qq',payload=>flow.qq.receive(payload),{global:true})
+  // A normal QQ message always goes through Tencent's native user turn,
+  // including accounts that used to auto-forward to an individual profile.
+  ctx.on('agent-teams/qq',payload=>payload.command?flow.qq.receive({...payload,nativeSession:true}):undefined,{global:true})
   const installed=new WeakMap()
   const configure=({agent,source},selected)=>{
     try{
@@ -238,21 +263,17 @@ export function apply(ctx) {
       }})
       const profiles=db.profiles()
       const scoped=db.get("SELECT scope,owner,agent FROM bindings WHERE session=? AND scope LIKE 'ws-%'",agent.session.id)
+      if(scoped?.scope==='ws-assistant')return
       let profile=null
       if(id.startsWith(AGENT_PRESET_PREFIX)){
         profile=profiles.find(p=>p.id===id.slice(AGENT_PRESET_PREFIX.length)&&p.kind==='agent')
-        if(scoped?.scope==='ws-assistant'){
-          const route=team.workspace.route(agent.session)
-          if(!profile?.enabled||profile.id!==scoped.agent||!route||route.denied||route.kind!=='assistant'||route.team!==scoped.owner)return
-          keep(installTeamContext(agent.ctx,scoped.owner,agent.session))
-        }
       }
       else if(id.startsWith(TEAM_PRESET_PREFIX)){
         const teamId=id.slice(TEAM_PRESET_PREFIX.length)
         const teamProfile=profiles.find(p=>p.id===teamId&&p.kind==='team')
         profile=teamProfile&&profiles.find(p=>p.id===teamProfile.leader&&p.kind==='agent')
         if(teamProfile){
-          if(agent.session?.header?.origin!=='side'&&scoped?.scope!=='ws-assistant'){
+          if(agent.session?.header?.origin!=='side'){
             try{keep(team.installCommands(agent,teamId))}catch(e){ctx.logger?.warn?.('智能体与团队：注册点名命令失败：'+(e?.message||e))}
           }
           try{keep(installTeamContext(agent.ctx,teamId,scoped?agent.session:null))}catch(e){ctx.logger?.warn?.('智能体与团队：注册团队上下文失败：'+(e?.message||e))}
@@ -292,7 +313,7 @@ export function apply(ctx) {
         configure({agent,source:'resume'})
     }
     const timer=setTimeout(()=>{
-      flow.recover().catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
+      flow.recover().then(()=>team.group.plan.recover()).catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
       team.start().catch(e=>ctx.logger?.warn?.('Team room start failed: '+(e?.message||e)))
     },1500)
     return ()=>{
@@ -302,6 +323,7 @@ export function apply(ctx) {
   },'teams.recovery')
   ctx.effect(() => async () => {
     await flow.health.close()
+    team.group.monitor.close()
     await flow.close()
     await flow.windows.source.close()
     await runtime.branches.close()
@@ -312,6 +334,21 @@ export function apply(ctx) {
     try{ db.close() }catch{}
   }, 'teams.store')
   const env={ctx,presets,team}
-  ctx.effect(() => ctx.webServer.register({kind:'exact',path,auth:'required',
-    handler:handler(p => dispatch(db,flow,runtime,p,env))}), 'teams.api')
+  ctx.effect(() => {
+    const dispose=ctx.webServer.register({kind:'exact',path,auth:'required',
+      handler:handler(p => dispatch(db,flow,runtime,p,env))})
+    // The Web client can refresh while an older API is still in memory.
+    // Record the last successful registration, not just the version on disk.
+    const loadedAt=new Date().toISOString()
+    const report=()=>{
+      try{
+        const temp=join(db.base,'.loaded-'+randomUUID())
+        writeFileSync(temp,JSON.stringify({version:manifest.version,loadedAt,...qqStatus(ctx)}),{flag:'wx'})
+        renameSync(temp,join(db.base,'last-loaded.json'))
+      }catch(e){ctx.logger?.warn?.('无法记录团队插件加载版本：'+e.code)}
+    }
+    report()
+    ctx.on('agent-teams/qq-attached',report,{global:true})
+    return dispose
+  }, 'teams.api')
 }

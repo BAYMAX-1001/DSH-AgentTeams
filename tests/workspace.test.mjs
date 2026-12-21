@@ -52,8 +52,7 @@ function fixture(t){
         assert.equal(route.pending,true)
         assert.equal(route.denied,undefined)
         assert.equal(route.workspaceId,workspaceId)
-        const selected=f.db.profiles().find(p=>p.id===route.team).assistant
-        assert.equal(route.kind==='assistant'&&selected?agentPresetId(selected):teamPresetId(route.team),agentPreset)
+        assert.equal(teamPresetId(route.team),agentPreset)
         assert.equal(live.has(id)||saved.has(id),false)
         created.push(id)
         const w=registry.get(workspaceId)
@@ -68,12 +67,17 @@ function fixture(t){
       async rename({sessionId,title}){live.get(sessionId).session.header.title=title}
     }
   }
-  const runtime={ctx,catalog:async()=>models,request:async(task,a,text)=>{
+  const runtime={ctx,catalog:async()=>models,request:async(task,a,text,_image,_signal,request)=>{
     calls.push({parent:task.parentSession,id:task.id,agent:a.id,text})
     await f.onRequest?.(task,a)
     const session='branch-'+task.id+'-'+a.id
     f.db.sql('INSERT OR IGNORE INTO links VALUES(?,?,?)',task.id,a.id,session)
     f.db.sql('INSERT OR IGNORE INTO managed_branches(session,parent) VALUES(?,?)',session,task.parentSession)
+    if(task.groupControl){
+      const branch={id:session,header:{origin:'side',parentSession:task.parentSession}}
+      task.groupControl.sending(task,a,request,{session:branch})
+      f.room.group.monitor.observe(branch,{type:'user/message',seq:1,data:{source:{rpcId:request}}})
+    }
     return {text:text.includes('"decision"')?JSON.stringify({decision:'accept',answer:'完成 '+task.id}):a.name+'作答 '+task.id,
       provider:a.provider,model:a.model,sessionId:session}
   }}
@@ -106,24 +110,21 @@ function fixture(t){
   return f
 }
 
-test('a binding is idempotent, has a separate assistant and never adopts an old team room',async t=>{
+test('a binding is idempotent and creates only a team root',async t=>{
   const f=fixture(t)
   const legacy=await f.room.ensureRoom(f.team)
   const [a,b,c]=await Promise.all([f.bind(),f.bind(),f.bind('beta')])
   assert.equal(a.session,b.session)
   assert.notEqual(a.session,c.session)
   assert.equal(f.created.length,2)
-  const [p,q]=await Promise.all([f.open('assistant'),f.open('assistant')])
-  assert.equal(p.session,q.session)
-  assert.notEqual(p.session,a.session)
+  await assert.rejects(f.open('assistant'),Notice)
   assert.equal((await f.room.openTeam(f.team,a.session)).sessionId,a.session)
-  await assert.rejects(f.room.openTeam(f.team,p.session),Notice)
   const info=f.room.workspaceInfo({workspaceId:'alpha'})
   assert.equal(info.bindings.length,1)
   assert.equal(info.bindings[0].session,a.session)
-  assert.equal(info.bindings[0].assistantSession,p.session)
+  assert.equal('assistantSession' in info.bindings[0],false)
   assert.deepEqual(info.workspaces,[{id:'alpha',name:'项目 alpha',path:f.registry.get('alpha').path}])
-  for(const route of [a,c,p]){
+  for(const route of [a,c]){
     assert.equal(route.revision,1)
     assert.equal(route.thread,null)
     const identity=f.room.identity(route.session)
@@ -131,102 +132,74 @@ test('a binding is idempotent, has a separate assistant and never adopts an old 
     assert.equal(identity.kind,route.kind)
     assert.equal(identity.workspaceName,'项目 '+route.workspaceId)
     assert.equal(feed.workspaceName,identity.workspaceName)
-    assert.equal(identity.canPost,route!==p)
-    assert.equal(feed.canPost,route!==p)
+    assert.equal(identity.canPost,true)
+    assert.equal(feed.canPost,true)
     assert.notEqual(feed.thread,legacy.thread)
     assert.equal(feed.workspaceId,route.workspaceId)
-    assert.equal(f.live.get(route.session).registered.length,route===p?0:1)
+    assert.equal(f.live.get(route.session).registered.length,1)
     assert.equal(canDelegate(access(f.ctx,f.db,f.live.get(route.session).session),f.team),false)
   }
-  await assert.rejects(f.room.sessionPost(p.session,{text:'@设计 私聊'}),/私聊/)
   await assert.rejects(f.room.sessionPost(a.session,{text:'普通消息',mode:'work'}),/新任务/)
-  await assert.rejects(f.windows.createTask({session:p.session,text:'私聊'},models),/确认/)
   assert.equal(f.calls.length,0)
-  assert.equal(f.saved.size,3)
+  assert.equal(f.saved.size,2)
 })
 
 test('empty roots and completed task sessions restore by ID after closing both host and plugin caches',async t=>{
   const f=fixture(t)
-  const a=await f.bind(),p=await f.open('assistant')
+  const a=await f.bind(),p=await f.bind('beta')
   const task=await f.create(p.session,'仅转交这条摘要')
   const count=f.calls.length
   assert.equal(f.saved.size,3)
   assert.ok(f.calls.every(x=>x.parent===task.session))
   await f.restart()
-  assert.equal((await f.room.workspace.checkSource(p.session)).kind,'assistant')
+  assert.equal((await f.room.workspace.checkSource(p.session)).kind,'team')
   assert.equal(f.live.size,0)
   const cold=await f.room.sessionInfo(task.session)
   assert.equal(cold.thread,task.thread)
   assert.equal(cold.currentTask.thread,task.thread)
   assert.equal(cold.canPost,true)
-  assert.equal((await f.open('assistant')).session,p.session)
+  assert.equal((await f.open('team','beta')).session,p.session)
   assert.equal((await f.open()).session,a.session)
   assert.equal((await f.windows.openTask({session:p.session,thread:task.thread})).session,task.session)
   assert.deepEqual(new Set(f.observed),new Set([a.session,p.session,task.session]))
   assert.equal(f.created.length,3)
   assert.equal(f.calls.length,count)
-  const assistant=await f.room.sessionInfo(p.session)
-  assert.deepEqual(assistant.messages,[])
-  assert.deepEqual(assistant.projects,[])
-  assert.equal(assistant.receipts.length,1)
-  assert.equal(assistant.receipts[0].thread,task.thread)
+  const separate=await f.room.sessionInfo(p.session)
+  assert.equal(separate.receipts.length,1)
+  assert.equal(separate.receipts[0].thread,task.thread)
   const group=await f.room.sessionInfo(a.session)
   assert.deepEqual(group.tasks,[])
   assert.deepEqual(group.receipts,[])
   assert.ok(!JSON.stringify(group).includes(task.thread))
 })
 
-test('cold private sessions keep their own speaker, verify the stored preset and never follow the speaker into another team',async t=>{
+test('an existing independent task from a retired source can reopen without sharing it with the group',async t=>{
   const f=fixture(t)
-  const agent=f.db.save({kind:'agent',name:'咨询师',model:'设计',provider:'mock'},models)
-  for(const id of [f.team,f.other])f.db.save({...f.db.profiles().find(a=>a.id===id),assistant:agent},models)
-  const root=await f.bind(),chat=await f.open('assistant')
-  const task=await f.create(chat.session,'确认交给团队的摘要')
+  const main=await f.bind(),old='session-'+randomUUID()
+  const task=await f.create(main.session,'这是旧任务')
+  const link=f.db.get('SELECT * FROM bindings WHERE session=?',main.session)
+  f.db.sql("INSERT INTO conversation_routes VALUES(?,?,'assistant',?,NULL,NULL,?,1,1,'ready',?)",old,main.bindingId,f.leader,'historical',Date.now())
+  f.db.sql("INSERT INTO bindings VALUES(?,'ws-assistant',?,?,?,?,?)",old,link.owner,link.agent,'',link.root,link.signature)
+  f.db.sql('UPDATE conversation_routes SET source=? WHERE session=?',old,task.session)
+  f.db.sql('UPDATE workspace_tasks SET source=? WHERE thread=?',old,task.thread)
+  f.db.sql('UPDATE workspace_task_outbox SET source=? WHERE thread=?',old,task.thread)
+  const count=f.calls.length
   await f.restart()
-  const cold=await f.room.sessionInfo(chat.session)
-  assert.equal(cold.speaker.id,agent)
-  assert.equal(cold.leader,f.leader)
-  assert.equal(cold.receipts[0].thread,task.id)
-  assert.equal(f.live.size,0)
-  const saved=f.saved.get(chat.session)
-  saved.preset=teamPresetId(f.team)
-  assert.ok((await f.room.sessionInfo(chat.session)).denied)
-  assert.deepEqual((await f.room.sessionInfo(chat.session)).receipts,[])
-  await assert.rejects(f.open('assistant'),Notice)
-  await assert.rejects(f.room.workspace.checkSource(chat.session),Notice)
-  saved.preset=agentPresetId(agent)
-  assert.equal((await f.open('assistant')).session,chat.session)
-  await f.bind('alpha',f.other,root.revision)
-  const replacement=await f.open('assistant')
-  assert.notEqual(replacement.session,chat.session)
-  assert.equal(replacement.assistantId,agent)
-  assert.deepEqual((await f.room.sessionInfo(replacement.session)).tasks,[])
-  assert.ok((await f.room.sessionInfo(chat.session)).denied)
-})
-
-test('a role edit during private preset preparation invalidates the reservation before any DSH creation',async t=>{
-  const f=fixture(t)
-  f.db.save({...f.db.profiles().find(a=>a.id===f.team),assistant:f.member},models)
-  const root=await f.bind()
-  const started=Promise.withResolvers(),finish=Promise.withResolvers()
-  f.room.presets.ensureAgentById=async id=>{started.resolve();await finish.promise;return agentPresetId(id)}
-  const opening=f.open('assistant')
-  await started.promise
-  const reserved=f.room.workspace.get(root.bindingId).assistantSession
-  f.db.save({...f.db.profiles().find(a=>a.id===f.member),role:'新角色'},models)
-  finish.resolve()
-  await assert.rejects(opening,Notice)
-  assert.ok(f.room.workspace.route(reserved).denied)
-  assert.deepEqual(f.created,[root.session])
-  const safe=await f.open('assistant')
-  assert.notEqual(safe.session,reserved)
-  assert.equal(safe.generation,2)
-  assert.equal((await f.open()).session,root.session)
+  assert.ok(f.room.workspace.route(old).denied)
+  const info=await f.room.sessionInfo(task.session)
+  assert.equal(info.sourceRetired,true)
+  assert.equal(info.currentTask.thread,task.thread)
+  assert.equal((await f.windows.openTask({session:task.session,thread:task.thread})).session,task.session)
+  await assert.rejects(f.windows.openTask({session:main.session,thread:task.thread}))
+  const current=await f.room.sessionInfo(main.session)
+  assert.deepEqual(current.tasks,[])
+  assert.deepEqual(current.receipts,[])
+  assert.equal(f.calls.length,count)
 })
 
 test('switching teams keeps the previous task and blocks stale roots and revisions',async t=>{
   const f=fixture(t)
-  const a=await f.bind(),p=await f.open('assistant')
+  const a=await f.bind()
   const task=await f.create(a.session,'保留任务')
   await assert.rejects(f.bind('alpha',f.other),/刷新/)
   const next=await f.bind('alpha',f.other,a.revision)
@@ -237,7 +210,7 @@ test('switching teams keeps the previous task and blocks stale roots and revisio
   await assert.rejects(f.room.openWorkspace({workspaceId:'alpha',bindingId:a.bindingId}),/刷新/)
   assert.equal(f.room.workspaceInfo().bindings.length,1)
   assert.equal(f.room.workspace.get(a.binding).active,false)
-  for(const s of [a.session,p.session]){
+  for(const s of [a.session]){
     assert.ok(f.room.workspace.route(s).denied)
     assert.equal((await f.room.sessionInfo(s)).canPost,false)
     await assert.rejects(f.room.sessionPost(s,{text:'@设计 已失效'}),Notice)
@@ -303,25 +276,23 @@ test('quick questions and task @ commands only project into their own conversati
   assert.equal(restored.messages.find(m=>m.kind==='reply').agentId,f.member)
 })
 
-test('a replacement leader gets fresh team and assistant roots without inheriting historical private tasks',async t=>{
+test('a replacement leader gets a fresh group without inheriting historical tasks',async t=>{
   const f=fixture(t)
-  const root=await f.bind(),privateRoot=await f.open('assistant')
-  const task=await f.create(privateRoot.session,'旧身份的任务')
+  const root=await f.bind()
+  const task=await f.create(root.session,'旧身份的任务')
   const team=f.db.profiles().find(x=>x.id===f.team)
   f.db.save({...team,leader:f.member},models)
-  for(const original of [root,privateRoot,task]){
+  for(const original of [root,task]){
     assert.ok(f.room.workspace.route(original.session).denied)
     assert.equal((await f.room.sessionInfo(original.session)).canPost,false)
     await assert.rejects(f.room.sessionPost(original.session,{text:'@主管 变更'}),Notice)
   }
-  const fresh=await f.open('assistant'),group=await f.open()
-  assert.equal(fresh.generation,2)
+  const group=await f.open()
   assert.equal(group.generation,2)
-  assert.notEqual(fresh.session,privateRoot.session)
   assert.notEqual(group.session,root.session)
-  assert.equal(fresh.leader,f.member)
-  assert.equal(f.room.identity(fresh.session).speaker.name,'设计')
-  assert.deepEqual((await f.room.sessionInfo(fresh.session)).receipts,[])
+  assert.equal(group.leader,f.member)
+  assert.equal(f.room.identity(group.session).speaker.name,'设计')
+  assert.deepEqual((await f.room.sessionInfo(group.session)).receipts,[])
   assert.deepEqual((await f.room.sessionInfo(group.session)).tasks,[])
   assert.equal(f.calls.length,2)
 })
@@ -383,11 +354,11 @@ test('reconciliation after an interrupted create uses a durable session or retri
   assert.deepEqual(f.created,[first])
   let reserved
   api.create=async input=>{reserved=input.sessionId;throw Error('before creation')}
-  await assert.rejects(f.open('assistant'),/保留原编号/)
+  await assert.rejects(f.bind('beta'),/保留原编号/)
   assert.equal(f.room.workspace.route(reserved).pending,true)
   await f.restart()
   api.create=create
-  const restored=await f.open('assistant')
+  const restored=await f.open('team','beta')
   assert.equal(restored.session,reserved)
   assert.deepEqual(f.created,[first,reserved])
   assert.equal(restored.pending,false)
@@ -452,7 +423,8 @@ test('group delegation uses one visible root, fixed model, real receipts and sta
   assert.equal(f.calls.length,1)
   assert.equal(f.created.length,2)
   assert.equal(f.calls[0].agent,f.member)
-  assert.match(f.calls[0].text,/only in Alpha/)
+  assert.doesNotMatch(f.calls[0].text,/only in Alpha/)
+  assert.match(f.calls[0].text,/group_history/)
   await assert.rejects(run([{...item,task:'另一份'}]))
   const chat=await f.room.sessionInfo(root.session)
   assert.equal(chat.projects[0].anchor,'u:second')
@@ -474,8 +446,8 @@ test('group delegation uses one visible root, fixed model, real receipts and sta
   assert.equal(tools.size,0)
 })
 
-test('all public group text is readable, excluding other groups, tasks, helper, tools and reasoning',async t=>{
-  const f=fixture(t),root=await f.bind(),other=await f.bind('beta'),assistant=await f.open('assistant')
+test('all public group text is readable, excluding other groups, tasks, tools and reasoning',async t=>{
+  const f=fixture(t),root=await f.bind(),other=await f.bind('beta')
   const agent=f.live.get(root.session)
   agent.session.events=[publicMessage('zero','very first public message'),...Array.from({length:60},(_,i)=>publicMessage(String(i),'message '+i)),
     {type:'assistant/message',time:5,data:{message:{id:'lead',content:[{type:'reasoning',text:'NEVER SHARE'},{type:'text',text:'visible answer'}]}}},
@@ -483,17 +455,19 @@ test('all public group text is readable, excluding other groups, tasks, helper, 
     {type:'tool/result',data:{text:'NEVER SHARE'}}]
   f.live.get(other.session).session.events=[publicMessage('other','NEVER SHARE')]
   await f.create(root.session,'NEVER SHARE')
-  await f.create(assistant.session,'NEVER SHARE')
+  await f.create(other.session,'NEVER SHARE')
   const old=await f.room.sessionPost(root.session,{text:'@设计 previous group query'})
   await f.wait(old.thread)
   const now=await f.room.sessionPost(root.session,{text:'@设计 last group query'})
   await f.wait(now.thread)
   const prompt=f.calls.at(-1).text
-  assert.match(prompt,/very first public message/)
-  assert.match(prompt,/previous group query/)
-  assert.match(prompt,/visible answer/)
+  assert.doesNotMatch(prompt,/very first public message|previous group query|visible answer/)
+  const visible=f.room.group.format(await f.room.group.feed(root.session)).join('\n')
+  assert.match(visible,/very first public message/)
+  assert.match(visible,/previous group query/)
+  assert.match(visible,/visible answer/)
+  assert.doesNotMatch(visible,/NEVER SHARE/)
   assert.doesNotMatch(prompt,/NEVER SHARE/)
-  assert.equal((await f.room.sessionInfo(assistant.session)).group,undefined)
   assert.equal(f.calls.filter(c=>c.id===now.thread).length,1)
   assert.equal(f.calls.at(-1).agent,f.member)
 })
@@ -600,8 +574,7 @@ test('selecting a team in a blank workspace tab does not displace the default gr
   use(f.team)
   assert.equal(f.room.workspace.route(sid).bindingId,r.bindingId)
   assert.equal((await f.open()).session,def.session)
-  const assistant=await f.room.openWorkspace({workspaceId:'alpha',kind:'assistant',bindingId:r.bindingId})
-  assert.equal(assistant.bindingId,r.bindingId)
+  await assert.rejects(f.room.openWorkspace({workspaceId:'alpha',kind:'assistant',bindingId:r.bindingId}))
   assert.equal((await f.room.openWorkspace({workspaceId:'alpha',bindingId:r.bindingId})).session,sid)
   await f.ctx.sessions.flush(session)
   await f.restart()

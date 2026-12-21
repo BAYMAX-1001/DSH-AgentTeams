@@ -135,10 +135,15 @@ export class DshRuntime {
     }
     try {
       signal.addEventListener('abort',stop,{once:true})
-      if(!earlier)await api.prompt({sessionId,requestId,content,mode:'queue'}, signal)
+      if(!earlier){
+        task.groupControl?.sending(task,a,requestId,agent)
+        try{await api.prompt({sessionId,requestId,content,mode:'queue'}, signal)}
+        finally{task.groupControl?.received(task.run,requestId,agent.session)}
+      }
       if(signal.aborted)stop()
       unwatch=this.live?.watch(agent,task,a,meta?.slot,requestId,signal)
       await agent.whenIdle()
+      task.groupControl?.received(task.run,requestId,agent.session)
       unwatch?.()
       await sessions.flush(agent.session)
       signal.throwIfAborted()

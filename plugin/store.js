@@ -87,29 +87,13 @@ export class Store {
   }
   profiles() {
     const roster = this.all('SELECT team, agent, duty FROM roster ORDER BY rowid')
-    return this.all('SELECT * FROM profiles ORDER BY rowid').map(({ data, ...p }) => ({
-      ...p,...(p.kind==='team'?{assistant:''}:{}),...settings(JSON.parse(data)),...JSON.parse(data),memory:note(this,p.id),
-      ...(p.kind === 'team' ? {members:roster.filter(r => r.team === p.id).map(r => ({id:r.agent,duty:r.duty}))} : {})
-    }))
-  }
-  // Resolve the private speaker independently of the execution roster. Never
-  // include this profile, its notes or its portrait in a project snapshot.
-  assistant(team) {
-    const row=this.get(`SELECT a.id,a.name,a.data,r.duty,json_extract(t.data,'$.assistant') selected
-      FROM profiles t JOIN profiles a ON a.id=coalesce(nullif(json_extract(t.data,'$.assistant'),''),json_extract(t.data,'$.leader'))
-      LEFT JOIN roster r ON r.team=t.id AND r.agent=a.id
-      WHERE t.id=? AND t.kind='team' AND a.kind='agent'`,team)
-    if(!row)return
-    const data=JSON.parse(row.data)
-    return {kind:'agent',id:row.id,name:row.name,...settings(data),...data,duty:row.duty,explicit:!!row.selected}
-  }
-  retirePrivate(id,kind) {
-    if(!this.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_routes'"))return
-    // Retire at edit time, including an A → B → A switch before the next open.
-    const match=kind==='team'?'owner=?':'(agent=? OR conversation_routes.leader=?)'
-    this.sql("UPDATE conversation_routes SET current=0 WHERE current=1 AND kind='assistant' AND EXISTS "+
-      "(SELECT 1 FROM bindings b WHERE b.session=conversation_routes.session AND b.scope='ws-assistant' AND "+match+")",
-      ...(kind==='team'?[id]:[id,id]))
+    return this.all('SELECT * FROM profiles ORDER BY rowid').map(({data,...p})=>{
+      const profile=JSON.parse(data)
+      // Ignore legacy assignments without changing stored records on upgrade.
+      delete profile.assistant
+      return {...p,...settings(profile),...profile,memory:note(this,p.id),
+        ...(p.kind==='team'?{members:roster.filter(r=>r.team===p.id).map(r=>({id:r.agent,duty:r.duty}))}:{})}
+    })
   }
   save(p, models) {
     need(p && ['agent', 'team'].includes(p.kind), '无效的档案类型')
@@ -136,17 +120,9 @@ export class Store {
         need(new Set(p.members.map(m => m.id)).size === p.members.length, '不能重复添加同一成员')
         need(p.members.some(m => m.id === p.leader), '请选择团队内的一名负责人')
         for (const m of p.members) need(rows.some(a => a.kind === 'agent' && a.id === m.id), '成员不存在')
-        const assistant=field(p.assistant===undefined?old?.assistant??'':p.assistant??'',48,true)
-        if(assistant)need(rows.some(a=>a.kind==='agent'&&a.id===assistant&&a.enabled),'请选择已启用的智能体作为私聊助手')
-        data = {leader:p.leader,assistant,role:field(p.role ?? '', 3000, true)}
+        data = {leader:p.leader,role:field(p.role ?? '', 3000, true)}
       }
       data = {...data,...settings(p)}
-      if(old){
-        const keys=p.kind==='team'?['leader','assistant','role']:['role','provider','model','effort','enabled','channel','vision']
-        const duty=(members,id)=>String(members.find(m=>m.id===id)?.duty||'').trim()
-        if(old.name!==name||keys.some(k=>old[k]!==data[k])||p.kind==='team'&&
-          [data.leader,data.assistant].some(id=>id&&duty(old.members,id)!==duty(p.members,id)))this.retirePrivate(id,p.kind)
-      }
       if(p.memory!==undefined) {
         const memory=field(p.memory,12000,true)
         if(memory!==note(this,id))memo(this,id,memory)
@@ -163,12 +139,10 @@ export class Store {
     })
   }
   remove(p) {
-    need(!this.all("SELECT snapshot FROM threads WHERE status IN ('running','approval','recovering')").some(r=>{const s=JSON.parse(r.snapshot);return s.id===p.id||s.agents.some(a=>a.id===p.id)}),'该档案正在执行或等待审批，请先停止关联任务')
+    need(!this.all("SELECT snapshot FROM threads WHERE status IN ('running','approval','recovering','queued')").some(r=>{const s=JSON.parse(r.snapshot);return s.id===p.id||s.agents.some(a=>a.id===p.id)}),'该档案正在执行或等待审批，请先停止关联任务')
     const teams = this.all('SELECT name FROM profiles JOIN roster ON profiles.id=roster.team WHERE roster.agent=?', p.id)
     need(!teams.length, '请先从以下团队移出该成员：' + teams.map(t => t.name).join('、'))
     this.tx(()=>{
-      const assistants=this.all("SELECT name FROM profiles WHERE kind='team' AND json_extract(data,'$.assistant')=?",p.id)
-      need(!assistants.length,'请先更换以下团队的私聊助手：'+assistants.map(t=>t.name).join('、'))
       need(this.sql('DELETE FROM profiles WHERE id=? AND revision=?', p.id, p.revision).changes, '档案已变更，请刷新')
       this.sql('DELETE FROM notes WHERE scope=?',p.id)
       this.sql('DELETE FROM shares WHERE owner=?',p.id)
@@ -201,19 +175,24 @@ export class Store {
       audit:this.all('SELECT * FROM events WHERE thread=? ORDER BY id DESC LIMIT 100',id),links:this.all('SELECT agent,session FROM links WHERE thread=?',id),
       messages:this.all('SELECT seq,time,data FROM messages WHERE thread=? ORDER BY seq', id).map(m => ({seq:m.seq, time:m.time,...JSON.parse(m.data)}))}
   }
-  begin(snap, existing, msg, payload={}, origin=null, initialize) {
+  begin(snap, existing, msg, payload={}, origin=null, initialize, inTransaction=false) {
     const id = existing || randomUUID(), run = randomUUID()
-    this.tx(() => {
+    const submit=() => {
       if (!existing) {
         this.sql('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?)',id,snap.id,msg.text.slice(0,60),Date.now(),JSON.stringify(snap),'running',run,process.pid)
       } else {
-        need(this.sql("UPDATE threads SET status='running',updated=?,run=?,pid=? WHERE id=? AND owner=? AND status NOT IN ('running','approval','recovering')",Date.now(),run,process.pid,id,snap.id).changes, '当前任务仍在运行')
+        need(this.sql("UPDATE threads SET status='running',updated=?,run=?,pid=? WHERE id=? AND owner=? AND status NOT IN ('running','approval','recovering','queued')",Date.now(),run,process.pid,id,snap.id).changes, '当前任务仍在运行')
       }
       this.sql('INSERT INTO jobs(run,thread,payload,heartbeat,origin) VALUES(?,?,?,?,?)',run,id,JSON.stringify(payload),Date.now(),origin)
       initialize?.({id,run,snap})
       this.log(id,{kind:'user',run,...msg})
       audit(this,id,origin?'QQ':'Web','提交任务',snap.name,run+'-submit')
-    })
+    }
+    // Group mentions reserve all jobs in one outer transaction before launch.
+    if(inTransaction){
+      need(this.db.isTransaction,'需要在同一事务内提交分工')
+      submit()
+    }else this.tx(submit)
     return {id,run}
   }
   log(id,msg) {

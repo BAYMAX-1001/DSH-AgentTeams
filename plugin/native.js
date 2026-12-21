@@ -73,8 +73,16 @@ export class NativeProjects {
         need(binding&&!binding.denied&&binding.agent===entry.a.id,'子代理身份检查未通过')
         need(!messages.some(m=>m.source?.kind==='user'),'子代理会话收到了外部消息，请核对后重试')
         if(entry.started){
-          need(!messages.some(m=>m.source?.kind==='agent-message'),'子代理收到了额外的委派请求')
-          return next()
+          const incoming=messages.filter(m=>m.source?.kind==='agent-message')
+          if(!incoming.length)return next()
+          const pending=entry.pending
+          need(pending&&incoming.length===1&&incoming[0].source.senderSessionId===entry.parent&&
+            incoming[0].id===await pending.receipt,'子代理收到了额外的委派请求')
+          const decision=await next()
+          need(decision.kind==='enter'&&decision.messages.some(m=>m.id===incoming[0].id),'补充未进入本轮执行')
+          pending.received()
+          entry.pending=null
+          return decision
         }
         entry.started=true
         const initial=messages.find(m=>m.source?.kind==='agent-message'&&m.source.senderSessionId===entry.parent)
@@ -105,7 +113,8 @@ export class NativeProjects {
       const available=!!(p?.continuable&&!p.inheritsParentContext&&p.capabilities?.agentOptions&&
         p.capabilities?.agentPreset&&p.capabilities?.depthLimit&&sub.startActivation&&sub.capacityOf&&
         sub.rootOf&&this.ctx.on&&maxDepth>0&&maxActive>0)
-      return {available,maxDepth,maxActive,boardAvailable:available&&hasNativeBoard(this.ctx)}
+      return {available,maxDepth,maxActive,boardAvailable:available&&hasNativeBoard(this.ctx),
+        followAvailable:available&&typeof sub.sendMessage==='function'}
     }catch{return {available:false,maxDepth:0,maxActive:0,boardAvailable:false}}
   }
   prepare(p,snap){
@@ -150,6 +159,8 @@ export class NativeProjects {
     for(const s of items){
       s.result=results.get(s.slot)||''
       if(s.state==='running'&&s.stats){
+        const entry=this.activations.get(s.session)
+        s.canFollow=!!(entry?.started&&entry.follow&&!entry.pending&&!entry.error&&this.capabilities().followAvailable)
         s.stats.elapsedMs=Math.max(0,Date.now()-s.stats.started)
         if(s.session)s.stats.tokens=this.db.get('SELECT sum(tokens) n FROM meter WHERE session=?',s.session)?.n??null
       }
@@ -162,6 +173,13 @@ export class NativeProjects {
       running:count('running'),rootSession,canRetry:d.status==='blocked'&&failed>0}
     decorateBoard(this.db,d,items)
     return d
+  }
+  async follow(p){
+    const sid=field(p.child,128),text=field(p.text,2000)
+    const entry=this.activations.get(sid)
+    need(entry?.started&&entry.follow&&!entry.pending&&!entry.error&&this.capabilities().followAvailable,
+      '子会话已结束、正在接收补充或宿主不支持继续投递')
+    return entry.follow(p,text)
   }
   retry(p){
     const d=this.decorate(this.db.detail(field(p.id,50)))
@@ -216,11 +234,13 @@ export class NativeProjects {
       const messages=events.filter(e=>e.type==='assistant/message')
       if(!messages.length&&!events.some(e=>e.type.startsWith('tool/'))&&
         (!inputs.length||inputs.length===1&&inputs[0].data.source.senderSessionId===info.parentSession))return
-      need(inputs.length===1&&inputs[0].data.source.senderSessionId===info.parentSession&&
+      const follow=info.follow||[]
+      need(inputs.length===1+follow.length&&inputs.every(e=>e.data.source.senderSessionId===info.parentSession)&&
+        follow.every((m,i)=>m.received&&m.messageId===inputs[i+1].data.id)&&
         (!info.messageId||inputs[0].data.id===info.messageId),uncertain)
       const turns=events.filter(e=>e.type==='turn/end')
       const last=messages.findLast(e=>e.data.message.content?.length)
-      need(turns.length===1&&turns[0].data.reason?.kind==='completed'&&last&&
+      need(turns.length===1&&turns[0].data.reason?.kind==='completed'&&last&&last.seq>inputs.at(-1).seq&&
         messages.every(e=>e.seq>inputs[0].seq&&e.seq<turns[0].seq&&e.data.message?.source&&routeKey(e.data.message.source)===routeKey(info)),uncertain)
       const result=outputText(last.data.message.content)
       need(result,uncertain)
@@ -409,11 +429,41 @@ export class NativeProjects {
       info.session=session
       info.messageId=activation.messageId
       info.path=activation.name
+      // Steer a live child only. No new activation, persisted replay or cold
+      // wake on a late click. A host message id alone is not a read receipt.
+      const closed=new AbortController()
+      const live=AbortSignal.any([cancel,closed.signal])
+      const retire=()=>{entry.follow=null;closed.abort()}
+      terminal.then(retire,retire)
+      entry.follow=async(p,text)=>{
+        const access=nativeAccess(this.ctx,db,getService(this.ctx,'agents')?.get(session)?.session)
+        need(access&&!access.denied&&access.agent===a.id&&p.id===id&&p.run===run&&p.slot===slot&&
+          p.version===(info.follow?.length||0)&&p.version<20&&!live.aborted,'任务已变化或本项补充已达上限，请刷新核对')
+        const note={text,ts:Date.now(),received:false}
+        const pending=entry.pending={received:()=>{
+          note.received=true
+          entry.answered=false
+          update('running')
+        }}
+        try{
+          pending.receipt=sub.sendMessage(parent,session,[{type:'text',text:'【本项补充】仍遵守项目只读范围。\n'+text}],{signal:live})
+          note.messageId=await pending.receipt
+          need(note.messageId&&!live.aborted,'未确认补充投递，请检查原子会话')
+          ;(info.follow??=[]).push(note)
+          update('running')
+          audit(db,id,'用户','补充原生子任务',info.phase+' · '+a.name,run+'-'+slot)
+          return {accepted:true}
+        }catch(e){
+          if(entry.pending===pending)entry.pending=null
+          throw new Notice('未确认补充投递，请核对原子会话，不会自动重发')
+        }
+      }
       update('running')
       const result=await terminal
       cancel.throwIfAborted()
       if(entry.error)throw entry.error
       if(result.stopReason!=='completed')throw new Notice(incomplete(result))
+      need(!entry.pending,'本项结束前未确认补充进入执行，请核对原子会话')
       need(entry.started&&entry.answered,'未能核对成员模型回复，请检查子会话')
       const answer=outputText(result.output)
       need(answer,'未返回可用的文字结果')

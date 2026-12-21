@@ -8,7 +8,6 @@ import { access, audit, bindSession, canDelegate, gate, signature } from './poli
 import { GroupChat } from './group-chat.js'
 import { SessionBridge } from './session-bridge.js'
 import { TeamWorkspaces } from './workspace.js'
-import { assistantInfo } from './workspace-access.js'
 
 export class TeamRoom {
   constructor(db, runtime, presets, ctx, workspaceRegistry) {
@@ -30,24 +29,9 @@ export class TeamRoom {
   openWorkspace(p){return this.workspace.open(p)}
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
   async sessionInfo(session,run){
-    const binding=this.sessions.binding(field(session,128))
-    if(binding?.scope!=='ws-assistant'){
-      const result=await this.sessions.info(session,run)
-      if(!run)await this.group.decorate(result)
-      return {...result,...assistantInfo(this.db.assistant(result.team))}
-    }
-    // A private speaker may have no position in the roster. Keep the leader
-    // command/feed path closed and read only this source's confirmed tasks.
-    need(run===undefined,'当前私聊无法打开其他会话的结果')
-    const observed=await this.sessions.inspect(session).catch(()=>null)
-    const route=this.workspace.route(observed||session)
-    need(route?.kind==='assistant'&&route.team===binding.owner,'私聊助手身份无法核实')
-    const identity=this.identity(session)
-    const denied=route.denied||(!observed?.header?'原私聊身份无法核实，请从工作区重新打开':undefined)
-    const windows=!denied&&!route.pending&&this.flow?.windows?.listTasks({session})
-    return {...route,...identity,denied,sessionId:session,approval:!!this.team(binding.owner)?.approval,
-      tasks:[],receipts:[],currentTask:null,...windows,messages:[],projects:[],legacy:false,canPost:false,
-      members:(identity.members||[]).map(m=>({...m,enabled:false,session:null,state:'idle'}))}
+    const result=await this.sessions.info(session,run)
+    if(!run)await this.group.decorate(result)
+    return result
   }
   sessionPost(session,p){return this.sessions.post(session,p)}
   installCommands(agent,teamId){return this.sessions.install(agent,teamId)}
@@ -65,6 +49,7 @@ export class TeamRoom {
     const name=historical?.name||signature[2]||live?.name
     if(!name)return {}
     const route=binding.scope?.startsWith('ws-')?this.workspace.route(session):null
+    if(binding.scope==='ws-assistant')return {isTeamRoot:false,canPost:false,denied:'此历史会话仅供查阅'}
     const group=task?snap.kind==='team':!!route||['native-team','room','legacy'].includes(binding.scope)
     const speaker={id:binding.agent,name,avatar:this.db.portrait(binding.agent),
       provider:historical?.provider||signature[5]||live?.provider,model:historical?.model||signature[6]||live?.model,
@@ -81,11 +66,8 @@ export class TeamRoom {
     }))
     const liveSession=this.ctx.agents?.get?.(session)?.session||this.ctx.sessions?.get?.(session)
     const isTeamRoot=speaker.isLeader&&(!!route||['native-team','room'].includes(binding.scope))&&!['side','subagent'].includes(liveSession?.header?.origin)
-    const canPost=isTeamRoot&&route?.kind!=='assistant'&&this.sessions.current(binding,liveSession)
-    const assistant=route?.kind==='assistant'?
-      {assistantId:speaker.id,assistantName:speaker.name,assistantEnabled:!!live?.enabled&&!route.denied}:
-      assistantInfo(this.db.assistant(team.id))
-    return {...route,...assistant,speaker,team:team.id,name:team.name,members,isTeamRoot,canPost}
+    const canPost=isTeamRoot&&this.sessions.current(binding,liveSession)
+    return {...route,speaker,team:team.id,name:team.name,members,isTeamRoot,canPost}
   }
 
   team(teamId) {
@@ -356,6 +338,8 @@ export class TeamRoom {
   }
 
   settle(id,run){
+    this.group.quality.settle(run)
+    this.group.plan.settle(run)
     const room=this.db.get('SELECT team FROM team_rooms WHERE thread=?',id)
     const child=this.db.get('SELECT * FROM delegated WHERE thread=?',id)
     if(!room&&!child)return

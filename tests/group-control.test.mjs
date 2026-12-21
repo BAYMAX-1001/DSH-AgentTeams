@@ -1,0 +1,295 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {Store,Notice} from '../plugin/store.js'
+import {TeamRoom} from '../plugin/teamroom.js'
+import {teamPresetId} from '../plugin/presets.js'
+import {Flow} from '../plugin/flow.js'
+import {GroupControl} from '../plugin/group-control.js'
+
+const models=['负责人','甲','乙','丙'].map(model=>({provider:'test',model,efforts:[]}))
+function fixture(t){
+  const root=mkdtempSync(join(tmpdir(),'team-control-'))
+  const db=new Store(root)
+  const [leader,a,b,c]=models.map(({model,provider})=>db.save({name:model,kind:'agent',model,provider,policy:'inherit'},models))
+  const team=db.save({kind:'team',name:'测试',leader,members:[leader,a,b,c].map(id=>({id}))},models)
+  const ws={id:'work',path:root,sessionIds:['main','other']}
+  const agents=new Map(),calls=[]
+  const ctx={agents,workspaceRegistry:{get:id=>id===ws.id?ws:null,list:()=>[ws]},sessions:{get:id=>agents.get(id)?.session}}
+  const runtime={ctx,catalog:async()=>models,request:async(task,member,prompt,_,signal,request,meta)=>{
+    const branch='side-'+task.id
+    db.sql('INSERT OR IGNORE INTO links VALUES(?,?,?)',task.id,member.id,branch)
+    const call={task,member,prompt,request,signal,meta,branch}
+    calls.push(call)
+    await f.execute?.(call)
+    return {text:'交付 '+member.name,model:member.model,provider:member.provider,sessionId:branch,tokens:7}
+  }}
+  const flow=new Flow(db,runtime),room=new TeamRoom(db,runtime,{},ctx)
+  flow.team=room
+  room.flow=flow
+  const control=room.group.control??=new GroupControl(room)
+  for(const id of ws.sessionIds){
+    const session={id,header:{id,cwd:root,agentPreset:teamPresetId(team)},snapshotEvents:()=>[]}
+    agents.set(id,{session})
+    room.workspace.usePreset(session,team)
+  }
+  const keys={session:'main',team,bindingId:room.workspace.route('main').bindingId}
+  const f={flow,room,db,team,keys,control,agents,calls,leader,a,b,c,
+    async post(member=a,options={}){return room.sessionPost('main',{text:'检查结果',target:member,...options})},
+    async wait(r){await flow.active.get(r.thread)?.job;return db.detail(r.thread)},
+    receive(r){return control.receipt(control.row('main',r.run),db.snapshot(team))},
+    action(r,op,options={}){return {...keys,thread:r.thread,run:r.run,version:f.receive(r).version,op,confirmed:true,...options}},
+    act(r,op,options){return control.act(f.action(r,op,options))}
+  }
+  t.after(async()=>{await flow.close();await room.close();db.close();rmSync(root,{recursive:true,force:true})})
+  return f
+}
+
+test('native request timed out and provider timeouts produce a safe timeout receipt',async t=>{
+  const f=fixture(t)
+  for(const error of ['request timed out','connect ETIMEDOUT','HTTP_504']){
+    f.execute=()=>{throw new Notice(error+' private-detail')}
+    const run=await f.post()
+    await f.wait(run)
+    const receipt=f.receive(run)
+    assert.equal(receipt.code,'timeout')
+    assert.ok(!JSON.stringify(receipt).includes('private-detail'))
+  }
+})
+
+test('group retries are explicit, isolated, versioned and never re-run a delivered sibling',async t=>{
+  const f=fixture(t)
+  f.execute=({member})=>{
+    if(member.id===f.a)throw Object.assign(new Notice('TIMEOUT private-provider-secret'),{transient:true})
+  }
+  const [one,two]=await Promise.all([f.post(f.a),f.post(f.b)])
+  await Promise.all([f.wait(one),f.wait(two)])
+  const failed=f.receive(one),done=f.receive(two)
+  assert.equal(failed.accepted,false)
+  assert.equal(failed.code,'timeout')
+  assert.ok(!JSON.stringify(failed).includes('private-provider-secret'))
+  assert.equal(done.state,'done')
+  assert.equal(done.tokens,7)
+  assert.ok(done.replySeq)
+  assert.throws(()=>f.flow.resume(one.thread),Notice)
+  await assert.rejects(f.act(two,'retry'),Notice)
+  await assert.rejects(f.act(one,'retry',{confirmed:false}),Notice)
+  await assert.rejects(f.act(one,'retry',{version:'stale'}),Notice)
+  await assert.rejects(f.act(one,'retry',{session:'other',bindingId:f.room.workspace.route('other').bindingId}),Notice)
+  const p=f.action(one,'retry')
+  f.execute=null
+  const results=await Promise.allSettled([f.control.act(p),f.control.act(p)])
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1,JSON.stringify(results))
+  const replacement=results.find(x=>x.status==='fulfilled').value
+  await f.wait(replacement)
+  assert.equal(f.receive(one).nextRun,replacement.run)
+  assert.equal(f.receive(replacement).previousRun,one.run)
+  assert.equal(f.receive(replacement).state,'done')
+  assert.equal(f.calls.filter(c=>c.member.id===f.b).length,1)
+  assert.equal(f.calls.length,3)
+})
+
+test('native group delivery requires the exact request in the bound member branch',async t=>{
+  const f=fixture(t)
+  const ready=Promise.withResolvers(),release=Promise.withResolvers()
+  f.execute=async({task,member,request,branch})=>{
+    const session={id:branch,header:{origin:'side',parentSession:'main'},snapshotEvents:()=>events}
+    const events=[{type:'user/message',data:{source:{rpcId:'unrelated'}}}]
+    f.control.sending(task,member,request,{session})
+    f.control.received(task.run,request,session)
+    ready.resolve({session,events,request})
+    await release.promise
+  }
+  const r=await f.post()
+  const {session,events,request}=await ready.promise
+  try{
+    assert.equal(f.receive(r).state,'sending')
+    assert.equal(f.receive(r).acceptedAt,null)
+    const event={type:'user/message',seq:2,data:{source:{rpcId:request}}}
+    events.push(event)
+    const wrong={...session,header:{...session.header,parentSession:'other'}}
+    f.room.group.monitor.observe(wrong,event)
+    f.room.group.monitor.observe(session,{...event,data:{source:{rpcId:'other'}}})
+    f.control.received(r.run,request,wrong)
+    f.control.received(r.run,request,{...session,id:'elsewhere'})
+    assert.equal(f.receive(r).accepted,false)
+    // No prompt resolution, whenIdle or snapshot callback has happened yet.
+    f.room.group.monitor.observe(session,event)
+    const first=f.receive(r)
+    assert.equal(first.state,'accepted')
+    assert.ok(Number.isFinite(first.acceptedAt))
+    assert.equal(first.replySeq,undefined)
+    f.room.group.monitor.observe(session,event)
+    f.control.received(r.run,request,session)
+    assert.equal(f.receive(r).acceptedAt,first.acceptedAt)
+    assert.equal(f.receive(r).version,first.version)
+  }finally{release.resolve()}
+  await f.wait(r)
+  assert.equal(f.receive(r).state,'done')
+})
+
+test('an unacknowledged request cannot report a delivery even if a late reply was logged',async t=>{
+  const f=fixture(t)
+  const agent=f.agents.get('main')
+  agent.session.snapshotEvents=()=>[{type:'user/message',data:{id:'in',source:{kind:'user'},content:[{type:'text',text:'核对资料'}]}}]
+  let late
+  f.execute=({task,member,request,branch})=>{
+    const session={id:branch,header:{origin:'side',parentSession:'main'},
+      snapshotEvents:()=>[{type:'user/message',data:{source:{rpcId:request}}}]}
+    f.control.sending(task,member,request,{session})
+    late=()=>f.control.received(task.run,request,session)
+  }
+  const [job]=JSON.parse(await f.room.group.delegate(agent,null,{tasks:[{member:'甲',task:'核对资料'}]},
+    {callId:'late'},new AbortController().signal))
+  assert.equal(job.status,'unconfirmed')
+  assert.equal(job.receipt.state,'unconfirmed')
+  assert.equal(job.receipt.accepted,false)
+  assert.doesNotMatch(job.result,/交付 甲/)
+  late()
+  assert.equal(f.receive(job).acceptedAt,null)
+})
+
+test('approval never reports completion before a final decision and rejection does not erase the original reply',async t=>{
+  const f=fixture(t)
+  f.execute=({task,member,request,branch})=>{
+    const session={id:branch,header:{origin:'side',parentSession:'main'}}
+    f.control.sending(task,member,request,{session})
+    f.room.group.monitor.observe(session,{type:'user/message',seq:1,data:{source:{rpcId:request}}})
+  }
+  const r=await f.post(f.a,{approval:true})
+  await f.wait(r)
+  assert.equal(f.receive(r).state,'approval')
+  assert.equal(f.receive(r).acceptedAt,null)
+  f.flow.approve(r.thread,r.run,'plan',true)
+  await f.wait(r)
+  const waiting=f.receive(r)
+  assert.equal(waiting.state,'approval')
+  assert.equal(waiting.label,'待确认交付')
+  assert.ok(waiting.replySeq&&waiting.acceptedAt)
+  f.flow.approve(r.thread,r.run,'final',false)
+  assert.equal(f.receive(r).state,'rejected')
+  assert.equal(f.receive(r).replySeq,waiting.replySeq)
+  assert.equal(f.calls.length,1)
+})
+
+test('recovery seals a lost turn without replay, then checks the old branch and current grants',async t=>{
+  const f=fixture(t)
+  f.execute=()=>{throw new Notice('模型未确认')}
+  const r=await f.post()
+  await f.wait(r)
+  f.db.sql("UPDATE threads SET status='recovering' WHERE id=?",r.thread)
+  f.db.sql("UPDATE stages SET state='running' WHERE run=?",r.run)
+  await f.flow.recover()
+  assert.equal(f.calls.length,1)
+  assert.equal(f.receive(r).state,'interrupted')
+  const old=f.calls[0].branch
+  f.agents.set(old,{status:'running'})
+  await assert.rejects(f.act(r,'retry'),Notice)
+  f.agents.delete(old)
+  const p=f.action(r,'reassign',{target:f.b})
+  f.db.save({...f.db.profiles().find(a=>a.id===f.b),enabled:false},models)
+  await assert.rejects(f.control.act(p),Notice)
+  await assert.rejects(f.act(r,'reassign',{target:f.b}),Notice)
+  f.execute=null
+  const next=await f.act(r,'reassign',{target:f.c})
+  await f.wait(next)
+  assert.equal(f.calls.at(-1).member.id,f.c)
+})
+
+test('pause holds downstream work and a mid-turn supplement runs exactly once on continue',async t=>{
+  const f=fixture(t)
+  const started=Promise.withResolvers(),finish=Promise.withResolvers()
+  f.execute=async()=>{started.resolve();await finish.promise}
+  const r=await f.post()
+  await started.promise
+  try{
+    const pause=f.action(r,'pause')
+    await f.control.act(pause)
+    await assert.rejects(f.control.act(pause),Notice)
+    assert.throws(()=>f.control.assertDispatch('main','r:'+r.run,r.run),Notice)
+    await f.act(r,'supplement',{text:'补充表格'})
+  }finally{finish.resolve()}
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(f.calls.length,1)
+  assert.equal(f.receive(r).state,'paused')
+  await f.act(r,'continue')
+  await f.wait(r)
+  assert.equal(f.receive(r).state,'done')
+  assert.equal(f.calls.length,2)
+  assert.match(f.calls[1].prompt,/补充表格/)
+  assert.equal(f.receive(r).supplements[0].status,'done')
+  const next=await f.act(r,'rework',{text:'只改标题'})
+  await f.wait(next)
+  assert.equal(f.receive(next).op,'rework')
+  assert.match(f.calls[2].prompt,/只改标题/)
+})
+
+test('stop drains the owned request and approval is never inherited by a fresh run',async t=>{
+  const f=fixture(t)
+  const started=Promise.withResolvers()
+  f.execute=async({signal})=>{
+    started.resolve()
+    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+  }
+  const r=await f.post(f.a,{approval:true})
+  await f.wait(r)
+  await f.act(r,'supplement',{text:'核对数据'})
+  assert.match(f.db.detail(r.thread).waiting.details,/核对数据/)
+  f.flow.approve(r.thread,r.run,'plan',true)
+  await started.promise
+  await f.act(r,'stop')
+  await f.wait(r)
+  assert.equal(f.receive(r).state,'stopped')
+  assert.equal(f.receive(r).replySeq,undefined)
+  const next=await f.act(r,'retry')
+  await f.wait(next)
+  assert.equal(f.receive(next).state,'approval')
+  assert.equal(f.calls.length,1)
+})
+
+test('a genuine delegated branch keeps the caller and root and respects sender revocation',async t=>{
+  const f=fixture(t)
+  const {db,room}=f
+  const snap=db.snapshot(f.team)
+  const actor=snap.agents.find(m=>m.id===f.leader)
+  const user={type:'user/message',data:{id:'input',source:{kind:'user'},content:[{type:'text',text:'开始'}]}}
+  const agent=f.agents.get('main')
+  agent.session.snapshotEvents=()=>[user]
+  f.execute=()=>{throw new Notice('NETWORK，请检查模型授权和连接')}
+  const [result]=JSON.parse(await room.group.delegate(agent,null,{tasks:[{member:'甲',task:'检查结果'}]},
+    {callId:'one'},new AbortController().signal))
+  assert.equal(result.status,'blocked')
+  const original=db.get("SELECT run,thread FROM team_session_runs WHERE kind='group'")
+  assert.equal(f.receive(original).code,'network')
+  await assert.rejects(f.act(original,'reassign',{target:f.leader}),Notice)
+  const lead=()=>db.profiles().find(x=>x.id===actor.id)
+  db.save({...lead(),allowDelegate:false},models)
+  await assert.rejects(f.act(original,'retry'),Notice)
+  db.save({...lead(),allowDelegate:true},models)
+  f.execute=null
+  const next=await f.act(original,'reassign',{target:f.b})
+  await f.wait(next)
+  const row=f.control.row('main',next.run)
+  assert.equal(row.sender,f.leader)
+  assert.equal(row.anchor,'u:input')
+  assert.deepEqual(JSON.parse(row.chain),[f.leader,f.b])
+  assert.equal(f.receive(next).state,'done')
+})
+
+test('a missing binding still seals a crashed native task and a stale serial node cannot be replaced',async t=>{
+  const f=fixture(t)
+  f.execute=()=>{throw new Notice('调用失败')}
+  const r=await f.post()
+  await f.wait(r)
+  const p=f.action(r,'retry')
+  f.room.group.plan={canReplace(){throw new Notice('已有后继工作')}}
+  assert.deepEqual(f.receive(r).actions,[])
+  await assert.rejects(f.control.act(p),Notice)
+  f.db.sql("UPDATE threads SET status='recovering' WHERE id=?",r.thread)
+  f.db.sql("DELETE FROM bindings WHERE session='main'")
+  await f.flow.recover()
+  assert.equal(f.db.detail(r.thread).status,'interrupted')
+  assert.equal(f.calls.length,1)
+})

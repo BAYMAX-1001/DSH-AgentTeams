@@ -1,4 +1,5 @@
 import { AGENT_PRESET_PREFIX, TEAM_PRESET_PREFIX } from './state.js'
+import { replyGuidance } from './reply-guidance.js'
 
 export function agentPresetId(agentId) { return AGENT_PRESET_PREFIX + agentId }
 export function teamPresetId(teamId) { return TEAM_PRESET_PREFIX + teamId }
@@ -8,8 +9,8 @@ function personaPrefix(profile, team) {
   const lines = [`你是「${profile?.name || '智能体'}」，DeepSeek Harness 中的智能体。`]
   if (role) lines.push('', role)
   if (team) lines.push('', `你是固定团队「${team.name}」的负责人，直接与用户对话。插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。`,
-    '固定成员：'+team.roster.map(a=>a.name+(a.id===team.leader?'（负责人）':'')+(a.enabled?'':'（已停用）')).join('、')+'。只以自己的身份回复。不得扮演其他成员。工作区团队群用 group_mention 实际点名，其他会话按可用权限调用 team_dispatch。')
-  lines.push('', '请按当前会话规则处理用户的需求，仅在允许时使用工具读写工作区。需要时说明假设与结果。')
+    '固定成员：'+team.roster.map(a=>a.name+(a.id===team.leader?'（负责人）':'')+(a.enabled?'':'（已停用）')).join('、')+'。只以自己的身份回复。不得扮演其他成员。需要协作时按当前会话规则实际委派并核对回执。')
+  lines.push('', '请按当前会话规则处理用户的需求，仅在允许时使用工具读写工作区。需要时说明假设与结果。', replyGuidance)
   return lines.join('\n')
 }
 

@@ -1,0 +1,345 @@
+import {audit,charge,gate,signature} from './policy.js'
+import {installEvidence} from './task-evidence.js'
+import {field,need,Notice,routeKey} from './store.js'
+import {agentPresetId} from './presets.js'
+
+const stale='原群、分支或成员已变化，请回到原群刷新后核对'
+const unsupported='当前 DSH 未提供手动压缩服务，群历史保持不变'
+const busy='仅能压缩已结束任务的空闲分支，请先处理待办和新消息'
+const live=new Set(['queued','running','recovering','approval'])
+const count=n=>Number.isSafeInteger(n)&&n>=0?n:null
+const short=(s,n=120)=>typeof s==='string'?s.trim().slice(0,n)||null:null
+const pageSize=20
+const retryReasons={RATE_LIMIT:'限流',TIMEOUT:'超时',UNAVAILABLE:'暂不可用',NETWORK:'网络异常',
+  SERVER:'服务异常',SERVER_ERROR:'服务异常',STREAM_CLOSED:'连接关闭',TRANSPORT:'传输异常'}
+const compactErrors={busy,changed:'分支历史已变化，请刷新后核对',cancelled:'本次压缩已取消',
+  summary:'未生成有效摘要，请查看原始会话',commit:'压缩未完整提交，请核对原始会话后再试',
+  persistence:'已生成摘要但保存失败，请核对原始会话'}
+const offsetOf=p=>{
+  const n=p.offset??0
+  need(count(n)!==null,'请提供有效的起始位置')
+  return n
+}
+
+// The host owns its retry policy. Persist only counters and route facts from
+// committed events, never the provider payload, arguments or reasoning.
+function update(sample,event){
+  const d=event.data||{}
+  switch(event.type){
+    case 'request/header':
+    case 'assistant/message': {
+      const reply=event.type==='assistant/message'
+      const route=reply?d.message?.source:d.header?.config
+      if(route?.model){
+        sample.model=short(route.model,200)
+        sample.provider=short(route.provider)
+        sample.modelSource=reply?'response':'request'
+      }
+      if(reply){
+        const u=d.usage
+        if(count(u?.inputTokens)!==null)
+          sample.pressureTokens=count(u.inputTokens+(u.cacheReadTokens??0)+(u.cacheWriteTokens??0))
+        sample.pending=null
+      }
+      break
+    }
+    case 'request/context':
+      sample.contextWindow=count(d.contextWindow)||null
+      break
+    case 'llm/retry':
+      if(!count(d.retry))return false
+      sample.scheduled++
+      sample.pending={phase:'waiting',retry:d.retry,maxRetries:count(d.maxRetries),
+        mode:d.mode==='always'?'always':d.mode==='normal'?'normal':null,
+        delayMs:Number.isFinite(d.delayMs)&&d.delayMs>=0?Math.round(d.delayMs):null,
+        reason:Object.hasOwn(retryReasons,d.failure?.code)?retryReasons[d.failure.code]:null}
+      break
+    case 'llm/retry-started':
+      if(!count(d.retry))return false
+      sample.started++
+      sample.pending={...sample.pending,phase:'retrying',retry:d.retry}
+      break
+    case 'step/start':
+    case 'turn/end':
+      sample.pending=null
+      break
+    default:return false
+  }
+  return true
+}
+
+export class GroupMonitor{
+  constructor(group){
+    this.group=group
+    this.room=group.room
+    this.db=group.db
+    this.ctx=group.ctx
+    this.active=new WeakMap()
+    this.stop=new AbortController()
+    this.compacting=new Map()
+    installEvidence(this.db)
+    this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_samples(
+      run TEXT NOT NULL,request TEXT NOT NULL,seq INTEGER NOT NULL,data TEXT NOT NULL,
+      PRIMARY KEY(run,request),FOREIGN KEY(run,request) REFERENCES group_deliveries(run,request));
+      CREATE INDEX IF NOT EXISTS group_delivery_branch ON group_deliveries(branch,request);
+      CREATE INDEX IF NOT EXISTS group_runs_kind ON team_session_runs(kind,created);`)
+  }
+  close(){this.stop.abort()}
+  observe(session,event){
+    if(this.stop.signal.aborted||session?.header?.origin!=='side'||count(event?.seq)===null)return
+    try{
+      const id=session.id,parent=session.header.parentSession
+      if(event.type==='compaction/summary'){
+        const link=this.compacting.get(session)
+        const {provider,model,usage}=event.data
+        if(link&&usage)charge(this.db,id,{seq:event.seq,time:event.time,data:{usage,message:{source:{provider,model}}}},link)
+        return
+      }
+      if(event.type==='user/message'&&event.data?.source?.rpcId){
+        const request=event.data.source.rpcId
+        const row=this.db.get(`SELECT d.run FROM group_deliveries d
+          JOIN team_session_runs r ON r.run=d.run AND r.session=? AND r.kind IN ('mention','group')
+          JOIN links l ON l.thread=r.thread AND l.agent=r.member AND l.session=d.branch
+          JOIN stages s ON s.run=d.run AND s.agent=r.member AND s.request=d.request AND s.state='running'
+          JOIN threads t ON t.id=r.thread AND t.owner=r.team AND t.run=r.run AND t.status='running'
+          WHERE d.branch=? AND d.request=?`,parent,id,request)
+        if(row){
+          // DSH may not resolve prompt() until the whole turn has finished.
+          // The committed input on the bound branch is the first real receipt.
+          this.group.control?.received(row.run,request,session,event)
+          const previous=this.db.get('SELECT seq,data FROM group_samples WHERE run=? AND request=?',row.run,request)
+          this.active.set(session,{run:row.run,request,seq:previous?.seq??event.seq,
+            sample:previous?JSON.parse(previous.data):{scheduled:0,started:0,pending:null}})
+        }
+        return
+      }
+      const active=this.active.get(session)
+      if(!active||event.seq<=active.seq||!update(active.sample,event))return
+      active.seq=event.seq
+      if(event.type==='turn/end')this.active.delete(session)
+      this.db.sql(`INSERT INTO group_samples VALUES(?,?,?,?) ON CONFLICT(run,request) DO UPDATE
+        SET seq=excluded.seq,data=excluded.data WHERE excluded.seq>group_samples.seq`,
+        active.run,active.request,event.seq,JSON.stringify(active.sample))
+    }catch{
+      // A missing optional measurement must never break host event publication.
+      this.active.delete(session)
+    }
+  }
+  // Both the owner view and group_status use these exact, bounded public
+  // records. No additional lookups per tool, token or model response.
+  decorate(data){
+    if(!data.projects.length)return
+    const args=[data.sessionId,data.team]
+    const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
+    const projects=new Map(data.projects.map(p=>[p.run,p]))
+    for(const chain of data.callChains)for(const node of chain.nodes){
+      nodes.set(node.run,{...node,goal:chain.key,source:chain.source})
+      if(node.via==='delegate'&&projects.get(node.run)?.status==='running'){
+        if(!waiting.has(node.parent))waiting.set(node.parent,[])
+        waiting.get(node.parent).push(node.run)
+      }
+    }
+    for(const row of this.db.all(`SELECT r.run,s.request,s.attempt,z.data FROM team_session_runs r
+      JOIN stages s ON s.run=r.run AND s.agent=r.member
+      LEFT JOIN group_samples z ON z.run=s.run AND z.request=s.request
+      WHERE r.session=? AND r.team=? ORDER BY s.seq`,...args)){
+      const sample=row.data&&JSON.parse(row.data)
+      const entry=samples.get(row.run)||{calls:0,attempts:1,scheduled:0,started:0,complete:true}
+      entry.calls+=row.attempt
+      entry.attempts+=Math.max(0,row.attempt-1)
+      if(!sample)entry.complete=false
+      entry.scheduled+=sample?.scheduled||0
+      entry.started+=sample?.started||0
+      entry.latest=sample
+      samples.set(row.run,entry)
+    }
+    for(const t of this.db.all(`SELECT e.run,e.name,e.state,e.started,e.ended,e.request FROM team_session_runs r
+      JOIN workspace_tool_events e ON e.id IN (SELECT x.id FROM workspace_tool_events x
+        WHERE x.run=r.run AND x.agent=r.member ORDER BY x.id DESC LIMIT 3)
+      WHERE r.session=? AND r.team=? ORDER BY e.id DESC`,...args)){
+      if(!tools.has(t.run))tools.set(t.run,[])
+      const p=projects.get(t.run)
+      const interrupted=t.state==='running'&&(p?.status!=='running'||p.receipt?.request!==t.request)
+      tools.get(t.run).push({name:short(t.name),state:interrupted?'interrupted':t.state,
+        elapsedMs:interrupted?null:Math.max(0,(t.ended??Date.now())-t.started)})
+    }
+    const message=new Map(data.group.map(m=>[m.key,m]))
+    const input=new Map(data.group.filter(m=>m.kind==='user').map(m=>[m.run,m]))
+    for(const p of data.projects){
+      const r=p.receipt,node=nodes.get(p.run)
+      if(!r||!node)continue
+      const record=samples.get(p.run),s=record?.latest
+      // A replacement gets a fresh run. Supplements on the same run are
+      // distinct turns and must not increase the retry/attempt ordinal.
+      const branchAttempts=(attempts.get(r.previousRun)||0)+(record?.calls?record.attempts:0)
+      attempts.set(p.run,branchAttempts)
+      const pending=p.status==='running'?s?.pending:null
+      const upstream=(p.parents?.length?p.parents:node.parent?[node.parent]:[]).filter(id=>projects.has(id))
+      const children=waiting.get(p.run)||[]
+      const title=input.get(p.run),source=message.get(node.source)
+      const task=title?.deleted||source?.deleted?null:short(title?.edited?title.text:p.todo||title?.text||source?.text,180)
+      const quality=p.quality
+      const label=['stopping','paused'].includes(r.state)?r.label:pending?.phase==='waiting'?'等待请求重试':
+        pending?.phase==='retrying'?'请求重试中':children.length?'等待回复':r.label
+      const parentNames=upstream.map(id=>projects.get(id)?.name).filter(Boolean)
+      const reason=label===r.label&&r.state==='queued'&&parentNames.length?'等待 '+parentNames.join('、')+' 交付':
+        label==='等待回复'?'等待 '+children.map(id=>projects.get(id)?.name).join('、')+' 回复':
+        pending?.reason||short(r.detail)
+      p.execution={run:p.run,goal:node.goal,task,member:p.member,name:p.name,status:p.status,state:r.state,
+        label,reason,accepted:r.accepted,delivered:r.state==='done',approval:p.status==='approval'?
+          (p.waiting?.slot==='final'?'待确认交付':'待审批'):null,
+        upstream,waitingFor:children,progress:short(p.progress?.at(-1)?.text,240),
+        actualModel:s?.model??null,provider:s?.provider??null,modelSource:s?.modelSource??null,
+        branchAttempts,turns:record?.calls??0,previousRun:r.previousRun||null,nextRun:r.nextRun||null,
+        llmRetry:record?.complete?{scheduled:record.scheduled,started:record.started,current:pending??null}:null,
+        elapsedMs:r.started!=null?r.elapsedMs:null,tokens:r.tokens??null,
+        toolCount:r.toolCount,tools:tools.get(p.run)||[],
+        context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null},
+        quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
+        actions:[...r.actions]}
+      // The compaction capability, version and branch ID are owner-only.
+      p.compact=this.capability(p)
+    }
+  }
+  async status(sid,args={}){
+    const offset=offsetOf(args)
+    const run=args.run==null?null:field(args.run,128)
+    const source=this.group.current(sid)
+    const data=await this.room.sessionInfo(sid)
+    this.group.current(sid,source.bindingId)
+    need(data.canPost&&data.team===source.team&&data.sessionId===sid,stale)
+    const roster=this.room.flow.health.roster(sid,source.bindingId)
+    const entries=data.projects.filter(p=>p.execution&&(!run||run===p.run))
+      .sort((a,b)=>Number(live.has(b.status))-Number(live.has(a.status))||b.created-a.created)
+    const visible=entries.slice(offset,offset+pageSize)
+    if(run)need(visible.length,'本群找不到该任务号')
+    for(const p of visible){
+      const x=p.execution
+      if(!x.quality&&p.workflow&&this.group.quality){
+        const q=this.group.quality.result(p.run)
+        if(q)x.quality={status:q.status,label:short(q.label),issue:short(q.issues?.[0])}
+      }
+    }
+    return roster.map(member=>({...member,
+      executions:visible.filter(p=>p.member===member.id).map(p=>p.execution),
+      nextOffset:entries.length>offset+pageSize?offset+pageSize:null}))
+  }
+  service(){return this.ctx.get?this.ctx.get('compaction'):this.ctx.compaction}
+  // Owner Web endpoints only. They are never injected into a prompt, the
+  // per-session cache, an export or the model's group_status tool.
+  async overview(p){
+    const offset=offsetOf(p),history=p.history===true
+    const origin=await this.room.workspace.checkSource(field(p.session,128))
+    need(origin.kind==='team'&&origin.bindingId===p.bindingId&&origin.team===p.team,stale)
+    const rows=this.db.all(`SELECT r.session,r.team,r.run,r.thread,r.member,r.created,c.binding,
+      t.status,t.updated,g.parent,b.name teamName,
+      (SELECT json_extract(a.value,'$.name') FROM json_each(t.snapshot,'$.agents') a
+        WHERE json_extract(a.value,'$.id')=r.member LIMIT 1) name
+      FROM team_session_runs r JOIN threads t ON t.id=r.thread AND t.owner=r.team AND t.run=r.run
+      JOIN jobs j ON j.run=r.run AND j.thread=r.thread AND j.origin IS NULL
+      JOIN conversation_routes c ON c.session=r.session AND c.current=1 AND c.kind='team' AND c.state='ready'
+      JOIN workspace_bindings w ON w.id=c.binding AND w.team=r.team AND w.active<>0
+      JOIN profiles b ON b.id=r.team AND b.kind='team'
+      LEFT JOIN group_jobs g ON g.run=r.run AND g.session=r.session
+      WHERE (r.kind='mention' OR r.kind='group' AND g.run IS NOT NULL)
+      AND (t.status IN ('running','approval','queued','recovering'))=?
+      ORDER BY t.updated DESC,r.rowid DESC LIMIT ? OFFSET ?`,history?0:1,pageSize+1,offset)
+    const page=rows.slice(0,pageSize)
+    const checked=new Map()
+    await Promise.all([...new Set(page.map(r=>r.session))].map(async id=>{
+      try{checked.set(id,await this.room.workspace.checkSource(id))}catch{}
+    }))
+    this.group.current(p.session,p.bindingId)
+    const items=[]
+    for(const item of page){
+      const {session,team,run,thread,binding}=item,source=checked.get(session)
+      if(!source||source.kind!=='team'||source.bindingId!==binding||source.team!==team)continue
+      const row=this.group.control.row(session,run)
+      if(!row||row.team!==team||row.thread!==thread||live.has(row.status)===history)continue
+      const receipt=this.group.control.receipt(row,this.db.snapshot(team))
+      const input=this.db.get(`SELECT substr(coalesce(json_extract(k.data,'$.text'),json_extract(m.data,'$.text')),1,100) title,
+        json_extract(k.data,'$.deleted') deleted FROM messages m
+        LEFT JOIN group_marks k ON k.session=? AND k.item='m:'||m.seq
+        WHERE m.thread=? AND json_extract(m.data,'$.run')=? AND json_extract(m.data,'$.kind')='user'
+        ORDER BY m.seq LIMIT 1`,session,thread,run)
+      const sample=this.db.get('SELECT data FROM group_samples WHERE run=? AND request=?',run,receipt.request??null)
+      const retry=sample&&JSON.parse(sample.data).pending
+      const child=row.status==='running'&&this.db.get(`SELECT 1 FROM group_jobs g JOIN threads t ON t.run=g.run
+        WHERE g.session=? AND g.parent=? AND t.status='running' LIMIT 1`,session,run)
+      const label=receipt.state==='accepted'&&retry?retry.phase==='waiting'?'等待请求重试':'请求重试中':
+        receipt.state==='accepted'&&child?'等待回复':receipt.label
+      items.push({session,team,bindingId:binding,run,thread,name:item.name,workspace:short(source.workspaceName),
+        teamName:item.teamName,updated:row.updated,status:row.status,label,
+        reason:label===receipt.label?short(receipt.detail):short(retry?.reason),
+        title:input?.deleted?'此消息已移除':input?.title||'群内任务'})
+    }
+    return {items,offset,nextOffset:rows.length>pageSize?offset+pageSize:null}
+  }
+  async locate(p){
+    const session=field(p.session,128),run=field(p.run,128)
+    const source=await this.room.workspace.checkSource(session)
+    need(source.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
+    const row=this.group.control.row(session,run)
+    need(row&&row.team===p.team&&row.thread===p.thread,stale)
+    return {sessionId:session,thread:row.thread,run}
+  }
+  capability(p,locked=false){
+    if(typeof this.service()?.compactNow!=='function')return {reason:unsupported}
+    const pool=this.room.runtime.branches,id=p.sessionId
+    if(!id||live.has(p.status)||this.room.flow.active.has(p.thread)||p.receipt?.nextRun)return {reason:busy}
+    const agent=this.ctx.agents?.get?.(id)
+    if(!pool||pool.closed||!agent||pool.owned.get(id)?.agent!==agent)
+      return {reason:'分支已休眠或由其他入口管理，当前无法压缩'}
+    if(!locked&&pool.locks.has(id)||agent.status!=='idle'||agent.inbox?.nextStep?.length||agent.inbox?.nextTurn?.length||
+      this.ctx.workspaceRegistry?.archivedSessionIds?.includes(id))return {reason:busy}
+    return {allowed:true,seq:agent.session.seq}
+  }
+  async compact(p){
+    need(p.confirmed===true&&count(p.seq)!==null,'请确认压缩本次成员分支')
+    const sid=field(p.session,128),run=field(p.run,128)
+    const source=await this.room.workspace.checkSource(sid)
+    need(source.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
+    const {session}=await this.room.sessions.check(sid,p.team)
+    const pool=this.room.runtime.branches
+    const verify=locked=>{
+      this.group.current(sid,p.bindingId)
+      need(!this.stop.signal.aborted&&this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
+      const row=this.group.control.row(sid,run)
+      need(row&&row.team===p.team&&row.thread===p.thread&&row.session===sid,stale)
+      const snap=this.db.snapshot(row.team),receipt=this.group.control.receipt(row,snap)
+      need(receipt.version===p.version&&!receipt.nextRun,stale)
+      const link=this.db.get(`SELECT b.session,b.preset,b.cwd,t.snapshot FROM managed_branches b
+        JOIN links l ON l.session=b.session AND l.agent=b.agent JOIN threads t ON t.id=l.thread
+        WHERE b.parent=? AND b.agent=? AND l.thread=? AND t.run=?`,sid,row.member,row.thread,run)
+      need(link&&link.session===p.branch,stale)
+      const cap=this.capability({...row,sessionId:link.session,receipt},locked)
+      need(cap.allowed,cap.reason)
+      const agent=this.ctx.agents.get(link.session),h=agent.session.header
+      const member=snap.agents.find(m=>m.id===row.member),original=JSON.parse(link.snapshot)
+      const before=original.agents.find(m=>m.id===row.member)
+      need(member?.enabled&&before&&signature(snap,member)===signature(original,before)&&
+        agent.session.id===link.session&&h.id===link.session&&h.parentSession===sid&&h.origin==='side'&&!h.isSeeded&&
+        h.agentPreset===agentPresetId(member.id)&&link.preset===h.agentPreset&&link.cwd===h.cwd&&
+        (this.ctx.agentPresets?.presetForSession?.(agent.session)??h.agentPreset)===h.agentPreset&&
+        routeKey(agent.model.current())===routeKey(member)&&agent.session.seq===p.seq,stale)
+      const reason=gate(this.db,snap,member)
+      need(!reason,reason)
+      return {row,agent}
+    }
+    verify(false)
+    return pool.locked(p.branch,async()=>{
+      const {row,agent}=verify(true)
+      this.compacting.set(agent.session,{thread:row.thread,agent:row.member,owner:row.team})
+      try{
+        const result=await this.service().compactNow(agent,this.stop.signal)
+        const n=result?.shadowedSeqs?.length
+        need(result===null||count(n)!==null,'未能确认压缩结果，请核对原始会话')
+        audit(this.db,row.thread,'用户','压缩成员上下文',result===null?'没有可压缩的历史':n+' 项')
+        return {count:n??0,tokens:count(result?.shadowedTokenCount)}
+      }catch(e){
+        if(e instanceof Notice)throw e
+        throw new Notice(Object.hasOwn(compactErrors,e?.code)?compactErrors[e.code]:'压缩未完成，请核对原始会话')
+      }finally{this.compacting.delete(agent.session)}
+    })
+  }
+}

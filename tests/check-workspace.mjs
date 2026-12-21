@@ -5,8 +5,10 @@ import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop}){
-  const planner=await save({kind:'agent',name:'独立助理',provider:'lab',model:'vision',vision:true})
-  const otherTeam=await save({kind:'team',assistant:planner,name:'另一组',leader:lead,members:[lead,a,b].map(id=>({id}))})
+  const loaded=JSON.parse(readFileSync(join(home,'agent-teams-local','last-loaded.json'),'utf8'))
+  assert.equal(loaded.version,JSON.parse(readFileSync('plugin/package.json','utf8')).version)
+  const author=await save({kind:'agent',name:'报告作者',provider:'lab',model:'coder',policy:'custom',tools:['read','write']})
+  const otherTeam=await save({kind:'team',name:'另一组',leader:lead,members:[lead,a,b,author].map(id=>({id}))})
   const {workspaces}=await api('workspaceInfo')
   assert.ok(workspaces.length>=2)
   const [x,y]=workspaces
@@ -17,18 +19,17 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.ok(session&&group.bindingId)
   assert.equal(session,again.sessionId)
   const other=(await api('bindWorkspace',{team,workspaceId:y.id})).sessionId
-  const assistant=(await api('openWorkspace',{workspaceId:x.id,kind:'assistant'})).sessionId
-  assert.equal(new Set([assistant,session,other]).size,3)
-  for(const [id,kind] of [[session,'team'],[assistant,'assistant'],[other,'team']]){
+  await assert.rejects(api('openWorkspace',{workspaceId:x.id,kind:'assistant'}))
+  assert.notEqual(session,other)
+  for(const [id,kind] of [[session,'team'],[other,'team']]){
     const who=await api('sessionInfo',{session:id})
     assert.equal(who.kind,kind)
     assert.equal(who.team,team)
     assert.equal(who.workspaceId,id===other?y.id:x.id)
   }
-  console.log('Team roots, concurrent bind and private conversation OK')
-  await assert.rejects(api('sessionPost',{session:assistant,text:'@开发 私聊'}))
+  console.log('Team roots, concurrent bind and retired private entry rejection OK')
   const create=(label,origin=session)=>({session:origin,title:label,confirmed:true,requestId:label,text:'为 '+label+' 设计字段'})
-  await assert.rejects(api('createTask',{...create('no-confirmation',assistant),confirmed:false}))
+  await assert.rejects(api('createTask',{...create('no-confirmation',session),confirmed:false}))
   const [o,s,dup]=await Promise.all(['ORDER-A-9','STOCK-B-9','ORDER-A-9'].map(label=>api('createTask',create(label))))
   assert.equal(o.thread,dup.thread)
   assert.ok(o.sessionId&&s.sessionId&&!o.fallback&&!s.fallback)
@@ -42,7 +43,6 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.equal(projectsMixed,false)
   assert.equal((await api('listTasks',{session})).tasks.length,2)
   assert.equal((await api('listTasks',{session:other})).tasks.length,0)
-  assert.equal((await api('listTasks',{session:assistant})).tasks.length,0)
   assert.ok(!(await api('list')).threads.find(t=>t.id===o.thread))
   await assert.rejects(api('detail',{id:o.thread,session:s.sessionId}))
   await assert.rejects(api('detail',{id:o.thread,session:other}))
@@ -64,15 +64,45 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   await assert.rejects(api('followTask',{...follow,session:s.sessionId,thread:s.thread,run:s.run,requestId:'closed'}))
   await api('archiveTask',{...archive,archived:false,windowRevision:archived.task.windowRevision})
   assert.equal((await api('openTask',{session,thread:s.thread})).sessionId,s.sessionId)
-  const privateWork=await api('createTask',{...create('approved-summary',assistant),target:b})
-  assert.equal((await finish(privateWork.thread,privateWork.sessionId)).status,'done')
-  assert.equal((await api('listTasks',{session:assistant})).receipts.length,1)
-  assert.ok(!JSON.stringify(await api('listTasks',{session})).includes('approved-summary'))
-  console.log('Same-thread follow-up, archive, receipts and private origin OK')
+  console.log('Same-thread follow-up, archive and isolation OK')
   const quick=await api('sessionPost',{session,text:'@开发 单独核对',requestId:'quick'})
   assert.equal((await finish(quick.thread,session)).status,'done')
   assert.ok(!(await api('list')).threads.some(t=>t.id===quick.thread))
   assert.ok(!(await api('sessionInfo',{session:other})).messages.length)
+  const root={session,bindingId:group.bindingId,team}
+  const groupInfo=()=>api('sessionInfo',{session})
+  const notes=await api('groupMemory',{...root,op:'save',confirmed:true,scope:'group',title:'格式',text:'仅在此群核对字段'})
+  assert.equal((await api('groupNotes',root)).items[0].id,notes.id)
+  await assert.rejects(api('groupNotes',{...root,session:other}))
+  const img={mediaType:'image/png',name:'test.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}
+  const batch={...root,target:a,targetName:'看图',text:'查看图片，@开发 核对字段，然后 @编辑 汇总两份结果',image:img,requestId:'batch-26'}
+  const [plan,replay]=await Promise.all([api('sessionPost',batch),api('sessionPost',batch)])
+  assert.deepEqual(plan,replay)
+  assert.deepEqual(plan.steps.map(s=>s.stage),[1,1,2])
+  let batchInfo
+  for(let i=0;i<120;i++){
+    batchInfo=await groupInfo()
+    if(batchInfo.projects.filter(p=>p.plan===plan.plan).every(p=>!['queued','running'].includes(p.status)))break
+    await delay(200)
+  }
+  const sent=batchInfo.projects.filter(p=>p.plan===plan.plan)
+  assert.equal(sent.length,3)
+  assert.deepEqual(sent.map(p=>[p.status,p.receipt.accepted]),Array(3).fill(['done',true]))
+  assert.equal(batchInfo.callChains.find(c=>c.key===plan.plan).nodes.length,3)
+  const original=batchInfo.group.find(m=>m.run===plan.run&&m.kind==='user')
+  assert.equal(original.media[0].name,img.name)
+  const followImage=await api('sessionPost',{...root,requestId:'image-26',target:a,text:'复查原图',quote:{
+    key:original.key,version:original.version,kind:'relay',indices:[0]}})
+  const delivered=await finish(followImage.thread,session)
+  assert.ok(delivered.messages.some(m=>m.kind==='reply'&&m.text.includes('image received')))
+  const revise={...root,thread:followImage.thread,run:followImage.run,op:'rework',confirmed:true,text:'请补充摘要',
+    version:(await groupInfo()).projects.find(p=>p.run===followImage.run).receipt.version}
+  const revision=await api('groupControl',revise)
+  await assert.rejects(api('groupControl',revise))
+  assert.equal((await finish(revision.thread,session)).status,'done')
+  assert.equal((await api('sessionInfo',{session:other})).projects.length,0)
+  console.log('Team memory, concurrent mentions, serial handoff, image relay and branch rework OK')
+  await assert.rejects(api('groupWorkflow',{...root,op:'draft',goal:'unapproved',tasks:[{id:'a',task:'read',member:a}]}),/400/)
   // Make two real in-flight local calls and stop a third project before it can dispatch.
   const held=await Promise.all(['A','B'].map(k=>api('createTask',{...create('QUEUE-HOLD-11-'+k),target:b})))
   try{
@@ -89,7 +119,7 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
     letProjectsFinish()
     const plan=await finish(next.thread,session)
     assert.equal(plan.status,'approval')
-    await assert.rejects(api('approve',{id:next.thread,session:assistant,run:next.run,slot:plan.waiting.slot,yes:true}))
+    await assert.rejects(api('approve',{id:next.thread,session:other,run:next.run,slot:plan.waiting.slot,yes:true}))
     await api('approve',{id:next.thread,session:next.sessionId,run:next.run,slot:plan.waiting.slot,yes:true})
     const delivery=await finish(next.thread,next.sessionId)
     assert.equal(delivery.waiting.slot,'final')
@@ -99,22 +129,16 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
     for(const project of held)assert.equal((await finish(project.thread,session)).status,'done')
   }finally{letProjectsFinish()}
   console.log('FIFO limit, safe cancellation, per-task planning and final approval OK')
-  const overview=await api('assistantOverview',{session:assistant})
-  assert.equal(overview.tasks.find(t=>t.thread===o.thread).source,'team')
-  assert.ok(!overview.tasks.find(t=>t.thread===o.thread).sessionId)
-  assert.equal(overview.tasks.find(t=>t.thread===privateWork.thread).sessionId,privateWork.sessionId)
-  assert.ok(!JSON.stringify(overview).includes('QUEUE-CANCEL-11'))
   await assert.rejects(api('assistantOverview',{session}))
-  await assert.rejects(api('assistantPlan',{session:assistant}))
+  await assert.rejects(api('assistantPlan',{session}))
   const watch=await api('attention',{session})
   assert.equal(watch.daily.length,7)
   assert.ok(watch.daily[0].deliveries.some(t=>t.thread===o.thread))
-  assert.ok(!JSON.stringify(watch).includes('approved-summary'))
-  assert.equal((await api('attention',{session:assistant})).alerts.length,1)
+  assert.ok(!JSON.stringify(watch).includes('QUEUE-CANCEL-11'))
   await assert.rejects(api('attention',{session:o.sessionId}))
   const actionOf=a=>({session,thread:a.thread,run:a.run,token:a.token})
   const alert=watch.alerts.find(t=>t.thread===o.thread)
-  await assert.rejects(api('attentionRead',{...actionOf(alert),session:assistant}))
+  await assert.rejects(api('attentionRead',{...actionOf(alert),session:other}))
   const marked=await api('attentionRead',actionOf(alert))
   assert.equal(marked.unread,watch.unread-1)
   assert.equal((await api('attentionOpen',actionOf(alert))).sessionId,o.sessionId)
@@ -154,6 +178,34 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.equal(retried.stageHistory.filter(s=>s.agent===b&&s.phase==='执行任务').length,1)
   console.log('Single DSH worker stop, drain, retry, unaffected sibling and step history OK')
   await save({...(await api('list')).profiles.find(p=>p.id===lead),allowDelegate:true})
+  const draft=await api('groupWorkflow',{...root,op:'draft',goal:'分步核对标题',tasks:[
+    {id:'a',task:'核对标题',member:a,kind:'verify',acceptance:['可读']},
+    {id:'b',task:'给出核对说明',member:b,after:['a']}]})
+  const readPlan=async()=> (await groupInfo()).workflows.find(w=>w.id===draft.id)
+  assert.equal((await readPlan()).tasks.length,0)
+  const startPlan={...draft,...root,op:'confirm',confirmed:true}
+  await assert.rejects(api('groupWorkflow',{...startPlan,session:other}))
+  await api('groupWorkflow',startPlan)
+  await assert.rejects(api('groupWorkflow',startPlan))
+  const firstCheck=(await readPlan()).tasks[0]
+  assert.equal((await finish(firstCheck.thread,session)).status,'done')
+  const [passed,queued]=(await readPlan()).tasks
+  assert.equal(passed.quality.status,'pending')
+  assert.equal(queued.run,undefined)
+  const report=(await groupInfo()).projects.find(r=>r.run===passed.run)
+  assert.equal(report.execution.run,passed.run)
+  assert.ok((await api('groupOverview',{...root,history:true})).items.some(r=>r.run===passed.run))
+  await api('groupQuality',{...root,run:passed.run,version:passed.quality.version,confirmed:true,evidence:['测试用例核对通过']})
+  let ready
+  for(let i=0;i<60;i++){
+    ready=await readPlan()
+    if(ready.state==='done')break
+    await delay(150)
+  }
+  assert.equal(ready.state,'done')
+  assert.equal(ready.tasks[1].member,b)
+  assert.equal((await api('sessionInfo',{session:other})).workflows.length,0)
+  console.log('Plan approval, branch telemetry, evidence, owner history and isolated dependency release OK')
   const add=await api('createTask',create('APPEND-16'))
   const extended=await finish(add.thread,add.sessionId)
   assert.equal(extended.status,'done',JSON.stringify(extended.messages.slice(-1)))
@@ -212,7 +264,7 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   console.log('Preview expires on restart, durable rollback and retained copy OK')
   const health=await api('checkMembers',{session,bindingId:group.bindingId,confirmed:true})
   assert.ok(health.members.length===4&&health.members.every(m=>m.result==='有响应'),JSON.stringify(health))
-  await assert.rejects(api('checkMembers',{session:assistant,bindingId:group.bindingId,confirmed:true}))
+  await assert.rejects(api('checkMembers',{session:other,bindingId:group.bindingId,confirmed:true}))
   console.log('DSH model checks scoped to active team OK')
   writeFileSync(join(project.path,'package.json'),JSON.stringify({scripts:{build:'node build.cjs',test:'node --test'}}),{flag:'wx'})
   writeFileSync(join(project.path,'build.cjs'),"const fs=require('node:fs');fs.writeFileSync('dist/answer.json',JSON.stringify(require(fs.existsSync('corrected.cjs')?'./corrected.cjs':'./first.cjs')))",{flag:'wx'})
@@ -230,7 +282,7 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.equal(inspected.stageHistory.filter(s=>s.agent===a&&s.phase==='执行任务').length,1)
   assert.throws(()=>readFileSync(join(project.path,'corrected.cjs')),{code:'ENOENT'})
   console.log('DSH build, real assertion failure, local code repair, passing retest and no automatic merge OK')
-  assert.equal((await api('openWorkspace',{workspaceId:x.id,kind:'assistant'})).sessionId,assistant)
+  await assert.rejects(api('openWorkspace',{workspaceId:x.id,kind:'assistant'}))
   assert.equal((await api('openWorkspace',{workspaceId:x.id})).sessionId,session)
   assert.equal((await api('openTask',{session,thread:o.thread})).sessionId,o.sessionId)
   await assert.rejects(api('bindWorkspace',{workspaceId:x.id,team:otherTeam,revision:0}))
@@ -238,11 +290,22 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.notEqual(changed.sessionId,session)
   await assert.rejects(api('createTask',create('old-root')))
   assert.equal((await api('listTasks',{session:changed.sessionId})).tasks.length,0)
-  const privateRoot=await api('openWorkspace',{workspaceId:x.id,kind:'assistant'})
-  const person=await api('sessionInfo',{session:privateRoot.sessionId})
-  assert.equal(person.speaker.id,planner)
-  assert.equal(person.assistantId,planner)
-  await assert.rejects(api('assistantOverview',{session:assistant}))
-  assert.deepEqual((await api('assistantOverview',{session:privateRoot.sessionId})).tasks,[])
+  await assert.rejects(api('openWorkspace',{workspaceId:x.id,kind:'assistant'}))
+  assert.equal('assistantId' in await api('sessionInfo',{session:changed.sessionId}),false)
   console.log('Workspace restore, rebinding and obsolete owner rejection OK')
+  const reportRoot={session:changed.sessionId,team:otherTeam,bindingId:changed.bindingId}
+  const filed=await api('sessionPost',{...reportRoot,text:'@报告作者 FILE-38',requestId:'md-38'})
+  assert.equal((await finish(filed.thread,reportRoot.session)).status,'done')
+  const meta=(await api('sessionInfo',{session:reportRoot.session})).group.find(m=>m.kind==='reply'&&m.run===filed.run)
+  assert.equal(meta.media?.[0]?.name,'报告 38.md')
+  const request={...reportRoot,key:meta.key,run:meta.run,version:meta.version,index:0}
+  const file=await api('groupFile',request)
+  assert.equal((await api('groupFileLocation',request)).relativePath,'deliverables/报告 38.md')
+  assert.ok((await api('qqSessions')).sessions.some(s=>s.id===reportRoot.session))
+  assert.equal(Buffer.from(file.data,'base64').toString(),'# 交付报告\n\n**完成**')
+  await assert.rejects(api('groupFile',{...request,session:other}))
+  await api('groupMark',{...request,op:'delete',confirmed:true})
+  await assert.rejects(api('groupFile',request))
+  await assert.rejects(api('groupFileLocation',request))
+  console.log('DSH Web groupFile authorized Markdown delivery, cross-session isolation and deletion OK')
 }

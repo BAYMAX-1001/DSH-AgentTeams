@@ -1,16 +1,35 @@
 // A call belongs to one visible request in one team session. The server's
 // creation order guarantees that only earlier, admitted runs can be parents.
+// Deferred steps can precede a retry of their dependency in storage order.
+// Only this server-admitted plan can resolve such a dependency out of order.
 // Keep this separate from the chat anchor: a user handoff is a new chat
 // message even when its execution continues an existing branch.
 export function callChains(projects,group,leader,references=[]){
   const messages=new Map(group.map(m=>[m.key,m]))
   const inputs=new Map(group.filter(m=>m.run&&m.kind==='user').map(m=>[m.run,m.key]))
   const refs=new Map(references.map(r=>[r.run,r]))
+  const planned=new Map(projects.filter(p=>p.plan&&p.kind==='mention').map(p=>[p.run,p]))
   const prior=new Map(),chains=new Map()
   for(const p of projects){
     if(!['group','mention'].includes(p.kind)||prior.has(p.run))continue
-    let parent,source,via='mention',captain=false
-    if(p.kind==='group'){
+    let parent,source,via='mention',captain=false,plan,parents
+    const previous=prior.get(p.receipt?.previousRun)
+    if(previous){
+      parent=previous
+      via=p.receipt.op||refs.get(p.run)?.kind||'retry'
+    }else if(p.workflow&&p.kind==='mention'&&(p.anchor==='w:'+p.workflow||p.anchor?.startsWith('u:')&&p.sender===leader)){
+      // A dependency is not a call. The workflow view renders these edges
+      // separately from the actual initiating user or leader.
+      plan=p.anchor
+      if(p.sender===leader){source=p.anchor;captain=true;via='dispatch'}
+    }else if(p.plan&&p.kind==='mention'&&(p.plan==='r:'+p.run||chains.has(p.plan))){
+      plan=p.plan
+      parents=(p.parents||[]).filter(id=>{
+        const row=planned.get(id)
+        return row?.plan===plan&&row.stage===p.stage-1
+      })
+      via=parents.length?'relay':'parallel'
+    }else if(p.kind==='group'){
       const caller=prior.get(p.parent)
       if(caller&&caller.actor===p.sender&&caller.anchor===p.anchor){
         parent=caller
@@ -28,14 +47,14 @@ export function callChains(projects,group,leader,references=[]){
         via=ref.kind
       }
     }
-    const key=parent?.chain.key||source||'r:'+p.run
+    const key=parent?.chain.key||plan||source||'r:'+p.run
     let chain=chains.get(key)
     if(!chain){
       chain={key,source:source||inputs.get(p.run),captain:false,created:p.created,nodes:[]}
       chains.set(key,chain)
     }
     if(captain)chain.captain=true
-    chain.nodes.push({run:p.run,parent:parent?.run||null,via})
+    chain.nodes.push({run:p.run,parent:parent?.run||parents?.[0]||null,via,...(parents?{parents,stage:p.stage}:{})})
     prior.set(p.run,{chain,run:p.run,actor:p.member,anchor:p.anchor||'r:'+p.run})
     // The most recently extended branch rises to the front. Siblings retain
     // dispatch order regardless of which worker finishes first.

@@ -11,7 +11,7 @@ const maxAttachment=6*1024*1024
 const active=new Set(['running','approval','recovering'])
 const visible=new Set(['user','reply','step','notice','approval','plan','intervention'])
 const samePath=(a,b)=>!!a&&!!b&&relative(a,b)===''
-const leaderBinding=b=>b&&['native-team','room','ws-team','ws-assistant','ws-task'].includes(b.scope)&&b.signature&&JSON.parse(b.signature)[0]===true
+const leaderBinding=b=>b&&['native-team','room','ws-team','ws-task'].includes(b.scope)&&b.signature&&JSON.parse(b.signature)[0]===true
 
 // Commands receive DSH-admitted attachments, never arbitrary identifiers or
 // filesystem paths supplied by the browser. Keep the project's upload limits.
@@ -149,7 +149,7 @@ export class SessionBridge {
     const session=await this.inspect(sessionId).catch(()=>null)
     need(!['side','subagent'].includes(session?.header?.origin),denied)
     const route=this.room.workspace.route(session||sessionId)
-    const canPost=!!session&&route?.kind!=='assistant'&&this.current(b,session)
+    const canPost=!!session&&this.current(b,session)
     const team=this.room.team(b.owner)
     const room=!route&&this.room.room(b.owner)
     const task=route?.kind==='task'
@@ -167,7 +167,7 @@ export class SessionBridge {
       'team_session_runs'
     const scope=' FROM '+source+' s JOIN threads t ON t.id=s.thread AND t.owner=s.team '+
       'JOIN jobs j ON j.run=s.run AND j.thread=s.thread AND j.origin IS NULL '
-    const where=' WHERE s.session=? AND s.team=?'+filter+(route?.kind==='assistant'?' AND 0':route?.kind==='team'?" AND s.kind IN ('mention','group')":'')
+    const where=' WHERE s.session=? AND s.team=?'+filter+(route?.kind==='team'?" AND s.kind IN ('mention','group')":'')
     const rows=this.db.all('SELECT s.*,t.title,t.snapshot,t.run currentRun,t.status,t.updated,j.waiting,j.auto'+scope+where+' ORDER BY j.rowid',...args)
     need(!filter||rows.length,'当前会话没有这项任务，无法打开其他会话的结果')
     const byRun=new Map()
@@ -232,8 +232,7 @@ export class SessionBridge {
     const route=this.room.workspace.route(sessionId)
     if(route){
       need(!route.denied&&!route.pending&&!route.archived,route.denied||'请先恢复任务会话')
-      need(route.kind!=='assistant','私聊只接受普通消息，请确认摘要后创建团队任务')
-      need(p.mode==null,'请从工作区的新任务入口确认创建')
+      need(p.mode==null,'如需独立处理新任务，请在 DSH 新建会话并选择团队预设')
       need((p.bindingId==null||p.bindingId===route.bindingId)&&(p.bindingRevision==null||p.bindingRevision===route.bindingRevision)&&
         (p.workspaceId==null||p.workspaceId===route.workspaceId)&&(p.team==null||p.team===route.team)&&
         (p.owner==null||p.owner===route.team)&&(p.session==null||p.session===sessionId),'工作区绑定已变更，请刷新后再操作')
@@ -242,6 +241,14 @@ export class SessionBridge {
     const {b}=await this.check(sessionId,invocation?.team)
     const snap=route?.kind==='task'?JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=?',route.thread).snapshot):this.db.snapshot(b.owner)
     const work=p.mode==='work'
+    if(route?.kind==='team'&&!p.quote){
+      const plan=this.room.group.plan.parse(snap,p)
+      if(plan){
+        const parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
+          {image:p.image,file:p.file}
+        return this.room.group.plan.post(sessionId,route,snap,p,plan,parts,invocation)
+      }
+    }
     let {text,member}=address(snap,p)
     if(p.quote){
       need(route?.kind==='team'&&member&&route.bindingId===p.bindingId&&route.team===p.team&&
@@ -255,8 +262,13 @@ export class SessionBridge {
     }
     need(work?!member:!!member,work?'团队协作项目不能同时指定个人':'请用 @ 点名一位团队成员')
     const actor=member||snap.agents.find(a=>a.id===snap.leader)
-    const parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
+    let parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
       {image:p.image,file:p.file}
+    if(p.quote?.indices!=null){
+      need(!parts.image&&!parts.file&&Array.isArray(p.quote.indices)&&p.quote.indices.length>0,'请单独选择要转交的原消息附件')
+      parts=await this.room.group.media.parts(sessionId,p.quote.key,actor,{
+        indices:p.quote.indices,version:p.quote.version,signal:invocation?.signal,catalog:await this.room.runtime.catalog()})
+    }
     if(route?.kind==='task'){
       const models=await this.room.runtime.catalog()
       invocation?.signal?.throwIfAborted()
@@ -269,7 +281,8 @@ export class SessionBridge {
     }
     const kind=work?'work':'mention'
     const request=JSON.stringify(['user',field(p.requestId??invocation?.commandId??randomUUID(),180)])
-    const fingerprint=createHash('sha256').update(JSON.stringify([kind,text,actor.id,!!p.approval,parts.image,parts.file])).digest('hex')
+    const fingerprint=createHash('sha256').update(JSON.stringify([kind,text,actor.id,!!p.approval,parts.image,parts.file,
+      ...(p.quote?.indices?[p.quote.key,p.quote.version,p.quote.indices]:[])])).digest('hex')
     const lookup=()=>{
       const old=this.db.get('SELECT * FROM team_session_runs WHERE session=? AND request=?',sessionId,request)
       if(!old)return
@@ -293,6 +306,7 @@ export class SessionBridge {
       parentSession:sessionId,groupTarget:!!p.quote,
       onBegin:task=>{
         this.record(task,sessionId,kind,actor.id,request,fingerprint)
+        if(route?.kind==='team')this.room.group.media.record(task,sessionId,parts,invocation?.attachments)
         if(p.quote)this.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',task.run,sessionId,p.quote.key,p.quote.kind)
       }
     })
@@ -304,8 +318,8 @@ export class SessionBridge {
     if(!session?.id||['side','subagent'].includes(session.header?.origin)||this.commands.has(agent)||
       this.binding(session.id)?.scope==='ws-assistant')return
     const definition={
-      name:commandName,description:'点名一位固定团队成员执行任务，回复显示在本会话。',
-      input:{hint:'@成员 具体要求',attachments:true},
+      name:commandName,description:'在团队群内点名成员，并行处理或按顺序接力。',
+      input:{hint:'@成员 具体要求，然后 @另一位成员 接着处理',attachments:true},
       handler:async({agent:sender,rawInput,commandId,attachments=[],signal})=>{
         try{
           need(sender===agent&&sender.session===session&&!this.room.closing,denied)

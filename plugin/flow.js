@@ -1,4 +1,5 @@
 import {TeamQueue} from './team-queue.js'
+import {replyGuidance} from './reply-guidance.js'
 import {NativeProjects} from './native.js'
 import {LiveWork} from './live.js'
 import {normalizeScopes} from './control.js'
@@ -121,6 +122,7 @@ export class Flow {
     if(attachment) input.text+='\n用户提供的项目文件：shared/'+attachment
     const {id, run} = this.db.begin(snap, existing?.id, {text, to:(!lobby||internal.addressed)?target?.name:undefined, toId:target?.id, attachment:Array.isArray(image)?image.map(i=>i.name).join('、'):image?.name,file:attachment,mode},input,origin,
       task=>{
+        if(internal.defer)this.db.sql("UPDATE threads SET status='queued',pid=NULL WHERE id=?",task.id)
         internal.onBegin?.(task)
         if(lobby)this.db.sql('UPDATE threads SET snapshot=?,title=? WHERE id=?',JSON.stringify(snap),snap.name,task.id)
         if(internal.delegate){
@@ -130,8 +132,8 @@ export class Flow {
           if(internal.delegate.logRoom!==false)this.db.log(room,{kind:'step',agentId:actor.id,name:actor.name,phase:internal.batchPlan?'协作执行':'执行任务',run:parentRun,child:task.id,todo:text,text})
         }
         if(p.file)upload(this.db,task,p.file)
-      })
-    this.launch({id,run,snap,title:existing?.title ?? text.slice(0,60)},input)
+      },!!internal.defer)
+    if(!internal.defer)this.launch({id,run,snap,title:existing?.title ?? text.slice(0,60)},input)
     return id
   }
   queueState(id){return this.queue.state(id)}
@@ -183,9 +185,10 @@ export class Flow {
     catch{this.runtime.ctx?.logger?.warn?.('任务状态已保存，工作区通知等待重试')}
   }
   async recover() {
-    const rows=this.db.all("SELECT t.id FROM threads t WHERE t.status='recovering' AND (NOT EXISTS(SELECT 1 FROM team_rooms r WHERE r.thread=t.id) OR EXISTS(SELECT 1 FROM jobs j WHERE j.run=t.run AND json_extract(j.payload,'$.mode')='lobby')) ORDER BY t.updated,t.rowid")
-    for(const {id} of rows){
+    const rows=this.db.all("SELECT t.id,t.run FROM threads t WHERE t.status='recovering' AND (NOT EXISTS(SELECT 1 FROM team_rooms r WHERE r.thread=t.id) OR EXISTS(SELECT 1 FROM jobs j WHERE j.run=t.run AND json_extract(j.payload,'$.mode')='lobby')) ORDER BY t.updated,t.rowid")
+    for(const {id,run} of rows){
       if(this.closing)return
+      if(this.team?.group?.control?.recover(id,run))continue
       try{this.resume(id,true)}
       catch(e){
         this.db.sql("UPDATE threads SET status='blocked',pid=NULL WHERE id=? AND status='recovering'",id)
@@ -193,8 +196,9 @@ export class Flow {
       }
     }
   }
-  resume(id,automatic=false) {
+  resume(id,automatic=false,approvedRun=null) {
     const d=this.db.detail(id)
+    if(this.team?.group?.control?.owns(d.run))need(d.run===approvedRun,'请在本群核对后单独重试此成员')
     const task={id,run:d.run,snap:d.snapshot,title:d.title}
     const j=this.db.get('SELECT * FROM jobs WHERE run=?',d.run)
     need(!this.closing&&!this.active.has(id)&&j&&!j.waiting&&['interrupted','blocked','recovering'].includes(d.status),'任务当前无法恢复')
@@ -241,7 +245,7 @@ export class Flow {
       audit(this.db,id,actor,yes?'审批通过':'审批拒绝',why)
     })
     if(yes){
-      try{this.resume(id)}
+      try{this.resume(id,false,run)}
       catch(e){
         this.db.sql("UPDATE threads SET status='blocked' WHERE id=? AND status='interrupted'",id)
         this.db.log(id,{kind:'notice',run,text:e instanceof Notice?e.message:'审批后未启动，请核对任务。'})
@@ -276,6 +280,8 @@ export class Flow {
     const {snap,id,run}=task
     const db=this.db, leader=snap.agents.find(a=>a.id===snap.leader)
     const workspace=!!task.workspaceBinding||!!(task.parentSession&&this.team?.workspace?.route(task.parentSession))
+    const groupControl=target&&task.parentSession&&!task.workspaceBinding&&this.team?.group?.control?.owns(run)?this.team.group.control:null
+    if(groupControl)task.groupControl=groupControl
     const log=msg=>db.log(id,{...msg,run})
     const once=(key,msg)=>db.tx(()=>{if(audit(db,id,'调度器',key,'',run+'-'+key))log(msg)})
     const instructions=()=>db.detail(id).messages.filter(m=>m.run===run&&m.kind==='intervention').map(m=>m.text).join('\n')
@@ -305,8 +311,11 @@ export class Flow {
       const cfg=db.profiles().find(m=>m.id===a.id)
       need(cfg?.enabled,'智能体已停用或删除：'+a.name)
       const decisions=db.all('SELECT note FROM decisions WHERE run=?',run).map(x=>x.note).filter(Boolean)
-      const room=snap.kind==='team'?db.detail(id).messages.filter(m=>['user','reply','intervention'].includes(m.kind)&&!m.mailId&&m.run!==run).slice(-12).map(m=>(m.name||'用户')+'：'+m.text.slice(0,1200)).join('\n'):''
       const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a)
+      const room=!group&&snap.kind==='team'?db.detail(id).messages.filter(m=>['user','reply','intervention'].includes(m.kind)&&!m.mailId&&m.run!==run).slice(-12).map(m=>(m.name||'用户')+'：'+m.text.slice(0,1200)).join('\n'):''
+      if(groupControl)await groupControl.wait(task,stepSignal)
+      const notes=groupControl?.pending(run)
+      const changes=notes?notes.filter(n=>!n.mail).map(n=>n.body).join('\n'):instructions()
       const prompt=[
         '你是'+a.name+'。'+a.role,
         snap.kind==='team'&&'固定团队：'+snap.name+'。'+snap.role+'。你的分工：'+(a.duty||a.role||a.name),
@@ -317,13 +326,15 @@ export class Flow {
         task.code&&'这是隔离代码任务。请在当前工作目录下的 source/ 中阅读和修改项目代码；检索时指定 path 为 source。shared/ 中的素材只读。不得访问原项目、执行命令或操作 Git。交付时列出修改文件、建议运行的测试和未验证项，禁止声称已执行未做的测试。文件工具不可用时请明确报告。',
         meta.output&&'本次文件交付请写入 '+meta.output+'/ 并在回复中注明相对路径。不要覆盖原始材料、其他成员或历史版本的文件。',
         cfg.skillMode==='selected'&&'授权技能：'+(cfg.skills.join('、')||'无'),
+        replyGuidance,
         !workspace&&(snap.kind==='team'||!db.get('SELECT origin FROM jobs WHERE run=?',run)?.origin)&&note(db,snap.id)&&'长期记忆：'+note(db,snap.id),
         note(db,id)&&'项目记忆：'+note(db,id),
         room&&'本团队本项目最近讨论记录：\n'+room,
         instruction,
         this.windows?.memberInstructions(task,a,phase),
         decisions.length&&'审批备注：'+decisions.join('\n'),
-        instructions()&&'本轮补充要求：'+instructions()
+        notes?.filter(n=>n.mail).map(n=>n.body).join('\n'),
+        changes&&'本轮补充要求：'+changes
       ].filter(Boolean).join('\n')
       const info=previous?.info||JSON.stringify({name:a.name,model:a.model,provider:a.provider,phase,after,round:meta.round})
       let request=previous?.request||randomUUID(), attempt=previous?.attempt||0
@@ -336,6 +347,7 @@ export class Flow {
         if(!out)attempt++
         db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
         this.live.start(run,slot,a.id,request)
+        groupControl?.attach(run,request,notes)
         if(!out)log({kind:'step',agentId:a.id,name:a.name,phase,model:a.model,provider:a.provider,text:phase})
         const timeout=Math.min(cfg.timeout||900,snap.timeout||900)*1000
         const alarm=setTimeout(()=>{
@@ -353,8 +365,10 @@ export class Flow {
               "AND EXISTS(SELECT 1 FROM threads WHERE id=? AND run=? AND status='running')",
               reply.text,Date.now(),run,slot,a.id,request,id,run).changes,'原执行已结束，已忽略迟到回复')
             this.live.finish(run,slot,request,reply)
+            groupControl?.delivered(run,request,reply.sessionId)
             const {applied,...visible}=reply
             log({...visible,kind:hide?'receipt':'reply',agentId:a.id,isLeader:snap.kind==='team'&&a.id===snap.leader,name:a.name,phase,text:hide?phase+'已返回':reply.text})
+            if(!hide&&group)this.team.group.media.deliver(task,a,reply.text)
             audit(db,id,a.name,'完成步骤',phase+' · '+(Date.now()-start)+' ms',run+'-'+slot)
           })
           return reply.text
@@ -365,7 +379,7 @@ export class Flow {
           this.live.failed(run,slot,signal.aborted?new Notice('用户停止'):timer.aborted?new Notice(a.name+' 执行超时'):e)
           stepSignal.throwIfAborted()
           if(timer.aborted)throw new Notice(a.name+' 执行超时，已暂停，请确认原会话后按需恢复。')
-          if(!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e
+          if(groupControl||!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e
           request=randomUUID()
           log({kind:'notice',text:a.name+' 遇到暂时性错误，正在重试 '+(retry+1)})
           await delay(500*2**retry,null,{signal:stepSignal})
@@ -393,7 +407,15 @@ export class Flow {
     if(target||snap.kind==='agent'||snap.agents.length===1) {
       if(target&&target.id!==leader.id)checkpoint('plan','批准交给 '+target.name,text)
       let answer=await ask(target||leader,'直接对话',text,image)
-      if(instructions())answer=await ask(target||leader,'处理补充','依据刚收到的补充要求修正或补充上一条回复。')
+      if(groupControl){
+        // Anything admitted in a pre-step is already accounted for. Only
+        // mail that missed the final step needs a same-branch continuation.
+        for(;;){
+          await groupControl.wait(task,signal)
+          if(!groupControl.pending(run).length)break
+          answer=await ask(target,'处理补充','仅根据新补充修订上一条交付，不要重复已执行的操作。')
+        }
+      }else if(instructions())answer=await ask(target||leader,'处理补充','依据刚收到的补充要求修正或补充上一条回复。')
       checkpoint('final','确认交付',answer)
       return
     }

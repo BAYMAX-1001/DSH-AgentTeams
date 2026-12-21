@@ -20,7 +20,7 @@ const labels={
 }
 const rank=['approval','blocked','verification','stalled','stopped','unclaimed','slow','interrupted','rejected','code','done']
 const rootSQL=`SELECT r.session,r.binding,r.kind FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding
- WHERE r.current=1 AND r.kind IN ('team','assistant') AND r.state='ready' AND b.active IN (1,2)`
+ WHERE r.current=1 AND r.kind='team' AND r.state='ready' AND b.active IN (1,2)`
 const jobs=`SELECT w.thread,w.title,w.session,w.ready,w.fallback,w.archived,w.created,w.revision,t.run,t.status,t.updated,
   j.heartbeat,json_extract(j.waiting,'$.slot') waiting,p.paused,p.round,p.phase,p.nodes,
   x.thread IS NOT NULL code
@@ -62,9 +62,9 @@ export class Attention{
   }
   origin(session){
     const r=this.workspace.route(session)
-    need(activeRoute(r)&&['assistant','team'].includes(r.kind),stale)
+    need(activeRoute(r)&&r.kind==='team',stale)
     const b=this.workspace.get(r.bindingId)
-    need(b?.active&&b.team===r.team&&session===(r.kind==='team'?b.session:b.assistantSession),stale)
+    need(b?.active&&b.team===r.team&&session===b.session,stale)
     return r
   }
   valid(row,r){
@@ -158,12 +158,12 @@ export class Attention{
     const roots=this.db.all(rootSQL+" AND EXISTS (SELECT 1 FROM workspace_tasks WHERE source=r.session)")
     for(const {session} of roots){
       try{this.scan(session)}catch(e){
-        if(e.message!==stale)this.windows.flow.runtime?.ctx?.logger?.warn?.('团队助手无法检查一个工作区，请核对绑定和任务状态。')
+        if(e.message!==stale)this.windows.flow.runtime?.ctx?.logger?.warn?.('团队无法检查一个工作区，请核对绑定和任务状态。')
       }
     }
   }
   start(){
-    const tick=()=>{try{this.tick()}catch{this.windows.flow.runtime?.ctx?.logger?.warn?.('团队助手巡检失败，请检查本地数据库。')}}
+    const tick=()=>{try{this.tick()}catch{this.windows.flow.runtime?.ctx?.logger?.warn?.('团队巡检失败，请检查本地数据库。')}}
     const first=setTimeout(tick,2500),timer=setInterval(tick,15000)
     timer.unref?.()
     return ()=>{clearTimeout(first);clearInterval(timer)}
