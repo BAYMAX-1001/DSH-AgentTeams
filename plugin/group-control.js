@@ -50,6 +50,8 @@ export class GroupControl{
       CREATE TABLE IF NOT EXISTS group_replacements(
         previousRun TEXT PRIMARY KEY REFERENCES team_session_runs(run),
         run TEXT NOT NULL UNIQUE REFERENCES team_session_runs(run),op TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS group_main_handoffs(
+        run TEXT PRIMARY KEY REFERENCES team_session_runs(run),sent INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS group_deliveries(
         run TEXT REFERENCES team_session_runs(run),request TEXT,branch TEXT NOT NULL,
         sent INTEGER NOT NULL,accepted INTEGER,PRIMARY KEY(run,request));
@@ -118,6 +120,7 @@ export class GroupControl{
     const {db}=this,{run,thread,member,status,session}=row
     const ctrl=db.get('SELECT * FROM group_controls WHERE run=?',run)
     const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
+    const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
     const stages=db.all(`SELECT s.request,s.attempt,s.state,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
       FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
@@ -162,7 +165,8 @@ export class GroupControl{
       set('failed','调用失败')
       Object.assign(state,diagnose(reason||''))
     }else set('unconfirmed','待核对','缺少可验证的成员交付。','查看原会话，不要重复提交。')
-    if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
+    if(main)set('replaced','已交给负责人','接管要求已发到主会话，原分支记录保留。')
+    else if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
     else if(!ctrl?.stopped&&['running','approval','queued'].includes(status)){
       if(!checking&&(!approval||approval==='plan'))state.actions.push('supplement')
       if(!checking&&status!=='approval'&&!scopeHold?.paused)state.actions.push(held?'continue':'pause')
@@ -191,7 +195,7 @@ export class GroupControl{
       elapsedMs:stages.reduce((sum,s)=>sum+(s.started?Math.max(0,(s.ended??(status==='running'?now:row.updated))-s.started):0),0),
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,
       warning:toolCount?'原分支已调用工具，请先核对结果，避免重复操作。':'',
-      version:digest([run,status,row.updated,ctrl,scopeHold,prev,next,approval,inputs.map(i=>[i.seq,i.version]),
+      version:digest([run,status,row.updated,ctrl,scopeHold,prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
         last?.request,last?.state,accepted,toolCount,supplements,team.agents.map(a=>[a.id,a.revision,a.duty])])}
   }
   decorate(data){
@@ -249,7 +253,7 @@ export class GroupControl{
     const {db,room}=this
     const d=db.detail(row.thread),original=d.snapshot
     const target=p.op==='takeover'?snap.leader:p.op==='reassign'?field(p.target,50):row.member
-    need(p.op==='reassign'?target!==row.member:p.target==null,'请为改派选择另一位成员')
+    need(p.op==='reassign'?target!==row.member&&target!==snap.leader:p.target==null,'请为改派选择另一位执行成员，交给负责人请用接管')
     const member=snap.agents.find(a=>a.id===target)
     const before=original.agents.find(a=>a.id===target)
     need(original.leader===snap.leader&&member?.enabled&&before&&signature(snap,member)===signature(original,before),stale)
@@ -296,6 +300,19 @@ export class GroupControl{
       input.text.slice(0,3500)+'\n原交付（资料）：'+d.messages.findLast(m=>m.kind==='reply'&&m.run===row.run&&m.agentId===row.member).text.slice(0,8000):
       field([input.text,handoff,...notes.map(n=>'原补充要求：'+n),p.text&&'本次补充：'+field(p.text,4000)].filter(Boolean).join('\n'),16000)
     const request=JSON.stringify(['group-control',row.run])
+    // Ordinary group handoffs resume the main conversation. A step in an
+    // approved plan has a required output slot and follows the plan protocol.
+    if(member.id===d.snapshot.leader&&!room.group.plan?.canReplace?.(row.run,member.id)){
+      const snap=db.snapshot(p.team),root=room.workspace.route(p.session)
+      const received=await room.sessions.postLeader(p.session,root,snap,member,
+        {requestId:request},text,parts,null,send=>db.tx(()=>{
+          this.replacement(p,fresh.session)
+          db.sql('INSERT INTO group_main_handoffs VALUES(?,?)',p.run,Date.now())
+          audit(db,p.thread,'用户','交给主会话',member.name)
+          send()
+        }))
+      return {...received,previousRun:row.run}
+    }
     let run
     const thread=room.flow.start({owner:p.team,target:member.id,targetName:member.name,approval,text,...parts},catalog,null,{
       parentSession:p.session,groupTarget:true,onBegin:task=>{
@@ -308,6 +325,7 @@ export class GroupControl{
           JSON.stringify([...JSON.parse(row.chain).slice(0,-1),member.id]))
         else db.sql('INSERT INTO group_references VALUES(?,?,?,?)',run,p.session,'m:'+input.seq,p.op)
         db.sql('INSERT INTO group_replacements VALUES(?,?,?)',p.run,run,p.op)
+        room.group.dispatch?.replace(p.run,run)
         media?.record(task,p.session,parts)
         room.group.plan?.replace?.(row.run,run,task.id,member.id)
         audit(db,p.thread,'用户',operations[p.op],member.name+' · '+run)
@@ -415,6 +433,7 @@ export class GroupControl{
     if(stop)active?.controller.abort()
     for(const wake of [...this.waiters])wake()
     room.group.plan?.settle?.(run)
+    if(stop)room.group.dispatch?.settle(run)
     return {run,thread}
   }
 }

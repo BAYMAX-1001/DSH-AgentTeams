@@ -216,7 +216,7 @@ test('the native leader sends and receives in the current root only, without a s
   await job
 })
 
-test('parallel and nested dispatch return full results to each caller without injecting receipts into group history',async t=>{
+test('leader gets one background batch and nested dispatch returns to its caller without polluting group history',async t=>{
   const f=fixture(t),[root]=f.roots
   const job=root.call('group_mention',{tasks:[{member:'甲',task:'分析'},{member:'乙',task:'核对'}]})
   for(let i=0;f.calls.length<2&&i<60;i++)await tick()
@@ -237,10 +237,11 @@ test('parallel and nested dispatch return full results to each caller without in
     assert.equal(live.projects.find(p=>p.member===f.c).parent,a.run)
     assert.equal(live.group.filter(m=>m.kind==='reply').length,0)
   }finally{await f.drain()}
-  const results=await job,child=await nested
-  assert.deepEqual(results.map(r=>r.result),['完成 甲\n'+full,'完成 乙\n'+full])
+  const receipts=await job,child=await nested
+  assert.ok(receipts.every(r=>r.status==='submitted'))
   assert.equal(child[0].result,'完成 丙\n'+full)
-  assert.ok([...results,...child].every(r=>r.status==='done'&&r.receipt.accepted&&Number.isFinite(r.receipt.acceptedAt)))
+  assert.equal(child[0].status,'done')
+  assert.ok(child[0].receipt.accepted&&Number.isFinite(child[0].receipt.acceptedAt))
   const feed=await f.room.sessionInfo('main')
   for(const p of feed.projects){
     const reply=feed.group.find(m=>m.key==='m:'+p.receipt.replySeq)
@@ -255,6 +256,15 @@ test('parallel and nested dispatch return full results to each caller without in
   const context=f.room.group.leaderContext(root.agent.session)
   assert.equal(context.match(/最终结论/g)?.length,3)
   assert.doesNotMatch(context,/收到委派，正在执行。|已执行完毕。/)
+  const notices=[]
+  root.agent.status='idle'
+  root.agent.followup=m=>notices.push(m)
+  await f.room.group.dispatch.wake('main')
+  assert.equal(notices.length,1)
+  const {results}=JSON.parse(notices[0].content[0].text.split('\n')[1])
+  assert.deepEqual(results.map(r=>r.run),receipts.map(r=>r.run))
+  assert.deepEqual(results.map(r=>r.result),['完成 甲\n'+full,'完成 乙\n'+full])
+  assert.ok(results.every(r=>r.status==='done'&&r.receipt.accepted))
 })
 
 test('permissions, pause, approval, stale branch and roster changes block accidental wake or late delivery',async t=>{

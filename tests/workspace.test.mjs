@@ -10,7 +10,7 @@ import {TeamRoom} from '../plugin/teamroom.js'
 import {TaskWindows} from '../plugin/task-windows.js'
 import {MemberHealth} from '../plugin/member-health.js'
 import {Presets,agentPresetId,teamPresetId} from '../plugin/presets.js'
-import {access,canDelegate} from '../plugin/policy.js'
+import {access,canDelegate,installPolicy} from '../plugin/policy.js'
 import {workspaceRoute} from '../plugin/workspace-access.js'
 
 const models=['主管','设计'].map(model=>({model,provider:'mock',efforts:[]}))
@@ -32,7 +32,8 @@ function fixture(t){
     const registered=[]
     const session={id,header,activePreset,append(){assert.fail('must not inject model turns')},
       snapshotEvents(){assert.equal(f.room.workspace.route(id)?.kind,'team','never copy private/task transcripts');return this.events||[]}}
-    const agent={id,session,registered,status:'idle',ctx:{commands:{register:def=>registered.push(def)}}}
+    const agent={id,session,registered,status:'idle',ctx:{commands:{register:def=>registered.push(def)}},
+      inbox:{nextTurn:[],nextStep:[]},followup(m){this.inbox.nextTurn.push(m)},steer(m){this.inbox.nextStep.push(m)}}
     live.set(id,agent)
     f.room.installCommands(agent,f.room.workspace.route(id).team)
     return agent
@@ -109,6 +110,62 @@ function fixture(t){
   }
   return f
 }
+
+test('addressing the leader stays on the native root, deduplicates and respects personal handling',async t=>{
+  const f=fixture(t)
+  const {session}=await f.bind()
+  const agent=f.live.get(session)
+  const post={target:f.leader,text:'你来继承这个会话，不要分给别人',requestId:'once'}
+  const receipt=await f.room.sessionPost(session,post)
+  assert.equal(receipt.mainSession,session)
+  assert.deepEqual(await f.room.sessionPost(session,post),receipt)
+  assert.equal(agent.inbox.nextTurn.length,1)
+  const user=agent.inbox.nextTurn[0]
+  assert.equal(user.content[0].text,'@主管 '+post.text)
+  agent.inbox.nextTurn.length=0
+  agent.session.events=[{type:'user/message',data:user}]
+  assert.deepEqual(await f.room.sessionPost(session,post),receipt)
+  assert.equal(agent.inbox.nextTurn.length,0)
+  let guard
+  installPolicy({...f.ctx,tools:{guard:cb=>{guard=cb}},on(){},workingDirectory:{get:s=>s.header.cwd}},f.db)
+  const check=name=>guard({agent,name,arguments:{file_path:join(f.root,'report.txt')}})
+  for(const tool of ['pwsh','read','write','edit','apply_patch'])assert.equal(check(tool),undefined,tool)
+  for(const tool of ['group_mention','group_self_check','group_send'])assert.match(check(tool),/亲自处理/)
+  for(const tool of ['spawn_agent','qqbot_send_file'])assert.ok(check(tool))
+  agent.status='running'
+  await f.room.sessionPost(session,{text:'@主管 安排设计协助',requestId:'another'})
+  assert.equal(agent.inbox.nextStep.length,1)
+  agent.session.events.push({type:'user/message',data:agent.inbox.nextStep[0]})
+  assert.equal(check('group_mention'),undefined)
+  assert.equal(f.calls.length,0)
+  assert.deepEqual(f.created,[session])
+  assert.equal(f.db.get('SELECT count(*) AS n FROM team_session_runs').n,0)
+})
+
+test('leader inputs keep DSH attachments, and a read-only profile still cannot write or run commands',async t=>{
+  const f=fixture(t)
+  const {session}=await f.bind()
+  const agent=f.live.get(session)
+  const request={target:f.leader,text:'请查看压缩包',requestId:'zip',file:{name:'报告.zip',data:'YWJj'}}
+  f.ctx.get=name=>name==='attachments'?{async saveFile({name,data}){
+    assert.equal(data.toString(),'abc')
+    return {name,bytes:data.length,attachmentId:'file-1'}
+  }}:undefined
+  await assert.rejects(f.room.sessionPost(session,{...request,file:{name:'../outside.zip',data:'YWJj'}}),Notice)
+  await assert.rejects(f.room.sessionPost(session,{...request,image:[{}]}),Notice)
+  await f.room.sessionPost(session,request)
+  const [msg]=agent.inbox.nextTurn
+  assert.deepEqual(msg.content[1],{type:'file',attachment:{name:'报告.zip',bytes:3,attachmentId:'file-1'}})
+  await assert.rejects(f.room.sessionPost(session,{...request,text:'不能重复使用编号'}),Notice)
+  assert.equal(agent.inbox.nextTurn.length,1)
+  const profile=f.db.profiles().find(p=>p.id===f.leader)
+  f.db.save({...profile,policy:'read'},models)
+  let guard
+  installPolicy({...f.ctx,tools:{guard:cb=>{guard=cb}},on(){},workingDirectory:{get:s=>s.header.cwd}},f.db)
+  for(const name of ['write','edit','pwsh','apply_patch']){
+    assert.match(guard({agent,name,arguments:{file_path:'report.txt'}}),/只读/)
+  }
+})
 
 test('a binding is idempotent and creates only a team root',async t=>{
   const f=fixture(t)
@@ -419,7 +476,10 @@ test('group delegation uses one visible root, fixed model, real receipts and sta
   assert.equal(f.calls.length,0)
   const [a,b]=await Promise.all([run([item]),run([item])])
   assert.deepEqual(JSON.parse(a),JSON.parse(b))
-  assert.equal(JSON.parse(a)[0].status,'done')
+  const [submitted]=JSON.parse(a)
+  assert.equal(submitted.status,'submitted')
+  assert.equal(submitted.anchor,'u:second')
+  assert.equal((await f.wait(submitted.thread)).status,'done')
   assert.equal(f.calls.length,1)
   assert.equal(f.created.length,2)
   assert.equal(f.calls[0].agent,f.member)
@@ -427,6 +487,7 @@ test('group delegation uses one visible root, fixed model, real receipts and sta
   assert.match(f.calls[0].text,/group_history/)
   await assert.rejects(run([{...item,task:'另一份'}]))
   const chat=await f.room.sessionInfo(root.session)
+  assert.equal(chat.projects[0].run,submitted.run)
   assert.equal(chat.projects[0].anchor,'u:second')
   assert.equal(chat.projects[0].sender,f.leader)
   assert.equal(chat.projects[0].accepted,true)
@@ -491,14 +552,13 @@ test('message menu is versioned, can quote to the leader, cannot edit workers or
   const hand={bindingId,team,target:f.leader,text:'请接手',quote:{key:current.key,version:current.version,kind:'hand'}}
   await assert.rejects(f.room.sessionPost(other.session,{...hand,bindingId:other.bindingId}))
   const o2=await f.room.sessionPost(session,hand)
-  await f.wait(o2.thread)
+  assert.equal(o2.mainSession,session)
+  assert.equal(o2.thread,undefined)
   const trees=(await f.room.sessionInfo(session)).callChains
   assert.equal(trees.length,1)
-  assert.equal(trees[0].nodes[1].via,'hand')
-  assert.equal(trees[0].nodes[1].parent,o.run)
-  assert.equal(trees[0].nodes[1].run,o2.run)
-  assert.equal(f.calls.at(-1).agent,f.leader)
-  assert.match(f.calls.at(-1).text,/交给负责人 · 设计/)
+  assert.equal(trees[0].nodes.length,1)
+  assert.equal(f.calls.at(-1).agent,f.member)
+  assert.match(f.live.get(session).inbox.nextTurn[0].content[0].text,/交给负责人 · 设计/)
   await cmd('edit',user,{text:'新内容'})
   assert.equal((await feed())[0].text,'新内容')
   await assert.rejects(cmd('delete',current))
@@ -614,4 +674,95 @@ test('leader can read status, dispatch actual parallel self checks and replay th
   assert.equal(mixed.receipts.find(r=>r.member==='复核').reply,undefined)
   assert.equal((await run('group_status')).filter(m=>m.result==='有响应').length,1)
   dispose()
+})
+
+const removal=({workspaceId,bindingId,team,revision})=>({action:'unbindWorkspace',workspaceId,bindingId,team,revision,confirmed:true})
+
+test('removing orphan bindings preserves DSH and QQ data, survives restart and allows a fresh binding',async t=>{
+  const {dispatch}=await import('../plugin/index.js')
+  const {readFileSync,writeFileSync}=await import('node:fs')
+  const f=fixture(t)
+  const api=p=>dispatch(f.db,f.flow,f.room.runtime,p,{team:f.room,ctx:f.ctx})
+  const room=await f.room.ensureRoom(f.team)
+  const alpha=f.registry.get('alpha'),beta=f.registry.get('beta')
+  alpha.path=room.workspace
+  beta.path=join(f.root,'.dsh-qqbot','workspace')
+  mkdirSync(beta.path,{recursive:true})
+  const a=await f.bind(),b=await f.bind('beta')
+  const task=await f.create(a.session,'保留任务和历史')
+  const paths=[join(alpha.path,'shared','report.txt'),join(beta.path,'notes.txt'),join(f.root,'.dsh-qqbot','prefs.json')]
+  const content=['原目录文件','QQ 目录文件',JSON.stringify({sessionIds:{example:b.session}})]
+  paths.forEach((path,i)=>writeFileSync(path,content[i]))
+  const info=()=>api({action:'workspaceInfo'})
+  assert.ok((await info()).bindings.every(row=>row.teamMissing===false))
+  await assert.rejects(api(removal(a)),/原团队仍然存在/)
+  await api({action:'remove',profile:f.db.profiles().find(p=>p.id===f.team)})
+  f.registry.delete('alpha') // An old plugin room can already be absent from DSH.
+  const orphans=(await info()).bindings
+  assert.equal(orphans.length,2)
+  assert.ok(orphans.every(row=>row.teamMissing&&row.name==='历史团队'))
+  const history=()=>['conversation_routes','bindings','workspace_tasks','team_session_runs','threads','messages','team_rooms']
+    .map(table=>f.db.all('SELECT * FROM '+table+' ORDER BY rowid'))
+  const before=history(),registered=[...beta.sessionIds]
+  assert.deepEqual(await api(removal(a)),{workspaceId:'alpha',bindingId:a.bindingId,removed:true})
+  assert.deepEqual((await info()).bindings.map(row=>row.id),[b.bindingId])
+  await assert.rejects(api(removal(a)),/已变更/)
+  await api(removal(b))
+  assert.deepEqual((await info()).bindings,[])
+  assert.deepEqual(history(),before)
+  assert.deepEqual(beta.sessionIds,registered)
+  assert.equal(f.registry.get('beta'),beta)
+  assert.equal(f.registry.has('alpha'),false)
+  assert.equal(f.db.get("SELECT count(*) n FROM events WHERE action='移除工作区绑定'").n,2)
+  await f.restart()
+  assert.deepEqual((await info()).bindings,[])
+  assert.deepEqual(paths.map(path=>readFileSync(path,'utf8')),content)
+  assert.ok(f.saved.has(a.session)&&f.saved.has(task.session)&&f.saved.has(b.session))
+  assert.equal(f.room.workspace.get(a.bindingId).active,false)
+  assert.equal((await f.room.sessionInfo(b.session)).canPost,false)
+  assert.equal(f.room.workspace.route(task.session).active,false)
+  await assert.rejects(f.bind('beta',f.other,b.revision),/已变更/)
+  const next=await api({action:'bindWorkspace',workspaceId:'beta',team:f.other})
+  assert.equal(next.revision,b.revision+1)
+  assert.notEqual(next.bindingId,b.bindingId)
+  assert.notEqual(next.session,b.session)
+  await assert.rejects(api(removal(b)),/已变更/)
+  assert.deepEqual((await info()).bindings.map(row=>row.id),[next.bindingId])
+  assert.deepEqual(beta.sessionIds,[b.session,next.session])
+})
+
+test('orphan removal requires exact confirmation and waits for the selected workspace to go idle',async t=>{
+  const f=fixture(t),a=await f.bind(),b=await f.bind('beta')
+  const task=await f.create(a.session,'测试任务')
+  const quick=await f.room.sessionPost(a.session,{text:'@设计 测试群聊',requestId:'test-group'})
+  await f.wait(quick.thread)
+  f.db.remove(f.db.profiles().find(p=>p.id===f.team))
+  const remove=overrides=>f.room.unbindWorkspace({...removal(a),...overrides})
+  for(const bad of [{confirmed:false},{confirmed:1},{bindingId:b.bindingId},{workspaceId:'beta'},
+    {team:f.other},{revision:undefined},{revision:a.revision+1}])assert.throws(()=>remove(bad),Notice)
+  const blocked=()=>assert.throws(()=>remove(),/正在处理/)
+  const agent=f.live.get(a.session)
+  agent.status='running'
+  blocked()
+  agent.status='idle'
+  agent.inbox.nextTurn.push({})
+  blocked()
+  agent.inbox.nextTurn.pop()
+  f.room.workspace.opening.set(a.session,Promise.resolve())
+  blocked()
+  f.room.workspace.opening.delete(a.session)
+  for(const thread of [task.thread,quick.thread]){
+    for(const status of ['running','queued','recovering','approval']){
+      f.db.sql('UPDATE threads SET status=? WHERE id=?',status,thread)
+      blocked()
+    }
+    f.db.sql("UPDATE threads SET status='done' WHERE id=?",thread)
+  }
+  f.windows.source.busy.add(task.thread)
+  blocked()
+  f.windows.source.busy.delete(task.thread)
+  assert.equal(f.room.workspaceInfo().bindings.length,2)
+  f.live.get(b.session).status='running'
+  assert.equal(remove().removed,true)
+  assert.deepEqual(f.room.workspaceInfo().bindings.map(row=>row.id),[b.bindingId])
 })

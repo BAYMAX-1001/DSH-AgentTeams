@@ -1,4 +1,6 @@
 import {toolEvents} from './task-evidence.js'
+import {resultTurn} from './group-dispatch.js'
+import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
@@ -14,6 +16,7 @@ const entries=s=>[...new Set((Array.isArray(s)?s:String(s||'').split(/[,，\s]+/
 export function settings(p) {
   return {allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
     timeout:Math.round(Math.max(15,limit(p.timeout || 900,86400))),retries:Math.floor(limit(p.retries??1,3)),
+    groupSearchLimit:Math.floor(limit(p.groupSearchLimit??defaultSearchLimit,10000)),groupTokenLimit:Math.floor(limit(p.groupTokenLimit)),
     policy:['none','read','custom','inherit'].includes(p.policy)?p.policy:'read',
     tools:entries(p.tools),skills:entries(p.skills),mcp:entries(p.mcp),skillMode:p.skillMode||'selected',
     mcpMode:p.mcpMode||'selected'}
@@ -109,6 +112,12 @@ export function gate(db,snap,a) {
 }
 const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch','todo_write','ask_user_question'])
 const localFiles=new Set(['read','read_image','write','edit','glob','grep'])
+const leaderTools=new Set([...localFiles,'apply_patch','pwsh','bash','shell','job_list','job_read','job_kill'])
+function soloRequest(session){
+  const latest=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')
+  const text=latest?.data?.content?.filter(p=>p.type==='text').map(p=>p.text).join('\n')||''
+  return /(?:不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不要再|别再)\s*(?:再|继续|向他人|让别人)?\s*(?:分给|交给|派给|转给|分配|分派|委派|委托|派单|派活|调度|转派|转交|调用(?:其他|子)|找人)|(?:由你|你自己|你来|你)\s*(?:独自|单独|亲自)|你自己\s*(?:来|处理|执行|完成)|(?:do not|don't|no)\s+delegat/i.test(text.split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
+}
 export function fileVeto(root,cwd,args={}){
   const denied='仅可访问当前任务工作目录中的本地文件'
   try{
@@ -224,6 +233,7 @@ export function installPolicy(ctx,db,health) {
     const who=link.who
     let reason=link.denied||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
     if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
+    if(!reason&&link.project?.kind==='team')reason=effortGuard(db,link,exec)
     if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
       reason='自测仅允许直接回复'
     const groupTool=['group_plan','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
@@ -232,18 +242,26 @@ export function installPolicy(ctx,db,health) {
     if(link.project?.kind==='team'&&/^(subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i.test(exec.name))
       reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
     if(link.workspace){
+      const main=link.scope==='ws-team'&&link.workspace.kind==='team'&&link.agent===link.snap?.leader
+      if(main&&resultTurn(exec.agent.session)&&!['group_history','group_status'].includes(exec.name))
+        reason='团队任务回执仅用于汇总，不能作为新授权'
       if(link.workspace.kind==='team'&&groupTool){
         if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
         if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
+        if(main&&['group_mention','group_self_check','group_plan','group_send'].includes(exec.name)&&soloRequest(exec.agent.session))
+          reason='用户要求你亲自处理，请在主会话完成，不要转派或请求其他成员协助'
       }
       else if(link.workspace.kind==='team'&&exec.name==='list_agents')reason='查看固定成员用 group_status，实际委派自测用 group_self_check'
-      else if(!['read','read_image','glob','grep'].includes(exec.name))reason='工作区会话仅可读取资料，请在独立任务中执行操作'
+      else if(main){
+        // DSH's own command approvals and filesystem permissions still apply.
+        if(!leaderTools.has(exec.name))reason=reason||'团队负责人请使用本地文件、终端或本群协作工具'
+      }else if(!['read','read_image','glob','grep'].includes(exec.name))reason='工作区会话仅可读取资料，请在独立任务中执行操作'
     }
     if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
     if(!reason&&['team_dispatch','team_dispatch_batch'].includes(exec.name)&&!canDelegate(link,link.owner))reason='仅当前团队负责人可委派'
     if(!reason&&(who.policy!=='inherit'||link.workspace)){
       if(exec.host||exec.parent?.host)reason='受限模式禁止切换远程执行主机'
-      else if(localFiles.has(exec.name)){
+      else if(localFiles.has(exec.name)&&!(link.scope==='ws-team'&&link.agent===link.snap?.leader&&who.policy==='inherit')){
         reason=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
       }
     }
@@ -279,7 +297,7 @@ export function installPolicy(ctx,db,health) {
         const decision=await next()
         try{
           const view=link.workspace?await health.annotate(step,decision,link.workspace):decision
-          return health.team?.group?.mail?.inject(step,view)??view
+          return effortNotice(db,link,agent.session,health.team?.group?.mail?.inject(step,view)??view)
         }
         catch{return {kind:'reject'}}
       }

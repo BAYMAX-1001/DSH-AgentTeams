@@ -65,7 +65,7 @@ export class TeamWorkspaces {
     const names=new Map(this.db.all("SELECT id,name FROM profiles WHERE kind='team'").map(row=>[row.id,row.name]))
     const bindings=this.db.all('SELECT id,workspaceId FROM workspace_bindings WHERE active=1 ORDER BY created DESC')
       .filter(b=>!id||b.workspaceId===id)
-      .map(b=>this.get(b.id)).map(b=>({...b,name:names.get(b.team)||'历史团队'}))
+      .map(b=>this.get(b.id)).map(b=>({...b,name:names.get(b.team)||'历史团队',teamMissing:!names.has(b.team)}))
     return {workspaces,bindings}
   }
   entry(workspaceId){
@@ -128,13 +128,49 @@ export class TeamWorkspaces {
         return active.id
       }
       need(active?p.revision===active.revision:p.revision==null||p.revision===0,stale)
-      const id=randomUUID(),revision=(active?.revision||0)+1
+      // Retired bindings keep their revisions, including after an explicit removal.
+      const id=randomUUID(),revision=this.db.get('SELECT coalesce(max(revision),0)+1 n FROM workspace_bindings WHERE workspaceId=? AND revision>0',workspaceId).n
       if(active)this.db.sql('UPDATE workspace_bindings SET active=0 WHERE id=?',active.id)
       this.db.sql('INSERT INTO workspace_bindings VALUES(?,?,?,?,?,1,?)',id,workspaceId,team,root,revision,Date.now())
       audit(this.db,'','用户',active?'更换工作区团队':'绑定工作区团队',workspaceId+' · '+team)
       return id
     })
     return this.open({workspaceId,kind:'team',bindingId:binding})
+  }
+  assertIdle(binding){
+    const busy='此工作区还有会话或任务正在处理，请先结束相关操作再移除绑定'
+    const {flow,runtime}=this.room,windows=flow?.windows
+    need(!this.room.closing&&!flow?.closing,busy)
+    const check=session=>{
+      const agent=this.ctx.agents?.get?.(session)
+      need(!this.opening.has(session)&&!runtime?.branches?.locks?.has(session)&&
+        (!agent||agent.status==='idle'&&!agent.inbox?.nextTurn?.length&&!agent.inbox?.nextStep?.length),busy)
+    }
+    for(const {session} of this.db.all('SELECT session FROM conversation_routes WHERE binding=?',binding))check(session)
+    // Both task windows and group calls can have workers in their own sessions.
+    const work=this.db.all(`SELECT t.id,t.status,l.session FROM threads t LEFT JOIN links l ON l.thread=t.id
+      WHERE t.id IN (SELECT thread FROM conversation_routes WHERE binding=?
+        UNION SELECT s.thread FROM team_session_runs s JOIN conversation_routes r ON r.session=s.session WHERE r.binding=?)`,binding,binding)
+    for(const {id,status,session} of work){
+      need(!['running','queued','approval','recovering'].includes(status)&&!flow?.active.has(id)&&
+        !windows?.opening.has(id)&&!windows?.source.busy.has(id)&&!windows?.source.verify.jobs.has(id),busy)
+      if(session)check(session)
+    }
+  }
+  unbind(p){
+    const workspaceId=field(p.workspaceId,128),bindingId=field(p.bindingId,128),team=field(p.team,50)
+    need(p.confirmed===true,'请先确认移除工作区绑定')
+    // The original directory or registry entry may be gone. Only retire this
+    // exact default binding, without touching the host, routes or transcripts.
+    return this.db.tx(()=>{
+      const row=this.db.get('SELECT * FROM workspace_bindings WHERE workspaceId=? AND active=1',workspaceId)
+      need(row&&row.id===bindingId&&row.team===team&&row.revision===p.revision,stale)
+      need(!this.db.get("SELECT 1 FROM profiles WHERE id=? AND kind='team'",team),'原团队仍然存在，请刷新工作区')
+      this.assertIdle(bindingId)
+      this.db.sql('UPDATE workspace_bindings SET active=0 WHERE id=?',bindingId)
+      audit(this.db,'','用户','移除工作区绑定',workspaceId+' · '+team+' · '+bindingId)
+      return {workspaceId,bindingId,removed:true}
+    })
   }
   async open(p){
     const workspaceId=field(p.workspaceId,128),kind=p.kind??'team'

@@ -287,6 +287,7 @@ export class GroupMail{
     const {agent,signal}=step,entry=this.active.get(agent)
     if(!entry||signal?.aborted||decision?.kind!=='enter'||!Array.isArray(decision.messages))return decision
     const ctx=entry.ctx,run=ctx?.task.run,branch=agent.session.id
+    if(!ctx&&this.group.dispatch?.summarizing(agent.session))return decision
     const sid=ctx?.task.parentSession||branch
     if(!this.db.get(`SELECT 1 FROM group_mail WHERE session=? AND (status='queued' OR status='answered' AND returned=0)
       UNION ALL SELECT 1 FROM group_notes WHERE run=? AND status='queued' LIMIT 1`,sid,run||null))return decision

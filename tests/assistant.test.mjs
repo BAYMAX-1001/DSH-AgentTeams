@@ -244,7 +244,7 @@ test('chat leaves the decision to the leader, manual probes remain metered and d
   assert.ok(health.roster(other.session,other.bindingId).every(m=>!m.checked))
   assert.ok((await health.panel(check)).members.every(m=>m.checked))
   assert.equal(requests.length,2)
-  assert.ok(f.guard({agent:f.agents.get(r.session),name:'write',arguments:{}}))
+  assert.equal(f.guard({agent:f.agents.get(r.session),name:'write',arguments:{file_path:'report.md'}}),undefined)
   assert.ok(f.guard({agent:f.agents.get(r.session),name:'team_dispatch',arguments:{}}))
   assert.equal(f.calls.length,0)
 })

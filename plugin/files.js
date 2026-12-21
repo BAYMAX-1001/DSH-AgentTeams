@@ -52,10 +52,14 @@ export function files(db,detail) {
   try{if(inside(db.base,root)&&!lstatSync(root).isSymbolicLink())walk(root,0)}catch{}
   return out
 }
-export function upload(db,task,file) {
+export function checkedFileName(file) {
   const name=field(file.name,150)
   need(!/[<>:"/\\|?*\x00-\x1f]/.test(name)&&!name.startsWith('.')&&!/[. ]$/.test(name)&&! /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name),'文件名无效')
   need(typeof file.data==='string'&&file.data.length<=8388608&&/^[A-Za-z0-9+/]*={0,2}$/.test(file.data),'文件超过 6 MB 或格式错误')
+  return name
+}
+export function upload(db,task,file) {
+  const name=checkedFileName(file)
   const root=prepare(db,task)
   const path='shared/'+name
   try{writeFileSync(join(root,path),Buffer.from(file.data,'base64'),{flag:'wx'})}catch{need(false,'同名文件已存在或无法保存，请更换文件名')}

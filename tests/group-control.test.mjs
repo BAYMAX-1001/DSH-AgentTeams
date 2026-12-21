@@ -134,6 +134,9 @@ test('an unacknowledged request cannot report a delivery even if a late reply wa
   const f=fixture(t)
   const agent=f.agents.get('main')
   agent.session.snapshotEvents=()=>[{type:'user/message',data:{id:'in',source:{kind:'user'},content:[{type:'text',text:'核对资料'}]}}]
+  const notices=[]
+  agent.status='idle'
+  agent.followup=m=>notices.push(m)
   let late
   f.execute=({task,member,request,branch})=>{
     const session={id:branch,header:{origin:'side',parentSession:'main'},
@@ -143,10 +146,16 @@ test('an unacknowledged request cannot report a delivery even if a late reply wa
   }
   const [job]=JSON.parse(await f.room.group.delegate(agent,null,{tasks:[{member:'甲',task:'核对资料'}]},
     {callId:'late'},new AbortController().signal))
-  assert.equal(job.status,'unconfirmed')
-  assert.equal(job.receipt.state,'unconfirmed')
-  assert.equal(job.receipt.accepted,false)
-  assert.doesNotMatch(job.result,/交付 甲/)
+  assert.equal(job.status,'submitted')
+  await f.wait(job)
+  await f.room.group.dispatch.wake('main')
+  assert.equal(notices.length,1)
+  const [delivery]=JSON.parse(notices[0].content[0].text.split('\n')[1]).results
+  assert.equal(delivery.run,job.run)
+  assert.equal(delivery.status,'unconfirmed')
+  assert.equal(delivery.receipt.state,'unconfirmed')
+  assert.equal(delivery.receipt.accepted,false)
+  assert.doesNotMatch(delivery.result,/交付 甲/)
   late()
   assert.equal(f.receive(job).acceptedAt,null)
 })
@@ -260,7 +269,8 @@ test('a genuine delegated branch keeps the caller and root and respects sender r
   f.execute=()=>{throw new Notice('NETWORK，请检查模型授权和连接')}
   const [result]=JSON.parse(await room.group.delegate(agent,null,{tasks:[{member:'甲',task:'检查结果'}]},
     {callId:'one'},new AbortController().signal))
-  assert.equal(result.status,'blocked')
+  assert.equal(result.status,'submitted')
+  assert.equal((await f.wait(result)).status,'blocked')
   const original=db.get("SELECT run,thread FROM team_session_runs WHERE kind='group'")
   assert.equal(f.receive(original).code,'network')
   await assert.rejects(f.act(original,'reassign',{target:f.leader}),Notice)

@@ -1,13 +1,13 @@
 import {readFileSync,writeFileSync,realpathSync} from 'node:fs'
 import {join,relative} from 'node:path'
-import {waitingProjects,letProjectsFinish,cancelledDispatched,projectsOverlap,projectsMixed} from './mock.mjs'
+import {waitingProjects,letProjectsFinish,cancelledDispatched,projectsOverlap,projectsMixed,dispatch41,finishFirst41} from './mock.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop}){
   const loaded=JSON.parse(readFileSync(join(home,'agent-teams-local','last-loaded.json'),'utf8'))
   assert.equal(loaded.version,JSON.parse(readFileSync('plugin/package.json','utf8')).version)
-  const author=await save({kind:'agent',name:'报告作者',provider:'lab',model:'coder',policy:'custom',tools:['read','write']})
+  const author=await save({kind:'agent',name:'报告作者',provider:'lab',model:'vision',policy:'custom',tools:['read','write']})
   const otherTeam=await save({kind:'team',name:'另一组',leader:lead,members:[lead,a,b,author].map(id=>({id}))})
   const {workspaces}=await api('workspaceInfo')
   assert.ok(workspaces.length>=2)
@@ -308,4 +308,50 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   await assert.rejects(api('groupFile',request))
   await assert.rejects(api('groupFileLocation',request))
   console.log('DSH Web groupFile authorized Markdown delivery, cross-session isolation and deletion OK')
+  const view=()=>api('sessionInfo',{session:reportRoot.session})
+  const before=await view()
+  const self={...reportRoot,target:lead,text:'请你亲自处理这段话，不要分给别人。',requestId:'owner-40'}
+  const posted=await api('sessionPost',self)
+  assert.equal(posted.mainSession,reportRoot.session)
+  assert.equal(posted.thread,undefined)
+  let after
+  for(let i=0;i<80;i++){
+    after=await view()
+    if(after.group.some(m=>m.agent===lead&&m.key.startsWith('a:')&&!before.group.some(old=>old.key===m.key)))break
+    await delay(125)
+  }
+  assert.deepEqual(await api('sessionPost',self),posted)
+  assert.equal(after.group.filter(m=>m.mine&&m.text.includes(self.text)).length,1)
+  assert.ok(after.group.some(m=>m.agent===lead&&m.key.startsWith('a:')&&!before.group.some(old=>old.key===m.key)))
+  assert.equal(after.callChains.length,before.callChains.length)
+  console.log('DSH Web leader answered once in original main conversation, without a worker branch OK')
+  const post41=tag=>api('sessionPost',{...reportRoot,target:lead,text:'请让报告作者执行 ASK41-'+tag,requestId:'async41-'+tag})
+  const wait41=async (label,check)=>{
+    let state
+    for(let n=0;n<100;n++){
+      state=await view()
+      if(check(state.group))return state.group
+      await delay(125)
+    }
+    assert.fail(label+' '+JSON.stringify(state.group.map(m=>[m.kind,m.text?.slice(0,35)])))
+  }
+  const answered=(messages,t)=>messages.some(m=>m.agent===lead&&m.key.startsWith('a:')&&m.text.includes(t))
+  try{
+    await post41('A')
+    await wait41('first main turn did not release',ms=>dispatch41.waiting&&answered(ms,'ACK41-A'))
+    await post41('B')
+    const early=await wait41('second result not summarized',ms=>answered(ms,'SUMMARY41-B'))
+    assert.ok(dispatch41.overlap&&dispatch41.waiting)
+    assert.ok(!answered(early,'SUMMARY41-A'))
+  }finally{finishFirst41()}
+  const complete41=await wait41('late result not summarized',ms=>answered(ms,'SUMMARY41-A'))
+  for(const tag of ['A','B']){
+    const user=complete41.find(m=>m.mine&&m.text.includes('ASK41-'+tag))
+    const summaries=complete41.filter(m=>m.agent===lead&&m.text.includes('SUMMARY41-'+tag))
+    assert.ok(user)
+    assert.equal(summaries.length,1)
+    assert.equal(summaries[0].replyTo,user.key)
+    assert.equal(complete41.filter(m=>m.kind==='reply'&&m.text.includes('RESULT41-'+tag)).length,1)
+  }
+  console.log('DSH Web async same-member overlap, distinct results B before A, original anchors OK')
 }

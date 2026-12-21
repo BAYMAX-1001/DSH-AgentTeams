@@ -53,6 +53,13 @@ function checkedImage(image) {
     image.data.length % 4 === 0, '图片无效或超过 6 MB')
   return {type:'image',name:field(image.name || 'image',200),mediaType:image.mediaType,data:image.data}
 }
+export function checkedImages(value){
+  if(!Array.isArray(value))return checkedImage(value)
+  need(value.length>0&&value.length<=8&&value.every(x=>x&&!Array.isArray(x)),'一次最多 8 张图片')
+  const images=value.map(checkedImage)
+  need(images.reduce((n,i)=>n+Buffer.byteLength(i.data,'base64'),0)<=6*1024*1024,'图片合计超过 6 MB')
+  return images
+}
 class Pause extends Error {}
 export class Flow {
   constructor(db, runtime) {
@@ -102,12 +109,7 @@ export class Flow {
       need(!a.vision || info.image, a.name+' 的模型不支持图片')
       capabilities.set(a.id,info)
     }
-    let image
-    if(Array.isArray(p.image)){
-      need(p.image.length>0&&p.image.length<=8&&p.image.every(x=>x&&!Array.isArray(x)),'一次最多 8 张图片')
-      image=p.image.map(checkedImage)
-      need(image.reduce((n,i)=>n+Buffer.byteLength(i.data,'base64'),0)<=6*1024*1024,'图片合计超过 6 MB')
-    }else image=checkedImage(p.image)
+    const image=checkedImages(p.image)
     const visual = image && (selected.find(a => a.vision) || selected.find(a => capabilities.get(a.id).image))
     need(!image || visual,'没有可接收图片的成员，请选择已配置视觉模型的智能体。图片尚未发送。')
     const text = direct?.text || field(p.text,16000)

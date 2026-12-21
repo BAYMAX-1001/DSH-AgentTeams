@@ -38,7 +38,8 @@ async function setup(t){
       async create({sessionId:id,agentPreset}){
         await ws.attachSession(id)
         const session={id,header:{id,agentPreset,cwd:ws.path},snapshotEvents:()=>[]}
-        const agent={session,status:'idle',ctx:{commands:{register:def=>agent.command=def}}}
+        const agent={session,status:'idle',ctx:{commands:{register:def=>agent.command=def}},
+          inbox:{nextTurn:[]},followup(m){this.inbox.nextTurn.push(m)}}
         live.set(id,agent)
         f.room.installCommands(agent,f.team)
         return {sessionId:id,agentPreset}
@@ -421,11 +422,14 @@ test('confirmed leader takeover receives bounded progress and a stale handoff ca
   f.onRequest=null
   const next=await f.room.group.control.act(p)
   await f.drain()
-  assert.equal(f.calls[1].name,'负责人')
-  assert.match(f.calls[1].prompt,/已分析模块 A/)
-  assert.equal((await f.project(next.run)).receipt.previousRun,first.run)
+  assert.equal(next.mainSession,f.session)
+  const messages=f.room.ctx.agents.get(f.session).inbox.nextTurn
+  assert.equal(messages.length,1)
+  assert.match(messages[0].content[0].text,/已分析模块 A/)
+  assert.equal((await f.project(first.run)).receipt.state,'replaced')
   await assert.rejects(f.room.group.control.act(p),Notice)
-  assert.equal(f.calls.length,2)
+  assert.equal(messages.length,1)
+  assert.equal(f.calls.length,1)
 })
 
 async function workflow(f,tasks,autoRepair=false){

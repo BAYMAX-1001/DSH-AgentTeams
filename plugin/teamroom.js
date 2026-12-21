@@ -26,6 +26,7 @@ export class TeamRoom {
 
   workspaceInfo(p){return this.workspace.info(p)}
   bindWorkspace(p){return this.workspace.bind(p)}
+  unbindWorkspace(p){return this.workspace.unbind(p)}
   openWorkspace(p){return this.workspace.open(p)}
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
   async sessionInfo(session,run){
@@ -340,6 +341,7 @@ export class TeamRoom {
   settle(id,run){
     this.group.quality.settle(run)
     this.group.plan.settle(run)
+    this.group.dispatch.settle(run)
     const room=this.db.get('SELECT team FROM team_rooms WHERE thread=?',id)
     const child=this.db.get('SELECT * FROM delegated WHERE thread=?',id)
     if(!room&&!child)return
@@ -374,6 +376,7 @@ export class TeamRoom {
 
   async close(){
     this.closing=true
+    this.group.dispatch.close()
     await Promise.allSettled([...this.opening.values(),...this.workspace.opening.values()])
   }
 }

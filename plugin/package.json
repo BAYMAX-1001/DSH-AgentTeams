@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-teams-local",
-  "version": "0.39.0",
+  "version": "0.41.0",
   "description": "独立智能体与固定团队，复用 DSH 模型和会话。",
   "private": true,
   "type": "module",

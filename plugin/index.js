@@ -119,6 +119,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
       return info
     }
     case 'bindWorkspace': return env.team.bindWorkspace(p)
+    case 'unbindWorkspace': return env.team.unbindWorkspace(p)
     case 'openWorkspace': return env.team.openWorkspace(p)
     case 'listTasks': case 'archiveTask': case 'openTask': return flow.windows[p.action](p)
     case 'createTask': case 'followTask': return flow.windows[p.action](p,await runtime.catalog())
@@ -231,6 +232,9 @@ export function apply(ctx) {
   setTeamsState(state)
   flow.health=new MemberHealth(team)
   ctx.on('session/event',(session,event)=>team.group.monitor.observe(session,event),{global:true})
+  ctx.on('agent/inbox/claimed',event=>team.group.dispatch.claim(event),{global:true})
+  ctx.on('agent/inbox/discarded',event=>team.group.dispatch.discard(event),{global:true})
+  ctx.on('agent/status',({agent,status})=>{if(status==='idle')team.group.dispatch.idle(agent)},{global:true})
   installPolicy(ctx,db,flow.health)
   ctx.effect(()=>flow.attention.start(),'teams.attention')
   ctx.effect(()=>runtime.branches.listen(),'teams.idle')
@@ -313,7 +317,8 @@ export function apply(ctx) {
         configure({agent,source:'resume'})
     }
     const timer=setTimeout(()=>{
-      flow.recover().then(()=>team.group.plan.recover()).catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
+      flow.recover().then(()=>Promise.all([team.group.plan.recover(),team.group.dispatch.recover()]))
+        .catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
       team.start().catch(e=>ctx.logger?.warn?.('Team room start failed: '+(e?.message||e)))
     },1500)
     return ()=>{
@@ -322,6 +327,7 @@ export function apply(ctx) {
     }
   },'teams.recovery')
   ctx.effect(() => async () => {
+    team.group.dispatch.close()
     await flow.health.close()
     team.group.monitor.close()
     await flow.close()

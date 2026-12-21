@@ -437,10 +437,13 @@ window.__ModuleLoader__.load({
       const [data,setData]=useState(null),[error,report]=useState(''),[busy,setBusy]=useState(false)
       const [mode,show]=useState(''),[picker,pick]=useState(false),[workspaceId,choose]=useState('')
       const [team,select]=useState(''),[ack,confirm]=useState(false)
+      const [removing,askRemove]=useState(null),[notice,tell]=useState('')
       const anchor=useRef(null),epoch=useRef(0),alive=useRef(true),lock=useRef(false)
       const teams=profiles.filter(p=>p.kind==='team'),spaces=data?.workspaces||[]
       const bindings=(data?.bindings||[]).filter(b=>b.active)
       const profile=id=>profiles.find(p=>p.id===id)
+      const missing=b=>b.teamMissing??!profile(b.team)
+      const available=bindings.filter(b=>!missing(b))
       const entry=spaces.find(w=>w.id===workspaceId)
       const previous=bindings.find(b=>b.workspaceId===workspaceId)
       const target=profile(team)
@@ -469,16 +472,17 @@ window.__ModuleLoader__.load({
         return ()=>clearInterval(timer)
       },[mode,bindings.length])
       const start=(kind,wid='',id='')=>{
-        report('');show(kind);pick(kind==='new');confirm(false);choose(wid)
+        report('');tell('');askRemove(null);show(kind);pick(kind==='new');confirm(false);choose(wid)
         select(id||teams[0]?.id&&teams.length===1&&teams[0].id||'')
         if(kind==='existing')load()
       }
-      const run=async fn=>{
+      const run=async (fn,after)=>{
         if(lock.current)return
-        lock.current=true;setBusy(true);report('')
+        lock.current=true;setBusy(true);report('');tell('');askRemove(null)
         try{
           const destination=await fn()
           if(!alive.current)return
+          if(after)return await after(destination)
           const sid=destination?.sessionId||destination?.session
           if(!sid)throw Error('未能打开工作区会话，请刷新后重试。')
           fire('entered',{session:sid});open(sid)
@@ -495,6 +499,15 @@ window.__ModuleLoader__.load({
         if(!entry||!target||switching&&!ack)throw Error('请确认工作区和团队。')
         const result=await api('bindWorkspace',{workspaceId,team,...(previous?{revision:previous.revision}:{})})
         fire('profiles',{});return result
+      })
+      const unbind=b=>run(()=>api('unbindWorkspace',{
+        workspaceId:b.workspaceId,bindingId:b.id,team:b.team,revision:b.revision,confirmed:true
+      }),async result=>{
+        if(!result.removed||result.bindingId!==b.id)throw Error('未能确认绑定已移除，请刷新工作区。')
+        setData(current=>({...current,bindings:current.bindings.filter(v=>v.id!==b.id)}))
+        tell('已移除团队绑定。可随时通过「绑定已有工作区」重新绑定。')
+        fire('profiles',{})
+        await load()
       })
       const canPick=typeof renderFactorySlot==='function'
       const pickerView=canPick&&renderFactorySlot('workspace.picker',{
@@ -529,9 +542,10 @@ window.__ModuleLoader__.load({
               btn(previous&&!switching?'打开团队会话':switching?'确认切换团队':'确认绑定并打开',
                 previous&&!switching?()=>go(workspaceId,'team'):bind,'primary at10-confirm',busy||!entry||!target||switching&&!ack)))),
         error&&h('div',{role:'alert',className:'at-error'},error),
+        notice&&h('div',{role:'status',className:'at10-summary'},notice),
         !data&&!error&&box('at10-summary','正在读取工作区…'),
-        !!bindings.length&&!mode&&h(AttentionCenter,{key:bindings.map(b=>[b.id,b.session].join('/')).join('|'),
-          changed:()=>load(),sources:bindings.map(b=>{
+        !!available.length&&!mode&&h(AttentionCenter,{key:available.map(b=>[b.id,b.session].join('/')).join('|'),
+          changed:()=>load(),sources:available.map(b=>{
             const label=(spaces.find(w=>w.id===b.workspaceId)?.name||'工作区')+' · '+b.name
             return {session:b.session,bindingId:b.id,label,unread:b.unread}
           }),
@@ -542,13 +556,19 @@ window.__ModuleLoader__.load({
           }}),
         data&&!bindings.length&&!mode&&box('at10-summary','还没有绑定的工作区。选择目录和团队后即可打开团队会话。'),
         ...bindings.map(b=>{
-          const w=spaces.find(v=>v.id===b.workspaceId),name=w?.name||b.name||'工作区',p=profile(b.team)
+          const w=spaces.find(v=>v.id===b.workspaceId),name=w?.name||b.name||'工作区',p=!missing(b)&&profile(b.team)
+          const pending=missing(b)&&removing?.id===b.id&&removing.revision===b.revision
           return h('article',{key:b.id,className:'at10-bound'},
-            box('at-fill',h('strong',null,name),tag(p?.name||'原团队',true),box('at10-path',glyph('folder'),w?.path||b.workspace),
-              box('at10-path',p?'负责人 · '+(profile(p.leader)?.name||'已停用'):'原团队不可用，请重新选择。')),
-            box('at10-buttons',
+            box('at-fill',h('strong',null,name),tag(p?.name||'原团队',true),box('at10-path',glyph('folder'),b.workspace||w?.path),
+              pending?h('div',{role:'alert',className:'at10-note'},'确认移除此目录的团队绑定？DSH 工作区、目录文件、QQ 会话映射和历史记录都会保留。'):
+                box('at10-path',p?'负责人 · '+(profile(p.leader)?.name||'已停用'):missing(b)?'原团队已删除，可更换团队或移除绑定。':'原团队不可用，请刷新工作区。')),
+            pending?box('at10-buttons',
+              btn('取消',()=>askRemove(null),'border at10-unbind-cancel',busy),
+              btn('确认移除',()=>unbind(removing),'danger border at10-unbind-confirm',busy)):
+              box('at10-buttons',
               btn('团队会话',()=>go(b.workspaceId,'team'),'border at10-group',busy||!p),
-              btn('更换团队',()=>start('existing',b.workspaceId,b.team),'at10-quick',busy)))
+              btn('更换团队',()=>start('existing',b.workspaceId,p?.id),'at10-quick',busy),
+              missing(b)&&btn('移除绑定',()=>{show('');pick(false);report('');tell('');askRemove(b)},'danger at10-unbind',busy)))
         }))
     }
     function QQSessions(){
@@ -848,8 +868,11 @@ window.__ModuleLoader__.load({
           section('预算、超时与重试',box('at-split',
             number('累计 Token 上限',a.budget,budget=>change({budget})),
             number('累计费用上限（元）',a.costLimit,costLimit=>change({costLimit})),
+            !team&&number('每次分工联网次数',a.groupSearchLimit??8,groupSearchLimit=>change({groupSearchLimit})),
+            !team&&number('每次分工工具 Token 阈值',a.groupTokenLimit,groupTokenLimit=>change({groupTokenLimit})),
             number('单步超时（秒）',a.timeout??900,timeout=>change({timeout}),'最短 15 秒'),
             number('暂时性错误重试次数',a.retries??1,retries=>change({retries}),'0 至 3 次')),
+            !team&&hint('团队群中，搜索和网页读取各计一次。达到 Token 阈值后，停止调用工具，仍可回复。填 0 可关闭对应限制。'),
             hint('团队和成员同时设置时取较小值。费用上限需先在用量页填写模型单价。')),
           a.id&&hint('已有任务保留原模型和分工。工具权限、长期记忆和预算在后续调用时更新。'),
           alert,
@@ -972,11 +995,31 @@ window.__ModuleLoader__.load({
     }
     // Keep DSH's own markdown, tool cards, file picker and input state intact.
     // Its assistant renderer is a single keyed slot with no prefix extension.
-    function decorate(root,speaker,mention){
+    function decorate(root,speaker,mention,team){
       const selector='[data-chat-flow-kind="assistant-step"]:not([data-chat-group-part="reasoning"])'
+      // Page translators can replace React's text nodes with wrappers. Subsequent
+      // chunks then update detached nodes, leaving just the start of each paragraph.
+      // Protect the team transcript before new steps arrive, never the composer
+      // or the whole DSH page. The host may remount or reuse its chat column.
+      const flow='[data-chat-flow]',targets=team?flow+','+selector:selector
+      const guarded=new Map()
+      const protect=el=>{
+        if(guarded.has(el))return
+        const prior=el.getAttribute('translate'),hadClass=el.classList.contains('notranslate')
+        guarded.set(el,()=>{
+          if(!hadClass)el.classList.remove('notranslate')
+          if(el.getAttribute('translate')!=='no')return
+          if(prior===null)el.removeAttribute('translate')
+          else el.setAttribute('translate',prior)
+        })
+        el.setAttribute('translate','no')
+        el.classList.add('notranslate')
+      }
       const badge=()=>{
         const node=document.createElement(mention?'button':'div')
-        node.className='at-native-sender'
+        node.className='at-native-sender notranslate'
+        node.setAttribute('translate','no')
+        node.lang='zh-CN'
         if(mention){node.type='button';node.title='@'+speaker.name;node.onclick=mention}
         const p=portrait(speaker)
         const img=document.createElement(p.src?'img':'span')
@@ -989,21 +1032,31 @@ window.__ModuleLoader__.load({
         return node
       }
       const mark=row=>{
-        if(row.closest('[data-conversation-content]')!==root||row.querySelector(':scope > .at-native-sender'))return
+        if(row.closest('[data-conversation-content]')!==root)return
+        if(team&&row.matches(flow))return protect(row)
+        if(team&&!row.closest(flow))protect(row)
+        if(row.querySelector(':scope > .at-native-sender'))return
         row.prepend(badge())
       }
       const observer=new MutationObserver(changes=>{
         for(const change of changes)for(const el of change.addedNodes){
           if(el.nodeType!==1||el.classList.contains('at-native-sender'))continue
-          if(el.matches(selector))mark(el)
-          else el.querySelectorAll(selector).forEach(mark)
+          if(el.matches(targets))mark(el)
+          el.querySelectorAll(targets).forEach(mark)
+        }
+        for(const [el,restore] of guarded)if(!root.contains(el)){
+          restore();guarded.delete(el)
         }
       })
-      root.querySelectorAll(selector).forEach(mark)
+      root.querySelectorAll(targets).forEach(mark)
       observer.observe(root,{childList:true,subtree:true})
-      return ()=>{observer.disconnect();root.querySelectorAll('.at-native-sender').forEach(n=>{
-        if(n.closest('[data-conversation-content]')===root)n.remove()
-      })}
+      return ()=>{
+        observer.disconnect()
+        for(const restore of guarded.values())restore()
+        root.querySelectorAll('.at-native-sender').forEach(n=>{
+          if(n.closest('[data-conversation-content]')===root)n.remove()
+        })
+      }
     }
     const nativeStyle=`
       /* Team conversation */
@@ -1237,11 +1290,19 @@ window.__ModuleLoader__.load({
       .at9 .at9-icon{width:27px;height:27px;padding:3px;color:var(--at9-dim)}
       .at9 .at9-action{border:1px solid var(--at9-border)}
       .at9 .at9-link{padding:2px 4px;font-size:12px;color:var(--at9-sea)}
+      :is([data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"]):has(> .at41-reply)>[data-slot="conversation.chat.node"]{display:none!important}
+      .at9.at41-reply{padding:6px 10px;background:var(--at9-wash);border-radius:9px}
+      .at41-reply .at9-subtle{white-space:nowrap}
+      .at41-reply .at9-link{min-width:0}
       .at9 .at9-at{background:var(--at9-pale);color:var(--at9-sea);font-size:14px;font-weight:600;padding:2px 7px}
       .at9 .at9-face{padding:0;flex:none}
       .at9-side .ico,.at9-file .ico{display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
       .at9.at-native-dock{box-sizing:border-box;width:calc(100% - 2 * var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,872px);margin-inline:auto;text-align:start}
       .at9.at-native-dock:empty{display:none}
+      .at9.at-native-dock:has(>.at40-busy){flex-wrap:wrap}
+      .at40-busy{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;padding:3px 6px;box-sizing:border-box}
+      .at40-busy .at9-subtle{flex:1 1 210px;min-width:0}
+      .at40-busy .at9-action{color:var(--at9-sea);background:var(--at9-pale);border-color:transparent;font-weight:550;padding:4px 10px}
       .at9-links,.at9-sideFoot,.at9-byline{flex-wrap:wrap}
       .at9.at-tools,.at9.at-head{display:inline-flex;flex:none;align-items:center;gap:3px;vertical-align:middle;white-space:nowrap}
       .at9.at-tools .at-tool,.at9.at-head .at-tool{height:32px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0 7px;border-radius:8px;border:0;background:none;cursor:pointer;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:13px;line-height:18px;white-space:nowrap}
@@ -1799,7 +1860,7 @@ window.__ModuleLoader__.load({
             st.last=Date.now()
             for(const notify of st.listeners)notify(st.view)
             const current=st.view.data
-            const active=current?.projects.some(p=>currentRun(p.status))||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
+            const active=current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
               currentRun(current?.currentTask?.status)||current?.currentTask?.validation?.state==='running'||current?.tasks?.some(t=>t.validation?.state==='running')
             const delay=st.again?0:st.view.error?7500:active?1200:st.warm>Date.now()?1600:20000
             st.again=false
@@ -2135,10 +2196,14 @@ window.__ModuleLoader__.load({
         let user
         for(const m of data.group){
           if(m.key?.startsWith('u:'))user=add(m.key)
-          else if(m.key?.startsWith('a:')&&user){
-            user.tail=m.key
-            tails.set(m.key,user)
-            if(m.deleted||m.edited)user.protected=true
+          else if(m.key?.startsWith('a:')){
+            // An asynchronous answer may close a separate, notice-woken turn
+            // after several newer questions. Never fold that turn into another.
+            const owner=m.replyTo==null?user:rounds.get(m.replyTo)
+            if(!owner)continue
+            owner.tail=m.key
+            tails.set(m.key,owner)
+            if(m.deleted||m.edited||m.replyTo)owner.protected=true
           }else if(m.mine&&m.kind==='user'&&m.anchor?.startsWith('r:')&&m.anchor==='r:'+m.run)add(m.anchor)
         }
         for(const p of data.projects){
@@ -2176,7 +2241,9 @@ window.__ModuleLoader__.load({
         if(!turn||row.closest('[data-conversation-content]')?.dataset.conversationSession!==sid)return false
         for(const side of ['previousElementSibling','nextElementSibling']){
           for(let el=row[side];el?.dataset.chatTurn===turn;el=el[side]){
-            if(['turn-error','turn-max-tokens'].includes(el.dataset.chatFlowKind))return false
+            // One DSH turn can contain several separately addressed prompts.
+            // A single tail cannot safely fold the answers before an interjection.
+            if(['steering','turn-error','turn-max-tokens'].includes(el.dataset.chatFlowKind))return false
           }
         }
         return true
@@ -2761,15 +2828,17 @@ window.__ModuleLoader__.load({
           if(!container||container.closest('[data-conversation-content]')?.dataset.conversationSession!==sid)return
           setRow(container)
           // An action slot may mount before the host has committed the turn.
-          if(mine)streamFor(sid).warm=Date.now()+30000
-          else streamFor(sid).warm=0
+          const st=streamFor(sid)
+          if(mine)st.warm=Date.now()+30000
+          else if(st.warm>Date.now())st.warm=Math.min(st.warm,Date.now()+5000)
           const timer=setTimeout(()=>refresh(sid,true),125)
           return ()=>clearTimeout(timer)
         },[sid,group,messageId])
         const key=(mine?'u:':'a:')+messageId
         const item=data?.group?.find(m=>m.key===key)
+        const ready=group===sid&&row?.isConnected&&row.closest('[data-conversation-content]')?.dataset.conversationSession===sid&&!!item&&data.sessionId===sid
         onLayout(()=>{
-          if(!row||!item||!item.deleted&&!item.edited)return
+          if(!ready||!item.deleted&&!item.edited)return
           let target=row
           if(!mine){
             const turn=row.dataset.chatTurn
@@ -2779,9 +2848,8 @@ window.__ModuleLoader__.load({
           if(!target)return
           target.setAttribute('data-at18-hidden','')
           return ()=>target.removeAttribute('data-at18-hidden')
-        },[row,key,item?.version])
+        },[row,key,ready,item?.version])
         if(group!==sid)return null
-        const ready=row?.isConnected&&item&&data.sessionId===sid
         return h('span',{ref:slot,className:'at18-native','data-group-message':key},
           ready&&!item.edited&&!item.deleted&&h(GroupMenu,{sid,data,item,native:true}),
           ready&&createPortal(h(React.Fragment,null,
@@ -2839,6 +2907,8 @@ window.__ModuleLoader__.load({
           return parts
         }
         const [issue,report]=useState('')
+        // The leader's real DSH user turn and answer already render in this chat.
+        if(outcome?.kind==='success'&&receipt?.mainSession===sid)return null
         if(args?.thread||receipt?.task){
           // A supplementary message is an acknowledgement, not a synthetic
           // reply. Only display a personal answer after a separate new run.
@@ -3011,7 +3081,134 @@ window.__ModuleLoader__.load({
               h('small',{className:'at9-ell'},[dutyOf(a),a.model].filter(Boolean).join(' · '))),
             a.id===selected?span('at-selected','已选'):a.state&&span('at9-state '+a.state,statusName(a.state)))))
       }
-      function Dock({sid,input}){
+      // A running DSH turn still accepts input. The native primary button
+      // shows Stop over an empty draft, then follows the user's Enter setting.
+      // Offer an explicit next-step send without changing that setting, taking
+      // over the keyboard or keeping a second copy of the draft.
+      function BusyTeamInput({sid,data,input,useAccess,running}){
+        const allowed=useAccess?.('session/prompt')
+        if(!allowed)return null
+        const plain=input.phase==='plain',draft=input.draft.trim()
+        const claimed=input.phase==='claimed'&&input.claim?.name?.startsWith('agentteams-')
+        const member=claimed&&data.members.find(a=>input.claim.name==='agentteams-'+a.id)
+        if(!member&&(!plain||/^[/@＠]/.test(draft)))return null
+        const workers=data.projects.filter(p=>p.status==='running'&&p.receipt?.actions?.includes('supplement'))
+        const single=workers.length===1?workers[0]:null
+        const manage=workers.length>0&&btn('管理任务',()=>single?openRun(sid,single):openPanel(sid),'at9-link at40-manage')
+        // A background member can still be working after the leader's turn
+        // closed. The normal composer and @ claims start new messages. Only
+        // the run-specific, confirmed form sends a supplement to a member.
+        if(!running){
+          if(!workers.length)return null
+          const names=[...new Set(workers.map(p=>p.name||data.members.find(a=>a.id===p.member)?.name).filter(Boolean))]
+          const who=names.slice(0,2).join('、')+(names.length>2?' 等':'')
+          const target=who?who+' 正在执行'+(single?'':' '+workers.length+' 项分工')+'。':workers.length+' 项分工正在执行。'
+          const hint=member&&!member.isLeader?'已点名 '+member.name+'，发送会新建分工。':'直接发送给负责人，@ 成员会新建分工。'
+          return h('div',{className:'at40-busy at41-background',role:'group','aria-label':'后台分工'},
+            span('at9-subtle',target,hint,'补充已有任务请点「管理任务」。'),manage)
+        }
+        const empty=!draft&&!input.attachmentIds.length
+        const act=()=>{
+          const binding=ctx.sessions.binding(sid),live=binding?.session?.getSnapshot()
+          if(!live?.running||live.sessionId!==sid||live.removed||live.subagent)return
+          const field=facade(sid)
+          // Refuse a stale click, including a second click during admission,
+          // rather than submitting a replacement draft or clearing a chip.
+          if(!plain||field?.state.getSnapshot()!==input||!field.canInsertReferences()||field.editor?.isComposing?.())return
+          if(empty)return field.focus()
+          if(input.attachmentIds.length){
+            const files=ctx.conversation.resolveDraftAttachments(input.attachmentIds)
+            const uploads=ctx.conversation.fileUploads.getSnapshot()
+            if(files.length!==input.attachmentIds.length||files.some(a=>
+              (a.kind==='file'||uploads[a.id]!==undefined)&&uploads[a.id]?.status!=='ready'))
+              return field.notify('error','请等待附件上传完成，或重试上传失败的附件。')
+          }
+          field.submit('steer','click')
+        }
+        const hint=member&&!member.isLeader?'已点名 '+member.name+'，发送会新建分工。':
+          !member&&empty?(input.queue.length?input.queue.length+' 条消息已排队，':'')+'可继续输入或 @ 成员。':
+            '负责人会在下一步查看插话，当前工具会先执行完。'
+        return h('div',{className:'at40-busy',role:'group','aria-label':'执行中补充'},
+          span('at9-subtle',hint,workers.length?' 给执行中的成员补充请点「管理任务」。':''),
+          manage,
+          plain&&h('button',{type:'button',className:'at9-action '+(empty?'at40-focus':'at40-steer'),
+            onMouseDown:e=>e.preventDefault(),onClick:act},empty?'继续输入':'插话给负责人'))
+      }
+      // DSH deliberately omits user-actions on admitted steering rows. Read
+      // the durable message ID from this session's keyed Chat node. The DOM
+      // gives us only a place to render, never the identity of a message.
+      function watchGroupRows(root,sid,chat,render){
+        const selector=':is([data-chat-flow-kind="steering"],[data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"])[data-chat-node-key]'
+        let rows=[],shown=[]
+        const sync=()=>{
+          const nodes=chat.getSnapshot()?.nodes,targets=new Map()
+          for(const entry of rows){
+            const {row,seat,key}=entry
+            const node=nodes?.get(key)
+            entry.node=node
+            if(!node||root.dataset.conversationSession!==sid)continue
+            const source=node.data?.source,steering=node.kind==='steering'
+            const receipt=(node.kind==='turn-trigger'||node.kind==='context')&&
+              source?.kind==='agentteams-group-result'&&source.form==='notice'&&typeof source.anchor==='string'&&source.anchor.startsWith('u:')
+            if(!steering&&!receipt)continue
+            const id=steering?node.data?.messageId:'notice:'+key
+            if(!id||targets.has(id)||row.dataset.chatNodeKey!==key||row.dataset.chatFlowKind!==node.kind||
+              !row.contains(seat)||row.closest('[data-conversation-content]')!==root)continue
+            targets.set(id,{seat,anchor:receipt?source.anchor:null})
+          }
+          if(shown.length===targets.size&&shown.every(([id,t])=>targets.get(id)?.seat===t.seat&&targets.get(id).anchor===t.anchor))return
+          shown=[...targets]
+          render(shown)
+        }
+        const scan=()=>{
+          rows=[]
+          for(const row of root.querySelectorAll(selector)){
+            if(row.closest('[data-conversation-content]')!==root)continue
+            const steering=row.dataset.chatFlowKind==='steering'
+            if(steering&&row.querySelector('[data-slot="conversation.chat.user-actions"]'))continue
+            const seat=steering&&row.querySelector('[data-clock="start"]')||row
+            rows.push({row,seat,key:row.dataset.chatNodeKey})
+          }
+          sync()
+        }
+        // Reconcile only steering mounts, recycled rows and action-bar swaps.
+        // Streaming assistant text and changes inside a feed don't move seats.
+        const relevant=el=>el.nodeType===1&&(el.matches(selector)||el.querySelector(selector))
+        const observer=new MutationObserver(changes=>{
+          if(changes.some(c=>c.type==='attributes'||[...c.addedNodes,...c.removedNodes].some(relevant)||
+            c.target.closest('[data-chat-flow-kind="steering"]')&&!c.target.closest('.at18-feed,.at18-native')))scan()
+        })
+        observer.observe(root,{childList:true,subtree:true,attributeFilter:['data-chat-node-key','data-chat-flow-kind','data-conversation-session']})
+        const off=chat.subscribe(()=>{
+          const nodes=chat.getSnapshot()?.nodes
+          if(rows.some(r=>nodes?.get(r.key)!==r.node))sync()
+        })
+        scan()
+        return ()=>{observer.disconnect();off()}
+      }
+      // The host would display a generic execution request with an expandable
+      // model payload. Label only our own notice with the public user question.
+      function GroupReceipt({sid,data,anchor}){
+        const prompt=data.group?.find(m=>m.key===anchor&&m.mine&&!m.deleted&&m.text?.trim())
+        const show=()=>{
+          const tasks=data.projects.filter(p=>p.anchor===anchor&&!p.parent&&!p.receipt?.nextRun)
+          openPanel(sid,{message:prompt.key,run:tasks.length===1?tasks[0].run:undefined})
+        }
+        return box('at9 at9-row at41-reply',span('at9-subtle','团队任务回执'),
+          prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'))
+      }
+      function GroupRows({sid,root,data}){
+        const [targets,render]=useState([])
+        useEffect(()=>{
+          const host=root.current?.closest('[data-conversation-content]')
+          if(!host||host.dataset.conversationSession!==sid||!ctx.sessions.binding(sid))return
+          const chat=ctx.uiConversation?.binding?.(sid)?.target?.('chat')
+          if(chat)return watchGroupRows(host,sid,chat,render)
+        },[sid,root])
+        return targets.map(([id,{seat,anchor}])=>createPortal(anchor?
+          h(GroupReceipt,{sid,data,anchor}):h(NativeGroupActions,{sid,messageId:id,mine:true}),seat,id))
+      }
+      function Dock({sid,input,session,useAccess}){
         const {header,bar}=useSeats(sid),anchor=useRef(null)
         const root=useRef(null),dialog=useRef(null)
         const [info,update]=useState(null),[opened,show]=useState(null),[inline,setInline]=useState(null)
@@ -3077,13 +3274,13 @@ window.__ModuleLoader__.load({
         const pick=(member,mode)=>{
           try{toggle(false);if(isTask&&!taskMember(data,member))throw Error('该成员目前无法接收补充。');mention(sid,team,member,mode);report('')}catch(e){report(e.message)}
         }
-        useEffect(()=>{
+        onLayout(()=>{
           if(!active?.speaker)return
           const host=root.current?.closest('[data-conversation-content]')
           if(!host||host.dataset.conversationSession!==sid)return
           const member=active.members?.find(a=>a.id===active.speaker.id)
-          return decorate(host,active.speaker,canPost&&member?.enabled?()=>pick(member):null)
-        },[active,canPost,task?.run,task?.projectRevision])
+          return decorate(host,active.speaker,canPost&&member?.enabled?()=>pick(member):null,team)
+        },[active,team,canPost,task?.run,task?.projectRevision])
         useEffect(()=>{
           if(opened?.session===sid&&dialog.current&&!dialog.current.open)dialog.current.showModal()
         },[opened,sid,team])
@@ -3135,6 +3332,9 @@ window.__ModuleLoader__.load({
           header&&panelButton&&createPortal(h('div',{className:'at9 at-head notranslate'},panelButton),header),
           bar&&controls?createPortal(controls,bar):controls,
           picker&&createPortal(picker,anchor.current?.ownerDocument.body||document.body),
+          data?.kind==='team'&&data.team===team&&canPost&&allowed&&h(GroupRows,{key:sid,sid,root,data}),
+          session?.sessionId===sid&&!session.removed&&!session.subagent&&canPost&&allowed&&
+            data?.kind==='team'&&data.team===team&&h(BusyTeamInput,{sid,data,input,useAccess,running:session.running}),
           notice&&box('at9-subtle',notice),
           (issue||error)&&box('at9-error',issue||error,btn('关闭',()=>{report('');if(error)refresh(sid,true)},'at9-link')),
           team&&inline?.session===sid&&box('at9-inline',h(TeamPane,{sid,options:inline,hide:()=>setInline(null)})),

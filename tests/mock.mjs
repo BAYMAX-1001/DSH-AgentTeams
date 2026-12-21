@@ -5,6 +5,9 @@ let activeNative=0,heldWorker=false,appendSent=false
 export let projectsOverlap=false, projectsMixed=false
 const inFlight=new Set(), projectPair=Promise.withResolvers()
 const queueWaiter=Promise.withResolvers()
+const firstWorker41=Promise.withResolvers()
+export const finishFirst41=()=>firstWorker41.resolve()
+export const dispatch41={waiting:false,overlap:false}
 export const letProjectsFinish=()=>queueWaiter.resolve()
 export let waitingProjects=0, cancelledDispatched=false
 const pair=Promise.withResolvers()
@@ -82,14 +85,32 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const append=prompt.includes('APPEND-16')&&prompt.includes('核对交付依据')&&!appendSent
   if(append)appendSent=true
-  const markdown=input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('FILE-38'))
-  const text = markdown?'已交付 `deliverables/报告 38.md`':
+  const markdown=model==='vision'&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('FILE-38'))
+  // Use the latest request or result only. Earlier requests remain in the
+  // leader's history and must never be dispatched or summarized again.
+  const marker=model==='vision'?/WORK41-[AB]/:/【团队任务回执】|ASK41-[AB]/
+  const relevant=input.messages.findLastIndex(m=>m.role==='user'&&marker.test(JSON.stringify(m)))
+  const last41=JSON.stringify(input.messages[relevant]||'')
+  const ask41=last41.match(/ASK41-([AB])/),task41=last41.match(/WORK41-([AB])/)
+  let reply41
+  if(last41.includes('【团队任务回执】')&&ask41){
+    const name=ask41[1]
+    reply41=last41.includes('RESULT41-'+name)?'SUMMARY41-'+name:'MISSING41-'+name
+  }else if(task41&&model==='vision'){
+    if(task41[1]==='A'){
+      dispatch41.waiting=true
+      await Promise.race([firstWorker41.promise,new Promise(r=>setTimeout(r,30000).unref())])
+      dispatch41.waiting=false
+    }else dispatch41.overlap=dispatch41.waiting
+    reply41='RESULT41-'+task41[1]
+  }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
+  const text = reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
     model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:label?label+' 已核对成员交付':'已核对成员交付'}) :
     prompt?.includes('仅规划，不执行') ? JSON.stringify({tasks:[{member:'看图',task:'分析',after:[]},{member:'开发',task:'写代码',after:['看图']}]}) :
-    model+' '+(image ? 'image received' : 'text received')+' turns '+history.length
+    model+' '+(image ? 'image received' : 'text received')+' turns '+history.length)
   console.log('fixture',model,image,text.slice(0,70))
   const base={id:'chatcmpl-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model}
   const names=input.tools?.map(t=>t.function?.name)
@@ -102,7 +123,8 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
-  if(markdown&&!input.messages.some(m=>m.role==='tool'))
+  if(ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
+  if(markdown&&!reply41&&!input.messages.some(m=>m.role==='tool'))
     return call('write',{file_path:'deliverables/报告 38.md',content:'# 交付报告\n\n**完成**'})
   if(prompt.includes('COPY-13')&&prompt.includes('这是隔离代码任务')){
     const step=current.filter(m=>m.role==='tool').length

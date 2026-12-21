@@ -51,6 +51,19 @@ function fixture(t){
   return {base,db,team,group,media:group.media,native,calls,catalog,leader,artist,writer,store,remove,start}
 }
 
+test('only the current unrestricted leader in the main group can locate a native ZIP',async t=>{
+  const {media,store,native,leader,artist,remove}=fixture(t)
+  native.root=[event('zip',{type:'file',attachment:{...refFile.attachment,name:'报告.zip'}})]
+  store.fileHostPath=ref=>ref.id==='private-file-id'?'/host/report.zip':null
+  const read=(actor,leaderMain=true)=>media.read('root','u:zip',actor,{leaderMain})
+  assert.equal(JSON.parse((await read(leader)).text).path,'/host/report.zip')
+  await assert.rejects(read(leader,false),Notice)
+  await assert.rejects(read(artist),Notice)
+  await assert.rejects(media.read('other','u:zip',leader,{leaderMain:true}),Notice)
+  remove('u:zip')
+  await assert.rejects(read(leader),Notice)
+})
+
 test('native attachments use only committed records from this root and expose no references in the feed',async t=>{
   const {group,media,native,calls,artist}=fixture(t)
   const internal=event('internal',refImage)

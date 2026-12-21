@@ -1,9 +1,10 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {relative} from 'node:path'
-import {address} from './flow.js'
+import {address,checkedImages} from './flow.js'
+import {checkedFileName} from './files.js'
 import {access,gate,signature} from './policy.js'
 import {teamPresetId} from './presets.js'
-import {field,need,Notice} from './store.js'
+import {field,need,Notice,route as modelRoute} from './store.js'
 
 const commandName='agentteams-mention'
 const denied='当前会话不是可用的团队负责人会话，请从团队入口重新打开'
@@ -227,6 +228,58 @@ export class SessionBridge {
       task.run,task.id,task.snap.id,session,kind,member,request,fingerprint,Date.now())
   }
 
+  // A leader address belongs to the current DSH agent. Send a normal user
+  // input through the native inbox. Never synthesize conversation events.
+  async postLeader(sid,route,snap,actor,p,text,parts,invocation,admit){
+    const {signal,attachments=[]}=invocation||{}
+    const request=field(p.requestId??invocation?.commandId??randomUUID(),180)
+    const rpcId='leader-'+createHash('sha256').update(JSON.stringify([sid,route.bindingId,request])).digest('hex')
+    const store=this.ctx.get?.('attachments')
+    const content=[{type:'text',text:'@'+actor.name+' '+text}]
+    if(parts.image)need(modelRoute(actor,await this.room.runtime.catalog()).image,actor.name+' 的模型不支持图片，请点名视觉成员')
+    if(attachments.length){
+      for(const {type,attachment} of attachments)content.push({type,attachment})
+    }else{
+      const images=checkedImages(parts.image)
+      const name=parts.file&&checkedFileName(parts.file)
+      for(const image of [images||[]].flat()){
+        need(store?.saveImage,'当前宿主没有图片存储服务')
+        const attachment=await store.saveImage({name:image.name,mediaType:image.mediaType,data:Buffer.from(image.data,'base64')})
+        content.push({type:'image',attachment})
+      }
+      if(parts.file){
+        need(store?.saveFile,'当前宿主没有附件存储服务')
+        const attachment=await store.saveFile({name,data:Buffer.from(parts.file.data,'base64')})
+        content.push({type:'file',attachment})
+      }
+    }
+    const agent=this.ctx.agents?.get?.(sid)||(await this.ctx.sessionController.resolveAgent(sid)).agent
+    const {session}=await this.check(sid,snap.id)
+    const current=this.db.snapshot(snap.id),leader=current.agents.find(a=>a.id===current.leader)
+    const fresh=this.room.workspace.route(sid)
+    need(!this.room.closing&&agent?.session===session&&fresh?.bindingId===route.bindingId&&fresh.kind==='team'&&
+      !fresh.denied&&!fresh.pending&&leader?.enabled&&leader.id===actor.id&&signature(current,leader)===signature(snap,actor),denied)
+    const why=gate(this.db,current,leader)
+    need(!why,why)
+    if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sid,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
+    signal?.throwIfAborted()
+    const receipt={team:snap.id,mainSession:sid,target:leader.id,name:leader.name}
+    const prior=session.snapshotEvents().find(e=>e.type==='user/message'&&e.data?.source?.rpcId===rpcId)?.data||
+      [...agent.inbox?.nextStep||[],...agent.inbox?.nextTurn||[]].find(m=>m.source?.rpcId===rpcId)
+    if(prior){
+      need(prior.content[0]?.text===content[0].text&&prior.content.length===content.length&&
+        prior.content.every((v,i)=>v.type===content[i].type&&v.attachment?.attachmentId===content[i].attachment?.attachmentId&&
+          v.attachment?.name===content[i].attachment?.name),'相同的发送编号对应不同内容，请核对原消息')
+      return receipt
+    }
+    const input=Object.freeze({role:'user',id:randomUUID(),source:Object.freeze({kind:'user',rpcId}),
+      content:Object.freeze(content.map(part=>Object.freeze(part)))})
+    const send=()=>agent.status==='running'?agent.steer(input):agent.followup(input)
+    if(admit)admit(send)
+    else send()
+    return receipt
+  }
+
   async post(id,p,invocation){
     const sessionId=field(id,128)
     const route=this.room.workspace.route(sessionId)
@@ -241,15 +294,17 @@ export class SessionBridge {
     const {b}=await this.check(sessionId,invocation?.team)
     const snap=route?.kind==='task'?JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=?',route.thread).snapshot):this.db.snapshot(b.owner)
     const work=p.mode==='work'
+    let leaderPlan
     if(route?.kind==='team'&&!p.quote){
       const plan=this.room.group.plan.parse(snap,p)
-      if(plan){
+      if(plan?.steps.some(step=>step.member.id===snap.leader))leaderPlan=plan
+      else if(plan){
         const parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
           {image:p.image,file:p.file}
         return this.room.group.plan.post(sessionId,route,snap,p,plan,parts,invocation)
       }
     }
-    let {text,member}=address(snap,p)
+    let {text,member}=leaderPlan?{text:leaderPlan.text,member:snap.agents.find(m=>m.id===snap.leader)}:address(snap,p)
     if(p.quote){
       need(route?.kind==='team'&&member&&route.bindingId===p.bindingId&&route.team===p.team&&
         ['hand','forward','relay','reply'].includes(p.quote.kind),'请从原团队会话选择消息')
@@ -268,6 +323,10 @@ export class SessionBridge {
       need(!parts.image&&!parts.file&&Array.isArray(p.quote.indices)&&p.quote.indices.length>0,'请单独选择要转交的原消息附件')
       parts=await this.room.group.media.parts(sessionId,p.quote.key,actor,{
         indices:p.quote.indices,version:p.quote.version,signal:invocation?.signal,catalog:await this.room.runtime.catalog()})
+    }
+    if(route?.kind==='team'&&member?.id===snap.leader){
+      if(leaderPlan&&text.slice(1).startsWith(actor.name))text=text.slice(actor.name.length+1).trimStart()
+      return this.postLeader(sessionId,route,snap,actor,p,text,parts,invocation)
     }
     if(route?.kind==='task'){
       const models=await this.room.runtime.catalog()
