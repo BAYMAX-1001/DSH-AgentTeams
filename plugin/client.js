@@ -118,6 +118,8 @@ window.__ModuleLoader__.load({
     @container(max-width:560px){.at-wrap{padding:20px 14px}.at-split{grid-template-columns:1fr}.at-nav{gap:13px}.at-home h1{font-size:21px}.at-card,.at-box{padding:14px}.at-home button{padding:6px 9px}}
     `
     const iconPaths={
+      expand:'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5',minus:'M5 12h14',
+      backStep:'M19 5 9 12l10 7ZM5 5v14',
       image:'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M15 8h.01',
       plus:'M12 5v14M5 12h14',x:'M6 6l12 12M18 6 6 18',chev:'m9 6 6 6-6 6',down:'m6 9 6 6 6-6',arrow:'M4 12h16m-5-5 5 5-5 5',check:'m5 12 4.5 4.5L19 7',
       left:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
@@ -131,6 +133,9 @@ window.__ModuleLoader__.load({
       settings:'M12 3l2 .2.9 2.1 1.8.8 2.1-.7 2.1 3.3-1.5 1.7v3.1l1.5 1.8-2.1 3.3-2.1-.7-1.8.8-.9 2.1-4 .1-.9-2.2-1.8-.8-2.1.7-2.1-3.3 1.5-1.8v-3.1L3.1 8.7l2.1-3.3 2.1.7 1.8-.8.9-2.1ZM15.2 12a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0Z',
       pause:'M8 5v14M16 5v14',play:'M7 4.5 19 12 7 19.5Z',
       clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+      chart:'M4 20v-7h3v7ZM10.5 20V4h3v16ZM17 20V9h3v11Z',
+      book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+      pulse:'M2 12h5l3-8 4 16 3-8h5',
       panel:'M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 3h6q1 0 1 1v2q0 1-1 1H9q-1 0-1-1V4q0-1 1-1Zm-2 9 1.5 1.5 3-3m2.5 2h3M7 17h3m4 0h3',
       branch:'M3 12h3q3 0 3-3V7q0-2 2-2h10M9 12h12M6 12q3 0 3 3v2q0 2 2 2h10m-3-3 3 3-3 3M18 2l3 3-3 3m0 1 3 3-3 3',
       at:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM16 8v6q0 2.5 2.3 2.5c3.6 0 4-6.9.4-10.6A9 9 0 1 0 16 20',
@@ -549,7 +554,8 @@ window.__ModuleLoader__.load({
           onClick:()=>{expand(!expanded);report('')}},
           h('svg',{viewBox:'0 0 24 24','aria-hidden':true},h('path',{d:'M5 16v-6a7 7 0 0 1 14 0v6l2 2H3zM10 21h4'})),
           box('at16-fill','待处理中心'),unread>0&&h('span',{className:'at16-badge'},unread+' 未读'),
-          h('small',null,expanded?'收起':automation?'提醒、日报与自动化':'提醒与日报')),
+          h('small',null,expanded?'收起':automation?'提醒、日报与自动化':'提醒与日报'),
+          native&&glyph(expanded?'down':'chev','at26-caret')),
         expanded&&box('at16-body',
           !native&&h('select',{'aria-label':'提醒来源',disabled:busy,value:filter,onChange:e=>{choose(e.target.value);report('')}},
             option('','全部工作区 · 团队会话'),...available.map(s=>option(s.session,s.label))),
@@ -1422,8 +1428,7 @@ window.__ModuleLoader__.load({
       .at37-progress{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
       .at43c-tools,.at43c-only,.at43c-round,.at43c-progress{display:flex;align-items:center;min-width:0;gap:6px}
       .at43c-tools{flex:none;padding-inline:3px;font-size:13px;white-space:nowrap}
-      .at43c-tools select{min-width:0;width:5em;height:30px;padding:0 5px;border-radius:8px;border:1px solid var(--at9-border);background:transparent;color:inherit;font:inherit;cursor:pointer;text-overflow:ellipsis}
-      .at43c-tools select:last-of-type:not(:only-child){width:7.5em}
+      .at43c-tools select{min-width:0;width:7.5em;height:30px;padding:0 5px;border-radius:8px;border:1px solid var(--at9-border);background:transparent;color:inherit;font:inherit;cursor:pointer;text-overflow:ellipsis}
       .at43c-tools select:hover{background:var(--at9-wash)}
       .at43c-tools option{background:light-dark(#fff,#252629)}
       .at43c-tools select:focus-visible{outline:2px solid var(--at9-sea);outline-offset:1px}
@@ -1439,7 +1444,7 @@ window.__ModuleLoader__.load({
       .at43c-ref,.at43c-follow{font-size:12px;white-space:nowrap}
       [data-at43c-focus]{outline:2px solid light-dark(#22836e,#64d8bf);outline-offset:3px;border-radius:8px;background:color-mix(in srgb,#27b294 8%,transparent)}
       [data-at43c-skip],[data-at43c-process]{display:none!important}
-      @media(max-width:700px){.at43c-tools{gap:2px;padding:0}.at43c-tools select{font-size:12px;padding:0 2px;width:4.5em}.at43c-tools select:last-of-type:not(:only-child){width:6.3em}}
+      @media(max-width:700px){.at43c-tools{padding:0}.at43c-tools select{font-size:12px;padding:0 2px;width:6.3em}}
       /* End team conversation */
       .at18-feed{margin-block:18px 4px;padding:0;display:flex;flex-direction:column;gap:12px;text-align:start;align-self:stretch}
       .at18-line{padding:5px 0;align-self:stretch}
@@ -1488,12 +1493,9 @@ window.__ModuleLoader__.load({
       .at42-flow [data-relation=selected]{--side:var(--at9-sea)}
       .at42-flow [data-relation=other]{--side:var(--at9-dim)}
       .at42-flow .at42-badge{font-size:11px;color:var(--side);flex:none;font-weight:550}
-      .at42-flow .at14-edge[data-relation=other]{opacity:.35}
-      .at42-flow .at14-edge:is([data-relation=upstream],[data-relation=downstream]){stroke:var(--side);stroke-width:2.2}
-      .at9 .at42-flow :is(.at14-node,.at35-node):is([data-relation=upstream],[data-relation=downstream],[data-relation=selected]){
+      .at9 .at42-flow .at35-node:is([data-relation=upstream],[data-relation=downstream],[data-relation=selected]){
         background:color-mix(in srgb,var(--side) 8%,var(--node-bg));border-color:var(--side)}
-      .at9 .at42-flow .at14-node[data-relation=selected]{box-shadow:0 0 0 2px color-mix(in srgb,var(--at9-sea) 28%,transparent)}
-      .at9 .at42-flow :is(.at14-node,.at35-node)[data-relation=other]{border-color:var(--at9-border)}
+      .at9 .at42-flow .at35-node[data-relation=other]{border-color:var(--at9-border)}
       .at42-flow .at35-node{padding:9px 8px 9px 10px;border-radius:3px 9px 9px 3px;gap:5px}
       .at42-flow .at35-node .at9-links{margin-top:0}
       .at9 .at42-flow .at42-step{display:grid;gap:4px;width:100%;padding:0;user-select:text;justify-content:stretch;cursor:pointer}
@@ -1508,6 +1510,131 @@ window.__ModuleLoader__.load({
       .at42-preview .at42-affected{display:grid;gap:4px;font-size:12px;padding:6px 0;border-top:1px solid var(--at9-border)}
       .at42-preview .at9-error{margin:0}
       .at42-preview .at42-consequence{font-size:12px;color:var(--down)}
+      .at50-wrap{--good:light-dark(#007b66,#46dfbf);--run:light-dark(#1167bd,#55cfff);--idle:light-dark(#677b92,#91a5c4);
+        --bad:light-dark(#b73636,#ff887e);--hold:light-dark(#99600c,#ffbf63);--draft:light-dark(#6b50bf,#b8a0ff);
+        --ink:light-dark(#19304b,#e6f3ff);--tile:light-dark(#fff,#162236);--hair:light-dark(#dce5ee,#2b394c);
+        --canvas:light-dark(#f6f9fd,#0c1525);--dots:light-dark(#dae4ee,#23334c);
+        min-width:0;border:1px solid var(--hair);border-radius:12px;color:var(--ink);overflow:hidden}
+      .at50-wrap [data-tone=done]{--tone:var(--good)}
+      .at50-wrap [data-tone=running]{--tone:var(--run)}
+      .at50-wrap [data-tone=wait]{--tone:var(--idle)}
+      .at50-wrap [data-tone=error]{--tone:var(--bad)}
+      .at50-wrap [data-tone=hold]{--tone:var(--hold)}
+      .at50-wrap :is([data-tone=draft],[data-tone=review]){--tone:var(--draft)}
+      .at50-wrap :is([data-relation=upstream],.at50-up){--trace:var(--draft)}
+      .at50-wrap :is([data-relation=downstream],.at50-down){--trace:var(--good)}
+      .at50-wrap [data-relation=selected]{--trace:var(--run)}
+      .at50-wrap [data-relation=other]{opacity:.42}
+      .at50-wrap .ico{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+      .at50-wrap :is(button,input):focus-visible,.at50-surface:focus-visible{outline:2px solid var(--run);outline-offset:-2px}
+      .at50-row,.at50-control,.at50-hint,.at50-player,.at50-head,.at50-ribbon,.at50-zoom,.at50-id,.at50-person,.at50-label,.at50-running,.at50-progress,.at50-mode{
+        display:flex;align-items:center;min-width:0;gap:8px}
+      .at50-row{flex-wrap:wrap;gap:4px 8px}
+      .at50-summary{padding:6px 9px 6px 12px;border-bottom:1px solid var(--hair)}
+      .at50-summary>.ico{color:var(--run)}
+      .at50-summary .at9-fill,.at50-muted{color:var(--idle);font-size:12px;white-space:nowrap}
+      .at50-wrap .at50-control{font:inherit;font-size:12px;gap:5px;cursor:pointer;justify-content:center;color:inherit;
+        border:0;background:none;border-radius:7px;padding:6px;line-height:1.3;white-space:nowrap;flex:none}
+      .at50-wrap .at50-open,.at50-wrap .at50-control:enabled:hover{color:var(--run);background:color-mix(in srgb,var(--run) 10%,transparent)}
+      .at50-wrap .at50-control:disabled{opacity:.38;cursor:default}
+      .at50-surface{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;display:flex;scrollbar-width:thin;
+        scrollbar-color:color-mix(in srgb,var(--idle) 48%,transparent) transparent;
+        background:radial-gradient(var(--dots) .85px,transparent 1px) center/14px 14px,var(--canvas)}
+      .at50-wrap>.at50-surface{max-height:min(32dvh,288px)}
+      .at50-area{flex:none;margin:auto;overflow:clip;position:relative}
+      .at50-wires{position:absolute;inset:0;fill:none;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+      .at50-trace{color:var(--trace,var(--tone));stroke:currentColor;stroke-width:1.6}
+      .at50-trace[data-tone=wait]:not([data-relation]){stroke-dasharray:4 5;opacity:.72}
+      .at50-trace[data-relation]:not([data-relation=other]){stroke-width:2.4}
+      .at50-arrow{fill:currentColor;stroke:none}
+      .at50-stream{stroke:light-dark(#97eaff,#d1faff);stroke-width:2.4;stroke-dasharray:6 40}
+      @media(prefers-reduced-motion:no-preference){
+        .at50-stream{animation:at50-flow 1.55s linear infinite}
+        .at50-node{transition:border-color .15s,box-shadow .15s,opacity .15s}
+      }
+      @keyframes at50-flow{to{stroke-dashoffset:-46}}
+      .at50-wrap .at50-node{--rim:var(--trace,var(--tone));position:absolute;overflow:hidden;display:flex;flex-direction:column;align-items:stretch;
+        justify-content:center;border-radius:8px;text-align:left;gap:1px;cursor:pointer;font:inherit;font-size:12px;line-height:1.4;color:var(--ink);
+        padding:3px 5px;border:1px solid color-mix(in srgb,var(--rim) 55%,var(--hair));
+        background:linear-gradient(112deg,color-mix(in srgb,var(--rim) 9%,transparent),transparent 70%),var(--tile);box-shadow:0 2px 5px #071b3a08}
+      .at50-id{font:600 12px/1.4 ui-monospace,Consolas,monospace;gap:4px;justify-content:center}
+      .at50-wrap>.at50-surface .at50-id:before{content:'';flex:none;width:6px;height:6px;background:var(--tone);border-radius:50%}
+      .at50-wrap>.at50-surface .at50-node{padding-inline:2px}
+      .at50-wrap>.at50-surface .at50-title{white-space:nowrap;text-overflow:ellipsis;text-align:center;overflow:hidden;font-size:11px}
+      .at50-wrap .at50-node[data-relation]:not([data-relation=other]),.at50-wrap .at50-node:is(:hover,:focus-visible){
+        border-color:var(--rim);opacity:1;box-shadow:0 0 0 2px color-mix(in srgb,var(--rim) 16%,transparent)}
+      .at50-hint{font-size:12px;color:var(--idle);padding:9px 12px;gap:6px}
+      .at50-hint .ico{width:14px;height:14px}
+      .at50-info{padding:8px 12px 10px;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;font-size:12px}
+      .at50-info .at50-control:not(.at50-jump){margin-inline-start:auto}
+      .at50-info .at50-row:last-child,.at50-person{color:var(--idle)}
+      .at50-info :is(.at50-up,.at50-down),.at50-tag{color:var(--trace)}
+      .at50-info .at50-jump{color:var(--trace);padding:2px 6px;background:color-mix(in srgb,var(--trace) 10%,transparent);
+        max-width:10em;display:block;overflow:hidden;text-overflow:ellipsis}
+      .at50-info strong{max-width:45%}
+      .at50-text{overflow:auto;white-space:pre-wrap;max-height:90px}
+      .at50-reason{color:var(--hold);overflow:auto;max-height:46px}
+      .at50-label{font:500 12px/1.5 system-ui,sans-serif;gap:4px;white-space:nowrap;color:var(--tone)}
+      .at50-label .ico{width:14px;height:14px;stroke-width:2}
+      .at50-wrap .at50-dialog{color-scheme:dark;--ink:#eff6ff;--good:#49e2bc;--idle:#9caec7;--run:#4ddaff;--hold:#ffc878;--bad:#ff9182;--draft:#c09aff;
+        --hair:#233249;--tile:#111f34;--canvas:#091222;--dots:#203249;
+        width:min(1440px,95vw);max-width:100vw;height:min(890px,92dvh);max-height:100dvh;inset:0;margin:auto;padding:0;
+        border:1px solid #354760;background:#0e192c;color:var(--ink);border-radius:20px;box-shadow:0 36px 120px #020a1c66;
+        overflow:auto;overscroll-behavior:contain;container:at50-wide / inline-size;font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+      .at50-dialog::backdrop{background:#050e20a8;backdrop-filter:blur(6px)}
+      .at50-shell{display:flex;flex-direction:column;min-height:100%;height:100%;background:linear-gradient(115deg,#142641aa,transparent 55%)}
+      .at50-head,.at50-ribbon,.at50-player,.at50-inspect{flex:none;padding:16px 24px;gap:16px}
+      .at50-head{padding-block:19px;gap:13px}
+      .at50-head strong{display:block;font-size:17px;font-weight:600}
+      .at50-mark{display:grid;place-items:center;color:var(--run);background:linear-gradient(135deg,#28c7fa23,#2388f80e);border:1px solid #55d9ff54;border-radius:13px;width:44px;height:44px}
+      .at50-dialog .at50-mark .ico{width:25px;height:25px}
+      .at50-eyebrow{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--idle);margin-bottom:3px}
+      .at50-mode,.at50-running{color:var(--run);gap:6px}
+      .at50-mode:before{content:'';width:6px;height:6px;background:currentColor;box-shadow:0 0 9px currentColor;border-radius:50%}
+      .at50-dialog .at50-control{color:#cbdaec;min-width:30px;min-height:30px}
+      .at50-head>.at50-control{border:1px solid #32435a;width:32px;height:32px}
+      .at50-ribbon{border-block:1px solid var(--hair);padding-block:10px;background:#0b16277d;flex-wrap:wrap;gap:7px 22px;font-size:12px}
+      .at50-progress{gap:14px}
+      .at50-done{font-size:13px;font-variant-numeric:tabular-nums;font-weight:600}
+      .at50-meter{display:flex;gap:3px;width:clamp(84px,14vw,180px)}
+      .at50-meter i{flex:1;height:5px;border-radius:2px;background:var(--tone)}
+      .at50-meter i[data-tone=wait]{background:#34455d}
+      .at50-zoom{margin-inline-start:auto;gap:2px;background:#101d31;border:1px solid #30415a;border-radius:8px}
+      .at50-zoom .at50-control:nth-child(2){font:12px ui-monospace,Consolas,monospace;width:48px}
+      .at50-dialog .at50-surface{flex:1;min-height:154px;
+        background:radial-gradient(ellipse at 50% 50%,#133c6c33,transparent 75%),
+          radial-gradient(var(--dots) .95px,transparent 1px) center/18px 18px,var(--canvas)}
+      .at50-dialog .at50-node{border-radius:13px;justify-content:space-between;padding:12px 14px 13px;gap:5px;
+        box-shadow:inset 0 1px #fff1,0 7px 16px #0002;border-color:color-mix(in srgb,var(--rim) 43%,var(--hair))}
+      .at50-dialog .at50-node[data-tone=running]{border-color:var(--run);box-shadow:inset 0 0 22px #42cdff0c,0 0 18px #23c6ff24}
+      .at50-dialog .at50-node[data-relation=selected]{background:linear-gradient(120deg,#154162,#14294a);box-shadow:0 0 0 3px #3ccdfa40,0 0 28px #2cbaff40}
+      .at50-dialog .at50-id{justify-content:space-between;gap:8px}
+      .at50-dialog .at50-id>.at9-ell{color:#bbd0ea;background:#93beff17;border-radius:5px;padding:2px 6px;min-width:22px;text-align:center}
+      .at50-dialog .at50-title{display:-webkit-box;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+        font-size:14px;font-weight:600;line-height:1.45;overflow-wrap:anywhere;white-space:normal}
+      .at50-person{font-size:12px;min-height:20px;gap:6px}
+      .at50-tag{margin-inline-start:auto;font-size:11px;white-space:nowrap}
+      .at50-dialog .at50-trace{stroke-width:1.8}
+      .at50-dialog .at50-trace[data-tone=running]{filter:drop-shadow(0 0 4px #3ccffb66)}
+      .at50-player{border-top:1px solid var(--hair);gap:5px;padding-block:12px}
+      .at50-player time{font:12px ui-monospace,Consolas,monospace;color:var(--run)}
+      .at50-wrap .at50-dialog .at50-player input[type=range]{appearance:auto;accent-color:var(--run);flex:1;width:auto;min-width:32px;
+        margin:0 10px;cursor:pointer;border:0;box-shadow:none;background:none;padding:0;height:20px}
+      .at50-player .at50-control:nth-child(2){border:1px solid #42d8ff55;color:var(--run);background:#42d8ff12}
+      .at50-inspect{border-top:1px solid var(--hair);padding-block:12px;background:#101d30;max-height:27dvh;overflow:auto}
+      .at50-inspect :is(.at50-hint,.at50-info){padding:0;min-height:30px}
+      .at50-inspect .at50-info{font-size:13px}
+      .at50-inspect .at50-text{max-height:76px}
+      .at50-inspect .at42-call{color:var(--run)}
+      @container at50-wide (max-width:670px){
+        .at50-dialog :is(.at50-head,.at50-ribbon,.at50-player,.at50-inspect){padding:10px 12px}
+        .at50-dialog .at50-head strong{font-size:14px}
+        .at50-dialog :is(.at50-meter,.at50-mark,.at50-muted){display:none}
+        .at50-dialog .at50-ribbon{gap:4px 10px}
+        .at50-dialog .at50-player{flex-wrap:wrap;gap:2px}
+        .at50-wrap .at50-dialog .at50-player input[type=range]{order:-1;flex-basis:100%;margin:0}
+        .at50-player time{margin-left:auto}
+      }
       .at26-file{font-size:12px;opacity:.8;overflow-wrap:anywhere}
       .at26-controls{padding:9px 0;margin-top:8px;border-top:1px solid var(--at9-border)}
       .at26-controls .at9-subtle{white-space:normal;overflow-wrap:anywhere}
@@ -1524,21 +1651,23 @@ window.__ModuleLoader__.load({
       .at18-removed{color:var(--at9-dim);font-size:12px;text-align:center;margin:10px auto}
       [data-at18-hidden]>[data-slot="conversation.chat.node"],[data-at18-hidden]>.at-native-sender{display:none!important}
       .at18-board{border-top:1px solid var(--at9-border);padding:10px 0 5px;margin-top:14px}
-      .at19-tree{--rail:color-mix(in srgb,var(--at9-sea) 32%,var(--at9-border));--branch:33px;border-top:none;margin-top:0;min-width:0}
-      .at19-tree .at19-head{display:flex;align-items:center;gap:7px;min-height:30px;margin-bottom:6px}
+      .at19-tree{--rail:color-mix(in srgb,var(--at9-sea) 18%,var(--at9-border));--branch:28px;border-top:none;margin-top:0;padding:12px 0 0;min-width:0}
+      .at19-tree .at19-head{display:flex;align-items:center;gap:7px;min-height:27px;margin-bottom:8px}
       .at19-tree .at19-head strong{font-size:14px;font-weight:620}
       .at19-tree svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;flex:none}
       .at19-head>svg{color:var(--at9-sea);width:17px;height:17px}
-      .at19-tree .at19-chain{margin:0 0 9px;border:1px solid var(--at9-border);border-radius:12px;overflow:hidden}
-      .at19-tree .at19-chain.live{border-color:color-mix(in srgb,var(--at9-sea) 36%,var(--at9-border))}
+      .at19-tree .at19-chain{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden}
+      .at19-chain+.at19-chain{margin-top:10px}
       .at19-tree .at19-call,.at19-tree .at19-root,.at19-tree .at19-captain{display:flex;width:100%;min-width:0;text-align:start;align-items:flex-start;gap:9px;padding:9px 8px;background:none;font:inherit;color:inherit;border:none}
-      .at19-tree .at19-root{padding:11px 12px;background:var(--at9-wash)}
+      .at19-tree .at19-root{padding:11px 12px;background:color-mix(in srgb,currentColor 3%,transparent)}
+      .at19-tree .at19-root:hover,.at19-tree .at19-call:has(.at37-original:enabled:hover){background:var(--at9-wash)}
       .at19-tree .at37-original{display:flex;align-items:flex-start;gap:9px;flex:1;min-width:0;font:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;white-space:normal}
       .at19-tree .at37-original:enabled,.at19-tree .at19-root{cursor:pointer}
       .at19-tree .at37-original:enabled:hover .at19-name{text-decoration:underline;color:var(--at9-sea)}
-      .at19-tree .at37-original:focus-visible,.at19-tree .at19-root:focus-visible{outline:2px solid var(--at9-sea);outline-offset:2px}
+      .at19-tree .at37-original:focus-visible,.at19-tree .at19-root:focus-visible{outline:2px solid var(--at9-sea);outline-offset:-2px}
       .at19-tree .at19-call.active{background:var(--at9-pale)}
-      .at19-tree .at37-actions{flex:none;min-width:24px;letter-spacing:1px}
+      .at19-tree .at37-actions{position:absolute;inset-inline-end:5px;top:6px}
+      .at19-tree .at19-call:has(>.at37-actions) .at19-line{padding-inline-end:30px}
       .at19-root>img,.at19-call>img,.at19-captain>img{margin-top:1px}
       .at19-tree .at19-body{display:block;min-width:0;flex:1;line-height:1.5}
       .at19-tree .at19-line{display:flex;align-items:center;gap:6px;min-width:0;min-height:21px}
@@ -1546,14 +1675,14 @@ window.__ModuleLoader__.load({
       .at19-line .at9-role{flex:none}
       .at19-tree .at19-stamp{font-size:11.5px;color:var(--at9-dim);flex:none}
       .at19-tree .at19-caption,.at19-tree .at19-message{display:block;font-size:12.5px;margin-top:2px;line-height:1.55}
-      .at19-tree .at19-caption{color:var(--at9-dim)}
+      .at19-tree .at19-caption{color:color-mix(in srgb,currentColor 74%,transparent)}
       .at19-tree .at19-message{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px}
       .at19-root[aria-expanded=false] .at19-message{-webkit-line-clamp:1}
       .at19-tree .at19-line>.ico{color:var(--at9-dim);height:13px;width:13px}
       .at19-tree .at19-summary{margin-inline-start:auto;display:flex;align-items:center;gap:6px;font-size:11.5px;white-space:nowrap;color:var(--at9-dim)}
       .at19-tree .at19-summary svg{width:14px;height:14px}
       .at19-tree .at19-list,.at19-tree .at19-list li{list-style:none;padding:0;margin:0;min-width:0;position:relative}
-      .at19-tree .at19-main{padding:5px 7px 6px 5px}
+      .at19-tree .at19-main{padding:4px 4px 6px}
       .at19-tree .at19-list>li{padding-inline-start:var(--branch)}
       @container at-native (max-width:360px){
         .at19-tree .at19-list .at19-list .at19-list{--branch:21px}
@@ -1564,11 +1693,11 @@ window.__ModuleLoader__.load({
       .at19-tree .at19-list>li:before{top:0;bottom:0}
       .at19-tree .at19-list>li:last-child:before{display:none}
       .at19-tree .at19-list>li:after{top:0;height:23px;width:calc(var(--branch) - 18px);border-end-start-radius:9px;border-bottom:1.5px solid var(--rail)}
-      .at19-tree .at19-main>li:first-child:after,.at19-tree .at19-main>li:first-child:before{top:-5px}
-      .at19-tree .at19-main>li:first-child:after{height:28px}
+      .at19-tree .at19-main>li:first-child:after,.at19-tree .at19-main>li:first-child:before{top:-4px}
+      .at19-tree .at19-main>li:first-child:after{height:27px}
       .at19-tree .at19-list>li:has(> .at19-list)>.at19-call:after,.at19-tree .at19-captain:after{content:"";position:absolute;inset-inline-start:21px;top:41px;bottom:0;border-inline-start:1.5px solid var(--rail);pointer-events:none}
       .at19-tree .at19-call,.at19-tree .at19-captain{position:relative;border-radius:8px}
-      .at19-tree .at19-captain{padding-block:9px 10px;align-items:center}
+      .at19-tree .at19-captain{padding-block:9px 6px;align-items:center}
       .at19-tree .at19-name{min-width:0}
       .at19-tree .at19-status{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:11.5px;line-height:1.6;margin-inline-start:auto;white-space:nowrap;color:var(--at9-dim)}
       .at19-tree .at19-status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -1578,9 +1707,9 @@ window.__ModuleLoader__.load({
       .at19-tree .at19-status.approval{color:light-dark(#996116,#eeb35c)}
       .at19-tree .at19-status:is(.failed,.interrupted,.blocked,.rejected),.at19-tree .at19-failure{color:var(--at9-warn)}
       .at19-tree .at19-meta{display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap;color:var(--at9-dim);font-size:11.5px;margin-top:4px;font-variant-numeric:tabular-nums}
-      .at19-tree .at19-model{max-width:100%;color:var(--at9-dim)}
+      .at19-tree .at19-model{max-width:100%}
       .at19-tree .at19-model:not(:last-child){max-width:56%}
-      .at19-tree .at19-metrics{white-space:normal}
+      .at19-tree .at19-metrics{min-width:0;text-wrap:balance}
       .at19-tree .at19-info{border-top:1px solid var(--at9-border);padding:11px 13px 12px}
       .at19-tree .at19-info .at9-taskBody{padding:0;border:0;margin:0}
       .at19-tree .at19-info .at9-result{margin-top:6px}
@@ -1595,20 +1724,30 @@ window.__ModuleLoader__.load({
       .at19-tree .at19-progress summary{cursor:pointer;color:var(--at9-sea)}
       .at19-tree .at19-progress time{font-variant-numeric:tabular-nums;margin-inline-end:6px}
       .at19-tree .at19-status.waiting{color:light-dark(#7054af,#c8acff)}
+      .at19-root .at19-status{background:color-mix(in srgb,currentColor 8%,transparent);border-radius:7px;padding:1px 7px}
+      .at19-chain>.at26-controls{padding:7px 10px;margin:0}
+      .at19-chain>.at26-controls>.at9-links{justify-content:flex-end;gap:4px;margin:0;color:inherit}
+      .at19-chain>.at26-controls>.at9-links button{font-size:12px;font-weight:500;color:color-mix(in srgb,currentColor 74%,transparent);padding:4px 8px;gap:4px}
+      .at19-chain>.at26-controls>.at9-links button:is(:hover,:focus-visible){color:var(--at9-sea);background:var(--at9-pale)}
+      .at19-chain>.at26-controls>.at9-links .at31-halt:is(:hover,:focus-visible){color:var(--at9-warn);background:color-mix(in srgb,currentColor 8%,transparent)}
+      .at19-chain>.at26-controls>.at9-links .ico{width:14px;height:14px}
       @container at-native (max-width:420px){
         .at19-tree{--branch:26px}
         .at19-tree .at19-root{padding-inline:9px}
         .at19-tree .at19-call,.at19-tree .at19-captain{gap:7px;padding-inline-end:4px}
         .at19-tree .at19-line{gap:4px}
-        .at19-tree .at19-main{padding-inline:2px 5px}
+        .at19-tree .at19-main{padding-inline:1px 4px}
         .at19-tree .at19-line .at9-role{max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .at19-tree .at19-model:not(:last-child){max-width:100%}
       }
       @container at-native (max-width:320px){
         .at19-tree .at19-stamp{display:none}
-        .at19-tree .at19-call .at19-line{flex-wrap:wrap}
-        .at19-tree .at19-call .at19-name{min-width:min(45%,64px)}
+        .at19-tree .at19-call .at19-line,.at19-tree .at19-root .at19-line{flex-wrap:wrap}
+        .at19-tree .at19-call .at19-name{min-width:min(52%,55px)}
+        .at19-tree .at19-list .at19-list{--branch:23px}
         .at19-tree .at19-main{padding-inline-start:0}
+        .at19-chain>.at26-controls{padding-inline:5px}
+        .at19-chain>.at26-controls>.at9-links button{padding-inline:4px}
       }
       .at18-board .at9-ell{display:block}
       .at18-anchor{max-height:10em;overflow:auto;white-space:pre-wrap}
@@ -1808,27 +1947,57 @@ window.__ModuleLoader__.load({
       .at10-more{margin:0 0 10px}.at10-more summary{cursor:pointer;color:var(--at9-sea);font-size:12px}
       .at10-more .at10-remove{max-width:100%;overflow-wrap:anywhere}.at10-compose input[hidden]{display:none}
       .at10-space .at9-sideFoot{justify-content:space-between}
-      .at10-space .at9-sideTop{padding-block:11px 8px}
-      .at10-space .at26-headline{gap:8px}
-      .at10-space .at26-nav{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:7px}
-      .at10-space .at26-nav button{padding:5px 7px;color:var(--at9-dim);font-size:12.5px;white-space:nowrap}
+      .at10-space .at9-sideTop{padding-block:12px}
+      .at10-space .at26-headline{gap:9px}
+      .at10-space .at26-emblem{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;background:var(--at9-pale);color:var(--at9-sea)}
+      .at10-space .at26-nav{display:flex;flex:none}
+      .at10-space .at26-nav button{padding:5px 7px;color:var(--at9-dim);font-size:12px;white-space:nowrap}
       .at10-space .at26-nav button[aria-expanded=true]{background:var(--at9-pale);color:var(--at9-sea)}
       .at10-space .at26-nav button:disabled{opacity:.48;cursor:default}
       .at10-space .at26-nav .ico,.at10-space .at26-tools .ico{width:14px;height:14px}
-      .at10-space .at26-toggle{margin-inline-start:auto}
+      .at10-space .at26-headline>.at9-icon{flex:none}
+      .at10-space .at10-back{margin-top:6px}
       .at10-space .at26-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
       .at10-space .at26-tools{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;padding:5px;background:var(--at9-wash);border-radius:9px}
       .at10-space .at26-tools button{font-size:12px;padding:5px 7px;color:inherit}
-      .at10-space .at26-members,.at10-space .at26-tasks{border-top:1px solid var(--at9-border);margin-top:12px;padding-top:1px}
+      .at26-tools .at43c-display{flex:1 0 100%;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:3px 4px 8px 7px;border-bottom:1px solid var(--at9-border);font-size:12px}
+      .at26-tools .at43c-modes{display:flex;flex:1;max-width:208px;padding:2px;gap:2px;background:var(--at9-wash);border-radius:8px}
+      .at26-tools .at43c-modes button{flex:1;min-width:39px;white-space:nowrap;padding:4px 6px;border-radius:6px;color:var(--at9-dim)}
+      .at26-tools .at43c-modes button[aria-pressed=true]{background:light-dark(white,#363b40);color:var(--at9-sea);font-weight:600;box-shadow:0 1px 3px #0001}
+      .at10-space .at26-members,.at10-space .at26-tasks{border-top:1px solid var(--at9-border);margin-top:16px;padding-top:3px}
       .at10-space .at26-members h3,.at10-space .at26-tasks h3{font-size:14px;min-height:27px}
       .at10-space .at26-members h3>.ico,.at10-space .at26-tasks h3>.ico{color:var(--at9-sea)}
-      .at10-space .at26-members .at17-probe{margin-inline-start:auto;font-weight:400}
-      .at10-space .at26-members .at9-person{padding:6px 0}
+      .at10-space .at26-members .at17-probe{margin-inline-start:auto;font-weight:500;gap:4px}
+      .at10-space .at26-members .at9-person{padding:7px 0;gap:10px}
+      .at10-space .at9-person .at9-at{background:none;border:1px solid var(--at9-border);color:var(--at9-dim);flex:none;width:28px;height:28px;padding:0}
+      .at10-space .at9-person .at9-at:is(:hover,:focus-visible){background:var(--at9-pale);color:var(--at9-sea);border-color:transparent}
+      .at10-space .at26-presence{display:flex;align-items:center;gap:5px;flex:none;font-size:12px;color:var(--at9-dim)}
+      .at10-space .at26-presence:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+      .at10-space .at26-presence[data-state="执行中"]{color:light-dark(#2762be,#92c5ff)}
+      .at10-space .at26-presence[data-state="预算受限"]{color:var(--at9-warn)}
       .at10-space .at26-members .at9-person .at9-row{gap:5px}
       .at10-space .at26-members .at9-role{max-width:54%}
       .at10-space .at26-members .at9-person[data-leader=true] .at9-role{background:var(--at9-pale);color:var(--at9-sea)}
       .at10-space .at26-members .at9-person[data-disabled=true]{opacity:.65}
-      .at10-space .at26-members .at17-member{font-size:11.5px}
+      .at10-space .at26-members .at17-member{font-size:12px;margin-top:1px}
+      .at26-toolbox{border-top:1px solid var(--at9-border);margin-top:10px;padding-top:9px}
+      .at26-toolbox>.at18-board,.at26-toolbox>.at16{min-width:0;margin:0;padding:0;border:none}
+      .at26-toolbox .at26-tool,.at26-toolbox .at16 .at16-head{display:flex;align-items:center;justify-content:flex-start;flex-wrap:nowrap;gap:10px;min-height:40px;width:100%;margin:0;padding:7px 6px;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+      .at26-toolbox .at26-tool strong,.at26-toolbox .at16-fill{font-size:13px;font-weight:550}
+      .at26-toolbox .at26-tool>svg:first-child,.at26-toolbox .at16-head>svg:first-child{color:var(--at9-sea);width:17px;height:17px;flex:none}
+      .at26-toolbox .at26-tool .at26-caret,.at26-toolbox .at16-head .at26-caret{width:14px;height:14px;color:var(--at9-dim)}
+      .at26-toolbox .at26-tool .at26-pending{color:var(--at9-sea);background:var(--at9-pale)}
+      .at26-toolbox summary::-webkit-details-marker{display:none}
+      .at26-toolbox details[open]>summary .at26-caret{transform:rotate(90deg)}
+      .at26-toolbox :is(.at26-tool,.at16 .at16-head):hover{background:var(--at9-wash)}
+      .at26-toolbox :is(.at26-tool,.at16 .at16-head)[aria-expanded=true],.at26-toolbox details[open]>summary{background:var(--at9-pale);color:var(--at9-sea)}
+      .at26-toolbox>.at18-board:has(>.at26-tool[aria-expanded=true]),.at26-toolbox>details[open]{padding-bottom:12px}
+      .at26-toolbox>.at18-board>.at26-fields,.at26-toolbox>.at28-mail>.at9-subtle{padding-inline:6px}
+      .at26-toolbox>.at28-mail>.at9-subtle{margin-block:8px}
+      @container at-native (max-width:360px){
+        .at10-space .at26-members .at9-person,.at10-space .at26-headline{gap:7px}
+        .at26-toolbox .at16-head:has(.at16-badge) small{display:none}
+      }
       .at10-space .at26-secondary{color:var(--at9-dim);padding:5px 0;font-size:12px}
       .at10-space .at26-secondary[aria-expanded=true] svg{transform:rotate(180deg)}
       .at10-space .at26-secondary .ico{height:13px;width:13px}
@@ -1838,7 +2007,7 @@ window.__ModuleLoader__.load({
       .at9-sideFoot .at26-legacy summary{cursor:pointer;color:var(--at9-dim);font-size:12px}
       .at9-sideFoot .at26-legacy summary:focus-visible{outline:2px solid var(--at9-sea);outline-offset:2px}
       @container at-native (max-width:295px){
-        .at10-space .at26-nav{gap:3px}
+        .at10-space .at26-emblem,.at26-toolbox .at16-head small{display:none}
         .at10-space .at26-nav button{padding-inline:5px}
       }
       .at12-choice{margin:8px 0 11px}
@@ -2987,8 +3156,7 @@ window.__ModuleLoader__.load({
                   h(GroupMenu,{sid,data,item,edition:f}))})))
         }
         return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
-          h('button',{type:'button',className:'at9-link at9-row at46-toggle','aria-expanded':open,onClick:()=>toggle(!open)},
-            glyph(open?'down':'chev'),h('strong',null,'交付中心'),span('at9-count',all.length)),
+          toolHeading('folder','交付中心',open,()=>toggle(!open),'at46-toggle',span('at9-count',all.length)),
           open&&box('at26-fields',
             !all.length?box('at9-subtle','本群还没有共享文件。群内上传和成员交付的文件会显示在这里。'):
             h(React.Fragment,null,
@@ -4301,6 +4469,17 @@ window.__ModuleLoader__.load({
           mark(process,new Set(),'data-at43c-process')
         }
       }
+      function ReadingMode({sid,data}){
+        const view=useDisplay43(sid,data)
+        if(!view)return null
+        const tips={brief:'折叠已完成的协作过程',team:'展开最近 5 个问题的协作过程',detail:'显示协作过程和工具记录'}
+        return box('at43c-display',span('','会话显示'),
+          h('div',{className:'at43c-modes',role:'group','aria-label':'会话显示模式'},
+            ...Object.entries(modes43).map(([mode,label])=>h('button',{type:'button',key:mode,className:'at9-link',
+              'aria-pressed':view.mode===mode,title:tips[mode],onClick:()=>{
+                if(view.mode!==mode)change43(sid,data,{mode,reveal:null})
+              }},label))))
+      }
       function GroupRows({sid,root,data}){
         const [targets,render]=useState([])
         const {header}=useSeats(sid),view=useDisplay43(sid,data)
@@ -4324,15 +4503,14 @@ window.__ModuleLoader__.load({
           const chat=ctx.uiConversation?.binding?.(sid)?.target?.('chat')
           if(chat)return watchGroupRows(host,sid,chat,render)
         },[sid,root])
-        const controls=view&&h('div',{className:'at9 at43c-tools notranslate',role:'group','aria-label':'团队会话显示'},
-          h('select',{'aria-label':'会话显示模式',title:'会话显示模式',value:view.mode,onChange:e=>change43(sid,data,{mode:e.target.value,reveal:null})},
-            ...Object.entries(modes43).map(([mode,label])=>h('option',{key:mode,value:mode},label))),
-          index.rounds.size>0&&h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
+        // A new conversation has no header. Never fall back to a separate row above the composer.
+        const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
+          h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
             value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
             h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted).map(r=>
               h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
         return h(React.Fragment,null,
-          controls&&header?createPortal(controls,header):controls,
+          controls&&createPortal(controls,header),
           only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
             btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
           targets.map(([id,{seat,anchor}])=>createPortal(anchor?
@@ -4497,6 +4675,8 @@ window.__ModuleLoader__.load({
         const held=work.mode==='hold',stopped=work.mode==='halt'
         const actions={hold:'暂停本次分工',release:stopped?'解除停止':'全部继续',wake:'单独继续',halt:'停止本次分工'}
         const show=op=>{edit({op,version:work.version});report('')}
+        const control=(op,icon)=>h('button',{type:'button',className:'at9-link at31-'+op,
+          disabled:busy,onClick:()=>show(op)},glyph(icon),actions[op])
         const submit=async()=>{
           if(busy)return
           lock(true)
@@ -4513,10 +4693,10 @@ window.__ModuleLoader__.load({
           held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':'本次分工已暂停，执行中的模型请求会先结束'),
           stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
           !form&&box('at9-links',
-            (!held&&!stopped||held&&work.released.length>0)&&btn(actions.hold,()=>show('hold'),'at9-link at31-hold',busy),
-            held&&choice.length>0&&btn(actions.wake,()=>show('wake'),'at9-link at31-wake',busy),
-            (held||stopped)&&btn(actions.release,()=>show('release'),'at9-link at31-release',busy),
-            !stopped&&btn(actions.halt,()=>show('halt'),'at9-link at31-halt',busy)),
+            (!held&&!stopped||held&&work.released.length>0)&&control('hold','pause'),
+            held&&choice.length>0&&control('wake','step'),
+            (held||stopped)&&control('release','play'),
+            !stopped&&control('halt','stop')),
           form&&box('at26-fields',
             h('strong',null,actions[form.op]),
             form.op==='wake'&&opts([['','选择分支'],...choice.map(p=>[p.run,p.name+' · '+(p.todo||p.title||p.run).slice(0,28)])],
@@ -4664,8 +4844,7 @@ window.__ModuleLoader__.load({
           finally{lock.current=false;wait(false)}
         }
         return h('section',{className:'at18-board at26-fields','aria-label':'跨群运行总览'},
-          h('button',{type:'button',className:'at9-link at9-row at35-open','aria-expanded':open,
-            onClick:()=>{toggle(!open);setRows(null);report('')}},glyph(open?'down':'chev'),h('strong',null,'跨群运行总览')),
+          toolHeading('grid','跨群运行总览',open,()=>{toggle(!open);setRows(null);report('')},'at35-open'),
           open&&box('at26-fields',
             box('at9-subtle','仅所有者可见。点一项回到原群查看调用链。'),
             box('at9-links',btn('进行中',()=>change(0,false),history?'at9-link':'at9-action',busy),
@@ -4891,7 +5070,7 @@ window.__ModuleLoader__.load({
       }
       // Dependencies use stable assignment slots, never a mutable assignee or
       // an attempt id. Old plans only have labels, so reject ambiguous matches.
-      function taskLayout(rows,width){
+      function taskLayers(rows){
         const entries=rows.map(s=>({s,parents:[],children:[]}))
         const slots=new Map(entries.map(e=>[e.s.slot,e]))
         const labels=new Map(),levels=[],pending=new Set(entries)
@@ -4922,6 +5101,10 @@ window.__ModuleLoader__.load({
           }
           levels.push(next)
         }
+        return {levels,slots,missing}
+      }
+      function taskLayout(rows,width){
+        const {levels,slots,missing}=taskLayers(rows)
         const nodes=levels.flat(),cols=Math.max(1,Math.floor((width-14)/119)),height=52
         let y=10,row=0
         for(const layer of levels){
@@ -5367,8 +5550,7 @@ window.__ModuleLoader__.load({
         const filtered=list.filter(n=>(n.title+' '+n.text).toLowerCase().includes(query.trim().toLowerCase()))
         const choices=suggestions?.filter(n=>original(n.source))
         return h('section',{ref:root,className:'at18-board at26-fields','aria-label':'知识库'},
-          h('button',{type:'button',className:'at9-link at9-row at26-knowledge','aria-expanded':open,onClick:()=>toggle(!open)},
-            glyph(open?'down':'chev'),h('strong',null,'知识库'),open&&span('at9-count',list.length)),
+          toolHeading('book','知识库',open,()=>toggle(!open),'at26-knowledge',open&&span('at9-count',list.length)),
           open&&box('at26-fields',issue&&box('at9-error',issue),notice&&h('div',{role:'status',className:'at9-subtle'},notice),
             draft?box('at26-fields',
               missing?box('at9-error','来源已变化，请取消并刷新。'):null,
@@ -5431,11 +5613,122 @@ window.__ModuleLoader__.load({
         for(const id of nodes.keys())if(!relations.has(id))relations.set(id,{side:'other',label:'无关'})
         return relations
       }
-      function WorkflowGraph({tasks,relations,pick,who,record}){
-        const [width,size]=useState(320),surface=useRef(null)
-        const layout=taskLayout(tasks.map(t=>({...t,slot:t.id,depends:t.after})),width)
-        const selected=tasks.find(t=>relations.get(t.id)?.side==='selected')
-        const count=side=>tasks.filter(t=>relations.get(t.id)?.side===side).length
+      // One lane per source for edges spanning intermediate columns. Route through
+      // those lanes instead of drawing across an unrelated step or adding fake jobs.
+      function workflowLayout(tasks,width,wide){
+        const {levels,missing}=taskLayers(tasks.map(t=>({...t,slot:t.id,depends:t.after})))
+        const nodes=levels.flat(),edges=[],lanes=levels.map(()=>new Map())
+        for(const to of nodes)for(const from of to.parents){
+          const path=[from]
+          for(let i=from.level;i<to.level-1;i++){
+            if(!lanes[i].has(from)){
+              const lane={level:i+1,parents:[path.at(-1)]}
+              lanes[i].set(from,lane);levels[i].push(lane)
+            }
+            path.push(lanes[i].get(from))
+          }
+          edges.push({from,to,path:[...path,to]})
+        }
+        const depth=levels.length,pad=wide?32:9,gap=wide?64:width<300?12:20
+        const w=wide?184:Math.min(148,Math.max(32,Math.floor((width-2*pad-gap*(depth-1))/depth)))
+        const h=wide?116:w>=62?50:32,pitch=h+(wide?34:20)
+        const height=(Math.max(...levels.map(l=>l.length))-1)*pitch+h+2*pad
+        const total=depth*(w+gap)-gap+2*pad
+        for(const [i,layer] of levels.entries()){
+          // Keep the order of parallel branches stable across status updates.
+          const center=e=>e.parents.reduce((v,p)=>v+p.y,0)/(e.parents.length||1)
+          if(i)layer.sort((a,b)=>center(a)-center(b))
+          const spacing=Math.min(1.5*pitch,(height-2*pad+pitch-h)/layer.length)
+          for(const [j,e] of layer.entries()){
+            e.x=pad+i*(w+gap)
+            e.y=Math.round((height-h)/2+(j-(layer.length-1)/2)*spacing)
+          }
+        }
+        // Separate the incoming arrowheads at joins, including the last leg
+        // of a long edge that has been routed through a free lane.
+        for(const node of nodes){
+          const input=edges.filter(e=>e.to===node).sort((a,b)=>a.path.at(-2).y-b.path.at(-2).y)
+          const step=Math.min(wide?30:10,(h-12)/Math.max(1,input.length-1))
+          input.forEach((edge,i)=>{edge.end=node.y+h/2+step*(i-(input.length-1)/2)})
+        }
+        for(const edge of edges){
+          let x=edge.from.x+w,y=edge.from.y+h/2,d='M'+x+' '+y
+          for(const p of edge.path.slice(1)){
+            const end=p.x-(p===edge.to?3:0),mid=(x+end)/2
+            d+=' C'+mid+' '+y
+            y=p===edge.to?edge.end:p.y+h/2
+            d+=' '+mid+' '+y+' '+end+' '+y
+            x=p.x+w
+            if(p!==edge.to)d+=' H'+x
+          }
+          edge.d=d
+        }
+        return {nodes,edges,missing,width:total,height,w,h}
+      }
+      function workflowState(t,p,draft){
+        if(draft)return ['draft','待确认']
+        if(t.supersededBy)return ['review','已转复审']
+        if(t.status==='done'){
+          if(t.reason)return ['error','待核对']
+          if(t.quality&&t.quality.status!=='passed')return ['error',t.quality.status==='failed'?'验收失败':'待复验']
+          return ['done','已完成']
+        }
+        const r=p?.receipt
+        if(t.status==='approval'||['paused','stopping'].includes(r?.state))return ['hold',r?.label||statusName(t.status)]
+        if(['running','recovering'].includes(t.status))return ['running',r?.label||statusName(t.status)]
+        if(['queued','pending'].includes(t.status))return ['wait',r?.label||'等待中']
+        return ['error',r?.label||statusName(t.status)]
+      }
+      // Replay only the recorded boundaries of the current runs. Missing receipts
+      // don't imply an execution, and a scrub never sends a scheduler command.
+      function workflowTimes(rows){
+        const times=new Set()
+        for(const row of rows){
+          const r=row.project?.receipt
+          if(!(Number.isFinite(r?.started)&&r.started>0))continue
+          row.start=r.started;times.add(row.start)
+          if(Number.isFinite(r.ended)&&r.ended>=row.start&&['done','blocked','cancelled','rejected','interrupted','failed'].includes(row.t.status)){
+            row.end=r.ended;times.add(row.end)
+          }
+        }
+        return [...times].sort((a,b)=>a-b)
+      }
+      function WorkflowGraph({tasks,relations,pick,who,record,plan,projectOf,members}){
+        const [width,size]=useState(320),surface=useRef(null),dialog=useRef(null),viewport=useRef(null)
+        const [wide,expand]=useState(false),[space,measure]=useState([1100,530]),[zoom,magnify]=useState(null)
+        const [at,seek]=useState(null),[playing,play]=useState(false)
+        const rows=tasks.map(t=>{
+          const project=t.run?projectOf(t,t.run):null
+          return {t,project,state:workflowState(t,project,plan.draft.includes(t))}
+        })
+        const times=workflowTimes(rows)
+        const frame=wide?times.indexOf(at):-1,replaying=frame>=0
+        const rewind=()=>{play(false);seek(null)}
+        const close=()=>{dialog.current?.close();expand(false);rewind();magnify(null)}
+        const slide=i=>{play(false);seek(times[i]??null)}
+        useEffect(()=>{rewind()},[plan.version])
+        useEffect(()=>{
+          if(!playing)return
+          if(frame<0||frame>=times.length-1){play(false);return}
+          const timer=setTimeout(()=>seek(times[frame+1]),1100)
+          return ()=>clearTimeout(timer)
+        },[playing,frame,times[frame+1]])
+        if(replaying)for(const row of rows){
+          if(!row.start)row.state=row.t.run?['wait','无时间记录']:['wait','未开始']
+          else if(at<row.start)row.state=['wait','未开始']
+          else if(!row.end||at<row.end)row.state=row.end?['running','执行中']:['running','已启动']
+          else if(row.t.status==='done')row.state=['done','已结束']
+        }
+        const byId=new Map(rows.map(r=>[r.t.id,r]))
+        const selected=rows.find(r=>relations.get(r.t.id)?.side==='selected')
+        const count=side=>rows.filter(r=>relations.get(r.t.id)?.side===side).length
+        const stat=s=>rows.filter(r=>r.state[0]===s).length
+        const layout=workflowLayout(tasks,width,wide)
+        // On narrow screens start at a readable size. Only fit the entire
+        // plan at a smaller scale when requested explicitly.
+        const fit=Math.max(.05,Math.min(1.2,(space[0]-12)/layout.width,(space[1]-12)/layout.height))
+        const scale=wide?(zoom===null?Math.max(.85,fit):zoom||fit):1
+        const minZoom=Math.min(.4,fit)
         onLayout(()=>{
           const el=surface.current
           if(!el)return
@@ -5445,36 +5738,110 @@ window.__ModuleLoader__.load({
           const observer=new ResizeObserver(resize)
           observer.observe(el)
           return ()=>observer.disconnect()
-        },[layout.height])
-        return box('at26-fields',
-          box('at14-caption at9-subtle',selected?
-            h(React.Fragment,null,h('strong',null,selected.id),
-              h('span',{'data-relation':'upstream',className:'at42-badge'},'上游 '+count('upstream')),
-              h('span',{'data-relation':'downstream',className:'at42-badge'},'下游 '+count('downstream')),
-              btn('清除高亮',()=>pick(null),'at9-link')):
-            '点选步骤查看全部上下游，箭头指向下游。'),
-          h('div',{className:'at14-graph',ref:surface,tabIndex:0,role:'group','aria-label':'多步计划依赖图'},
-            h('div',{className:'at14-map',style:{height:layout.height}},
-              h('svg',{className:'at14-lines','aria-hidden':true,viewBox:'0 0 '+width+' '+layout.height,preserveAspectRatio:'none'},
-                ...layout.edges.map(({from,to,d})=>{
-                  const a=relations.get(from.s.id)?.side,b=relations.get(to.s.id)?.side
-                  const side=!selected?undefined:a==='upstream'&&['upstream','selected'].includes(b)?'upstream':
-                    b==='downstream'&&['downstream','selected'].includes(a)?'downstream':'other'
-                  return h('path',{key:from.s.id+':'+to.s.id,className:'at14-edge',d,
-                    'data-from':from.s.id,'data-to':to.s.id,'data-relation':side})
-                })),
-              ...layout.nodes.map(e=>{
-                const t=e.s,r=relations.get(t.id),name=t.id+' · '+who(t.member)
-                return h('button',{key:t.id,type:'button',className:'at14-node',title:name+' · '+t.task,
-                  'data-workflow-pick':t.id,'data-relation':r?.side,'data-distance':r?.depth,
-                  'aria-pressed':r?.side==='selected',onClick:()=>pick(t.id),
-                  style:{left:100*(e.x-e.w/2)/width+'%',top:e.y,width:100*e.w/width+'%',height:e.h}},
-                  span('at9-row',h('b',{className:'at9-ell at9-fill'},name),r&&r.side!=='other'&&span('at42-badge',r.label)),
-                  span('at9-ell at14-todo',t.task))
-              }))),
+        },[])
+        onLayout(()=>{
+          if(!wide)return
+          const el=viewport.current,modal=dialog.current
+          if(!el||!modal)return
+          if(!modal.open)modal.showModal()
+          const resize=()=>measure([el.clientWidth,el.clientHeight])
+          resize()
+          if(typeof ResizeObserver==='undefined')return
+          const observer=new ResizeObserver(resize)
+          observer.observe(el)
+          return ()=>observer.disconnect()
+        },[wide])
+        onLayout(()=>{
+          if(!wide||!selected)return
+          const el=viewport.current,entry=layout.nodes.find(e=>e.s.id===selected.t.id)
+          if(!el||!entry)return
+          if(el.scrollWidth>el.clientWidth)el.scrollLeft=(entry.x+layout.w/2)*scale-el.clientWidth/2
+          if(el.scrollHeight>el.clientHeight)el.scrollTop=(entry.y+layout.h/2)*scale-el.clientHeight/2
+        },[wide,scale,selected?.t.id,space[0],space[1]])
+        const control=(icon,label,fn,disabled=false,text='')=>h('button',{type:'button',className:'at50-control',
+          title:label,'aria-label':label,onClick:fn,disabled},glyph(icon),text)
+        const status=([tone,label])=>span('at50-label',glyph(({done:'check',running:'pulse',error:'info',draft:'panel',hold:'pause'})[tone]||'clock'),label)
+        const edge=({from,to,d,end})=>{
+          const a=relations.get(from.s.id)?.side,b=relations.get(to.s.id)?.side
+          const side=!selected?undefined:a==='upstream'&&['upstream','selected'].includes(b)?'upstream':
+            b==='downstream'&&['downstream','selected'].includes(a)?'downstream':'other'
+          const done=byId.get(from.s.id).state[0]==='done',active=done&&byId.get(to.s.id).state[0]==='running'
+          return h('g',{key:JSON.stringify([from.s.id,to.s.id]),className:'at50-trace',
+            'data-tone':active?'running':done?'done':'wait','data-relation':side,'data-from':from.s.id,'data-to':to.s.id},
+            h('path',{d}),active&&h('path',{d,className:'at50-stream'}),
+            h('path',{className:'at50-arrow',d:'M'+(to.x-2)+' '+end+' l-6 -3.5 v7Z'}))
+        }
+        const member=row=>row.project?.name||who(row.t.member)
+        const card=e=>{
+          const t=e.s,r=relations.get(t.id),row=byId.get(t.id),name=member(row),agent=members.find(m=>m.id===t.member)
+          const title=[t.id,name,row.state[1],t.task,!replaying&&t.reason].filter(Boolean).join(' · ')
+          return h('button',{key:t.id,type:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
+            'data-workflow-pick':t.id,'data-relation':r?.side,'data-distance':r?.depth,
+            'aria-pressed':r?.side==='selected',onClick:()=>pick(t.id),
+            style:{left:e.x,top:e.y,width:layout.w,height:layout.h}},
+            span('at50-id',span('at9-ell',t.id),wide&&status(row.state)),
+            (wide||layout.w>=62)&&span('at50-title',t.task),
+            wide&&span('at50-person',agent?face(agent,20):glyph('team'),span('at9-ell',name),
+              r&&r.side!=='other'&&span('at50-tag',r.label)))
+        }
+        const map=()=>h('div',{className:'at50-area',style:{width:Math.ceil(layout.width*scale),height:Math.ceil(layout.height*scale)}},
+          h('div',{style:{width:layout.width,height:layout.height,transform:'scale('+scale+')',transformOrigin:'0 0'}},
+            h('svg',{className:'at50-wires',width:layout.width,height:layout.height,'aria-hidden':true},...layout.edges.map(edge)),
+            ...layout.nodes.map(card)))
+        const inspector=()=>{
+          if(!selected)return box('at50-hint',glyph('info'),wide?'点选步骤查看前置依赖、执行成员和调用记录':'点选步骤查看上下游')
+          const {t,project:p,state}=selected,r=p?.receipt
+          const jump=(id,side)=>h('button',{type:'button',key:id,title:byId.get(id).t.task,
+            className:'at50-control at50-jump at50-'+side,onClick:()=>pick(id)},id)
+          const parents=t.after.filter(id=>byId.has(id)),children=tasks.filter(s=>s.after.includes(t.id))
+          const stats=[member(selected),!replaying&&(p?.model||t.model),!replaying&&elapsed(r?.elapsedMs),!replaying&&tokensLabel(r?.tokens)].filter(Boolean)
+          return h('div',{className:'at50-info','data-tone':state[0]},
+            box('at50-row',h('strong',{className:'at9-ell'},t.id),status(state),span('at50-up','上游 '+count('upstream')),
+              span('at50-down','下游 '+count('downstream')),control('x','清除高亮',()=>pick(null))),
+            box('at50-text',t.task),
+            wide&&(parents.length>0||children.length>0)&&box('at50-row',
+              parents.length>0&&span('at50-up','直接上游'),...parents.map(id=>jump(id,'up')),
+              children.length>0&&span('at50-down','直接下游'),...children.map(s=>jump(s.id,'down'))),
+            !replaying&&t.reason&&box('at50-reason',t.reason),
+            box('at50-row',span('at9-fill',stats.join(' · ')),t.run&&(!replaying||at>=selected.start)&&record(t,t.run,wide?close:null)))
+        }
+        const done=stat('done'),running=stat('running')
+        const meter=()=>box('at50-meter',...rows.map(row=>h('i',{key:row.t.id,'data-tone':row.state[0],title:row.t.id+' · '+row.state[1]})))
+        const transport=()=>times.length>1&&box('at50-player',
+          control('backStep','上一个时间点',()=>slide(replaying?frame-1:times.length-1),frame===0),
+          control(playing?'pause':'play',playing?'暂停回放':'播放回执',()=>{
+            if(!replaying||frame===times.length-1)seek(times[0])
+            play(!playing)
+          }),
+          control('step','下一个时间点',()=>slide(frame+1),!replaying||frame===times.length-1),
+          h('input',{type:'range',min:0,max:times.length-1,value:replaying?frame:times.length-1,
+            'aria-label':'回放进度',onChange:e=>slide(Number(e.target.value))}),
+          replaying&&h('time',{title:recordDate(at)},clockTime(at)),
+          replaying?control('reset','返回当前状态',rewind,false,'返回当前'):span('at50-muted','回放执行记录'))
+        return box('at50-wrap',
+          box('at50-row at50-summary',glyph('branch'),h('strong',null,'计划调用链'),
+            span('at9-fill',stat('done')+' / '+tasks.length),h('button',{type:'button',className:'at50-control at50-open',
+              'aria-haspopup':'dialog',onClick:()=>expand(true)},glyph('expand'),'展开')),
+          h('div',{className:'at50-surface',ref:surface,tabIndex:0,role:'group','aria-label':'多步计划依赖图'},
+            wide?h('div',{style:{height:144}}):map()),
+          !wide&&inspector(),
           layout.missing>0&&box('at9-error','部分依赖未能核对，请刷新计划。'),
-          selected&&box('at9-row',span('at9-fill at9-small',selected.id+' · '+selected.task.slice(0,90)),
-            selected.run?record(selected,selected.run):span('at9-subtle','尚未执行')))
+          wide&&h('dialog',{className:'at50-dialog',ref:dialog,'aria-label':'多步计划调用链',
+            onCancel:e=>{e.preventDefault();close()},onClick:e=>{if(e.target===dialog.current)close()}},
+            box('at50-shell',
+              box('at50-head',span('at50-mark',glyph('branch')),
+                box('at9-fill',box('at50-eyebrow','多步计划',span('at50-mode',replaying?'执行回放':plan.draft.length?'含草案':'当前进度')),
+                  h('strong',{className:'at9-ell',title:plan.goal},plan.goal)),
+                control('x','关闭调用链',close)),
+              box('at50-ribbon',box('at50-progress',span('at50-done',done+' / '+tasks.length+' 完成'),meter()),
+                running>0&&span('at50-running',glyph('pulse'),running+' 项执行中'),
+                stat('error')>0&&span('at50-reason',stat('error')+' 项需处理'),
+                span('at50-muted',layout.edges.length+' 条依赖'),
+                box('at50-zoom',control('minus','缩小',()=>magnify(Math.max(minZoom,scale-.15)),scale<=minZoom),
+                  h('button',{className:'at50-control',type:'button',title:'适应画布','aria-label':'适应画布',onClick:()=>magnify(0)},Math.round(scale*100)+'%'),
+                  control('plus','放大',()=>magnify(Math.min(2,scale+.15)),scale>=2))),
+              h('div',{className:'at50-surface',ref:viewport,tabIndex:0,role:'group','aria-label':'计划依赖画布'},map()),
+              transport(),box('at50-inspect',inspector()))))
       }
       function WorkflowPanel({sid,data,focus,nav}){
         const plans=data.workflows||[],templates=data.workflowTemplates||[]
@@ -5530,10 +5897,10 @@ window.__ModuleLoader__.load({
         const pick=id=>{select(w.id);highlight(id===node?null:id)}
         const projectOf=(t,run)=>run&&data.projects.find(p=>p.run===run&&(!p.workflow||p.workflow===w.id)&&
           (!p.node||p.node===t.id)&&(run!==t.run||!t.thread||t.thread===p.thread))
-        const record=(t,run)=>{
+        const record=(t,run,beforeOpen)=>{
           const p=projectOf(t,run)
           return p?h('button',{type:'button',className:'at9-link at42-call','data-call-record':run,
-            onClick:()=>openRun(sid,p)},'调用记录 ↗'):span('at9-subtle','暂无调用记录')
+            onClick:()=>{beforeOpen?.();openRun(sid,p)}},'调用记录 ↗'):span('at9-subtle','暂无调用记录')
         }
         const preview=async(t,v,includeSource=false,note='')=>{
           if(lock.current||!v.available)return
@@ -5685,7 +6052,7 @@ window.__ModuleLoader__.load({
           w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
           w.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,anchor:w.anchor}),
           started&&h('div',{className:'at9-subtle',role:'status'},started),
-          tasks.length>0&&h(WorkflowGraph,{key:w.id,tasks,relations,pick,who,record}),
+          tasks.length>0&&h(WorkflowGraph,{key:w.id,tasks,relations,pick,who,record,plan:w,projectOf,members:data.members}),
           ...w.tasks.map(t=>step(t)),
           w.draft.length>0&&box('at26-fields',h('strong',null,w.tasks.length?'待确认的追加步骤':'待确认的分工'),
             ...w.draft.map(t=>step(t,true)),
@@ -5696,8 +6063,8 @@ window.__ModuleLoader__.load({
             claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
           w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))
         return h('section',{ref:root,className:'at18-board at26-fields','aria-label':'多步计划'},
-          h('button',{type:'button',className:'at9-link at9-row at26-knowledge','aria-expanded':open,onClick:()=>expand(!open)},
-            glyph(open?'down':'chev'),h('strong',null,'多步计划'),ready.length?span('at9-count',ready.length+' 待确认'):span('at9-count',plans.length)),
+          toolHeading('panel','多步计划',open,()=>expand(!open),'at26-knowledge',
+            ready.length?span('at9-count at26-pending',ready.length+' 待确认'):span('at9-count',plans.length)),
           open&&box('at26-fields',issue&&box('at9-error',issue),
             form?editor():h(React.Fragment,null,
               box('at9-links',claim('新建计划',()=>start('draft'),false,!data.groupDelegate),
@@ -5712,12 +6079,17 @@ window.__ModuleLoader__.load({
                 box('at9-links',btn('确认',()=>act({...ask,name}),'at9-primary',pending||ask.op==='saveTemplate'&&!name.trim()),
                   claim('取消',()=>confirm(null),true))))))
       }
+      function toolHeading(icon,title,expanded,onClick,cls='',meta=null){
+        return h('button',{type:'button',className:'at9-link at9-row at26-tool '+cls,'aria-expanded':expanded,onClick},
+          glyph(icon),h('strong',{className:'at9-fill'},title),meta,glyph(expanded?'down':'chev','at26-caret'))
+      }
       function GroupMailbox({sid,data}){
         if(!data.groupMail?.length)return null
         const find=run=>data.projects.find(p=>p.run===run)
         const member=(name,run)=>find(run)?btn(name,()=>viewRun(sid,find(run)),'at9-link'):name
         return h('details',{className:'at18-board at28-mail'},
-          h('summary',{style:{cursor:'pointer'}},'成员往来 · '+data.groupMail.length),
+          h('summary',{className:'at26-tool'},glyph('chat'),h('strong',{className:'at9-fill'},'成员往来'),
+            span('at9-count',data.groupMail.length),glyph('chev','at26-caret')),
           box('at9-subtle','最近 80 条。普通消息不唤醒空闲成员。求助可触发一次文字答疑。'),
           ...data.groupMail.map(m=>h('div',{key:m.mailId,className:'at26-fields',style:{overflowWrap:'anywhere'}},
             box('at9-row',member(m.from,m.srcRun),'→',member(m.to,m.dstRun),span('at9-small',m.label)),
@@ -5825,7 +6197,7 @@ window.__ModuleLoader__.load({
                       span('at19-metrics',(elapsed(stats.elapsedMs)||'耗时待统计')+' · '+(tokensLabel(stats.tokens)||'Token 待统计'))))),
                 more&&h('button',{type:'button',className:'at9-icon at37-actions',title:'管理分工',
                   'aria-label':'管理 '+name+' 的分工','aria-expanded':selectedRun,
-                  onClick:()=>select(selectedRun?null:p.run)},'•••')),
+                  onClick:()=>select(selectedRun?null:p.run)},glyph('more'))),
               branch(n.run,depth+1))
           }
           const branch=(parent,depth)=>{
@@ -5847,9 +6219,9 @@ window.__ModuleLoader__.load({
                 h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
                 span('at19-status '+tone,summary),glyph(expanded?'down':'chev')),
               span('at19-message',label))),
+            expanded&&branch('root',1),
             expanded&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
               h(WorkControls,{key:w.anchor,sid,data,anchor:w.anchor})),
-            expanded&&branch('root',1),
             chosen&&data.canPost&&box('at19-info',
               box('at9-row at19-detailHead',h('strong',{className:'at9-fill'},chosen.name+' · 管理分工'),
                 h('button',{type:'button',className:'at9-icon','aria-label':'关闭分工操作',onClick:()=>select(null)},glyph('x'))),
@@ -5928,12 +6300,11 @@ window.__ModuleLoader__.load({
         const finished=p=>data.group&&p.status==='done'&&!p.paused&&!p.queued&&!p.resumable&&
           (!p.validation?.current||p.validation.state==='passed')
         const liveItems=items.filter(p=>!finished(p)),doneItems=items.filter(finished)
-        const statusOf=a=>{
-          const state=data.health?.find(m=>m.id===a.id)
-          if(!state)return null
+        const checkInfo=(a,state)=>{
+          if(!state)return ''
           const reply=state.leader&&data.group?.findLast(m=>m.agent===a.id&&m.key?.startsWith('a:')&&!m.deleted)
-          if(reply?.time&&(!state.checked||reply.time>state.checked))return box('at9-subtle at17-member',state.state+' · 本群已回复 · '+format(reply.time))
-          return box('at9-subtle at17-member',state.state+' · '+state.result+(state.checked?' · '+format(state.checked)+' · '+state.elapsed+' ms':''))
+          if(reply?.time&&(!state.checked||reply.time>state.checked))return '本群已回复 · '+format(reply.time)
+          return (state.result||'未检测')+(state.checked?' · '+format(state.checked)+' · '+state.elapsed+' ms':'')
         }
         const checkTeam=()=>act(async()=>{
           if(!probe||data.kind!=='team'||!canManage)return
@@ -5941,17 +6312,24 @@ window.__ModuleLoader__.load({
           try{await api('checkMembers',{session:sid,bindingId:data.bindingId,confirmed:true})}
           finally{checking(false)}
         })
-        const person=a=>h('div',{key:a.id,className:'at9-person','data-leader':a.id===data.leader,'data-disabled':!a.enabled},face(a,31),
-          box('at9-fill',box('at9-row',h('strong',{className:'at9-ell'},a.name),span('at9-role at9-ell',dutyOf(a))),
-            h('div',{className:'at9-ell at9-subtle',title:a.model},!a.enabled&&!data.denied?'已停用 · ':'',a.model),statusOf(a)),
-          mayPost(data)&&taskMember(data,a)&&h('button',{type:'button',className:'at9-at','aria-label':'点名 '+a.name,title:'点名 '+a.name,
-            onClick:()=>act(()=>{mention(sid,data.team,a);if(right?.isFullscreen())hide?.()})},'@'))
+        const person=a=>{
+          const health=data.health?.find(m=>m.id===a.id)
+          const state=health?.state||(!a.enabled&&!data.denied?'已停用':'')
+          const details=[a.model,checkInfo(a,health)].filter(Boolean).join(' · ')
+          return h('div',{key:a.id,className:'at9-person','data-leader':a.id===data.leader,'data-disabled':!a.enabled},face(a,32),
+            box('at9-fill',box('at9-row',h('strong',{className:'at9-ell',title:a.name},a.name),span('at9-role at9-ell',dutyOf(a))),
+              h('div',{className:'at9-ell at9-subtle at17-member',title:details},details)),
+            state&&h('span',{className:'at26-presence','data-state':state},state),
+            mayPost(data)&&taskMember(data,a)&&h('button',{type:'button',className:'at9-at','aria-label':'点名 '+a.name,title:'点名 '+a.name,
+              onClick:()=>act(()=>{mention(sid,data.team,a);if(right?.isFullscreen())hide?.()})},glyph('at')))
+        }
         const priority=a=>a.id===data.leader?0:currentRun(a.state)?1:a.enabled?2:3
         const members=data.group?data.members.slice().sort((a,b)=>priority(a)-priority(b)):data.members
         const previewCount=data.group?Math.max(4,members.filter(a=>priority(a)<2).length):members.length
         const roster=h('section',{className:'at26-members','aria-label':'团队成员'},
           h('h3',null,glyph('team'),data.group?'固定成员':'团队成员',span('at9-count',members.length),
-            canManage&&data.health&&btn(probing?'检测中…':'测试响应',()=>setProbe(!probe),'at9-link at17-probe',busy)),
+            canManage&&data.health&&h('button',{type:'button',className:'at9-link at17-probe',disabled:busy,'aria-expanded':probe,
+              onClick:()=>setProbe(!probe)},glyph('pulse'),probing?'检测中…':'测试响应')),
           probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
             box('at9-links',btn('确认检测',checkTeam,'at9-primary at17-test',busy),btn('取消',()=>setProbe(false),'at9-link',busy))),
           ...(fullTeam?members:members.slice(0,previewCount)).map(person),
@@ -5969,27 +6347,27 @@ window.__ModuleLoader__.load({
             ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
               onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
           !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
-          h(CallTree,{key:sid,sid,data,selected,select,nav}),
-          data.canPost&&h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),
-          h(GroupMailbox,{sid,data}),
-          data.canPost&&h(GroupOverview,{key:sid+data.bindingId,sid,data,select}),
-          data.canPost&&h(Usage49,{key:'usage-'+sid+data.bindingId,data}),
-          data.canPost&&h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data}),
-          data.canPost&&h(Knowledge,{key:data.bindingId,sid,data,remember:options?.remember,nav}))
+          h(CallTree,{key:sid,sid,data,selected,select,nav}))
+        const groupTools=data.group&&data.canPost
+        const directory=directoryName(data)
+        const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
         const extra=(icon,label,fn,cls='',disabled=false)=>h('button',{type:'button',className:'at9-link '+cls,
           onClick:()=>{showExtras(false);return fn()},disabled},glyph(icon),label)
         return h('aside',{className:'at9 at9-side at10-space notranslate',lang:'zh-CN',translate:'no','aria-label':'团队工作区',
           onKeyDown:e=>{
             if(extras&&e.key==='Escape'){e.preventDefault();e.stopPropagation();showExtras(false);toolsButton.current?.focus()}
           }},
-          box('at9-sideTop',box('at9-row at26-headline',h(Icon,{size:20}),h('h2',{className:'at9-ell at9-fill',title:data.name},data.name),
-            hide&&h('button',{type:'button',title:'收起团队面板','aria-label':'收起团队面板',className:'at9-icon',onClick:hide},glyph('right'))),
-            h('div',{className:'at9-subtle at9-ell',title:data.workspace},directoryName(data)+' · '+routeLabel(data)),
-            h('nav',{className:'at26-nav','aria-label':'会话与任务'},
-              window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
-              h('button',{type:'button',className:'at9-link at26-toggle',ref:toolsButton,'aria-expanded':extras,
-                onClick:()=>showExtras(!extras)},'更多',glyph('down'))),
+          box('at9-sideTop',
+            box('at9-row at26-headline',span('at26-emblem',h(Icon,{size:20})),
+              box('at9-fill',h('h2',{className:'at9-ell',title:data.name},data.name),
+                h('div',{className:'at9-subtle at9-ell',title:data.workspace},subtitle)),
+              h('nav',{className:'at26-nav','aria-label':'会话与任务'},
+                h('button',{type:'button',className:'at9-link at26-toggle',ref:toolsButton,'aria-expanded':extras,
+                  onClick:()=>showExtras(!extras)},'更多',glyph('down'))),
+              hide&&h('button',{type:'button',title:'收起团队面板','aria-label':'收起团队面板',className:'at9-icon',onClick:hide},glyph('right'))),
+            window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
             extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
+              groupTools&&h(ReadingMode,{sid,data}),
               extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy),
               window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
               !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
@@ -5997,9 +6375,16 @@ window.__ModuleLoader__.load({
           h('div',{className:'at9-scroll',ref:scroll},
             board,
             data.group&&roster,
-            canManage&&h(AttentionCenter,{key:sid,native:true,
-              automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
-              sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)}),
+            (canManage||groupTools||data.group&&data.groupMail?.length>0)&&box('at26-toolbox',
+              groupTools&&h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),
+              data.group&&h(GroupMailbox,{sid,data}),
+              groupTools&&h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data}),
+              groupTools&&h(Knowledge,{key:data.bindingId,sid,data,remember:options?.remember,nav}),
+              groupTools&&h(Usage49,{key:'usage-'+sid+data.bindingId,data}),
+              groupTools&&h(GroupOverview,{key:sid+data.bindingId,sid,data,select}),
+              canManage&&h(AttentionCenter,{key:sid,native:true,
+                automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
+                sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)})),
             issue&&box('at9-error',issue),
             data.denied&&box('at9-error',data.denied),
             window&&t&&h(WindowContent,{key:t.thread,sid,data,options,nav,busy,act,archive}),
@@ -6038,8 +6423,7 @@ window.__ModuleLoader__.load({
         if(!runs.size)return null
         const count=n=>n.toLocaleString('zh-CN')+' Token'
         return h('section',{className:'at18-board at26-fields','aria-label':'本群成员用量'},
-          h('button',{className:'at9-link at9-row',type:'button','aria-expanded':open,onClick:()=>toggle(!open)},
-            glyph(open?'down':'chev'),h('strong',null,'成员用量'),span('at9-subtle',missing===runs.size?'待上报':count(tokens))),
+          toolHeading('chart','成员用量',open,()=>toggle(!open),'',span('at9-subtle',missing===runs.size?'待上报':count(tokens))),
           open&&h(React.Fragment,null,
             ...[...totals].sort((a,b)=>b[1].tokens-a[1].tokens).map(([id,t])=>
               h('div',{key:id,className:'at9-row'},span('at9-fill at9-ell',t.name+' · '+t.count+' 项'),
@@ -6139,7 +6523,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.49.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.49.7',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

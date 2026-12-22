@@ -262,7 +262,7 @@ function planFixture42(t){
     preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
   const mount=async()=>{
     const v=childView(f,await f.side(),'WorkflowPanel')
-    await press(v,'at26-knowledge')
+    if(!v.find('at26-knowledge').props['aria-expanded'])await press(v,'at26-knowledge')
     return v
   }
   return {...f,w,preview,mountPanel:mount}
@@ -294,6 +294,81 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   assert.equal(card('A').props['data-relation'],'selected')
   card('A').children[0].props.onClick();panel.render()
   assert.equal(card('X').props['data-relation'],undefined)
+})
+
+test('plan map lays out a fork and two joins left to right and keeps the direct inputs reachable',async t=>{
+  const f=planFixture42(t)
+  const shape=[['A',[]],['B',['A']],['C',['A']],['D',['B']],['E',['C']],['F',['C']],['G',['E','F']],['H',['D','G']]]
+  f.w.tasks=shape.map(([id,after])=>({...f.w.tasks[0],id,after,task:'任务 '+id,run:null,status:'queued'}))
+  const panel=await f.mountPanel()
+  const graph=()=>childView(f,panel,'WorkflowGraph')
+  const compact=graph()
+  const edges=view=>view.scope.nodes.filter(n=>n.props['data-from'])
+  const step=(v,id)=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id)
+  assert.equal(edges(compact).length,9)
+  step(compact,'G').props.onClick();panel.render()
+  const v=graph()
+  v.find('at50-open').props.onClick();v.render()
+  assert.equal(edges(v).length,9)
+  for(const {props:p} of edges(v)){
+    const from=step(v,p['data-from']).props.style,to=step(v,p['data-to']).props.style
+    assert.ok(from.left+from.width<to.left)
+  }
+  for(const id of ['G','H']){
+    const incoming=edges(v).filter(e=>e.props['data-to']===id)
+    assert.equal(incoming.length,2)
+    assert.notEqual(incoming[0].children.at(-1).props.d,incoming[1].children.at(-1).props.d)
+  }
+  assert.match(edges(v).find(n=>n.props['data-from']==='D').children[0].props.d,/ H/)
+  const links=v.scope.nodes.filter(n=>n.props.className?.includes('at50-jump'))
+  assert.deepEqual(links.map(n=>n.label),['E','F','H'])
+  links[1].props.onClick();panel.render()
+  assert.equal(step(graph(),'F').props['data-relation'],'selected')
+  assert.equal(step(graph(),'E').props['data-relation'],'other')
+})
+
+test('workflow graph reports draft, approval, validation and missing-delivery status independently',async t=>{
+  const f=planFixture42(t)
+  const [e,x,d,b,c]=f.w.tasks
+  e.status='approval';x.quality={status:'failed'};d.reason='缺少可用的公开交付';b.supersededBy='review';c.status='running'
+  f.w.draft=[{...e,id:'review',run:undefined,after:['E']}]
+  const panel=await f.mountPanel(),v=childView(f,panel,'WorkflowGraph')
+  const tone=id=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id).props['data-tone']
+  assert.deepEqual(['E','X','D','B','C','A','review'].map(tone),['hold','error','error','review','running','done','draft'])
+  v.find('at50-open').props.onClick();v.render()
+  assert.equal(v.find('at50-player'),undefined)
+})
+
+test('scrubbing the workflow graph only uses current matched receipt times and never schedules work',async t=>{
+  const f=planFixture42(t)
+  const receipt=(id,start,end)=>Object.assign(f.feed.projects.find(p=>p.run===id).receipt,{started:start,ended:end})
+  receipt('A1',100,200)
+  receipt('A2',1000,2000)
+  receipt('B2',2000,3000)
+  receipt('C2',3000,4000)
+  receipt('Y2',100,200)
+  f.feed.projects.find(p=>p.run==='Y2').workflow='another'
+  const panel=await f.mountPanel(),v=childView(f,panel,'WorkflowGraph')
+  const current=f.calls.length
+  const control=label=>v.scope.nodes.find(n=>n.props['aria-label']===label)
+  const tone=id=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id).props['data-tone']
+  v.find('at50-open').props.onClick();v.render()
+  assert.equal(control('回放进度').props.max,3)
+  control('播放回执').props.onClick();v.render()
+  assert.equal(tone('A'),'running')
+  assert.equal(tone('B'),'wait')
+  control('回放进度').props.onChange({target:{value:'1'}});v.render()
+  assert.equal(tone('A'),'done')
+  assert.equal(tone('B'),'running')
+  assert.equal(tone('Y'),'wait')
+  control('下一个时间点').props.onClick();v.render()
+  assert.equal(tone('C'),'running')
+  control('返回当前状态').props.onClick();v.render()
+  assert.equal(tone('C'),'done')
+  assert.equal(tone('Y'),'done')
+  control('关闭调用链').props.onClick();v.render()
+  assert.equal(v.find('at50-dialog'),undefined)
+  assert.equal(f.calls.length,current)
 })
 
 test('old delivery preview exposes files, keeps the exact old run and binds one confirmation to the chosen scope',async t=>{
@@ -432,7 +507,9 @@ test('the native mailbox displays directed messages, delivery receipts and repli
     {mailId:'m2',from:'乙',to:'丙',label:'已回应',intent:'support',text:'单位呢',answer:'万元'}]
   const pane=await f.side()
   const mail=childView(f,pane,'GroupMailbox')
-  assert.match(mail.scope.text,/成员往来 · 2.*甲→乙已排队.*更新资料.*乙→丙已回应.*单位呢.*万元/)
+  assert.equal(mail.find('at26-tool').type,'summary')
+  assert.equal(mail.find('at9-count').label,'2')
+  assert.match(mail.scope.text,/成员往来.*甲→乙已排队.*更新资料.*乙→丙已回应.*单位呢.*万元/)
   assert.equal(f.feed.group.length,0)
 })
 
@@ -877,6 +954,35 @@ test('a mention renumbers pasted pictures after deletion without modifying surro
   input.occurrences=[{source:'reference'}]
   await assert.rejects(claim.submit(body,sessionContext,images),/引用/)
   assert.equal(remote.length,1)
+})
+
+test('reading modes live under More, leaving a blank composer clear and the question filter in the session header',async t=>{
+  const f=workspaceFixture(t)
+  Object.assign(f.feed,{group:[],groupDelegate:true})
+  const dock=await f.dock(),rows=childView(f,dock,'GroupRows')
+  assert.equal(rows.scope.text,'')
+  assert.equal(rows.scope.nodes.some(n=>n.type==='select'),false)
+  const pane=await f.side()
+  assert.equal(pane.scope.nodes.some(n=>n.type?.name==='ReadingMode'),false)
+  await press(pane,'at26-toggle')
+  const modes=childView(f,pane,'ReadingMode')
+  const active=view=>view.scope.nodes.find(n=>n.props['aria-pressed'])?.label
+  assert.equal(active(modes),'协作')
+  for(const label of ['详细','精简']){
+    modes.scope.nodes.find(n=>n.type==='button'&&n.label===label).props.onClick()
+    modes.render()
+    assert.equal(active(modes),label)
+  }
+  await press(pane,'at26-toggle')
+  await press(pane,'at26-toggle')
+  assert.equal(active(childView(f,pane,'ReadingMode')),'精简')
+  const item=dock.scope.nodes.find(n=>n.type?.name==='GroupRows')
+  const data={...f.feed,group:[{key:'u:demo',mine:true,text:'测试问题',time:100}]}
+  f.slot('conversation.session.header.utilities:local-agent-teams')
+  const filled=f.mount(item.type,{...item.props,data})
+  assert.ok(control(filled,'筛选问题'))
+  assert.equal(filled.scope.nodes.filter(n=>n.type==='select').length,1)
+  assert.ok(filled.scope.nodes.some(n=>n.type==='portal'&&n.props.target==='header'&&n.label.includes('测试问题')))
 })
 
 test('team actions mount on the native bar and header for the same session only',async t=>{
@@ -1435,6 +1541,8 @@ test('team pane prioritizes its call tree and fixed members, with settings and w
   const nodes=view.scope.nodes
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')>=0)
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')<nodes.indexOf(view.find('at26-members')))
+  assert.ok(nodes.indexOf(view.find('at26-members'))<nodes.findIndex(n=>n.type?.name==='WorkflowPanel'))
+  assert.match(view.find('at26-headline').label,/内容团队.*north · 团队会话.*更多/)
   assert.match(view.find('at26-members').label,/固定成员7.*小鲸.*成员4/s)
   assert.doesNotMatch(view.scope.text,/成员3|插件负责提供能力|高级工作台|工作区管理|团队设置/)
   assert.equal(view.find('at10-assistant'),undefined)
@@ -1448,6 +1556,26 @@ test('team pane prioritizes its call tree and fixed members, with settings and w
   await press(view,'at10-manageWorkspaces')
   assert.deepEqual(panels,['local-agent-teams-workspaces'])
   assert.equal(view.find('at26-tools'),undefined)
+})
+
+test('the sidebar separates live activity from health checks and keeps the question above branch controls',async t=>{
+  const f=workspaceFixture(t)
+  Object.assign(f.feed,{workspaceName:f.feed.name,groupDelegate:true,group:[{key:'u:1',mine:true,text:'帮我核对数字'}],
+    health:[{id:'lead',leader:true,state:'空闲',result:'未检测'},{id:'writer',state:'执行中',result:'未检测'}],
+    projects:[{member:'writer',name:'小鱼',run:'r',status:'running',sessionId:'member-r',title:'核对简报'}],
+    callChains:[{key:'u:1',source:'u:1',captain:true,created:1,nodes:[{run:'r',via:'dispatch'}]}],
+    workControls:[{anchor:'u:1',allRuns:['r'],released:[],version:2}]})
+  const pane=await f.side()
+  assert.equal(pane.find('at26-headline').label,'内容团队团队会话更多')
+  assert.deepEqual(pane.scope.nodes.filter(n=>n.props.className==='at26-presence').map(n=>n.label),['空闲','执行中'])
+  assert.equal(pane.find('at17-member').props.title,'local · 未检测')
+  assert.ok(control(pane,'点名 小鱼'))
+  const tree=childView(f,pane,'CallTree')
+  const rows=tree.scope.nodes
+  assert.ok(tree.find('at37-original')&&rows.indexOf(tree.find('at37-original'))<rows.findIndex(n=>n.type?.name==='WorkControls'))
+  await press(tree,'at19-root')
+  assert.ok(!tree.find('at37-original')&&!tree.scope.nodes.some(n=>n.type?.name==='WorkControls'))
+  assert.match(tree.scope.text,/帮我核对数字/)
 })
 
 test('unresolved work and validation stay visible in groups, with successful results and archives separately accessible',async t=>{
