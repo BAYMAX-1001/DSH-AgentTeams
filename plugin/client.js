@@ -725,6 +725,11 @@ window.__ModuleLoader__.load({
     .at47-options .at47-item>svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
     .at47-page .at47-note{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
     .at47-page .at47-note a{color:var(--at47-ink)}
+    .at47-page .at47-guide{background:var(--wash);border-radius:12px;padding:14px 16px}
+    .at47-guide a{color:var(--at47-ink);text-underline-offset:3px}
+    .at47-guide textarea{width:100%;font:13px/1.6 ui-monospace,monospace;resize:vertical;white-space:pre-wrap}
+    .at47-page button.at47-help{color:var(--at47-ink)}
+    .at47-page .at47-check{color:var(--at47-ink);font-size:13px}
     @container(max-width:420px){.at47-page .at-box{padding:13px}.at47-page .at47-target{padding:12px}.at47-page .at47-picker{gap:6px}}
     `
     function ChannelIcon({size=18}){
@@ -732,7 +737,60 @@ window.__ModuleLoader__.load({
         h('path',{d:'M19 11V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1v4l4-4h2M7 8h8M7 12h4'}),
         h('path',{d:'M15 15h6l-2-2m2 6h-6l2 2'}))
     }
+    function ChannelGuide(){
+      const [guide,setGuide]=useState(''),[error,fail]=useState(''),[copied,mark]=useState(false)
+      const area=useRef(null)
+      useEffect(()=>{
+        const ctrl=new AbortController()
+        api('channelGuide',{},ctrl.signal).then(({text})=>{
+          if(!text)throw Error('未找到接入指南')
+          if(!ctrl.signal.aborted)setGuide(text)
+        }).catch(()=>{if(!ctrl.signal.aborted)fail('无法读取接入指南，请检查插件内的 CHANNEL_ADAPTER.md。')})
+        return ()=>ctrl.abort()
+      },[])
+      const copy=async()=>{
+        try{await navigator.clipboard.writeText(guide);fail('');mark(true)}
+        catch{
+          mark(false);area.current?.focus();area.current?.select()
+          fail('请用 Ctrl+C 或 ⌘C 复制已选中的指南。')
+        }
+      }
+      return box('at47-guide at-stack',
+        h('strong',null,'接入其他消息渠道'),
+        box('at47-note','把指南交给开发智能体，并告诉它要接入的平台和网关项目位置。指南不含本机账号、密钥或会话记录。'),
+        guide&&row(btn(copied?'已复制指南':'复制给智能体',copy,'primary'),
+          h('a',{href:'data:text/markdown;charset=utf-8,'+encodeURIComponent(guide),download:'CHANNEL_ADAPTER.md'},'下载 Markdown')),
+        error&&h('div',{role:'alert',className:'at47-note'},error),
+        guide?h('textarea',{ref:area,'aria-label':'渠道接入指南',value:guide,readOnly:true,rows:8,spellCheck:false}):!error&&hint('读取指南中…'))
+    }
+    function QQInbound({source}){
+      const [last,record]=useState(source.inbound),[error,fail]=useState('')
+      useEffect(()=>{
+        const ctrl=new AbortController()
+        let timer
+        record(source.inbound);fail('')
+        async function verify(){
+          if(ctrl.signal.aborted)return
+          if(!document.hidden){
+            try{
+              const {inbound}=await api('qqRouteStatus',{peer:source.peer,session:source.session},ctrl.signal)
+              if(ctrl.signal.aborted)return
+              record(inbound);fail('')
+              if(inbound?.matched)return
+            }catch(e){if(ctrl.signal.aborted)return;fail(e.message)}
+          }
+          timer=setTimeout(verify,5000)
+        }
+        if(!source.inbound?.matched)timer=setTimeout(verify,3000)
+        return ()=>{clearTimeout(timer);ctrl.abort()}
+      },[source])
+      if(error)return hint(error)
+      if(!last)return hint('等待 QQ 来信验证。请从该来源发一条普通消息，群聊需 @机器人。')
+      return last.matched?box('at47-check','已核对 QQ 来信的目标会话 · ',new Date(last.at).toLocaleTimeString()):
+        h('div',{className:'at-error',role:'alert'},'最近一次 QQ 来信未能打开目标会话。请重新扫描并核对绑定。')
+    }
     function ChannelSessions(){
+      const [guide,showGuide]=useState(false)
       const [data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(true)
       const [type,setType]=useState(''),[peer,setPeer]=useState(''),[query,setQuery]=useState(''),[pick,setPick]=useState('')
       const [confirm,setConfirm]=useState(false),[notice,tell]=useState(''),[edit,setEdit]=useState(false)
@@ -755,7 +813,7 @@ window.__ModuleLoader__.load({
           setData(result);clear();setType(current?.type||'')
           setPeer(options.find(s=>s.peer===peer)?.peer||options[0]?.peer||'')
           if(change){
-            if(options.some(s=>s.peer===peer&&s.session===change.session))tell('已切换。后续消息将进入下方主会话。')
+            if(options.some(s=>s.peer===peer&&s.session===change.session))tell(type==='qq'?'已切换当前 QQ 来源的主会话。':'已切换。后续消息将进入下方主会话。')
             else setError('未能核实最新关联，请重新扫描。')
           }
         }catch(e){if(!ctrl.signal.aborted){setError(e.message);setData(null);clear()}}
@@ -783,7 +841,9 @@ window.__ModuleLoader__.load({
         !sources.length?'等待首条消息':sources.some(s=>s.writable)?'可配置':'仅查看')
       return box('at-home notranslate',h('style',null,style+channelStyle),
         box('at-stack at47-page',
-          line(h('h2',null,'消息渠道'),btn(busy?'正在读取…':'重新扫描',scan,'border',busy)),
+          line(h('h2',null,'消息渠道'),row(h('button',{type:'button',className:'at47-help','aria-expanded':guide,
+            onClick:()=>showGuide(!guide)},guide?'收起指南':'接入指南'),btn(busy?'正在读取…':'重新扫描',scan,'border',busy))),
+          guide&&h(ChannelGuide),
           h('p',null,'将外部消息接入 DSH 主会话，共用对话历史。选择团队会话后，由负责人接收消息。'),
           error&&h('div',{className:'at-error',role:'alert'},error),
           notice&&h('div',{role:'status',className:'at47-status'},notice),
@@ -802,6 +862,7 @@ window.__ModuleLoader__.load({
               source&&box('at-stack at47-target',line(h('strong',null,'当前主会话'),
                 box('at47-status',source.busy?'处理中':source.session?'已关联':'未关联')),
                 session(now,source.session),
+                type==='qq'&&source.session&&h(QQInbound,{key:source.peer+source.session,source}),
                 !edit&&row(btn(source.session?'切换主会话':'关联主会话',()=>setEdit(true),'border',!switchable),
                   source.busy?hint('等待当前工作完成后重新扫描。'):!source.writable&&hint('当前来源未开放切换。')))),
             source&&edit&&box('at-stack at-box',

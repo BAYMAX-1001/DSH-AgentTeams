@@ -12,14 +12,112 @@ export function qqGateways(ctx){
 }
 export function qqStatus(ctx){
   const routes=qqGateways(ctx)
-  return {qqGateways:routes.length,qqSources:peers(routes).length}
+  return {qqGateways:routes.length,qqSources:peers(routes).length,
+    qqGuarded:routes.filter(r=>observations.has(r.manager)).length}
 }
 const token=key=>createHash('sha256').update(key).digest('hex')
 const changed='QQ 会话已变更，请刷新后重试'
-function disk(prefs){
-  const data=JSON.parse(readFileSync(prefs.prefsPath,'utf8'))
-  need(data.sessionIds&&typeof data.sessionIds==='object',changed)
+function disk(prefs,optional=false){
+  let data
+  try{data=JSON.parse(readFileSync(prefs.prefsPath,'utf8').replace(/^\ufeff/,''))}
+  catch(e){if(optional&&e.code==='ENOENT')return {};need(false,changed)}
+  need(data&&typeof data==='object'&&!Array.isArray(data),changed)
+  if(optional&&!Object.hasOwn(data,'sessionIds'))return {}
+  need(data.sessionIds&&typeof data.sessionIds==='object'&&!Array.isArray(data.sessionIds),changed)
   return data.sessionIds
+}
+function retire(m,key,record){
+  if(!record||m.sessions.get(key)!==record)return
+  m.sessions.delete(key)
+  m.releasePrompt(record.agent)
+  m.questionChannel?.cancelPending(key)
+  m.approvalChannel?.cancelPending(key)
+  // The SDK waits for this release in getOrCreate. remove() would mint a new ID.
+  void m.releaseHandle(key,record.handle)
+}
+const observations=new WeakMap()
+function readTarget(m,key){
+  const {prefs}=m.modelResolver
+  const current=m.modelResolver.getSessionId(key)
+  // A first contact has no preferences file yet. Preserve native creation.
+  const ids=disk(prefs,!current&&!m.sessions.has(key)&&!prefs.sessionIds.size),target=ids[key]
+  if(!target&&!current&&!m.sessions.has(key)&&!Object.hasOwn(ids,key))return
+  need(typeof target==='string'&&target.length>0&&target.length<=128&&
+    !Object.keys(ids).some(k=>k!==key&&ids[k]===target),changed)
+  return target
+}
+function reconcile(route,key,target){
+  const {manager:m,turnTracker}=route
+  const {prefs}=m.modelResolver
+  const current=m.modelResolver.getSessionId(key),record=m.sessions.get(key)
+  const actual=record?.agent?.session?.id
+  const stale=record&&(record.sessionId!==target||actual&&actual!==target)
+  const index=m.modelResolver.findSessionKey(target)
+  if(!stale&&current===target&&index===key)return
+  // A second gateway can have the previous in-memory prefs even though the
+  // owner already switched the shared file. Never persist that stale copy.
+  need(!m.inflight.has(key)&&(!index||index===key)&&
+    ![...prefs.sessionIds].some(([k,id])=>k!==key&&id===target)&&
+    ![...m.sessions].some(([k,r])=>k!==key&&r.sessionId===target),changed)
+  if(stale){
+    need(!active(record.agent)&&!turnTracker.turns.has(record.sessionId)&&!turnTracker.turns.has(actual),changed)
+    retire(m,key,record)
+  }
+  if(current!==target||index!==key){
+    for(const [id,k] of prefs.sessionKeys)if(k===key&&id!==target)prefs.sessionKeys.delete(id)
+    prefs.sessionIds.set(key,target)
+    prefs.sessionKeys.set(target,key)
+    prefs.deleted?.sessionIds?.delete(key)
+  }
+}
+
+// Tencent 0.5.6 returns sessions.get(key) before it consults preferences.
+// Check both sides of that asynchronous lookup, at the point immediately
+// before handleInbound can call followup/steer on the returned agent.
+export function guardQQRoute(route){
+  const m=route.manager
+  if(typeof m.getOrCreate!=='function'||!m.modelResolver?.prefs?.prefsPath)return ()=>{}
+  const original=m.getOrCreate,own=Object.hasOwn(m,'getOrCreate')
+  const observed=new Map()
+  observations.set(m,observed)
+  async function checked(scope,peerId,...args){
+    const key=m.sessionKey(scope,peerId)
+    const inbound=[...route.pending].some(p=>p.key===key)
+    try{
+      const target=readTarget(m,key)
+      if(target)reconcile(route,key,target)
+      const record=await original.call(m,scope,peerId,...args)
+      const id=readTarget(m,key)
+      need(id&&(!target||target===id)&&record.sessionId===id&&
+        (!record.agent.session?.id||record.agent.session.id===id)&&
+        m.modelResolver.getSessionId(key)===id&&m.modelResolver.findSessionKey(id)===key&&
+        m.sessions.get(key)===record,changed)
+      if(inbound)observed.set(key,{session:id,at:Date.now()})
+      return record
+    }catch(e){
+      if(inbound)observed.set(key,{failed:true,at:Date.now()})
+      throw e
+    }
+  }
+  m.getOrCreate=checked
+  return ()=>{
+    if(observations.get(m)===observed)observations.delete(m)
+    if(m.getOrCreate===checked){
+      if(own)m.getOrCreate=original
+      else delete m.getOrCreate
+    }
+  }
+}
+export function watchQQRoutes(ctx){
+  const attached=new Map()
+  function sync(){
+    const routes=qqGateways(ctx)
+    for(const [r,release] of attached)if(!routes.includes(r)){release();attached.delete(r)}
+    for(const r of routes)if(!attached.has(r))attached.set(r,guardQQRoute(r))
+  }
+  sync()
+  const off=ctx.on('agent-teams/qq-attached',sync,{global:true})
+  return ()=>{off();for(const release of attached.values())release();attached.clear()}
 }
 function peers(routes){
   const list=[]
@@ -61,7 +159,17 @@ export function targets({ctx,team},db,records){
   return list.sort((a,b)=>b.created-a.created)
 }
 export function qqSources(ctx,routes){
-  return peers(routes).map(({peer,label,group,session,route,key})=>({peer,label,group,session,busy:busy(ctx,route,key,session)}))
+  return peers(routes).map(({peer,label,group,session,route,key})=>{
+    const last=observations.get(route.manager)?.get(key)
+    return {peer,label,group,session,busy:busy(ctx,route,key,session),
+      ...(last&&(last.failed||last.session===session)&&{inbound:{matched:last.session===session,at:last.at}})}
+  })
+}
+export function qqRouteStatus(ctx,p){
+  const matches=qqSources(ctx,qqGateways(ctx)).filter(s=>s.peer===p.peer)
+  const source=matches[0]
+  need(matches.length===1&&source.session===p.session,changed)
+  return {inbound:source.inbound??null}
 }
 export async function withTitles(ctx,sessions){
   const titles=await ctx.sessionQuery.readTitleSnapshots(sessions.map(s=>s.id))
@@ -101,14 +209,9 @@ export function switchQQ(ctx,routes,sessions,change){
     m.modelResolver.setSessionId(key,old)
     need(false,'未能保存 QQ 会话绑定，请检查本地存储后刷新')
   }
-  if(prior){
-    m.sessions.delete(key)
-    m.releasePrompt(prior.agent)
-    m.questionChannel?.cancelPending(key)
-    m.approvalChannel?.cancelPending(key)
-    // Never call remove(): that mints a new session and cancels the old agent.
-    // For agents borrowed from Web the SDK provides a no-op handle.
-    void m.releaseHandle(key,prior.handle)
-  }
+  retire(m,key,prior)
+  observations.get(m)?.delete(key)
+  need(m.modelResolver.getSessionId(key)===id&&!m.sessions.has(key)&&
+    m.modelResolver.findSessionKey(old)!==key,changed)
   return {session:id}
 }

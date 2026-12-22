@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeFileSync,renameSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import manifest from './package.json' with {type:'json'}
 import { Store, need, Notice, field } from './store.js'
@@ -9,7 +10,7 @@ import { Flow } from './flow.js'
 import {bindSession,installPolicy,pricing,stats,memo} from './policy.js'
 import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
-import {qqSessions,qqStatus} from './qq-sessions.js'
+import {qqSessions,qqStatus,watchQQRoutes,qqRouteStatus} from './qq-sessions.js'
 import {channelSessions} from './channels.js'
 import {roomSnapshot} from './group-snapshot.js'
 import {Presets} from './presets.js'
@@ -102,6 +103,8 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'qqSessions': return qqSessions(env,db)
     case 'switchQQSession': return channelSessions(env,db,{...p,type:'qq'})
     case 'channelSessions': return channelSessions(env,db)
+    case 'channelGuide': return {text:await readFile(new URL('./CHANNEL_ADAPTER.md',import.meta.url),'utf8')}
+    case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
@@ -246,6 +249,7 @@ export function apply(ctx) {
   installPolicy(ctx,db,flow.health)
   ctx.effect(()=>flow.attention.start(),'teams.attention')
   ctx.effect(()=>runtime.branches.listen(),'teams.idle')
+  ctx.effect(()=>watchQQRoutes(ctx),'teams.qq.routes')
   // A normal QQ message always goes through Tencent's native user turn,
   // including accounts that used to auto-forward to an individual profile.
   ctx.on('agent-teams/qq',payload=>payload.command?flow.qq.receive({...payload,nativeSession:true}):undefined,{global:true})

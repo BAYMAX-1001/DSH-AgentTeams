@@ -123,8 +123,8 @@ export async function channelSessions(env,db,p){
   const busy=id=>!!id&&(occupied.has(id)||active(ctx.agents.get(id)))
   if(!p){
     const bound=new Set(links.map(l=>l.session))
-    return {channels,incomplete,sources:links.map(({type,peer,label,group,session,busy:working,writable})=>
-      ({type,peer,label,group,session,busy:working||busy(session),writable:writable&&!incomplete})),
+    return {channels,incomplete,sources:links.map(({type,peer,label,group,session,busy:working,writable,inbound})=>
+      ({type,peer,label,group,session,busy:working||busy(session),writable:writable&&!incomplete,...(inbound&&{inbound})})),
       sessions:titles.map(t=>({...t,occupied:bound.has(t.id),busy:busy(t.id)}))}
   }
   // No await between reading the live maps and committing the switch.
