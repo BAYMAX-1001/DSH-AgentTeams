@@ -1,0 +1,2 @@
+d81d374f9a4171b1945c0d9835428b07cc918e7e4159adc1cb8b1788ec5ecf2e  DSH-AgentTeams-0.49.5-web.zip
+0039d67d98ea1b1491ddbe9913b5cd1514cb655909fea9d6f9f38ce850b232e9  DSH-AgentTeams-0.49.5-source.zip
