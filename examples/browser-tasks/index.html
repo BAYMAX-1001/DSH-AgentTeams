@@ -1,0 +1,48 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>团队任务 · 浏览器验收</title>
+<style>
+body{font:16px/1.6 system-ui;color:#15302e;margin:72px auto;max-width:850px;background:#f5f7f8}
+small{color:#127264;letter-spacing:2px}h1{margin:7px 0 24px}main{background:white;border:1px solid #dae0e2;border-radius:16px;padding:28px}
+section,footer,article{display:flex;align-items:center;gap:12px;padding:16px 0}
+article{border-top:1px solid #e8eeee}span{flex:1}input,button{border:1px solid #d9e2e0;background:white;border-radius:8px;padding:9px 15px;font:inherit;color:inherit}
+button{cursor:pointer}button:hover{background:#edf7f6}button:disabled{opacity:.4}b{margin-right:auto}input{flex:1}
+[data-testid=save],[data-testid=create]{background:#127264;color:white}
+output{color:#126a64}dialog{border:0;border-radius:12px;padding:32px}dialog::backdrop{background:#14272d50}
+</style>
+<small>AGENTTEAMS　/　本地测试项目</small><h1>任务列表</h1>
+<main><section><input data-testid="query" placeholder="按任务名称搜索"><button data-testid="search">查询</button><button data-testid="create">＋ 新建任务</button></section>
+<div data-testid="list"></div><output data-testid="result"></output>
+<footer><b id="count"></b><button data-testid="prev">上一页</button><strong data-testid="page">1</strong><button data-testid="next">下一页</button></footer></main>
+<dialog><h2>任务名称</h2><input data-testid="title"><button data-testid="save">保存</button></dialog>
+<script>
+const api='/api/tasks',el=k=>document.querySelector('[data-testid="'+k+'"]'),dialog=document.querySelector('dialog')
+let page=1,current
+async function request(path,method='GET',title){
+ const r=await fetch(api+path,{method,headers:{'Content-Type':'application/json'},body:title?JSON.stringify({title}):undefined})
+ if(!r.ok)throw Error('请求失败')
+ return (await r.json()).data
+}
+function openEditor(row){current=row;el('title').value=row?.title||'';dialog.showModal()}
+async function render(){
+ const {items,total}=await request('?page='+page+'&q='+encodeURIComponent(el('query').value))
+ const list=el('list');list.replaceChildren()
+ for(const row of items){
+   const article=document.createElement('article');article.dataset.testid='row';article.dataset.id=row.id
+   article.innerHTML='<span></span><button data-testid="detail">详情</button><button data-testid="edit">编辑</button><button data-testid="delete">删除</button>'
+   article.firstChild.textContent=row.title
+   const buttons=article.querySelectorAll('button')
+   buttons[0].onclick=async()=>el('result').textContent=(await request('/'+row.id)).title
+   buttons[1].onclick=()=>openEditor(row)
+   buttons[2].onclick=async()=>{await request('/'+row.id,'DELETE');page=1;await render()}
+   list.append(article)
+ }
+ if(!items.length)list.textContent='没有匹配的任务'
+ document.querySelector('#count').textContent='共 '+total+' 项'
+ el('page').textContent=page;el('prev').disabled=page<=1;el('next').disabled=page*2>=total
+}
+el('create').onclick=()=>openEditor()
+el('save').onclick=async()=>{await request(current?'/'+current.id:'',current?'PUT':'POST',el('title').value);dialog.close();page=1;await render()}
+el('search').onclick=()=>{page=1;render()}
+el('prev').onclick=()=>{page--;render()}
+el('next').onclick=()=>{page++;render()}
+render()
+</script></html>

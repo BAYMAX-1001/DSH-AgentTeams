@@ -9,7 +9,8 @@ window.__ModuleLoader__.load({
       const resp = await fetch('/plugins/dsh-agent-teams-local/api',{method:'POST',
         headers:{'Content-Type':'application/json','X-Dsh-Teams':'1'},body:JSON.stringify({action,...params}),signal})
       const data = await resp.json().catch(() => ({}))
-      if (!resp.ok || data.error) throw new Error(data.error || '无法连接团队服务（'+resp.status+'）')
+      const generationFailed=action==='browserCheck'&&params.op==='generation'&&data.diagnostic
+      if (!resp.ok || data.error&&!generationFailed) throw new Error(data.error || '无法连接团队服务（'+resp.status+'）')
       return data
     }
     function Icon({size=18}) {
@@ -251,6 +252,7 @@ window.__ModuleLoader__.load({
     const metrics=node=>[elapsed(node.stats?.elapsedMs),tokensLabel(node.stats?.tokens)].filter(Boolean).join(' · ')
     const failureOf=node=>node.stats?.error||node.error||''
     const cleanRows=value=>value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)
+    const documentFormats='.md,.mdx,.txt,.feature,.csv,.tsv,.yaml,.yml,.json,.html,.htm,.docx,.xlsx'
     const readAttachment=f=>new Promise((ok,fail)=>{
       const reader=new FileReader()
       reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=()=>fail(Error('文件读取失败'))
@@ -1457,6 +1459,7 @@ window.__ModuleLoader__.load({
       .at18-progress{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;color:var(--at9-dim);font-size:12.5px;padding-inline-start:47px;line-height:1.6}
       .at18-check{font-weight:600;color:var(--at9-sea)}
       .at18-tools,.at18-native{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+      [data-conversation-content] [data-clock]:has(.at18-native[data-group-message]){opacity:1!important;visibility:visible;flex-wrap:wrap}
       .at18-tools .at18-more{font-size:12px;letter-spacing:1px;line-height:22px;min-width:28px;display:inline-grid;place-items:center;color:var(--at9-dim);background:transparent}
       .at18-tools .at18-more:hover,.at18-tools .at18-more[aria-expanded=true]{background:var(--at9-wash);color:inherit}
       .at18-tools .at18-badge{font-size:12px}
@@ -1475,6 +1478,26 @@ window.__ModuleLoader__.load({
       .at26-fields label{display:flex;align-items:flex-start;gap:6px;min-width:0;cursor:pointer}
       .at26-fields input[type=checkbox]{flex:none;margin:3px 0;accent-color:var(--at9-sea)}
       .at26-fields .at9-links{display:flex;flex-wrap:wrap;gap:8px}
+      .at26-fields.at-qa{padding-block:8px;gap:10px}
+      .at-qa .at53-diagnostic{border-inline-start:3px solid var(--at9-warn);padding:10px;background:color-mix(in srgb,var(--at9-warn) 4%,transparent)}
+      .at-qa .at53-diagnostic button{justify-self:start}
+      .at-qa .at-qa-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr));gap:8px}
+      .at-qa .at-qa-field{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;cursor:auto}
+      .at-qa article{padding:10px;border:1px solid var(--at9-border);border-radius:10px;display:grid;gap:6px}
+      .at-qa .at-qa-good{color:var(--at9-sea)}
+      .at-qa .at53-location{gap:9px;grid-template-columns:minmax(0,1fr)}
+      .at-qa .at53-location .at9-row{gap:8px;flex-wrap:wrap}
+      .at-qa .at53-location .at52-pick button{width:100%;text-align:start;padding:6px;overflow-wrap:anywhere}
+      .at-qa .at53-location .at9-action{white-space:nowrap}
+      .at-qa .at52-pick,.at-qa .at52-list{max-height:270px;overflow:auto;overscroll-behavior:contain}
+      .at-qa .at52-pick label{display:flex;align-items:flex-start;gap:7px;padding:5px 0;overflow-wrap:anywhere}
+      .at-qa .at52-upload{position:relative;justify-self:start;color:var(--at9-sea);cursor:pointer;padding:4px}
+      .at26-fields .at53-upload{position:relative;align-items:center;overflow:hidden}
+      .at-qa .at52-upload:focus-within,.at26-fields .at53-upload:focus-within{outline:2px solid currentColor;border-radius:5px}
+      .at-qa .at52-upload input,.at26-fields .at53-upload input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+      .at-qa progress{width:100%;accent-color:var(--at9-sea)}
+      .at-qa .at52-case{border-top:1px solid var(--at9-border);padding:9px 2px;overflow-wrap:anywhere;line-height:1.65}
+      .at-qa article,.at45-note{min-width:0;overflow-wrap:anywhere}
       .at45-note{min-width:0;border-top:1px solid var(--at9-border);padding-top:7px}
       .at45-note summary{cursor:pointer;line-height:1.65}
       .at45-note .at9-plain,.at45-source .at9-plain{margin-top:6px;max-height:24dvh;overflow:auto;line-height:1.65}
@@ -1645,9 +1668,11 @@ window.__ModuleLoader__.load({
       .at18-menu .at18-choice:hover,.at18-menu .at18-choice:focus-visible{background:var(--at9-wash)}
       .at18-menu .at18-choice.danger{color:var(--at9-warn)}
       .at18-quote{border-inline-start:3px solid var(--at9-sea);padding-inline-start:9px;max-height:8em;overflow:auto;color:var(--at9-dim);white-space:pre-wrap}
-      .at18-palette{display:flex;justify-content:space-around;gap:1px}
-      .at18-palette button{font-size:17px;padding:3px;background:none}
-      .at18-palette button:hover,.at18-palette button[aria-pressed=true]{background:var(--at9-pale)}
+      .at18-palette{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;padding:2px 0}
+      .at18-palette button{font:18px/32px "Segoe UI Emoji","Apple Color Emoji",emoji;padding:0;background:none;border-radius:8px}
+      .at18-palette button:hover,.at18-palette button[aria-checked=true]{background:var(--at9-pale)}
+      .at18-palette button[aria-checked=true]{box-shadow:inset 0 0 0 1px var(--at9-sea)}
+      .at38-fileMenu .at18-choice img{width:16px;height:16px;vertical-align:middle;margin-inline-end:8px}
       .at18-removed{color:var(--at9-dim);font-size:12px;text-align:center;margin:10px auto}
       [data-at18-hidden]>[data-slot="conversation.chat.node"],[data-at18-hidden]>.at-native-sender{display:none!important}
       .at18-board{border-top:1px solid var(--at9-border);padding:10px 0 5px;margin-top:14px}
@@ -2085,6 +2110,62 @@ window.__ModuleLoader__.load({
       .at-native-room::backdrop{background:#12233855;backdrop-filter:blur(3px)}
     `
     const changes=new EventTarget()
+    // A workspace pick opens a different blank. A preset pick changes the
+    // projection on the SAME blank. Never drive navigation from old chat logs.
+    function linkTeamPicker(ctx){
+      const sessions=ctx.sessions.list,spaces=ctx.workspaces.list
+      const last=new Map()
+      let prev,lookup,closed=false,queued=false
+      const read=()=>{
+        const main=Object.values(sessions.getSnapshot().byId).filter(s=>s.retainedBy?.mainView>0)
+        if(main.length!==1)return
+        const s=main[0],ws=spaces.getSnapshot()
+        if(!s.blank||s.running||s.parentId||s.origin||ws.phase!=='ready'||ws.archivedSessionIds?.includes(s.id))return
+        const w=ws.items.find(w=>w.sessionIds.includes(s.id)&&w.path===s.cwd)
+        if(w)return {sid:s.id,id:w.workspaceId,preset:s.projectionValues?.agentPreset}
+      }
+      const same=(a,b)=>a?.sid===b?.sid&&a?.id===b?.id&&a?.preset===b?.preset
+      const moveDraft=(sid,nextId)=>{
+        const field=id=>{const binding=ctx.sessions.binding(id);return binding&&ctx.conversation.input.for(binding.ctx)}
+        const from=field(sid),to=field(nextId)
+        const a=from?.state.getSnapshot(),b=to?.state.getSnapshot()
+        if(!a?.draft||a.phase!=='plain'||a.attachmentIds?.length||a.occurrences?.length||
+          b?.phase!=='plain'||b.draft||b.attachmentIds?.length)return
+        to.setDraft(a.draft)
+        if(to.state.getSnapshot().draft===a.draft)from.setDraft('')
+      }
+      async function update(force=false){
+        if(closed)return
+        const s=read(),before=prev
+        if(!force&&same(s,before))return
+        prev=s
+        lookup?.abort()
+        if(!s)return
+        const picked=!force&&s.sid===before?.sid&&s.id===before.id
+        if(picked&&!s.preset?.startsWith('agentteams-team-'))return
+        const controller=lookup=new AbortController()
+        try{
+          const {pairs:rows}=await api('workspacePairs',{},controller.signal)
+          if(controller.signal.aborted||closed||!same(read(),s))return
+          const here=rows.find(r=>r.workspaceId===s.id)
+          if(here&&here.preset===s.preset){last.set(s.preset,s.id);return}
+          if(picked){
+            const choices=rows.filter(r=>r.preset===s.preset)
+            const target=choices.find(r=>r.workspaceId===last.get(s.preset))||choices[0]
+            if(target)await ctx.uiWorkspace.openWorkspace(target.workspaceId,id=>moveDraft(s.sid,id),{agentPreset:s.preset})
+          }else if(here){
+            const result=await ctx.remote.agentPresets.select(s.sid,here.preset)
+            if(!result.ok)throw Error(result.error?.message||'团队预设不可用')
+          }
+        }catch(e){if(!controller.signal.aborted)console.warn('[AgentTeams] 工作区联动失败',e)}
+      }
+      const sync=()=>{if(!queued){queued=true;queueMicrotask(()=>{queued=false;void update()})}}
+      const reload=()=>void update(true)
+      const off=sessions.subscribe(sync),stop=spaces.subscribe(sync)
+      changes.addEventListener('profiles',reload)
+      sync()
+      return ()=>{closed=true;lookup?.abort();off();stop();changes.removeEventListener('profiles',reload)}
+    }
     // Keep workspace management reachable inside the plugin, without extra navigation rows.
     function installTeamRoutes(register,enterNative,workspace){
       const open=id=>workspace().openSession(id)
@@ -2735,9 +2816,9 @@ window.__ModuleLoader__.load({
       function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
         const [files,include]=useState([])
         const [view,set]=useState(''),[error,report]=useState(''),[value,edit]=useState(''),[busy,wait]=useState(false)
-        const [recipient,choose]=useState(''),[emoji,react]=useState(false)
+        const [recipient,choose]=useState('')
         const button=useRef(null),popup=useRef(null),lock=useRef(false),req=useRef(null)
-        const close=()=>{if(!lock.current){set('');report('');react(false)}}
+        const close=()=>{if(!lock.current){set('');report('')}}
         const people=data.members.filter(a=>a.enabled)
         const member=people.find(a=>a.id===item.agent)
         const leader=people.find(a=>a.id===data.leader)
@@ -2749,14 +2830,14 @@ window.__ModuleLoader__.load({
         const act=async fn=>{
           if(lock.current)return
           lock.current=true;wait(true);report('')
-          try{await fn();set('');react(false);refresh(sid,true)}
+          try{await fn();set('');refresh(sid,true)}
           catch(e){report(e.message||'操作未完成')}
           finally{lock.current=false;wait(false)}
         }
         const mark=(op,extra)=>act(()=>api('groupMark',{session:sid,team:data.team,bindingId:data.bindingId,
           key:item.key,version:item.version,op,...extra}))
         const select=mode=>{
-          report('');set(mode);react(false);req.current=null;include([])
+          report('');set(mode);req.current=null;include([])
           selected.current=mode===branch?.op?branch:null
           const assigned=parent&&p&&!p.plan&&p.thread===item.thread&&people.find(a=>a.id===p.member)
           choose(edition?'':(selected.current?.member||(mode==='reply'?assigned||member||leader:mode==='hand'?leader:people.find(a=>a.id!==(relayOnly?p?.member:item.agent)&&!a.isLeader)))?.id||'')
@@ -2819,7 +2900,7 @@ window.__ModuleLoader__.load({
           el.querySelector('textarea')?.focus({preventScroll:true})
           return ()=>{settling.forEach(id=>win.clearTimeout(id));doc.removeEventListener('pointerdown',away,true);doc.removeEventListener('keydown',escape,true)
             win.removeEventListener('resize',place);doc.removeEventListener('scroll',place,true)}
-        },[view,emoji,error])
+        },[view,error])
         useEffect(()=>{close()},[sid,scope,item.key,item.version])
         if(item.deleted)return null
         const line=(op,label,click,danger)=>h('button',{key:op,type:'button',className:'at18-choice at18-'+op+(danger?' danger':''),
@@ -2839,16 +2920,21 @@ window.__ModuleLoader__.load({
           lang:'zh-CN',className:'at9 at18-menu notranslate'+(view==='menu'?'':' form'),
           onClick:e=>e.stopPropagation(),onKeyDown:e=>e.stopPropagation()},
           view==='menu'?h(React.Fragment,null,
+            h('div',{className:'at18-palette',role:'group','aria-label':'表情反应'},
+              ...['👍','❤️','🎉','👀','✅','😄'].map((e,i)=>{
+                const label=(item.emoji===e?'取消':'')+['赞','喜欢','庆祝','关注','确认','开心'][i]
+                return h('button',{key:e,type:'button',role:'menuitemcheckbox',disabled:busy,title:label,'aria-label':label,
+                  'aria-checked':item.emoji===e,onClick:()=>mark('emoji',{emoji:e})},e)
+              })),h('hr'),
             line('reply','引用追问',()=>select(branch?.op==='supplement'?'supplement':'reply')),
             branch?.op==='follow'&&line('follow','继续这项分工',()=>select('follow')),
             parent&&!parent.prompt.deleted&&parent.prompt.key!==item.key&&line('origin','定位原问题',()=>{close();locate43(sid,data,parent.prompt.key)}),
             parent&&!parent.prompt.deleted&&line('filter','只看此问题',()=>{close();filter43(sid,data,parent.anchor)}),
             line('relay','@ 成员接力',()=>select('relay')),
             data.canPost&&line('remember','保存到知识库',()=>{close();openPanel(sid,{remember:item.key})}),
+            data.canPost&&/^[ua]:/.test(item.key)&&line('summarize','总结到知识库',()=>{close();openPanel(sid,{remember:item.key,summarize:true})}),
             !item.mine&&!member?.isLeader&&leader&&line('hand','交给负责人',()=>select('hand')),
             p&&line('inspect','查看执行过程',()=>{close();viewRun(sid,p)}),
-            line('reaction',item.emoji?'更改或取消表情':'添加表情反应',()=>react(!emoji)),
-            emoji&&box('at18-palette',...['👍','❤️','🎉','👀','✅','😄'].map(e=>h('button',{key:e,type:'button',onClick:()=>mark('emoji',{emoji:e}),'aria-pressed':item.emoji===e},e))),
             h('hr'),line('resolve',item.solved?'重新打开讨论':'标记已解决',()=>mark('solved')),
             line('pin',item.pin?'取消置顶':'置顶',()=>mark('pin')),
             h('hr'),line('forward','转发',()=>select('forward')),
@@ -3279,6 +3365,11 @@ window.__ModuleLoader__.load({
         const ext=f.name.match(/\.(?:md|markdown|mkd|mkdn|mdown|txt|log|json|csv|tsv|pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i)?.[0]
         return ext&&name.toLowerCase().endsWith(ext.toLowerCase())?name:null
       }
+      function applicationIcon(app){
+        const src=app?.icon
+        return {key:'open-in-app.application',...typeof src==='string'&&src.length<262144&&
+          /^data:image\/(?:png|jpeg|webp|x-icon|svg\+xml);base64,[a-z0-9+/]+=*$/i.test(src)?{src}:{}}
+      }
       async function savedCopy(f,path,current,signal){
         const host=desktopFiles,name=desktopDocument(f,path)
         if(!name||!host?.canOpen||!host.open)return
@@ -3293,7 +3384,7 @@ window.__ModuleLoader__.load({
           const apps=await host.applications?.({path},signal)
           if(!current()||!apps?.ok||!Array.isArray(apps.value))return
           const choices=apps.value.filter(a=>typeof a?.id==='string'&&a.id&&typeof a.name==='string'&&a.name)
-            .map((a,i)=>({id:'app'+i,label:a.name+(a.default?'（默认）':''),run:()=>launch({application:a.id})}))
+            .map((a,i)=>({id:'app'+i,label:a.name+(a.default?'（默认）':''),icon:applicationIcon(a),run:()=>launch({application:a.id})}))
           if(choices.length)return {f,name,choices}
         }catch{/* Saving succeeded even when the optional desktop lookup failed. */}
       }
@@ -3389,7 +3480,7 @@ window.__ModuleLoader__.load({
               '无法复制，请检查剪贴板权限。':e.message||'暂时无法读取附件')
           }finally{if(current())setBusy(false)}
         }
-        const choices=saved?.choices.map(({id,label,run})=>({id,label,run:async()=>{
+        const choices=saved?.choices.map(({id,label,icon,run})=>({id,label,icon,run:async()=>{
           try{await run();setError('')}catch{setError('无法用该应用打开已保存的副本，请检查文件位置。')}
         }}))
         const status=h(React.Fragment,null,
@@ -3493,12 +3584,13 @@ window.__ModuleLoader__.load({
           const original=(id,label,request,copy,separatorBefore=false)=>({id,label,separatorBefore,
             run:choose(()=>reader.run(f,'original',{...loc,host,request,copy}))})
           const choices=[
-            ...capable?[original('default','系统默认应用',{}),...apps.map((a,i)=>original('app-'+i,a.name,{application:a.id}))]:[],
+            ...capable?[{...original('default','系统默认应用',{}),icon:applicationIcon(apps.find(a=>a.default))},
+              ...apps.map((a,i)=>({...original('app-'+i,a.name,{application:a.id}),icon:applicationIcon(a)}))]:[],
             ...reader.savedApps(f).map(a=>({...a,label:'已另存副本 · '+a.label,run:choose(a.run)}))]
           const items=[
-            {id:'preview',label:'在侧边面板中打开',run:choose(()=>open(f))},
+            {id:'preview',icon:{key:'open-in-app.sidebar'},label:'在侧边面板中打开',run:choose(()=>open(f))},
             ...choices.length?[{id:'openWith',label:'打开方式',children:choices}]:[],
-            ...capable?[original('reveal',/^[a-z]:/i.test(loc.path)?'在文件资源管理器中显示':'在文件夹中显示',{action:'reveal'})]:[],
+            ...capable?[{...original('reveal',/^[a-z]:/i.test(loc.path)?'在文件资源管理器中显示':'在文件夹中显示',{action:'reveal'}),icon:{key:'open-in-app.reveal'}}]:[],
             ...loc?.path?[original('path','复制路径',null,'path',true),original('relative','复制相对路径',null,'relativePath')]:[],
             action('name','复制文件名',!loc?.path),
             ...(raster(f)?fileActions?.copyImage?[action('copyImage','复制图片')]:[]:binary(f)?[]:[action('copy','复制全文')]),
@@ -3584,7 +3676,8 @@ window.__ModuleLoader__.load({
           btn('预览',()=>open(files[0]),'at9-link at46-preview',reader.busy),
           btn('下载',()=>reader.run(files[0],'download'),'at9-link at46-download',reader.busy),
           tools,!reader.view&&reader.status,drawer)
-        const choice=({id,label,run})=>h('button',{type:'button',role:'menuitem',key:id,className:'at18-choice',onClick:run},label)
+        const choice=({id,label,run,icon})=>h('button',{type:'button',role:'menuitem',key:id,className:'at18-choice',onClick:run},
+          icon?.src?h('img',{src:icon.src,alt:'',onError:e=>{e.currentTarget.hidden=true}}):icon?glyph('file'):null,label)
         return h('div',{ref:list,className:'at9 at37-files notranslate','aria-label':'交付文件'},
           ...files.map((f,i)=>h('div',{className:'at37-file',key:f.key+':'+f.index,onContextMenu:e=>present(e,f),
             onKeyDown:e=>{if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey)present(e,f,true)}},
@@ -5492,14 +5585,16 @@ window.__ModuleLoader__.load({
           letters.some(m=>m!==latestReply)&&h('h3',null,'本轮消息'),
           ...letters.filter(m=>m!==latestReply).map(delivery))
       }
-      function Knowledge({sid,data,remember,nav}){
+      function Knowledge({sid,data,remember,summarize,nav}){
         const [open,toggle]=useState(false),[list,update]=useState([]),[draft,edit]=useState(null)
         const [issue,report]=useState(''),[pending,wait]=useState(false),[query,search]=useState('')
+        const [chosen,pick]=useState(null),[batch,preview]=useState(null),[matches,found]=useState(null)
+        const messages=(data.group||[]).filter(m=>/^[ua]:/.test(m.key)&&!m.deleted&&m.text)
         const [suggestions,suggest]=useState(null),[notice,tell]=useState('')
         const root=useRef(null),lock=useRef(false)
         const identity={session:sid,team:data.team,bindingId:data.bindingId}
         const people=data.members.filter(a=>a.enabled)
-        const audience=n=>n.scope==='team'?'全团队':n.scope==='member'?'仅本群 · '+(people.find(a=>a.id===n.member)?.name||'原成员'):'仅本群'
+        const audience=n=>n.public?'🌐 全部工作区可见':n.scope==='team'?'本工作区':n.scope==='member'?'仅本群 · '+(people.find(a=>a.id===n.member)?.name||'原成员'):'仅本群'
         const original=source=>source&&data.group?.find(m=>m.key===source.key&&m.run===source.run&&!m.deleted&&!m.edited)
         const reference=source=>{
           const m=original(source)
@@ -5513,6 +5608,27 @@ window.__ModuleLoader__.load({
           if(lock.current)return
           lock.current=true;wait(true);report('');tell('')
           try{
+            if(payload?.op==='downloadFile'){
+              const file=await api('groupMemory',{...payload,...identity})
+              if(root.current)tell(await saveDelivery(root.current.ownerDocument,file,atob(file.data),'download',()=>!!root.current,new AbortController().signal))
+              return
+            }
+            if(payload?.op==='previewFiles'){
+              preview(null)
+              const files=payload.files
+              if(!files.length)return
+              if(files.length>12||files.some(f=>f.size>2097152)||files.reduce((n,f)=>n+f.size,0)>8388608)
+                throw Error('最多 12 份，每份不超过 2 MB，合计不超过 8 MB。')
+              const inputs=await Promise.all(files.map(async f=>({name:f.name,data:await readAttachment(f)})))
+              const {items}=await api('groupMemory',{op:'previewFiles',files:inputs,...identity})
+              preview({inputs,items})
+              return
+            }
+            if(payload?.op==='summary'||payload?.op==='excerpt'){
+              const summary=await api('groupMemory',{op:payload.op,keys:chosen,...identity})
+              pick(null);start({...fresh(),...summary,category:'conversation'})
+              return
+            }
             if(payload?.op==='suggest'){
               const result=await api('groupMemory',{op:'suggest',...identity})
               suggest(result.items)
@@ -5521,33 +5637,54 @@ window.__ModuleLoader__.load({
             suggest(null)
             if(payload){
               await api('groupMemory',{...payload,...identity,confirmed:true})
-              edit(null);search('')
-              tell({save:'已保存到知识库。',pause:'已停用，后续不再提供此条。',resume:'已启用。',delete:'已删除。'}[payload.op])
+              edit(null);search('');preview(null)
+              tell({importFiles:'已导入 '+(payload.files?.length||0)+' 份文档，仅当前工作区可见。',share:'已更新共享范围。',save:'已保存到知识库。',pause:'已停用，后续不再提供此条。',resume:'已启用。',delete:'已删除。'}[payload.op])
             }
             const result=await api('groupNotes',identity)
             update(result.items)
           }catch(e){report(e.message||'请刷新后再试。')}
           finally{lock.current=false;wait(false)}
         }
-        const fresh=(text='')=>({op:'save',scope:'group',title:'',text})
+        const fresh=(text='')=>({op:'save',scope:'team',title:'',text})
         useEffect(()=>{
           if(!remember)return
           const m=data.group.find(x=>x.key===remember&&!x.deleted)
           if(!m)return
-          toggle(true);start(fresh(messageText(m)))
+          toggle(true);preview(null)
+          if(summarize){
+            const origin=teamRounds37(data).owners.get(m.key)?.prompt?.key
+            pick(messages.filter(x=>x.key===m.key||x.key===origin).map(x=>x.key))
+            start(null)
+          }else{pick(null);start(fresh(messageText(m)))}
           const timer=requestAnimationFrame(()=>root.current?.scrollIntoView?.({block:'nearest'}))
           return ()=>cancelAnimationFrame(timer)
-        },[remember,nav])
+        },[remember,summarize,nav])
         useEffect(()=>{if(open)load()},[open])
+        const needle=query.trim().normalize('NFKC').toLowerCase()
+        useEffect(()=>{
+          found(null)
+          if(!open||!needle||!list.some(n=>n.category==='uploads'))return
+          let current=true
+          const timer=setTimeout(async()=>{
+            try{
+              const result=await api('groupNotes',{...identity,query:query.trim()})
+              if(current)found({needle,items:result.items})
+            }catch(e){if(current)report(e.message)}
+          },260)
+          return ()=>{current=false;clearTimeout(timer)}
+        },[open,query,list])
         const change=fields=>edit({...draft,...fields})
         const saving=draft?.op==='save'
-        const action={delete:'删除',pause:'停用',resume:'启用',save:'保存'}[draft?.op]
+        const action={share:draft?.public?'共享至全部工作区':'取消共享',delete:'删除',pause:'停用',resume:'启用',save:'保存'}[draft?.op]
         const submit=()=>{
           const {op,id,version,title,text,scope,member,source}=draft
-          return load({op,...id&&{id,version},...saving&&{title,text,scope,...member&&{member},...!id&&source&&{source}}})
+          return load({op,...(op==='share'||!id&&draft.public)&&{public:!!draft.public},...!id&&{category:draft.category},
+            ...id&&{id,version},...saving&&{title,text,scope,...member&&{member},...!id&&source&&{source}}})
         }
         const missing=draft?.source&&draft.op!=='delete'&&!original(draft.source)
-        const filtered=list.filter(n=>(n.title+' '+n.text).toLowerCase().includes(query.trim().toLowerCase()))
+        const folders={notes:'工作区笔记',uploads:'上传文档',conversation:'主会话总结',sessions:'会话笔记',members:'成员经验','browser/controls':'浏览器验收 / 控件映射','browser/reviews':'浏览器验收 / 问题复盘',shared:'🌐 公共知识'}
+        const folder=n=>n.public?'shared':n.category||'notes'
+        const filtered=(matches?.needle===needle?matches.items:list).filter(n=>(n.title+' '+n.text).normalize('NFKC').toLowerCase().includes(needle))
         const choices=suggestions?.filter(n=>original(n.source))
         return h('section',{ref:root,className:'at18-board at26-fields','aria-label':'知识库'},
           toolHeading('book','知识库',open,()=>toggle(!open),'at26-knowledge',open&&span('at9-count',list.length)),
@@ -5556,21 +5693,42 @@ window.__ModuleLoader__.load({
               missing?box('at9-error','来源已变化，请取消并刷新。'):null,
               !saving?h('strong',null,action+'「'+draft.title+'」？'):h(React.Fragment,null,
                 draft.source&&reference(draft.source),
+                draft.truncated&&box('at9-subtle','内容较长，已截取可保存的部分，请核对后再保存。'),
                 h('input',{'aria-label':'知识标题',placeholder:'标题',maxLength:80,value:draft.title,onChange:e=>change({title:e.target.value})}),
                 h('textarea',{'aria-label':'知识内容',placeholder:'记录规范、结论或成员经验…',rows:5,maxLength:2000,value:draft.text,onChange:e=>change({text:e.target.value})}),
                 draft.text.length>2000&&box('at9-error','引用超过 2000 字，请精简后保存。'),
-                !draft.id&&opts([['group','仅本群'],['member','本群指定成员'],...draft.source?[]:[['team','该团队的全部群聊']]],draft.scope,
-                  scope=>change({scope,member:''}),'知识可见范围'),
+                !draft.id&&opts([['group','仅本群'],['member','本群指定成员'],...draft.source?[]:[['team','当前工作区']]],draft.scope,
+                  scope=>change({scope,member:'',public:false}),'知识可见范围'),
+                !draft.id&&draft.scope==='team'&&h('label',null,h('input',{type:'checkbox',checked:!!draft.public,onChange:e=>change({public:e.target.checked})}),' 🌐 全部工作区可见'),
                 !draft.id&&draft.scope==='member'&&opts([['','选择成员'],...people.map(a=>[a.id,a.name])],draft.member||'',
                   member=>change({member}),'接收知识的成员')),
               box('at9-subtle',audience(draft)+' · '+(draft.op==='delete'?'将从知识库移除。已发送的会话记录会保留。':
                 draft.op==='pause'?'停用后不再检索或自动提供。已发送的会话记录会保留。':draft.op==='resume'?'后续相关请求可以再次引用。':
                 draft.paused?'保存后仍为停用状态。':draft.source?'请核对内容并移除敏感信息。来源撤回或被替换后，此条将失效。':
-                draft.scope==='team'?'同一团队的其他群聊也会收到此内容，请确认可以共享。':'保存后，所选范围的成员会在后续回复中参考这条知识。')),
+                draft.public?'请确认其他工作区可读取此内容，移除敏感信息后保存。':draft.scope==='team'?'仅在当前工作区内共享。':'保存后，所选范围的成员会在后续回复中参考这条知识。')),
               box('at9-links',btn('取消',()=>start(null),'at9-link',pending),
                 btn('确认'+action,submit,'at9-primary at26-save',pending||missing||saving&&
                   (!draft.title.trim()||!draft.text.trim()||draft.text.length>2000||draft.scope==='member'&&!draft.member)))):
+              batch?box('at26-fields',
+                h('strong',null,'导入至「'+data.workspaceName+'」'),
+                box('at9-subtle','确认后保存原文件和可检索正文。文档默认仅当前工作区可见，不自动带入对话。'),
+                ...batch.items.map((f,i)=>h('details',{key:i,className:'at45-note',open:i===0},
+                  h('summary',null,f.name+' · '+bytes(f.bytes)),box('at9-plain',f.text+(f.length>320?'…':'')))),
+                box('at9-links',btn('取消',()=>{preview(null);report('')},'at9-link',pending),
+                  btn('确认导入 · '+batch.items.length,()=>load({op:'importFiles',files:batch.inputs}),'at9-primary',pending))):
               h(React.Fragment,null,
+                box('at9-subtle',data.workspaceName+' · 新笔记默认仅在本工作区共享'),
+                box('at9-links',!chosen&&h('label',{className:'at9-action at53-upload'},'上传文件',
+                  h('input',{type:'file',multiple:true,disabled:pending,'aria-label':'上传知识文件',accept:documentFormats,
+                    onChange:e=>{load({op:'previewFiles',files:Array.from(e.target.files)});e.target.value=''}})),
+                  btn(chosen?'取消选择':'从主会话总结',()=>pick(chosen?null:messages.slice(-6).map(m=>m.key)),'at9-action',pending)),
+                !chosen&&box('at9-subtle','支持文本、Markdown、CSV、JSON、HTML、DOCX、XLSX 等。单份 ≤ 2 MB，每批 ≤ 12 份、合计 ≤ 8 MB。'),
+                chosen&&box('at26-fields',box('at9-subtle',messages.length?'仅总结勾选的消息，最多 20 条。如需保留结论，请勾选最终回复。':'还没有可总结的主会话消息。'),
+                  h('div',{style:{maxHeight:230,overflow:'auto'}},...messages.map(m=>h('label',{key:m.key,style:{display:'block',marginBlock:5}},
+                    h('input',{type:'checkbox',checked:chosen.includes(m.key),disabled:pending||chosen.length>=20&&!chosen.includes(m.key),
+                      onChange:e=>pick(e.target.checked?[...chosen,m.key]:chosen.filter(k=>k!==m.key))}),m.name+' · '+m.text.slice(0,85)))),
+                  btn(pending?'正在总结…':'生成知识草稿 · '+chosen.length,()=>load({op:'summary'}),'at9-primary',pending||!chosen.length),
+                  btn('用选中原文编辑',()=>load({op:'excerpt'}),'at9-link',pending||!chosen.length)),
                 box('at9-row at45-actions',btn('新增',()=>start(fresh()),'at9-action at26-add',pending),
                   btn(choices?'收起建议':'从交付中找结论',()=>choices?suggest(null):load({op:'suggest'}),'at9-action at45-suggest',pending),
                   btn('刷新',()=>load(),'at9-link',pending)),
@@ -5578,20 +5736,26 @@ window.__ModuleLoader__.load({
                   '以下建议尚未保存。请核对来源后再确认。':'近期没有可提取的新结论。也可手动新增。'),
                   ...choices.map(n=>h('div',{key:n.source.run,className:'at45-choice'},
                     h('strong',null,n.source.accepted?'负责人已验收':'点名任务已交付'),box('at9-plain',n.text),reference(n.source),
-                    btn('核对并编辑',()=>start({...fresh(),...n}),'at9-action at45-use',pending)))),
-                box('at9-subtle','只保存你确认的内容。每次按本轮要求选取最多 3 条相关资料。'),
-                list.length>0&&h('input',{'aria-label':'筛选知识',placeholder:'搜索标题或内容',value:query,onChange:e=>search(e.target.value)}),
+                    btn('核对并编辑',()=>start({...fresh(),...n,scope:'group'}),'at9-action at45-use',pending)))),
+                box('at9-subtle','笔记按相关性引用。控件映射和复盘由验收自动记录，仅本工作区使用。'),
+                list.length>0&&h('input',{'aria-label':'筛选知识',placeholder:'搜索标题或内容',maxLength:100,value:query,onChange:e=>search(e.target.value)}),
                 list.length>0&&!filtered.length&&box('at9-subtle','没有匹配的知识。'),
-                ...filtered.map(n=>{
+                ...Object.keys(folders).flatMap(k=>{
+                  const notes=filtered.filter(n=>folder(n)===k)
+                  if(!notes.length)return []
+                  return [h('h4',{key:k,style:{margin:'6px 0 0'}},folders[k]+' · '+notes.length),...notes.map(n=>{
                   const expired=n.unavailable||n.source&&!original(n.source)
                   return h('details',{key:n.id+':'+n.version,className:'at45-note'},
-                    h('summary',null,(expired?'来源已失效':(n.paused?'已停用 · ':n.manualOnly?'仅供检索 · ':'')+n.title)+' · '+audience(n)),
-                    !expired&&n.manualOnly&&box('at9-subtle','可能包含敏感信息或操作要求，未自动带入回复。请核对后编辑或停用。'),
+                    h('summary',null,(expired?'来源已失效':(n.paused?'已停用 · ':n.manualOnly?'仅供检索 · ':'')+n.title)+(n.category?.startsWith('browser/')?'':' · '+audience(n))),
+                    n.path&&box('at9-subtle',n.path),
+                    !expired&&n.category==='uploads'&&btn('下载原文件',()=>load({op:'downloadFile',id:n.id,version:n.version}),'at9-link',pending),
+                    !expired&&n.category!=='uploads'&&n.manualOnly&&box('at9-subtle','可能包含敏感信息或操作要求，未自动带入回复。请核对后编辑或停用。'),
                     !expired&&box('at9-plain',n.text),!expired&&reference(n.source),
-                    box('at9-links',!expired&&btn('编辑',()=>start({...n,op:'save'}),'at9-link at45-edit',pending),
+                    !n.readonly&&box('at9-links',!expired&&n.scope==='team'&&btn(n.public?'取消共享':'共享至全部工作区',()=>start({...n,op:'share',public:!n.public}),'at9-link',pending),
+                      !expired&&n.category!=='uploads'&&btn('编辑',()=>start({...n,op:'save'}),'at9-link at45-edit',pending),
                       !expired&&btn(n.paused?'启用':'停用',()=>start({...n,op:n.paused?'resume':'pause'}),'at9-link at45-toggle',pending),
                       btn('删除',()=>start({...n,op:'delete'}),'at9-link at45-delete',pending)))
-                }))))
+                })]}))))
       }
       // Traverse the declared DAG in both directions separately. A sibling
       // sharing a parent or a co-input of a later join is not on this path.
@@ -6194,7 +6358,7 @@ window.__ModuleLoader__.load({
                     span('at19-status '+(waiting?'waiting':p.status),status)),
                     caption(title),
                     span('at19-meta',h('span',{className:'at19-model at9-ell',title:model},model),
-                      span('at19-metrics',(elapsed(stats.elapsedMs)||'耗时待统计')+' · '+(tokensLabel(stats.tokens)||'Token 待统计'))))),
+                      span('at19-metrics',(elapsed(stats.elapsedMs)||'耗时待统计')+' · '+(memberTokens(stats.tokens)||'Token 待统计'))))),
                 more&&h('button',{type:'button',className:'at9-icon at37-actions',title:'管理分工',
                   'aria-label':'管理 '+name+' 的分工','aria-expanded':selectedRun,
                   onClick:()=>select(selectedRun?null:p.run)},glyph('more'))),
@@ -6377,9 +6541,10 @@ window.__ModuleLoader__.load({
             data.group&&roster,
             (canManage||groupTools||data.group&&data.groupMail?.length>0)&&box('at26-toolbox',
               groupTools&&h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),
+              groupTools&&data.workspaceId&&h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data}),
               data.group&&h(GroupMailbox,{sid,data}),
               groupTools&&h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data}),
-              groupTools&&h(Knowledge,{key:data.bindingId,sid,data,remember:options?.remember,nav}),
+              groupTools&&h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),
               groupTools&&h(Usage49,{key:'usage-'+sid+data.bindingId,data}),
               groupTools&&h(GroupOverview,{key:sid+data.bindingId,sid,data,select}),
               canManage&&h(AttentionCenter,{key:sid,native:true,
@@ -6406,6 +6571,326 @@ window.__ModuleLoader__.load({
               selected===p.run&&h(TaskView,{key:p.run,sid,data,project:p}))),
             !data.group&&quick.length>5&&btn(all?'收起历史':'全部 '+quick.length+' 项',()=>more(!all),'at9-link')))
       }
+      function ProjectLocation({info,repo,choose,url,change,adding,add,busy,save}){
+        const [path,typePath]=useState(''),[listing,list]=useState(null),[browsing,wait]=useState(false)
+        const [notice,tell]=useState(''),[issue,warn]=useState(''),[removing,remove]=useState(false)
+        const selected=info.repos.find(w=>w.id===repo)
+        const disabled=busy||browsing
+        const reset=()=>{tell('');warn('');remove(false)}
+        const close=()=>{add(false);list(null);typePath('');reset()}
+        const browse=async folder=>{
+          reset();wait(true)
+          try{
+            if(folder===undefined&&ctx.uiWorkspace?.pickDirectory){
+              try{
+                const picked=await ctx.uiWorkspace.pickDirectory()
+                if(picked){typePath(picked);list(null)}
+                return
+              }catch{} // DSH Web may offer only the in-page browser.
+            }
+            const result=await ctx.uiWorkspace.listDirectory(folder||path.trim()||undefined)
+            typePath(result.path);list(result)
+          }catch{warn('无法打开目录选择器。请粘贴 DSH 所在电脑上的完整文件夹路径。')}
+          finally{wait(false)}
+        }
+        const commit=async drop=>{
+          reset()
+          try{
+            const saved=await save(drop?'removeLocation':'saveLocation',drop?{repo}:adding?{path,url}:{repo,url})
+            if(!saved)return
+            close()
+            tell(drop?'已移除目录记录，源文件保留。':'已保存到当前工作区')
+          }catch(e){warn(e.message)}
+        }
+        const authorized=info.repos.find(w=>w.id===info.approvedRepo)
+        const different=info.version&&(info.approvedRepo!==repo||url!==info.config.url)
+        return h('article',{className:'at53-location'},
+          h('label',{className:'at-qa-field'},'项目首页',h('input',{type:'url',value:url,placeholder:'例如 http://127.0.0.1:4181/',disabled,
+            onChange:e=>{reset();change('url',e.target.value)}})),
+          h('label',{className:'at-qa-field'},'代码仓库',h('select',{value:adding?'':repo,disabled,title:adding?'选择其他目录':selected?.path,
+            onChange:e=>{close();if(e.target.value)choose(e.target.value);else add(true)}},
+            !selected&&h('option',{value:repo,disabled:true},'原目录不可用，请重新选择'),
+            ...info.repos.map(w=>h('option',{key:w.id,value:w.id},(w.local?'本地 · ':'')+w.name+' · '+w.path)),
+            h('option',{value:''},'＋ 选择其他目录…'))),
+          adding?box('at26-fields',
+            box('at9-row',h('input',{'aria-label':'代码仓库绝对路径',className:'at9-fill',value:path,disabled,placeholder:'粘贴完整路径，如 D:\\Projects\\my-app',
+              onChange:e=>{reset();list(null);typePath(e.target.value)}}),
+              btn(browsing?'打开中…':'浏览…',()=>browse(),'at9-action',disabled)),
+            listing&&box('at52-pick',
+              listing.crumbs.length>1&&btn('上一级',()=>browse(listing.crumbs.at(-2).path),'at9-link',disabled),
+              ...listing.entries.map(w=>h('button',{key:w.path,type:'button',className:'at9-link at9-row',disabled,onClick:()=>browse(w.path)},glyph('folder'),w.name)),
+              listing.truncated&&box('at9-subtle','更多目录可直接输入完整路径。')),
+            box('at9-subtle','选择 DSH 所在电脑上的项目文件夹。保存后会扫描源码，不会新建工作区。')):
+            box('at9-links',btn('＋ 选择其他目录',()=>{reset();add(true)},'at9-link',disabled),
+              selected?.local&&btn('移除记录',()=>{reset();remove(true)},'at9-link',disabled)),
+          removing?box('at26-fields',box('at9-subtle','仅移除「'+selected?.name+'」的保存记录，不删除源码。'),
+            box('at9-links',btn('取消',reset,'at9-link',disabled),btn('确认移除',()=>commit(true),'at9-action',disabled))):
+            box('at9-row',btn('保存项目设置',()=>commit(false),'at9-action',disabled||(adding?!path.trim():!selected)),
+              adding&&btn('取消',close,'at9-link',disabled),
+              notice&&h('small',{className:'at-qa-good',role:'status'},notice)),
+          issue&&h('div',{className:'at9-error',role:'alert'},issue),
+          different&&box('at9-subtle','已授权验收仍使用 '+(authorized?.name||'原仓库')+' · '+info.config.url+'。切换执行目标需要重新确认用例。'))
+      }
+      function CaseSources({repo,adding,call,busy,lock,report,requirement,onPlan,invalidate}){
+        const [files,setFiles]=useState(null),[reload,refresh]=useState(0)
+        const [chosen,pick]=useState({design:[],tests:[]}),[uploads,storeFiles]=useState({design:[],tests:[]})
+        const [progress,show]=useState(null),active=useRef(null)
+        const [diagnostic,diagnose]=useState(null)
+        const current=useRef(0)
+        useEffect(()=>{
+          let dead=false
+          setFiles(null);show(null);diagnose(null)
+          call('sources',{repo}).then(v=>{
+            if(dead)return
+            setFiles(v)
+            pick({design:v.choices.filter(x=>x.suggested).slice(0,12).map(x=>x.id),tests:[]})
+          }).catch(e=>{if(!dead){setFiles({choices:[],count:0});report('识别仓库和资料失败 · '+e.message)}})
+          return ()=>{dead=true}
+        },[repo,reload])
+        useEffect(()=>()=>{current.current++},[])
+        const update=()=>{invalidate();show(null);report('');diagnose(null)}
+        const upload=(kind,list)=>{
+          const all=[...uploads[kind]]
+          for(const f of list){
+            if(f.size>2097152||!/\.(mdx?|txt|csv|tsv|feature|json|ya?ml|html?|docx|xlsx)$/i.test(f.name)){
+              report('请选择 2 MB 以内的文本、DOCX 或 XLSX 文件');return
+            }
+            if(!all.some(x=>x.name===f.name&&x.size===f.size&&x.lastModified===f.lastModified))all.push(f)
+          }
+          const next={...uploads,[kind]:all}
+          if(all.length+chosen[kind].length>12||Object.values(next).flat().reduce((n,f)=>n+f.size,0)>8388608){
+            report('每类最多 12 份，上传合计不超过 8 MB');return
+          }
+          update();storeFiles(next)
+        }
+        const count=k=>chosen[k].length+uploads[k].length
+        const render=(kind,title)=>{
+          const rows=files?.choices||[],isTest=kind==='tests'
+          const all=rows.slice().sort((a,b)=>Number(b.test===isTest)-Number(a.test===isTest))
+          return h('article',{className:'at52-source'},box('at9-row',h('strong',{className:'at9-fill'},title),span('at9-count',count(kind))),
+            !isTest&&files&&!count(kind)&&box('at9-subtle','请从交付中心选择设计文档，也可以上传多份。'),
+            !isTest&&!!chosen.design.some(id=>rows.find(x=>x.id===id)?.suggested)&&box('at-qa-good','已自动识别，请核对所选版本'),
+            ...['交付中心','代码仓库'].map(group=>{
+              const subset=all.filter(x=>x.group===group)
+              if(!subset.length)return null
+              return h('details',{key:group,open:!isTest&&subset.length<=5&&(group==='交付中心'||subset.some(x=>x.suggested))},
+                h('summary',null,group+' · '+subset.filter(x=>chosen[kind].includes(x.id)).length+' / '+subset.length),
+                box('at52-pick',...subset.map(x=>h('label',{key:x.id},h('input',{type:'checkbox',checked:chosen[kind].includes(x.id),
+                  disabled:busy||!chosen[kind].includes(x.id)&&count(kind)>=12,onChange:e=>{
+                    update();pick({...chosen,[kind]:e.target.checked?[...chosen[kind],x.id]:chosen[kind].filter(id=>id!==x.id)})
+                  }}),x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':'')+(x.unverified?' · 内容未核实':'')))))
+            }),
+            ...uploads[kind].map((f,i)=>box('at9-row',span('at9-fill',f.name),
+              btn('移除',()=>{update();storeFiles({...uploads,[kind]:uploads[kind].filter((_,j)=>i!==j)})},'at9-link',busy))),
+            h('label',{className:'at52-upload'},'＋ 上传'+(isTest?'原用例':'设计文档'),
+              h('input',{type:'file',multiple:true,disabled:busy,accept:documentFormats,
+                onChange:e=>{upload(kind,Array.from(e.target.files));e.target.value=''}})))
+        }
+        const prepare=async kind=>[...chosen[kind].map(id=>({id})),...await Promise.all(uploads[kind].map(async f=>({name:f.name,data:await readAttachment(f)})))]
+        const generate=async()=>{
+          if(busy)return
+          const seq=++current.current
+          let stage='读取所选资料'
+          lock(true);update();show({percent:3,message:stage})
+          try{
+            const design=await prepare('design'),tests=await prepare('tests')
+            stage='提交生成请求'
+            let result=await call('generate',{repo,requirement,design,tests})
+            while(seq===current.current){
+              if(result.error){diagnose(result.diagnostic||{stage:result.message||stage,reason:result.error});show(null);return}
+              active.current=result.id
+              stage='获取生成进度 · '+result.message
+              show({percent:result.percent,message:[result.message,result.batch,result.attempt===2?'自动纠错 1/1':''].filter(Boolean).join(' · ')})
+              if(result.plan){onPlan(result);return}
+              await new Promise(resolve=>setTimeout(resolve,650))
+              if(seq===current.current)result=await call('generation',{id:result.id})
+            }
+          }catch(e){if(seq===current.current){diagnose({stage,reason:e.message,hint:'检查 DSH 连接和文件读取权限后重试。'});show(null)}}
+          finally{if(seq===current.current){active.current=null;lock(false)}}
+        }
+        const cancel=async()=>{
+          const id=active.current
+          if(!id)return
+          ++current.current;active.current=null
+          try{await call('cancelGeneration',{id})}catch(e){report(e.message)}
+          finally{show(null);lock(false)}
+        }
+        return h(React.Fragment,null,
+          box('at9-row',span(files&&!files.count?'at9-error at9-fill':'at9-subtle at9-fill',!files?'正在识别交付资料…':files.count?
+            '识别到 '+files.count+' 份源码'+(files.limited?' · 达到扫描上限':''):'未识别到源码，请选择包含项目代码的目录。'),
+            btn('重新识别',()=>{update();refresh(n=>n+1)},'at9-link',busy||!files)),
+          files?.mini&&box('at9-subtle','小程序 · '+files.miniPages+' 份模板。原生操作需在小程序环境验证，请填写对应的 Web 测试入口。'),
+          render('design','设计文档'),render('tests','原测试用例集（可选）'),
+          box('at9-subtle','支持 Markdown、Word (.docx)、Excel (.xlsx)、CSV、JSON、YAML、Feature 和文本。每类最多 12 份。'),
+          box('at9-subtle','生成时将所选资料和源码节选发给负责人模型。请核对仓库及资料，移除敏感内容。'),
+          box('at9-links',btn('AI 生成测试用例',generate,'at9-primary',busy||adding||!count('design')||!files?.count),
+            active.current&&btn('取消生成',cancel,'at9-link')),
+          diagnostic&&h('article',{className:'at53-diagnostic at26-fields',role:'alert'},
+            h('strong',null,'生成失败 · '+diagnostic.stage),
+            diagnostic.batch&&box('at9-subtle',diagnostic.batch,diagnostic.attempt===2?' · 已自动纠错 1 次':''),
+            box('at9-error',diagnostic.reason),
+            diagnostic.hint&&box('at9-subtle',diagnostic.hint),
+            btn('保留选择并重试',generate,'at9-action',busy||adding||!count('design')||!files?.count)),
+          progress&&box('at26-fields',h('progress',{max:100,value:progress.percent,'aria-label':'用例生成进度'}),
+            h('small',{role:'status'},progress.message+' · '+progress.percent+'%')))
+      }
+      function BrowserPanel({sid,data}){
+        const [open,toggle]=useState(false),[info,set]=useState(null),[form,edit]=useState(null)
+        const [plan,preview]=useState(null),[busy,lock]=useState(false),[error,report]=useState(''),[consent,confirm]=useState(false)
+        const [modified,mark]=useState(false),[repo,selectRepo]=useState(''),[adding,add]=useState(false)
+        const locationVersion=useRef('')
+        const receive=result=>{preview({...result.plan,generation:result.id,designText:result.design,casesText:result.cases});confirm(false)}
+        const invalidate=()=>{preview(null);confirm(false);mark(true)}
+        const request=useRef(0),version=useRef(''),previousRun=useRef('')
+        const call=(op,params)=>api('browserCheck',{session:sid,bindingId:data.bindingId,team:data.team,op,...params})
+        const apply=value=>{
+          set(value);mark(false);version.current=value.version;previousRun.current=value.config.repairRun
+          selectRepo(value.repo);add(false);locationVersion.current=value.locationVersion
+          edit({...value.config,url:value.homeUrl,ids:JSON.stringify(value.config.ids)});confirm(false)
+        }
+        const choose=value=>{
+          if(value===repo)return
+          selectRepo(value);preview(null);confirm(false)
+        }
+        const saveLocation=async(op,params)=>{
+          const seq=++request.current
+          lock(true);report('')
+          try{
+            const result=await call(op,{locationVersion:locationVersion.current,confirmed:true,...params})
+            if(seq!==request.current)return
+            locationVersion.current=result.locationVersion
+            set(old=>({...old,...result}))
+            choose(result.repo)
+            if(op==='saveLocation')edit(old=>({...old,url:result.homeUrl}))
+            return result
+          }finally{lock(false)}
+        }
+        useEffect(()=>{
+          let dead=false,timer
+          const load=async initial=>{
+            const seq=request.current
+            try{
+              const value=await call('status')
+              if(dead||seq!==request.current)return
+              if(!open||initial){apply(value);report('');preview(null)}
+              else if(value.version===version.current&&value.locationVersion===locationVersion.current){
+                const original=previousRun.current
+                previousRun.current=value.config.repairRun
+                if(original!==value.config.repairRun)edit(old=>old?.repairRun===original?{...old,repairRun:value.config.repairRun}:old)
+                set(value)
+              }
+              else report('配置已变化，请收起后重新打开')
+            }catch(e){if(!dead)report(e.message)}
+            finally{if(!dead)timer=setTimeout(()=>load(false),open?3500:15000)}
+          }
+          load(true)
+          return ()=>{dead=true;clearTimeout(timer)}
+        },[open])
+        const download=(name,text)=>{
+          const a=document.createElement('a')
+          a.href=URL.createObjectURL(new Blob([text],{type:'application/octet-stream'}));a.download=name
+          a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+        }
+        const perform=async(op,params={})=>{
+          if(busy)return
+          const seq=++request.current
+          lock(true);report('')
+          try{
+            const config=op==='save'?{...form,ids:JSON.parse(form.ids||'{}')}:undefined
+            const result=await call(op,{id:plan?.generation,version:version.current,locationVersion:locationVersion.current,config,confirmed:consent,hash:plan?.hash,...params})
+            if(seq!==request.current)return
+            if(op==='report'){
+              download(params.id.slice(0,8)+'-'+params.name,result.text)
+            }else if(op==='approved'){
+              receive(result)
+            }else{apply(result);preview(null)}
+          }catch(e){report(e instanceof SyntaxError?'请填写有效的测试标识 JSON':e.message)}
+          finally{lock(false)}
+        }
+        const change=(k,v)=>{
+          const next={...form,[k]:v}
+          if(k==='repairRun'&&v&&!form.requirement)next.requirement=(dev.find(p=>p.run===v)?.title||'').slice(0,1200)
+          if(next.requirement!==form.requirement)invalidate()
+          edit(next);confirm(false)
+        }
+        const field=(label,k,placeholder,type='text')=>h('label',{className:'at-qa-field'},label,
+          h('input',{value:form[k],placeholder,type,disabled:busy,onChange:e=>change(k,e.target.value)}))
+        const select=(label,k,options)=>h('label',{className:'at-qa-field'},label,h('select',{value:form[k],disabled:busy,
+          onChange:e=>change(k,e.target.value)},...options.map(([id,text])=>h('option',{key:id,value:id},text))))
+        const running=info?.running,history=info?.history||[]
+        const dev=data.projects.filter(p=>p.receipt?.actions?.includes('rework')||form?.repairRun===p.run)
+        const dirty=modified||adding||repo!==info?.approvedRepo||form&&JSON.stringify(form)!==JSON.stringify({...info.config,ids:JSON.stringify(info.config.ids)})
+        const docs={'design.md':'设计文档','cases.md':'测试用例','report.html':'HTML','report.md':'MD','evidence.json':'JSON'}
+        return h('section',{className:'at18-board at26-fields','aria-label':'浏览器验收'},
+          toolHeading('panel','浏览器验收',open,()=>{if(!busy)toggle(!open)},'',span('at9-subtle',running||history[0]?.status||'配置与报告')),
+          info?.paused&&!running&&h('div',{role:'alert',className:'at9-error'},'自动验收已暂停。请查看报告，核实本轮数据后，是否立即重试？'),
+          open&&box('at26-fields at-qa',
+            error&&h('div',{role:'alert',className:'at9-error'},error),
+            form&&h(React.Fragment,null,
+              box('at9-subtle',data.workspaceName+' · '+(running||info.waiting||(info.version?'项目已授权':'仅用于可写测试环境'))),
+              info.legacy&&box('at9-error','旧版单接口计划已暂停，请按项目首页重新扫描。'),
+              h(ProjectLocation,{info,repo,choose,url:form.url,change,adding,add,busy,save:saveLocation}),
+              field('本次需求（可选）','requirement','留空时根据交付版本和已有用例推断'),
+              info.hasPlan&&!modified&&!adding&&repo===info.approvedRepo&&btn('查看已授权用例集',()=>perform('approved'),'at9-link',busy),
+              h(CaseSources,{key:sid+data.bindingId+info.version,repo,adding,call,busy,lock,report,requirement:form.requirement,onPlan:receive,invalidate}),
+              plan?.design&&h('article',null,h('strong',null,(plan.generation?'待确认':'已授权')+'用例集 · 自动 '+plan.design.cases.length+' 项 · 人工 '+(plan.design.manual?.length||0)+' 项'),
+                box('at9-subtle',plan.ai?.model+' · 交付版本 '+plan.hash.slice(0,8)),
+                box('at9-subtle',plan.count+' 份文件 · '+plan.design.docs.length+' 份文档 · '+plan.design.tests.length+' 份测试文件'+(plan.limited?' · 达到扫描上限':'')),
+                plan.design.batches&&box('at9-subtle','已分析 '+plan.design.batches+' 批 · 自动合并 '+plan.design.duplicates+' 条重复用例'),
+                !!plan.design.notes?.length&&h('details',{open:true},h('summary',null,'生成说明 · '+plan.design.notes.length),
+                  box('at52-pick',...plan.design.notes.map((msg,i)=>h('p',{key:i},msg)))),
+                box('at9-links',btn('下载设计文档',()=>download(plan.hash+'-design.md',plan.designText),'at9-link'),
+                  btn('下载测试用例',()=>download(plan.hash+'-cases.md',plan.casesText),'at9-link')),
+                h('details',null,h('summary',null,'设计依据与变更文件'),
+                  ...[['本次变更',plan.changed],['前端',plan.front],['后端',plan.back],['参考资料',[...plan.design.docs,...plan.design.tests].map(x=>x.path)]].map(([label,files])=>
+                    h('p',{key:label},label+' · '+(files.join('、')||'未发现')))),
+                ...['API','UI'].map(layer=>{
+                  const cases=plan.design.cases.filter(c=>c.layer===layer)
+                  return h('details',{key:layer,className:'at52-list',open:true},h('summary',null,(layer==='UI'?'页面操作':'接口验证')+' · '+cases.length+' 项'),
+                    ...cases.map(c=>h('div',{key:c.id,className:'at52-case'},h('b',null,c.id+' · '+c.label),
+                      box('at9-subtle',(c.root||'首页')+(c.dependency?' · 配套检查':' · '+c.base)),
+                      ...c.steps?.map((step,i)=>h('div',{key:i},(i+1)+'. '+step))||[],
+                      c.goal&&box('at9-subtle','场景目标 · '+c.goal),
+                      h('div',null,'自动断言 · '+c.expected))))
+                }),
+                !!plan.design.manual?.length&&h('details',{className:'at52-list',open:true},
+                  h('summary',null,'待适配与人工检查 · '+plan.design.manual.length+' 项'),
+                  ...plan.design.manual.map((m,i)=>h('div',{key:i,className:'at52-case'},h('b',null,m.title),
+                    box('at9-subtle',[m.layer,m.target,m.reason].filter(Boolean).join(' · ')),
+                    ...(m.steps||[]).map((s,j)=>h('div',{key:j},(j+1)+'. '+s)),
+                    h('div',null,'预期 · '+m.expected)))),
+                !plan.design.cases.length&&box('at9-subtle','仅生成了人工场景。可下载用例，未启动浏览器或授权任何请求。'),
+                !plan.design.resources.length&&box('at9-error','未找到可信接口定义，接口覆盖将标为待确认。'),
+                !!plan.design.uncovered.length&&box('at9-error','待补充覆盖 · '+plan.design.uncovered.join('、')),
+                ...plan.design.resources.map(r=>h('div',{key:r.root},h('b',null,r.root+' · '+(r.write?'本轮数据可写':'仅读取')),
+                  box('at9-subtle',r.methods.join('、')||'GET '+r.list)))),
+              select('执行方式','mode',[['isolated','隔离 Chrome'],['paired','浏览器助手 · 已配对 Chrome']]),
+              form.mode==='paired'&&box('at9-subtle',info.available.paired?'首次执行时请在 90 秒内打开扩展，确认本次连接的测试页和接口。':'请先更新浏览器助手，配对并勾选本团队'),
+              form.mode==='isolated'&&!info.available.isolated&&box('at9-error','未找到 Chrome 或 Edge，请先配置 CHROME_BIN。'),
+              select('失败处理','repairRun',[['','仅报告，等待负责人处理'],...dev.map(p=>[p.run,'退回 '+p.name+' · '+(p.title||p.run).slice(0,48)])]),
+              form.repairRun&&box('at9-subtle','原成员最多返工及复测两轮，保留原审批限制。'),
+              h('details',null,h('summary',null,'工作区知识库 · '+info.learned+' 个定位方式'),
+                box('at9-subtle','优先复用成功路径，失效时重新定位。本项目已记录 '+info.misses+' 个失败步骤。'),
+                ...(info.paths||[]).map(p=>h('p',{key:p.root},p.root+' · '+['首页',...p.nav].join(' → '),p.misses.length?box('at9-subtle',p.misses.join('、')):null)),
+                info.learned>0&&btn('清除操作记忆',()=>perform('forget'),'at9-link',busy||!!running||dirty),
+                field('可选控件映射（JSON）','ids','{}')),
+              h('label',null,h('input',{type:'checkbox',checked:form.auto,onChange:e=>change('auto',e.target.checked)}),'代码稳定且服务就绪后自动执行'),
+              field('每日重跑时间（本机，可留空）','daily','','time'),
+              plan?.generation&&plan.design.cases.length>0&&h('label',null,h('input',{type:'checkbox',checked:consent,onChange:e=>confirm(e.target.checked)}),
+                '确认此测试项目和失败处理方式，允许创建、修改和清理本轮数据，保存脱敏接口记录和关键截图。'),
+              box('at9-links',plan?.generation&&plan.design.cases.length>0&&btn('确认并保存',()=>perform('save'),'at9-primary',!consent||busy||adding||!!running),
+                running?btn('停止验收',()=>perform('stop'),'at9-link',busy):btn(info.paused?'已核实，重新验收':'立即验收',()=>perform('run'),'at9-link',!info.version||info.legacy||busy||dirty),
+                info.version&&!running&&btn('取消授权',()=>perform('disable'),'at9-link',busy)),
+              ...history.map(row=>h('article',{key:row.id},
+                h('strong',{className:row.status==='通过'?'at-qa-good':'at9-error'},row.status+' · '+row.reason+' · '+row.rounds+' 轮'),
+                box('at9-subtle',new Date(row.started).toLocaleString()+' · '+row.note),
+                box('at9-links',...Object.keys(docs).filter(name=>row.design||!['design.md','cases.md'].includes(name)).map(name=>
+                  h('button',{key:name,type:'button',className:'at9-link',disabled:busy,onClick:()=>perform('report',{id:row.id,name})},docs[name]))))))))
+      }
+      function memberTokens(n){
+        if(!Number.isFinite(n))return ''
+        return (n>0&&n<100?'<0.01':Number((n/10000).toFixed(2)))+' 万 Token'
+      }
       function Usage49({data}){
         const [open,toggle]=useState(false)
         const totals=new Map(),runs=new Set()
@@ -6420,15 +6905,20 @@ window.__ModuleLoader__.load({
           if(Number.isFinite(n)&&n>=0){t.tokens+=n;tokens+=n}
           else{t.unknown++;missing++}
         }
-        if(!runs.size)return null
-        const count=n=>n.toLocaleString('zh-CN')+' Token'
+        const main=data.mainUsage
+        const known=Number.isFinite(main?.tokens)&&main.tokens>=0
+        if(!runs.size&&!known&&!main?.missing)return null
+        if(known)tokens+=main.tokens
+        const count=memberTokens
         return h('section',{className:'at18-board at26-fields','aria-label':'本群成员用量'},
-          toolHeading('chart','成员用量',open,()=>toggle(!open),'',span('at9-subtle',missing===runs.size?'待上报':count(tokens))),
+          toolHeading('chart','成员用量',open,()=>toggle(!open),'',span('at9-subtle',!known&&missing===runs.size?'待上报':count(tokens))),
           open&&h(React.Fragment,null,
+            box('at9-row',span('at9-fill at9-ell','负责人 · 主会话'),span('at9-subtle',known?count(main.tokens):'待上报')),
             ...[...totals].sort((a,b)=>b[1].tokens-a[1].tokens).map(([id,t])=>
               h('div',{key:id,className:'at9-row'},span('at9-fill at9-ell',t.name+' · '+t.count+' 项'),
                 span('at9-subtle',t.unknown===t.count?'待上报':count(t.tokens)))),
-            box('at9-subtle','仅统计本群分工已上报的用量，不含负责人主会话。',missing?'另有 '+missing+' 项未上报。':'')))
+            box('at9-subtle','合计包含本群主会话和成员分工已上报的用量。',main?.missing?'主会话有 '+main.missing+' 次未上报。':'',
+              missing?'另有 '+missing+' 项分工未上报。':'')))
       }
       function TeamPane({sid,options,nav,hide}){
         useStyles()
@@ -6523,7 +7013,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.49.7',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.53.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
@@ -6613,6 +7103,8 @@ window.__ModuleLoader__.load({
         }
         attach('native',['uiWorkspace','layout','inputTriggers','sessions','conversation','remote','remote.commands','uiConversation'],child=>installNative(child,enterNative))
         attach('pictures',['uiConversation','conversation','sessions','inputTriggers','remote','remote.commands'],installPictures)
+        attach('picker',['uiWorkspace','workspaces','sessions','conversation','remote','remote.agentPresets'],
+          child=>child.effect(()=>linkTeamPicker(child),'teams.picker'))
       }
     }
   }

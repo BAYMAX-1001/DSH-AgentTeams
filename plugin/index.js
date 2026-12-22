@@ -19,6 +19,7 @@ import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
 import {Attention} from './attention.js'
 import {GroupAutomation} from './group-automation.js'
+import {BrowserChecks} from './browser-check.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -60,6 +61,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     if(saved?.kind==='team')try{ await env.team?.ensureRoom?.(id,saved) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：准备团队工作区失败：'+(e?.message||e)) }
   }
   switch (p.action) {
+    case 'browserCheck': return env.browser.handle(p)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
     case 'list': {
       // Workspaces have their own session-specific list. Keep private task titles
@@ -120,9 +122,10 @@ export async function dispatch(db,flow,runtime,p,env={}) {
       const source=await env.team.workspace.checkSource(field(p.session,128))
       need(source.kind==='team'&&source.team===p.team&&source.bindingId===p.bindingId,'请返回原团队会话')
       await env.team.sessions.check(p.session,p.team)
-      return {items:env.team.group.memory.list(p.session,p.bindingId)}
+      return {items:env.team.group.memory.list(p.session,p.bindingId,p.query)}
     }
     case 'checkMembers': return flow.health.panel(p)
+    case 'workspacePairs': return {pairs:env.team.workspace.pairs()}
     case 'workspaceInfo': {
       const info=env.team.workspaceInfo(p)
       if(flow.attention)for(const b of info.bindings){
@@ -221,6 +224,12 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
+      if(params.action==='browserCheck'){
+        const origin=URL.parse(req.headers.origin)
+        need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
+          origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
+          '浏览器验收仅向本机 DSH 所有者开放')
+      }
       send(200,await call(params))
     } catch (e) {
       send(e instanceof Notice ? 400 : 500, {error:e instanceof Notice ? e.message : '操作失败，请检查数据并刷新页面。'})
@@ -251,6 +260,7 @@ export function apply(ctx) {
   flow.windows=new TaskWindows(flow,team.workspace)
   flow.attention=new Attention(flow.windows)
   flow.automation=new GroupAutomation(team)
+  const browser=new BrowserChecks(team)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
@@ -258,6 +268,7 @@ export function apply(ctx) {
     serve=undefined
     try{
       flow.automation.close()
+      await browser.close()
       team.group.dispatch.close()
       await flow.health.close()
       team.group.monitor.close()
@@ -389,7 +400,8 @@ export function apply(ctx) {
       for(const agent of ctx.agents.list?.()||[])installed.get(agent)?.release()
     }
   },'teams.recovery')
-  const env={ctx,presets,team}
+  const env={ctx,presets,team,browser}
+  browser.start()
   serve=p=>dispatch(db,flow,runtime,p,env)
   ctx.effect(()=>{
     try{return ctx.webServer.register({kind:'exact',path:checkPath,auth:'required',handler:uiCheck})}

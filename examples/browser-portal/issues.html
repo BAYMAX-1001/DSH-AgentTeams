@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>事项管理</title>
+<style>body{font:16px/1.7 system-ui;color:#1c3e49;background:#f7f9fb;max-width:840px;margin:8vh auto}main,dialog{background:white;padding:30px;border:1px solid #dee6eb;border-radius:16px}button,input{font:inherit;padding:6px 15px;border:1px solid #d4dfe3;border-radius:8px;background:white;margin:4px}button{color:#176558}button:hover,#new{background:#176558;color:white}table{margin:20px 0;width:100%;border-collapse:collapse}td{border-top:1px solid #e4ebee;padding:10px}td+td{text-align:right}</style>
+<small>工作台 / 事项管理</small><h1>事项管理</h1>
+<main><input id="look" placeholder="搜索名称"><button id="go">搜索</button><button id="new">新增事项</button>
+<table><tbody></tbody></table><output></output>
+<footer>第 <b aria-current="page">1</b> 页 <button id="next">下一页</button></footer></main>
+<dialog><input id="name" placeholder="事项名称"><button id="store">保存</button></dialog>
+<script>
+const $=selector=>document.querySelector(selector)
+let page=1,id
+const request=async(url,method='GET',name)=>{const response=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:name?JSON.stringify({name}):undefined});return (await response.json()).data}
+function edit(row){id=row?.id;$('#name').value=row?.name||'';$('dialog').showModal()}
+async function render(){
+ const {items,total,pageSize}=await request('/api/issues/list'+'?keyword='+encodeURIComponent($('#look').value)+'&pageNum='+page)
+ $('tbody').replaceChildren()
+ for(const item of items){
+   const tr=document.createElement('tr');tr.dataset.id=item.id
+   tr.innerHTML='<td></td><td><button>查看</button><button>修改</button><button>移除</button></td>'
+   tr.firstChild.textContent=item.name
+   const [view,change,remove]=tr.querySelectorAll('button')
+   view.onclick=async()=>{$('output').textContent=(await request('/api/issues/detail/'+item.id)).name}
+   change.onclick=()=>edit(item)
+   remove.onclick=async()=>{await request('/api/issues/remove/'+item.id,'DELETE');page=1;render()}
+   $('tbody').append(tr)
+ }
+ $('b').textContent=page;$('#next').disabled=page*pageSize>=total
+}
+$('#new').onclick=()=>edit()
+$('#store').onclick=async()=>{await request(id?'/api/issues/update/'+id:'/api/issues/add',id?'PATCH':'POST',$('#name').value);$('dialog').close();page=1;render()}
+$('#go').onclick=()=>{page=1;render()}
+$('#next').onclick=()=>{page++;render()}
+render()
+</script></html>

@@ -1,0 +1,4 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>项目首页</title>
+<style>body{font:16px/2 system-ui;background:#f6f9fc;color:#193742;margin:10% 15%}a{display:inline-block;padding:12px 26px;border-radius:10px;background:#12695e;color:white;text-decoration:none}</style>
+<h1>项目首页</h1><p id="total">正在载入概览</p><nav><a href="/work">工作台</a></nav>
+<script>fetch('/api/overview').then(r=>r.json()).then(v=>document.querySelector('#total').textContent='事项总数 '+v.data.count)</script></html>

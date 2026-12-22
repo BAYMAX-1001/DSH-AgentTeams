@@ -1,6 +1,7 @@
 import http from 'node:http'
 export let held=false,overlap=false,steering=false,advanced=false,nativeRetry=0
 export let peakNative=0
+let scenarioFailures=0
 let activeNative=0,heldWorker=false,appendSent=false
 export let projectsOverlap=false, projectsMixed=false
 const inFlight=new Set(), projectPair=Promise.withResolvers()
@@ -134,7 +135,9 @@ export const mock=http.createServer(async(req,res)=>{
       if(!called)invoke44=['group_mention',{tasks:[{member:'报告作者',task:'TASK44-WRITE 提交原始数值'}]}]
     }
   }
-  const text = reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+  const generated=recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
+  const summary=recent.includes('总结主会话中可复用的已确认结论')&&'# 计量约定\n\n合计包含主会话和成员分工。'
+  const text = (generated&&recent.includes('INVALID-SCENARIO-53')&&scenarioFailures++<2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :

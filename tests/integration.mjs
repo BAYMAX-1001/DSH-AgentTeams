@@ -76,7 +76,16 @@ try {
     console.log(d.status,d.stages.map(s=>[s.name,s.state,s.stats?.tokens,s.stats?.error]),d.messages.filter(m=>m.kind==='notice').map(m=>m.text))
     return d
   }
-  if(process.argv.includes('--workspace')){
+  if(process.argv.includes('--portal')){
+    const {checkPortal}=await import('./check-portal.mjs')
+    await checkPortal({home,team,api})
+  }else if(process.argv.includes('--picker')){
+    const {checkPicker}=await import('./check-picker.mjs')
+    await checkPicker({api,save,lead,a,team,host,cookie,home})
+  }else if(process.argv.includes('--browser')){
+    const {checkBrowser}=await import('./check-browser.mjs')
+    await checkBrowser({home,team,api})
+  }else if(process.argv.includes('--workspace')){
     const {checkWorkspace}=await import('./check-workspace.mjs')
     await checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop})
   }else{

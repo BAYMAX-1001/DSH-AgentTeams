@@ -88,6 +88,24 @@ export class TeamWorkspaces {
       .map(b=>this.get(b.id)).map(b=>({...b,name:names.get(b.team)||'历史团队',teamMissing:!names.has(b.team)}))
     return {workspaces,bindings}
   }
+  // Explicit defaults outrank the team's automatically created room. A retired
+  // default must not reappear via that room. Never promote per-chat routes.
+  pairs(){
+    const result=[],seen=new Set()
+    const add=({workspaceId,team,root})=>{
+      if(!workspaceId||seen.has(workspaceId))return
+      seen.add(workspaceId)
+      const w=this.ctx.workspaceRegistry?.get(workspaceId)
+      const actual=workspaceRoot(w)
+      if(!actual||!root||relative(actual,root)!=='')return
+      try{this.roster(team)}catch{return}
+      result.push({workspaceId,preset:teamPresetId(team)})
+    }
+    for(const row of this.db.all('SELECT * FROM workspace_bindings WHERE active=1 ORDER BY created DESC,rowid DESC'))add(row)
+    for(const row of this.db.all('SELECT workspaceId FROM workspace_bindings WHERE active=0 AND revision>0'))seen.add(row.workspaceId)
+    for(const row of this.db.all('SELECT workspaceId,team,workspace AS root FROM team_rooms'))add(row)
+    return result
+  }
   entry(workspaceId){
     const w=this.ctx.workspaceRegistry?.get?.(workspaceId)
     need(w?.id===workspaceId,'请先在 DSH 中选择已登记的工作区')

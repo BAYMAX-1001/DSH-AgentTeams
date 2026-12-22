@@ -438,7 +438,7 @@ test('blocked previews, server failures, withdrawn files and stale revisions nev
   assert.equal(f.calls.filter(c=>c.op==='rerun').length,0)
 })
 
-test('knowledge editor defaults to the current chat and stores only the confirmed fields',async t=>{
+test('knowledge editor defaults to the workspace and stores only the confirmed fields',async t=>{
   const f=workspaceFixture(t)
   f.feed.group=[]
   f.replies.groupNotes=()=>({items:[]})
@@ -452,7 +452,7 @@ test('knowledge editor defaults to the current chat and stores only the confirme
   fill(notes,'知识内容','海蓝色')
   await press(notes,'at26-save')
   assert.deepEqual(f.calls.find(p=>p.action==='groupMemory'),{action:'groupMemory',op:'save',title:'配色',text:'海蓝色',
-    session:f.sid,team:f.feed.team,bindingId:f.feed.bindingId,scope:'group',confirmed:true})
+    session:f.sid,team:f.feed.team,bindingId:f.feed.bindingId,scope:'team',confirmed:true})
 })
 
 test('the knowledge panel previews source-bound conclusions and confirms edits and pause explicitly',async t=>{
@@ -587,6 +587,34 @@ test('leader decisions link only the exact adjacent delivery in the same call tr
   assert.doesNotMatch(updated.scope.text,/后续分工/)
 })
 
+test('member usage displays compact ten-thousand units, tiny amounts and missing receipts',async t=>{
+  const f=workspaceFixture(t)
+  f.feed.group=[]
+  f.feed.projects=[78604,8,undefined].map((tokens,i)=>({run:'r'+i,member:'m'+i,thread:'p'+i,name:'成员'+i,kind:'group',
+    status:'done',created:100,receipt:{version:'v1',actions:[],tokens}}))
+  const usage=childView(f,await f.side(),'Usage49')
+  assert.match(usage.scope.text,/成员用量7\.86 万 Token/)
+  await press(usage,'at26-tool')
+  assert.match(usage.scope.text,/成员0.*7\.86 万 Token.*成员1.*<0\.01 万 Token.*成员2.*待上报/)
+  assert.doesNotMatch(usage.scope.text,/78,604|78,612/)
+})
+
+test('member usage includes the main session once even without a delegation',async t=>{
+  for(const withTask of [true,false]){
+    const f=workspaceFixture(t)
+    f.feed.group=[]
+    f.feed.mainUsage={tokens:21000,missing:1}
+    const task={run:'r',member:'writer',thread:'p',name:'大肥鱼',kind:'group',status:'done',created:100,receipt:{version:'v1',actions:[],tokens:78604}}
+    f.feed.projects=withTask?[task,{...task}]:[]
+    const usage=childView(f,await f.side(),'Usage49')
+    assert.match(usage.scope.text,withTask?/成员用量9\.96 万 Token/:/成员用量2\.1 万 Token/)
+    await press(usage,'at26-tool')
+    assert.match(usage.scope.text,/负责人 · 主会话2\.1 万 Token.*主会话有 1 次未上报/)
+    if(withTask)assert.match(usage.scope.text,/大肥鱼 · 1 项7\.86 万 Token/)
+    assert.doesNotMatch(usage.scope.text,/不含负责人/)
+  }
+})
+
 test('call tree is a compact summary and opens only the actual member session on click',async t=>{
   const f=workspaceFixture(t),{feed,replies,calls}=f
   feed.group=[{key:'m:1',mine:true,run:'r',kind:'user',text:'校对'}]
@@ -600,7 +628,7 @@ test('call tree is a compact summary and opens only the actual member session on
   replies.groupOverview=p=>({items:p.history?[row]:[]})
   replies.groupLocate=p=>({sessionId:p.session,thread:p.thread,run:p.run})
   const pane=await f.side({run:'r'}),tree=childView(f,pane,'CallTree')
-  assert.match(tree.scope.text,/校对一份材料。.*真实模型.*1 秒.*1,234 Token/)
+  assert.match(tree.scope.text,/校对一份材料。.*真实模型.*1 秒.*0\.12 万 Token/)
   assert.doesNotMatch(tree.scope.text,/执行详情|第二句话|read|DSH 请求重试|高级工作台|步骤明细/)
   assert.equal(tree.find('at37-original').props.disabled,false)
   await press(tree,'at37-original')

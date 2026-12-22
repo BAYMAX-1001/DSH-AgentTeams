@@ -38,7 +38,8 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
     remote:{desktopFiles:{open:async opt=>{events.push(opt);return {ok:true}},canOpen:async()=>({ok:true,value:canOpen}),
       applications:async request=>{
         assert.equal(request.path,path)
-        return {ok:true,value:[{name:'编辑器',id:'editor-id',default:true}]}
+        return {ok:true,value:[{name:'编辑器',id:'editor-id',default:true,icon:'data:image/png;base64,QUJD'},
+          {name:'无图标',id:'fallback',icon:'https://invalid.example/logo.png'}]}
       }}},
     fileActions:{canSaveAs:desktop,save:async(source,mode)=>{
       const blob=await source.read(new AbortController().signal)
@@ -165,6 +166,11 @@ test('context menu offers applications for verified originals and revalidates on
   const menu=await f.gesture()
   const item=id=>menu.items.find(i=>i.id===id)
   assert.equal(item('openWith').children[1].label,'编辑器')
+  const choices=item('openWith').children
+  assert.equal(choices[1].icon.key,'open-in-app.application')
+  assert.equal(choices[1].icon.src,'data:image/png;base64,QUJD')
+  assert.equal(choices[0].icon.src,choices[1].icon.src)
+  assert.equal(choices[2].icon.src,undefined)
   assert.equal(f.events.length,0)
   await item('openWith').children[0].run()
   await item('openWith').children[1].run()
@@ -200,7 +206,9 @@ test('native context menu supports pointer and keyboard, preview controls and sa
   await f.alerts[0][2].run()
   assert.deepEqual({...f.events[0]},{path:'C:\\Saved\\报告.md',action:'reveal'})
   assert.match(f.card.render(),/打开已另存的副本 · 报告\.md/)
-  assert.match(f.gesture().items.find(i=>i.id==='openWith').children.at(-1).label,/编辑器/)
+  const editor=f.gesture().items.find(i=>i.id==='openWith').children[0]
+  assert.match(editor.label,/编辑器/)
+  assert.equal(editor.icon.src,'data:image/png;base64,QUJD')
   await f.card.click('编辑器（默认）')
   assert.deepEqual({...f.events[1]},{path:'C:\\Saved\\报告.md',application:'editor-id'})
   f.switchTo('其他群')

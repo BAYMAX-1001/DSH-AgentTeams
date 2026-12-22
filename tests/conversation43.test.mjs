@@ -80,6 +80,20 @@ function fixture(data){
   return {...f,streams,commands,calls,menu,feed:anchor=>f.GroupFeed({sid,data,anchor,direct:anchor.startsWith('r:')?anchor.slice(2):undefined})}
 }
 
+test('menu shows all six reactions directly, highlights the current choice and toggles it by key',async()=>{
+  const d=room(),f=fixture(d),item=d.group[1]
+  item.emoji='🎉'
+  const m=f.menu(item)
+  await m.click('at18-more')
+  const options=all(m.render()).filter(x=>x.props.role==='menuitemcheckbox')
+  assert.equal(options.length,6)
+  const button=options.find(x=>x.props['aria-checked'])
+  assert.equal(button.props.title,'取消庆祝')
+  await button.props.onClick()
+  assert.equal(f.calls[0].key,item.key)
+  assert.equal(f.calls[0].emoji,'🎉')
+})
+
 test('duplicate prompts, notices and replies are resolved by durable keys, anchor, run and thread',()=>{
   const d=room(),f=fixture(d)
   d.group.push({...d.group[1],key:'m:wrong',thread:'thread-B'})
