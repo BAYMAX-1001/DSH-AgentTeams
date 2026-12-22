@@ -101,7 +101,7 @@ test('a cross-member review checks actual files, returns defects to the author, 
   assert.match(f.calls[1].prompt,/独立复核/)
   assert.match(f.calls[1].prompt,/data.csv/)
   const branch=side(f,checker)
-  assert.deepEqual([...branch.tools.keys()].sort(),['group_history','group_read_attachment'])
+  assert.deepEqual([...branch.tools.keys()].sort(),['group_history','group_permissions','group_read_attachment'])
   assert.equal(branch.guard('read',{file_path:'input.csv'}),undefined)
   for(const tool of ['bash','group_review','group_mention','group_send','write','web_fetch','run_code'])
     assert.ok(branch.guard(tool,{file_path:'deliverables/data.csv'}),tool)

@@ -116,6 +116,16 @@ async function respond(req,res){
     assert.ok(index>=0,'Missing leader request '+s.tag)
     const prompt=content(messages[index])
     if(prompt.includes('【团队任务回执】')){
+      if(s.tag==='READ'){
+        const path='deliverables/'+s.first.run+'/summary.md'
+        const results=messages.slice(index+1).filter(m=>m.role==='tool').map(content)
+        if(!results.length)return call('group_permissions',{tool:'write',file:path})
+        assert.ok(results[0].includes('"permitted":true')&&results[0].includes('"phase":"receipt"'),results[0].slice(0,350))
+        if(results.length===1)return call('write',{file_path:path,content:'RECEIPT-OUTPUT'})
+        if(results.length===2)return call('read',{file_path:path})
+        assert.ok(results.at(-1).includes('RECEIPT-OUTPUT'),results.at(-1).slice(0,280))
+        console.log('Main receipt checked permission, saved and read its own report')
+      }
       s.receipts.push(prompt)
       return end({content:'SUMMARY-'+s.tag},'stop')
     }

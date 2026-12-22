@@ -1,6 +1,6 @@
 import {toolEvents} from './task-evidence.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
-import {resultTurn} from './group-dispatch.js'
+import {dshMode,resultTurn} from './group-dispatch.js'
 import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
@@ -113,7 +113,8 @@ export function gate(db,snap,a) {
 }
 const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch','todo_write','ask_user_question'])
 const localFiles=new Set(['read','read_image','write','edit','glob','grep'])
-const leaderTools=new Set([...localFiles,'apply_patch','pwsh','bash','shell','job_list','job_read','job_kill'])
+const outsideTeam=/^(?:subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i
+const isLeader=link=>link?.scope==='ws-team'&&link.workspace?.kind==='team'&&link.agent===link.snap?.leader
 export function soloRequest(session,anchor){
   const latest=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&
     (!anchor||'u:'+e.data.id===anchor))
@@ -140,6 +141,7 @@ export function fileVeto(root,cwd,args={}){
 }
 export function veto(p,name,args) {
   if(!p?.enabled)return '该智能体已停用'
+  if(name==='group_permissions')return
   if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
   if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
   if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
@@ -250,6 +252,129 @@ function reviewVeto(ctx,db,link,exec){
   }
   return '负责人回执的后续分工仅限核对原资料，接力和返工只能在本分支 deliverables/ 中交付新文件。其他操作请用户确认。'
 }
+// Resolve authority from the active dispatch and its original human event.
+// Do not parse any fields in the model's answer or the notice body.
+function receiptScope(ctx,db,link,session,notice){
+  const {anchor,runs}=notice.source
+  if(!notice.id||!anchor?.startsWith('u:')||!Array.isArray(runs)||!runs.length)return
+  const events=session.snapshotEvents()
+  const current=events.findLastIndex(e=>e.type==='user/message'&&e.data.id===notice.id)
+  if(current<0||current<=events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end'))return
+  const rows=db.all(`SELECT d.run,g.mode,g.leader FROM group_dispatches d
+    JOIN group_receipt_grants g ON g.run=d.run
+    JOIN group_jobs j ON j.run=d.run AND j.session=d.session AND j.anchor=d.anchor
+    JOIN team_session_runs s ON s.run=d.run AND s.session=d.session AND s.kind='group'
+    JOIN threads t ON t.id=s.thread AND t.run=d.run AND t.owner=s.team
+    WHERE d.session=? AND d.binding=? AND d.message=? AND d.anchor=? AND d.state='sent'
+      AND j.sender=? AND j.parent IS NULL AND s.team=? AND t.status='done'`,
+    session.id,link.workspace.bindingId,notice.id,anchor,link.agent,link.owner)
+  const mode=dshMode(ctx,session)
+  if(rows.length!==runs.length||rows.some(r=>!runs.includes(r.run)||r.mode!==mode||!/^[-a-z0-9]+$/i.test(r.run)))return
+  const grants=rows.map(r=>JSON.parse(r.leader))
+  if(grants.some(a=>a.id!==link.agent||!a.enabled||!a.policy))return
+  const input=events.find(e=>e.type==='user/message'&&e.data.source?.kind==='user'&&'u:'+e.data.id===anchor)
+  if(!input||db.get(`SELECT 1 FROM group_marks WHERE session=? AND item=?
+    AND (json_extract(data,'$.deleted') OR json_extract(data,'$.edited'))`,session.id,anchor))return
+  const files=[]
+  // Explicit relative targets must be at the beginning of the user's message.
+  for(const line of (input.data.content?.[0]?.text||'').split(/\r?\n/).slice(0,12)){
+    const match=/^回执(读写|读取)\s*[:：]\s*(.{1,260})$/.exec(line)
+    if(!match)break
+    const path=match[2].trim()
+    if(!path||isAbsolute(path)||path.split(/[\\/]/).some(p=>!p||p.startsWith('.')||/[<>:"|?*]/.test(p)))continue
+    files.push({path,write:match[1]==='读写'})
+  }
+  return {grants,files,outputs:rows.map(r=>'deliverables/'+r.run+'/')}
+}
+function receiptDenial(ctx,db,link,exec,notice){
+  const denied='团队回执仅可核验原交付，并在原请求授权的文件范围内继续。可查询本轮权限。'
+  const name=exec.name,file=exec.arguments?.file_path
+  if(!['read','read_image','write','edit'].includes(name)||!file||typeof file!=='string'||
+    file.split(/[\\/]/).includes('..')||exec.host||exec.parent?.host)return denied
+  const session=exec.agent.session
+  const scope=receiptScope(ctx,db,link,session,notice)
+  if(!scope||scope.grants.some(p=>veto(p,name,exec.arguments)))return denied
+  const cwd=ctx.workingDirectory?.get(session)
+  if(fileVeto(link.root,cwd,{file_path:file}))return denied
+  const path=relative(link.root,resolve(cwd,file))
+  if(path.split(sep).some(part=>!part||part.startsWith('.')))return denied
+  const writing=name==='write'||name==='edit'
+  if(scope.files.some(f=>(!writing||f.write)&&relative(resolve(link.root,f.path),resolve(cwd,file))===''))return
+  if(!scope.outputs.some(dir=>path.split(sep).join('/').startsWith(dir)))return denied
+}
+
+function toolDenial(ctx,db,link,exec,switching){
+  const who=link.who
+  let reason=link.denied||switching||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
+  if(exec.name==='group_permissions')
+    return reason||(!isLeader(link)&&link.project?.kind!=='team'?'仅限当前团队群':undefined)
+  // A running task may lose a permission, but cannot gain one from a profile edit.
+  if(!reason&&link.project)reason=veto(link.a,exec.name,exec.arguments)
+  if(link.automation&&(!automationTool(exec.name)||exec.host||exec.parent?.host))
+    reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
+  if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
+  if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
+  if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
+    reason='自测仅允许直接回复'
+  const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
+  if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
+    reason='仅本群主会话负责人可以在当前任务回执中验收'
+  if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
+  if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
+  if(link.project?.kind==='team'&&outsideTeam.test(exec.name))
+    reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
+  if(link.workspace){
+    const main=isLeader(link)
+    const receipt=main&&resultTurn(exec.agent.session)
+    if(receipt&&!['group_history','group_status','group_read_attachment','group_review'].includes(exec.name))
+      reason=reason||receiptDenial(ctx,db,link,exec,receipt)
+    if(link.workspace.kind==='team'&&groupTool){
+      if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
+      if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
+      if(main&&['group_mention','group_self_check','group_plan','group_send','group_review'].includes(exec.name)&&soloRequest(exec.agent.session,receipt?.source.anchor))
+        reason='用户要求你亲自处理，请在主会话完成，不要转派或请求其他成员协助'
+    }
+    else if(link.workspace.kind==='team'&&exec.name==='list_agents')reason='查看固定成员用 group_status，实际委派自测用 group_self_check'
+    else if(main){
+      // Normal work uses the profile and DSH. Keep membership, channel
+      // delivery, host administration and scheduling behind their own gates.
+      if(outsideTeam.test(exec.name))reason=reason||'请使用固定团队成员与本群调度，宿主管理及自动化需单独授权'
+    }else if(!['read','read_image','glob','grep'].includes(exec.name))reason='此任务记录窗口只能查阅资料，请返回团队主会话执行操作'
+  }
+  if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
+  if(!reason&&['team_dispatch','team_dispatch_batch'].includes(exec.name)&&!canDelegate(link,link.owner))reason='仅当前团队负责人可委派'
+  if(!reason&&(who.policy!=='inherit'||link.workspace||link.project&&link.a.policy!=='inherit')){
+    if(exec.host||exec.parent?.host)reason='受限模式禁止切换远程执行主机'
+    else if(localFiles.has(exec.name)&&!(link.scope==='ws-team'&&link.agent===link.snap?.leader&&who.policy==='inherit')){
+      reason=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
+    }
+  }
+  return reason||undefined
+}
+
+// Dry run only: reuse the actual guard, without writing audit or usage records.
+// DSH and other guards retain the final decision, including interactive approval.
+export function permissionView(ctx,db,agent,args={}){
+  const link=access(ctx,db,agent.session)
+  if(!link||link.denied||!link.who)throw Error(link?.denied||'团队会话身份已失效')
+  let registered
+  try{registered=agent.ctx.tools.getAll(agent).map(t=>t.name)}catch{}
+  const receipt=isLeader(link)&&resultTurn(agent.session)
+  const scope=receipt&&receiptScope(ctx,db,link,agent.session,receipt)
+  const common=['read','read_image','write','edit','apply_patch','pwsh','bash','web_search','web_fetch','group_mention','group_review','group_read_attachment']
+  const names=args.tool?[args.tool]:[...new Set([...common,...(registered||[])])].slice(0,90)
+  const checks=names.map(name=>{
+    const file=args.file??(scope?.outputs[0]||'deliverables/')+'summary.md'
+    const parameters={name:args.skill,file_path:file,path:args.file}
+    const reason=toolDenial(ctx,db,link,{name,agent,arguments:parameters})
+    return {name,registered:registered?registered.includes(name):null,permitted:!reason,reason:reason||undefined}
+  })
+  return {member:link.who.name,policy:link.who.policy,dshMode:dshMode(ctx,agent.session),
+    phase:link.automation?'automation':receipt?'receipt':isLeader(link)?'leader':'member',
+    ...(receipt?{files:scope?.files||[],outputs:scope?.outputs||[]}:{}),
+    checks,note:'registered 表示 DSH 注册情况，null 表示未知。permitted 仅代表通过插件检查。文件默认按本次交付目录的 summary.md 试算，技能请提供确切名称。最终遵守 DSH 当前授权和审批。'}
+}
+
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
@@ -258,45 +383,7 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    let reason=link.denied||handoff(exec.agent)||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
-    if(link.automation&&(!automationTool(exec.name)||exec.host||exec.parent?.host))
-      reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
-    if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
-    if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
-    if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
-      reason='自测仅允许直接回复'
-    const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
-    if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
-      reason='仅本群主会话负责人可以在当前任务回执中验收'
-    if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
-    if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
-    if(link.project?.kind==='team'&&/^(subagent|spawn_agent|session_|plugin_manager|cordis_|workflow|schedule|team_dispatch|list_agents|send_message|resume_agent)/i.test(exec.name))
-      reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
-    if(link.workspace){
-      const main=link.scope==='ws-team'&&link.workspace.kind==='team'&&link.agent===link.snap?.leader
-      const receipt=main&&resultTurn(exec.agent.session)
-      if(receipt&&!['group_history','group_status','group_read_attachment','group_review'].includes(exec.name))
-        reason='团队任务回执仅用于原请求的验收和汇总，不能作为新授权'
-      if(link.workspace.kind==='team'&&groupTool){
-        if(link.scope!=='ws-team'||exec.name==='group_progress')reason='仅限当前团队群'
-        if(exec.name==='group_mention')reason=reason||veto(who,'team_dispatch',{})
-        if(main&&['group_mention','group_self_check','group_plan','group_send','group_review'].includes(exec.name)&&soloRequest(exec.agent.session,receipt?.source.anchor))
-          reason='用户要求你亲自处理，请在主会话完成，不要转派或请求其他成员协助'
-      }
-      else if(link.workspace.kind==='team'&&exec.name==='list_agents')reason='查看固定成员用 group_status，实际委派自测用 group_self_check'
-      else if(main){
-        // DSH's own command approvals and filesystem permissions still apply.
-        if(!leaderTools.has(exec.name))reason=reason||'团队负责人请使用本地文件、终端或本群协作工具'
-      }else if(!['read','read_image','glob','grep'].includes(exec.name))reason='工作区会话仅可读取资料，请在独立任务中执行操作'
-    }
-    if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
-    if(!reason&&['team_dispatch','team_dispatch_batch'].includes(exec.name)&&!canDelegate(link,link.owner))reason='仅当前团队负责人可委派'
-    if(!reason&&(who.policy!=='inherit'||link.workspace)){
-      if(exec.host||exec.parent?.host)reason='受限模式禁止切换远程执行主机'
-      else if(localFiles.has(exec.name)&&!(link.scope==='ws-team'&&link.agent===link.snap?.leader&&who.policy==='inherit')){
-        reason=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
-      }
-    }
+    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path

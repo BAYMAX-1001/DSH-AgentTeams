@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { writeFileSync,renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import {checkPath,uiCheck} from './ui-check.js'
 import manifest from './package.json' with {type:'json'}
 import { Store, need, Notice, field } from './store.js'
 import { DshRuntime } from './runtime.js'
@@ -228,6 +229,17 @@ export function handler(call) {
 }
 
 export function apply(ctx) {
+  // DSH can resolve the same bundle under another entry id or install path.
+  // The shared state also exists in older versions. Never replace a live owner.
+  const active=getTeamsState()
+  if(active){
+    ctx.logger?.warn?.('智能体与团队已加载（'+(active.version||'旧版本')+'），跳过重复启动。请检查 Web 配置，升级后完整重启服务。')
+    return
+  }
+  // Reserve the exact route before opening SQLite, starting timers or publishing state.
+  let serve
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path,auth:'required',
+    handler:handler(p=>{need(serve,'团队服务正在初始化');return serve(p)})}),'teams.api')
   const db = new Store(join(process.env.DSH_HOME || join(homedir(),'.dsh'),'agent-teams-local'))
   const presets = new Presets(ctx,db)
   const runtime = new DshRuntime(ctx,db,presets)
@@ -240,9 +252,26 @@ export function apply(ctx) {
   flow.attention=new Attention(flow.windows)
   flow.automation=new GroupAutomation(team)
   runtime.team=team
-  const state={db,flow,runtime,presets,team,controller:team,ctx}
-  setTeamsState(state)
+  const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
+  ctx.effect(() => async () => {
+    serve=undefined
+    try{
+      flow.automation.close()
+      team.group.dispatch.close()
+      await flow.health.close()
+      team.group.monitor.close()
+      await flow.close()
+      await flow.windows.source.close()
+      await runtime.branches.close()
+      try{ await team.close() }catch{}
+      try{ await presets.dispose() }catch{}
+    }finally{
+      if(getTeamsState()===state)setTeamsState(undefined)
+      try{ db.close() }catch{}
+    }
+  }, 'teams.store')
+  setTeamsState(state)
   ctx.on('session/event',(session,event)=>{
     // DSH can immediately claim another queued turn without ever going idle.
     // select() already queued the new model outside this event callback.
@@ -360,24 +389,13 @@ export function apply(ctx) {
       for(const agent of ctx.agents.list?.()||[])installed.get(agent)?.release()
     }
   },'teams.recovery')
-  ctx.effect(() => async () => {
-    flow.automation.close()
-    team.group.dispatch.close()
-    await flow.health.close()
-    team.group.monitor.close()
-    await flow.close()
-    await flow.windows.source.close()
-    await runtime.branches.close()
-    try{ await team.close() }catch{}
-    try{ await presets.dispose() }catch{}
-
-    if(getTeamsState()===state)setTeamsState(undefined)
-    try{ db.close() }catch{}
-  }, 'teams.store')
   const env={ctx,presets,team}
+  serve=p=>dispatch(db,flow,runtime,p,env)
+  ctx.effect(()=>{
+    try{return ctx.webServer.register({kind:'exact',path:checkPath,auth:'required',handler:uiCheck})}
+    catch(e){ctx.logger?.warn?.('无法注册团队加载检查页：'+e.message)}
+  },'teams.uiCheck')
   ctx.effect(() => {
-    const dispose=ctx.webServer.register({kind:'exact',path,auth:'required',
-      handler:handler(p => dispatch(db,flow,runtime,p,env))})
     // The Web client can refresh while an older API is still in memory.
     // Record the last successful registration, not just the version on disk.
     const loadedAt=new Date().toISOString()
@@ -390,6 +408,5 @@ export function apply(ctx) {
     }
     report()
     ctx.on('agent-teams/qq-attached',report,{global:true})
-    return dispose
-  }, 'teams.api')
+  }, 'teams.loaded')
 }

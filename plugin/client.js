@@ -1,3 +1,4 @@
+try {
 window.__ModuleLoader__.load({
   id:'dsh-agent-teams-local',
   factory(require) {
@@ -1245,6 +1246,7 @@ window.__ModuleLoader__.load({
         const addText=team&&agents.length?'＋ 新建团队':'＋ 新建智能体'
         return box('',
           line(box('at-fill',h('h1',null,'智能体与团队'),hint('使用 DSH 中的模型，单独对话或交给固定团队。')),
+            btn('加载检查',()=>window.open('/plugins/dsh-agent-teams-local/diagnostics','_blank','noopener'),'border'),
             btn('刷新',()=>action(reload),'border',busy),['agent','team'].includes(view)&&btn(addText,add,'primary',busy||!ready)),
           box('at-nav',...Object.entries(modes).map(([key,name])=>btn(name+(key==='usage'?'':' '+(key==='log'?threads.length:profiles.filter(a=>a.kind===key).length)),()=>back(key),view===key?'on':'',busy))),
           alert,
@@ -1915,14 +1917,14 @@ window.__ModuleLoader__.load({
     `
     const changes=new EventTarget()
     // Keep workspace management reachable inside the plugin, without extra navigation rows.
-    function installTeamRoutes(ctx,enterNative){
-      const open=id=>ctx.uiWorkspace.openSession(id)
-      const openWorkspace=id=>ctx.uiWorkspace.openWorkspace(id)
-      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:panel,locale:ns},
-        ({renderFactorySlot}={})=>h(Panel,{open,openWorkspace,enterNative,renderFactorySlot})))
+    function installTeamRoutes(register,enterNative,workspace){
+      const open=id=>workspace().openSession(id)
+      const openWorkspace=id=>workspace().openWorkspace(id)
+      register('manager',{name:'main',key:panel,locale:ns},
+        ({renderFactorySlot}={})=>h(Panel,{open,openWorkspace,enterNative,renderFactorySlot}))
       const workspacePanel=panel+'-workspaces'
-      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:workspacePanel,locale:ns},
-        ({renderFactorySlot}={})=>h(Panel,{open,openWorkspace,enterNative,renderFactorySlot,initialView:'team'})))
+      register('workspaces',{name:'main',key:workspacePanel,locale:ns},
+        ({renderFactorySlot}={})=>h(Panel,{open,openWorkspace,enterNative,renderFactorySlot,initialView:'team'}))
 
     }
     const mentionCommand='agentteams-mention',sideId='local-agent-teams.session',sideKind='agentteams'
@@ -6131,14 +6133,41 @@ window.__ModuleLoader__.load({
       })
     }
     return {
-      inject:['slots','locale','layout','uiWorkspace'],
+      inject:['slots','locale'],
       apply(ctx){
-        ctx.effect(()=>ctx.locale.register(ns,{zh:{title:'智能体与团队'},en:{title:'Agents and teams'}}),'teams.locale')
-        ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:'message-channels',order:7.1,label:'消息渠道'},ChannelSessions))
-        ctx.slots.inject('settings.section.icon',()=>ctx.slots.register({name:'settings.section.icon',id:'message-channels'},ChannelIcon))
-        const t=ctx.locale.bind(ns)
+        // The manager must stay available even while DSH is composing the
+        // workspace, or if an optional conversation integration fails.
+        const key=Symbol.for('dsh.agent-teams-local.ui')
+        if(window[key])return
+        const state={version:'0.49.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        ctx.effect(()=>{
+          window[key]=state
+          return ()=>{if(window[key]===state)delete window[key]}
+        },'teams.ui-owner')
+        const warn=(area,error)=>console.warn('[AgentTeams] '+area+' 加载失败',error)
+        ctx.effect(()=>{
+          let channel
+          try{
+            if(!window.BroadcastChannel)return
+            channel=new window.BroadcastChannel('dsh-agent-teams-local:ui-check')
+            channel.onmessage=({data})=>{if(data==='check')channel.postMessage({...state})}
+          }catch{channel?.close();return}
+          return ()=>channel.close()
+        },'teams.ui-check')
+        ctx.effect(()=>{
+          try{return ctx.locale.register(ns,{zh:{title:'智能体与团队'},en:{title:'Agents and teams'}})}
+          catch(error){warn('locale',error)}
+        },'teams.locale')
+        let t
+        try{t=ctx.locale.bind(ns)}catch(error){warn('locale',error)}
+        let navigation
+        const workspace=()=>{
+          if(!navigation)throw Error('DSH 工作区尚未就绪，请检查版本和工作区组件。')
+          return navigation
+        }
         const inflight=new Map()
         const enterNative=async(id,guard=()=>true)=>{
+          const ui=workspace()
           let request=inflight.get(id)
           if(!request){
             request=api('openTeam',{id}).finally(()=>inflight.delete(id))
@@ -6148,14 +6177,63 @@ window.__ModuleLoader__.load({
           if(!sessionId)throw Error('没有找到这个团队的原生会话。')
           if(guard()){
             changes.dispatchEvent(new CustomEvent('entered',{detail:{session:sessionId}}))
-            return ctx.uiWorkspace.openSession(sessionId)
+            return ui.openSession(sessionId)
           }
         }
-        ctx.inject(['inputTriggers','sessions','conversation','remote','remote.commands','uiConversation'],child=>installNative(child,enterNative))
-        ctx.inject(['uiConversation','conversation','sessions','inputTriggers','remote','remote.commands'],installPictures)
-        ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:panel,order:4,locale:ns,label:()=>t('title')},Icon))
-        installTeamRoutes(ctx,enterNative)
+        // A slot may be injected later. Contain both synchronous and deferred failures.
+        const register=(key,options,component)=>{
+          if(state[key])return
+          try{
+            ctx.slots.inject(options.name,()=>{
+              if(state[key])return
+              try{
+                const off=ctx.slots.register(options,component)
+                state[key]=true
+                return ()=>{state[key]=false;off?.()}
+              }catch(error){warn(key,error)}
+            })
+          }catch(error){warn(key,error)}
+        }
+        installTeamRoutes(register,enterNative,workspace)
+        register('sidebar',{name:'sidebar.panellist',id:panel,order:4,locale:ns,label:()=>t?.('title')||'智能体与团队'},Icon)
+        register('settings',{name:'settings.section',id:'message-channels',order:7.1,label:'消息渠道'},ChannelSessions)
+        register('settingsIcon',{name:'settings.section.icon',id:'message-channels'},ChannelIcon)
+        try{
+          ctx.inject(['uiWorkspace'],child=>{
+            child.effect(()=>{
+              navigation=child.uiWorkspace
+              state.workspace=true
+              return ()=>{navigation=undefined;state.workspace=false}
+            },'teams.navigation')
+          })
+        }catch(error){warn('workspace',error)}
+        const attach=(part,needs,install)=>{
+          try{
+            ctx.inject(needs,child=>{
+              try{
+                install(child)
+                child.effect(()=>{
+                  state[part]='ready'
+                  return ()=>{state[part]='waiting'}
+                },'teams.'+part+'.ready')
+              }catch(error){
+                // Let the child scope dispose any partial registrations.
+                state[part]='error'
+                throw error
+              }
+            })
+          }catch(error){
+            state[part]='error'
+            warn(part,error)
+          }
+        }
+        attach('native',['uiWorkspace','layout','inputTriggers','sessions','conversation','remote','remote.commands','uiConversation'],child=>installNative(child,enterNative))
+        attach('pictures',['uiConversation','conversation','sessions','inputTriggers','remote','remote.commands'],installPictures)
       }
     }
   }
 })
+}catch(error){
+  if(!String(error?.message).includes('duplicate factory registration for "dsh-agent-teams-local"'))throw error
+  console.warn('[AgentTeams] 已跳过重复的前端模块，请检查 Web 插件配置。')
+}
