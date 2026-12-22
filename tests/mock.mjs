@@ -8,6 +8,8 @@ const queueWaiter=Promise.withResolvers()
 const firstWorker41=Promise.withResolvers()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
+export const leaderTurns=[]
+export const skillChecks=[]
 export const letProjectsFinish=()=>queueWaiter.resolve()
 export let waitingProjects=0, cancelledDispatched=false
 const pair=Promise.withResolvers()
@@ -29,6 +31,10 @@ export const mock=http.createServer(async(req,res)=>{
     waitingProjects--
   }
   const recent=JSON.stringify(input.messages)
+  if(recent.includes('HANDOVER492-')){
+    const personas=[...recent.matchAll(/DeepSeek Harness 中的智能体。(?:\\n)+(ROLE492-[A-Z])/g)]
+    leaderTurns.push({model,persona:personas.at(-1)?.[1],history:recent.includes('HANDOVER492-one')})
+  }
   if(recent.includes('WAIT-NATIVE-35')&&recent.includes('本项任务')&&!recent.includes('【项目汇总】')){
     waitingNative=true
     await Promise.race([followWaiter.promise,new Promise(r=>setTimeout(r,10000).unref())])
@@ -147,6 +153,12 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
+  if(recent.includes('SKILL493-')){
+    const tool=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).find(m=>m.role==='tool')
+    if(!tool)return call('skill',{name:'official-plugins'})
+    const result=JSON.stringify(tool.content)
+    skillChecks.push(result.includes('此技能未授权')?'denied':result.includes('official-plugins')&&!result.includes('Error: skill "official-plugins"')?'host':'other')
+  }
   if(invoke44)return call(...invoke44)
   if(!reply44&&ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
   if(markdown&&!reply41&&!input.messages.some(m=>m.role==='tool'))

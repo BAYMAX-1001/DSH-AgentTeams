@@ -148,7 +148,14 @@ export function veto(p,name,args) {
   if(p.policy==='read'&&['team_send','team_inbox','team_reply','group_send','group_inbox','group_reply'].includes(name))return
   if(['group_mention','group_history','group_progress','group_status','group_read_attachment','group_knowledge'].includes(name))return
   if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
-  if(name==='skill')return p.skillMode==='inherit'||p.skills?.includes(args?.name)?undefined:'此技能未授权'
+  if(name==='skill'){
+    if(p.skillMode==='inherit')return
+    if(!Array.isArray(p.skills)||!p.skills.length)
+      return '此技能未授权。该智能体只允许指定技能，当前清单为空。请在「我的智能体 → 编辑 → 工具和技能权限」中配置。'
+    if(!p.skills.includes(args?.name))
+      return '此技能未授权。请求的技能名称与该智能体的允许清单不匹配，请核对 DSH 技能名称。'
+    return
+  }
   if(name.startsWith('mcp__'))return p.mcpMode==='inherit'||p.mcp?.some(n=>name===n||name.startsWith('mcp__'+n+'__'))?undefined:'此 MCP 工具未授权'
   if(p.policy==='read'&&!reads.has(name))return '该工具不在基础只读清单内'
   if(p.policy==='custom'&&!p.tools?.includes(name))return '该工具未加入智能体的允许清单'
@@ -245,12 +252,13 @@ function reviewVeto(ctx,db,link,exec){
 }
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
+  const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db)
   ctx.tools.guard(exec=>{
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    let reason=link.denied||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
+    let reason=link.denied||handoff(exec.agent)||(exec.signal?.aborted?'当前操作已取消':veto(who,exec.name,exec.arguments))
     if(link.automation&&(!automationTool(exec.name)||exec.host||exec.parent?.host))
       reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
     if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
@@ -315,7 +323,7 @@ export function installPolicy(ctx,db,health) {
     const link=identity(agent.session)
     if(link){
       const a=link.a
-      const reason=link.denied||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
+      const reason=link.denied||handoff(agent)||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
       if(reason){audit(db,link.thread,a?.name,'拦截请求',reason);return {kind:'reject'}}
       if(health&&(link.workspace?.kind==='team'||link.project?.kind==='team')){
         const decision=await next()

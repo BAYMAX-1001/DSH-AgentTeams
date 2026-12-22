@@ -5,6 +5,42 @@ import {signature} from './policy.js'
 
 const same=(left,right)=>!!left&&!!right&&isAbsolute(left)&&isAbsolute(right)&&relative(left,right)===''
 
+// The team owns a main conversation. Refresh its two identity records in
+// the same transaction as the roster. Never retarget workers or project
+// snapshots, nor repair a mismatched workspace, owner or branch association.
+export function refreshTeamRoots(db,changed=null){
+  if(!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_routes'"))return []
+  const rows=db.all(`SELECT b.session,b.owner,b.agent,b.signature,b.scope
+    FROM bindings b JOIN profiles p ON p.id=b.owner AND p.kind='team'
+    LEFT JOIN conversation_routes r ON r.session=b.session
+    LEFT JOIN workspace_bindings w ON w.id=r.binding
+    WHERE (? IS NULL OR p.id=? OR json_extract(p.data,'$.leader')=?)
+      AND NOT EXISTS(SELECT 1 FROM links l WHERE l.session=b.session)
+      AND ((b.scope='ws-team' AND r.kind='team' AND r.leader=b.agent AND r.thread IS NULL
+        AND w.active IN (1,2) AND w.team=b.owner AND w.root=b.root)
+        OR (b.scope='native-team' AND r.session IS NULL))`,changed,changed,changed)
+  const updated=[],teams=new Map()
+  for(const b of rows){
+    if(!teams.has(b.owner)){
+      const snap=db.snapshot(b.owner)
+      const leader=snap.agents.find(a=>a.id===snap.leader&&a.enabled)
+      teams.set(b.owner,leader&&{id:leader.id,name:leader.name,key:signature(snap,leader)})
+    }
+    const next=teams.get(b.owner)
+    if(!next||next.key===b.signature)continue
+    let former
+    try{former=JSON.parse(b.signature)}catch{continue}
+    if(!Array.isArray(former)||former.length!==8||former[0]!==true||former[1]!==b.agent)continue
+    if(b.scope==='ws-team'&&typeof former[2]==='string'&&(former[2]!==next.name||b.agent!==next.id)){
+      db.sql('INSERT INTO group_leader_history(session,through,agent,name) VALUES(?,?,?,?)',b.session,Date.now(),b.agent,former[2])
+    }
+    db.sql('UPDATE bindings SET agent=?,signature=? WHERE session=?',next.id,next.key,b.session)
+    if(b.scope==='ws-team')db.sql('UPDATE conversation_routes SET leader=? WHERE session=?',next.id,b.session)
+    updated.push(b.session)
+  }
+  return updated
+}
+
 // Only the host registry can supply a workspace root. Verify that a removed
 // directory has not been replaced by a junction pointing somewhere else.
 export function workspaceRoot(entry){
@@ -42,7 +78,12 @@ export function workspaceRoute(ctx,db,sessionOrId){
   const fail=reason=>({...route,denied:reason})
   // Never turn retired private transcripts into team or standalone chats.
   if(bound.scope==='ws-assistant'||r.kind==='assistant')return {...route,active:false,denied:'此历史会话仅供查阅，请从团队会话继续工作'}
-  if(!r.current||!task&&!r.active)return fail('原工作区绑定或负责人已更换，此会话仅供查阅')
+  // Before 0.49.2, opening the workspace after a profile edit superseded
+  // the previous root. Allow its own history to continue without changing
+  // which session the workspace shortcut opens.
+  const prior=!r.current&&r.kind==='team'&&r.active===1&&r.state==='ready'&&
+    db.get("SELECT 1 FROM conversation_routes WHERE binding=? AND kind='team' AND current=1 AND generation>?",r.binding,r.generation)
+  if((!r.current&&!prior)||(!task&&!r.active))return fail('原工作区绑定已更换，此会话仅供查阅')
   if(bound.owner!==r.team||bound.agent!==r.leader||bound.scope!=='ws-'+r.kind||!same(bound.root,r.root)||
     db.get('SELECT 1 FROM links WHERE session=?',id))return fail(denied)
   if(task&&(!project||project.owner!==r.team||bound.thread!==r.thread||!window||
@@ -60,7 +101,7 @@ export function workspaceRoute(ctx,db,sessionOrId){
     const snap=db.snapshot(r.team)
     const leader=snap.agents.find(a=>a.id===r.leader)
     if(!leader?.enabled||snap.leader!==r.leader||bound.signature!==signature(snap,leader))
-      return fail('负责人或模型已变更，原会话仅供查阅')
+      return fail(task?'负责人或模型已变更，原任务仅供查阅':'请在团队设置中选择一位已启用的负责人')
     if(task&&JSON.parse(project.snapshot).leader!==r.leader)return fail(denied)
   }catch{return fail(denied)}
   return route

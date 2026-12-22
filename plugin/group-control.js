@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {audit,gate,signature,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {GroupWork} from './group-work.js'
+import {resumeReason} from './group-resume.js'
 
 const stale='成员任务或群聊已变更，请刷新后核对'
 const busy='原成员仍在执行或有待处理消息，请等待退出后核对'
@@ -13,6 +14,10 @@ const operations={retry:'重试',reassign:'改派',takeover:'负责人接管',re
 
 // Surface a diagnosis, never the host's raw error, a tool argument or a model trace.
 const failures=[
+  [/^DSH 已取消本轮执行|未完成回复（aborted）/,'aborted','DSH 已取消本轮执行','请核对原会话的停止记录和已执行的操作。'],
+  [/^DSH 会话恢复时发现上一轮未完成|未完成回复（interrupted）/,'interrupted','DSH 上一轮执行中断','请核对原会话和文件，确认是否需要继续。'],
+  [/^模型响应流空闲超时/,'timeout','模型响应流空闲超时','模型连接长时间没有返回数据，请检查模型服务和网络。'],
+  [/^DSH 模型请求超时|未完成回复（TIMEOUT）/,'timeout','DSH 模型请求超时','请检查模型服务和网络。团队单步时限是另一项设置。'],
   [/超时|TIMEOUT|TIMED[ _-]?OUT|HTTP[_ ](?:408|504)\b/i,'timeout','执行超时','检查模型服务连接、成员会话中等待的工具或审批，核对已执行的操作。'],
   [/预算|费用|余额|QUOTA/i,'budget','预算受限','检查成员、团队及模型的预算和计价设置。'],
   [/限流|RATE_LIMIT|429/i,'rate','请求受限','确认服务配额或稍后再试。'],
@@ -24,6 +29,7 @@ const failures=[
   [/模型|图片/i,'model','模型调用未完成','检查提供方、模型和输入类型。']
 ]
 function diagnose(reason){
+  if(/^团队单步超时（\d{1,5} 秒）$/.test(reason))return {code:'timeout',detail:reason,advice:'核对工具和审批进度。单步时限取团队和成员设置中的较小值。'}
   const [,code,detail,advice]=failures.find(([pattern])=>pattern.test(reason))||
     [null,'unknown','未收到完整交付','请查看成员原会话中的模型和工具执行记录。']
   return {code,detail,advice}
@@ -139,7 +145,7 @@ export class GroupControl{
     const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
     const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
-    const stages=db.all(`SELECT s.request,s.attempt,s.state,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
+    const stages=db.all(`SELECT s.request,s.attempt,s.state,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
       FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
       LEFT JOIN group_deliveries d ON d.run=s.run AND d.request=s.request
       WHERE s.run=? AND s.agent=? ORDER BY s.seq`,run,member)
@@ -153,8 +159,11 @@ export class GroupControl{
     const reply=inputs.findLast(i=>i.kind==='reply')
     // Older stored replies can predate delivery tracking. Preserve the reply,
     // but never infer an acknowledgement from a step or an assistant message.
-    const accepted=last?.accepted!=null
-    const latestReply=!!reply&&last?.state==='done'&&(last.sent==null||accepted)
+    const resumed=stages.find(s=>s.resume)
+    const resumes=resumed?resumed.attempt-1:0
+    const acceptedAt=resumed?db.get('SELECT min(accepted) ts FROM group_deliveries WHERE run=?',run).ts:stages.find(s=>s.accepted!=null)?.accepted
+    const accepted=last?.accepted!=null||!!resumed&&acceptedAt!=null
+    const latestReply=!!reply&&last?.state==='done'&&(last.sent==null||last.accepted!=null)
     const toolCount=db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",thread).n
     const supplements=db.all('SELECT id,body text,status FROM group_notes WHERE run=? ORDER BY rowid',run)
     const state={state:'preparing',label:'准备发送',detail:'尚未确认成员接收',advice:'',code:'',actions:[]}
@@ -169,18 +178,25 @@ export class GroupControl{
     else if(status==='queued')set('queued','排队中','等待上游完成，尚未发送。')
     else if(status==='running'){
       if(latestReply)set('accepted','已回复','正在核对交付。')
+      else if(last?.resume)set('accepted','自动续跑中',resumeReason(last.resume)+'，正在原会话继续。')
       else if(accepted)set('accepted','已接单','已在成员会话确认本次输入。')
       else if(last?.sent)set('sending','已发送','等待成员会话确认接收。')
     }else if(status==='done'&&latestReply)set('done','已交付','已核对成员回复。')
     else if(status==='rejected')set('rejected','审批已拒绝')
     else if(ctrl?.stopped)set('stopped','已停止','已执行的工具操作不会撤销。')
     else if(status==='cancelled')set('stopped','已取消','请先检查上游成员的执行状态。')
-    else if(['recovering','interrupted'].includes(status))set('interrupted','执行中断','未自动重发。','核对原会话的操作及文件后再决定是否继续。')
+    else if(['recovering','interrupted'].includes(status)){
+      const cause=last?.error==='上游调用已取消'?'上游调用已取消':
+        ['用户停止','收到停止请求'].includes(last?.error)?'收到停止请求':
+        status==='recovering'||last?.error?.startsWith('上次执行中断')?'服务恢复时发现未完成的任务':'执行中断'
+      set('interrupted',cause,'未自动重发。','核对原会话的操作及文件后再决定是否继续。')
+    }
     else if(status==='blocked'){
       const reason=last?.error||db.get(`SELECT json_extract(data,'$.text') message FROM messages WHERE thread=?
         AND json_extract(data,'$.run')=? AND json_extract(data,'$.kind')='notice' ORDER BY seq DESC LIMIT 1`,thread,run)?.message
       set('failed','调用失败')
       Object.assign(state,diagnose(reason||''))
+      if(['aborted','interrupted','timeout'].includes(state.code))state.label=state.detail
     }else set('unconfirmed','待核对','缺少可验证的成员交付。','查看原会话，不要重复提交。')
     if(main)set('replaced','已交给负责人','接管要求已发到主会话，原分支记录保留。')
     else if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
@@ -208,7 +224,7 @@ export class GroupControl{
     const changed=inputs.some(i=>i.mark&&(JSON.parse(i.mark).deleted||JSON.parse(i.mark).edited))
     if(changed||scopeHold?.stopped||scopeHold?.paused)state.actions=state.actions.filter(a=>!['retry','reassign','rework','takeover'].includes(a))
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
-    return {...state,priority,accepted,acceptedAt:stages.find(s=>s.accepted!=null)?.accepted??null,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
+    return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),paused:held,toolCount,supplements,...prev,nextRun:next?.run,
       started:stages[0]?.started,ended:last?.ended,request:last?.request,replySeq:reply?.seq,
       elapsedMs:stages.reduce((sum,s)=>sum+(s.started?Math.max(0,(s.ended??(status==='running'?now:row.updated))-s.started):0),0),
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,

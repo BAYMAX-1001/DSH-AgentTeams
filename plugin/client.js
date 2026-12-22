@@ -882,6 +882,7 @@ window.__ModuleLoader__.load({
     function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,routeSession,initialProject,initialTeam,close}) {
       const [data,setData]=useState({profiles:[],models:[],threads:[],peers:[]})
       const [view,setView]=useState(initialView||'agent'),[draft,setDraft]=useState(null),[chat,setChat]=useState(null)
+      const [handoffs,setHandoffs]=useState([])
       const [error,setError]=useState(''),[busy,setBusy]=useState(false),[ready,setReady]=useState(false)
       const [text,setText]=useState(''),[image,setImage]=useState(null)
       const [query,setQuery]=useState(''),[confirm,setConfirm]=useState(false)
@@ -942,6 +943,7 @@ window.__ModuleLoader__.load({
       useEffect(()=>{if(chat?.messages?.length)bottom.current?.scrollIntoView({block:'nearest'})},[chat?.messages?.length,chat?.id])
       const reset=()=>{
         pendingDirect.current=null
+        setHandoffs([])
         setNote(null);setExtra('');setFeedback('');setFocus('all');setText('');setImage(null);setFile(null)
         setConfirm(false);setError('');setQuery('');setQqText('');setQqFile('');setPeer('');setPreview(null)
       }
@@ -954,8 +956,12 @@ window.__ModuleLoader__.load({
         setChat({owner:p.id,messages:[],links:[],snapshot:{...p,agents:[p],leader:p.id}})
       }
       const resume=id=>action(async()=>{const d=await detailOf(id);reset();setChat(d)})
-      const save=()=>action(async()=>{await api('save',{profile:draft});changes.dispatchEvent(new Event('profiles'));await reload();setView(draft.kind);setDraft(null)})
-      const remove=()=>action(async()=>{await api('remove',{profile:draft});changes.dispatchEvent(new Event('profiles'));await reload();setDraft(null);setConfirm(false)})
+      const submitProfile=(op,successors)=>action(async()=>{
+        await api(op,{profile:draft,successors})
+        changes.dispatchEvent(new Event('profiles'))
+        await reload()
+        setView(draft.kind);setDraft(null);setConfirm(false);setHandoffs([])
+      })
       const send=()=>action(async()=>{
         if(!text.trim()||currentRun(chat.status)||chat.snapshot.kind!=='agent')return
         const {id}=await api('start',{owner:chat.owner,thread:chat.id,text,file,image,mode:'work'})
@@ -1053,6 +1059,7 @@ window.__ModuleLoader__.load({
           hint('权限实时生效。只读模式允许读取任务文件、搜索和项目内成员问答。开放终端或继承 DSH 时，工具可能访问任务目录外的文件。'),
           a.policy==='custom'&&tokens('tools','允许的工具','工具名，用逗号分隔',[...new Set(['read','read_image','glob','grep','edit','write','pwsh','bash','web_search','web_fetch','team_send','team_inbox','team_reply','group_send','group_inbox','group_reply',...(data.tools||[]).filter(t=>!t.startsWith('mcp__')&&t!=='skill'&&t!=='run_code')])]),
           a.policy!=='none'&&section('Skills 与 MCP',
+            hint('技能与工具分别授权。成员使用自己的技能清单，沿用 DSH 工具权限不会自动开放全部技能。'),
             check('允许 DSH 已启用的全部技能',a.skillMode==='inherit',v=>change({skillMode:v?'inherit':'selected'})),
             a.skillMode!=='inherit'&&tokens('skills','允许的技能','填写 DSH 技能名称，空白表示不允许',data.skills||[]),
             check('允许 DSH 已启用的全部 MCP 工具',a.mcpMode==='inherit',v=>change({mcpMode:v?'inherit':'selected'})),
@@ -1091,9 +1098,19 @@ window.__ModuleLoader__.load({
         const a=draft,team=a.kind==='team',info=modelOf(a),label=team?'团队':'智能体'
         const roster=team?a.members:[]
         const affected=profiles.filter(p=>p.members?.some(m=>m.id===a.id))
+        const led=affected.filter(t=>t.leader===a.id)
+        const others=confirm?affected.filter(t=>t.leader!==a.id):[]
+        const transfers=!team&&(confirm||!a.enabled)?led.map(t=>{
+          const options=agents.filter(m=>m.id!==a.id&&m.enabled&&modelOf(m)&&t.members.some(v=>v.id===m.id))
+          const pick=handoffs.find(v=>v.team===t.id&&v.revision===t.revision)
+          const selected=options.some(m=>m.id===pick?.successor)?pick.successor:''
+          return {t,options,selected}
+        }):[]
+        const incomplete=transfers.some(v=>!v.selected)
+        const submit=()=>submitProfile(confirm?'remove':'save',transfers.map(({t,selected})=>({team:t.id,revision:t.revision,successor:selected})))
         const toggle=(p,yes)=>{
           const members=yes?[...roster,{id:p.id,duty:''}]:roster.filter(m=>m.id!==p.id)
-          change({members,leader:members.some(m=>m.id===a.leader)?a.leader:(members[0]?.id||'')})
+          change({members,leader:members.some(m=>m.id===a.leader)?a.leader:(!a.id&&!roster.length?p.id:'')})
         }
         return box('at-form',
           line(h('h1',null,(a.id?'编辑':'新建')+label),btn('取消',()=>back(view),'border',busy)),
@@ -1101,11 +1118,11 @@ window.__ModuleLoader__.load({
           field(label+'名称',input(a.name,name=>change({name}),team?'例如，产品研发组':'例如，视觉分析师')),
           field(team?'团队职责（可选）':'角色与工作要求（可选）',input(a.role,role=>change({role}),'说明擅长的工作、交付要求或需要注意的事项',team?3000:5000,true)),
           team?box('at-box',line(h('h2',null,'固定成员'),tag(roster.length+' 人')),
-            hint('勾选成员，指定一位负责人。成员沿用自己的模型。'),
+            hint('勾选成员，指定一位负责人。更换负责人后沿用原团队会话和聊天记录，下一轮使用新负责人的模型与权限。'),
             agents.map(p=>{
               const member=roster.find(m=>m.id===p.id)
               return h('div',{className:'at-item',key:p.id},
-                line(check(p.name,member,yes=>toggle(p,yes),!p.enabled&&!member),tag(p.enabled?p.model:'已停用'),member&&h('label',null,h('input',{type:'radio',name:'lead',checked:a.leader===p.id,onChange:()=>change({leader:p.id})}),'负责人')),
+                line(check(p.name,member,yes=>toggle(p,yes),!p.enabled&&!member),tag(p.enabled?p.model:'已停用'),member&&h('label',null,h('input',{type:'radio',name:'lead',disabled:!p.enabled||!modelOf(p),checked:a.leader===p.id,onChange:()=>change({leader:p.id})}),'负责人')),
                 member&&input(member.duty,duty=>change({members:roster.map(m=>m.id===p.id?{...m,duty}:m)}),'团队内分工（可选）',500))
             }),!agents.length&&hint('请先创建智能体。')):h(React.Fragment,null,
               field('绑定 DSH 模型',opts([['','请选择模型'],...models.map(m=>[route(m),m.providerName+' / '+m.name+(m.image?' · 支持图片':'')])],info?route(info):'',v=>{
@@ -1116,7 +1133,8 @@ window.__ModuleLoader__.load({
               info&&row(tag(info.model),tag(info.image?'可接收图片':'未声明图片能力',info.image)),
               info?.efforts.length>0&&field('推理强度',opts([['','模型默认'],...info.efforts.map(e=>[e.id,e.name])],a.effort,v=>change({effort:v}),'推理强度')),
               check('优先交给这位成员识别团队图片',a.vision,v=>change({vision:v}),!info?.image),
-              check('启用智能体',a.enabled,enabled=>change({enabled})),
+              check('启用智能体',a.enabled,enabled=>{setHandoffs([]);change({enabled})},confirm),
+              led.length>0&&a.enabled&&!confirm&&hint('停用或删除时，需为每个负责的团队指定接任者。'),
               affected.length>0&&hint('所在团队：'+affected.map(p=>p.name).join('、'))),
           team?check('分工执行前和最终交付前由我审批',a.approval,approval=>change({approval})):grants(a),
           section(team?'团队长期记忆':'个人长期记忆',input(a.memory,memory=>change({memory}),team?'该团队所有新任务可用，适合存放团队规范':'个人独立对话共用，不自动带入团队',12000,true)),
@@ -1127,12 +1145,21 @@ window.__ModuleLoader__.load({
             !team&&number('每次分工工具 Token 阈值',a.groupTokenLimit,groupTokenLimit=>change({groupTokenLimit})),
             number('单步超时（秒）',a.timeout??900,timeout=>change({timeout}),'最短 15 秒'),
             number('暂时性错误重试次数',a.retries??1,retries=>change({retries}),'0 至 3 次')),
+            hint('成员任务断流或超时时，确认没有写入、外发或未完成工具后可在原会话续跑。次数取团队和成员设置中的较小值，填 0 关闭。'),
             !team&&hint('团队群中，搜索和网页读取各计一次。达到 Token 阈值后，停止调用工具，仍可回复。填 0 可关闭对应限制。'),
             hint('团队和成员同时设置时取较小值。费用上限需先在用量页填写模型单价。')),
           a.id&&hint('已有任务保留原模型和分工。工具权限、长期记忆和预算在后续调用时更新。'),
+          team&&roster.length>0&&!find(a.leader)?.enabled&&hint('请明确选择一名已启用的成员担任负责人。'),
+          others.length>0&&hint('删除前请先从以下团队移出该成员：'+others.map(t=>t.name).join('、')),
+          transfers.length>0&&box('at-box at-stack',h('h3',null,'指定接任者'),
+            hint((confirm?'删除时将从下列团队移除原负责人。':'停用后原负责人保留为停用成员。')+'交接与本次操作同时生效，原会话保留。'),
+            ...transfers.map(({t,options,selected})=>h('div',{className:'at-stack',key:t.id},
+              field(t.name+' · 新负责人',opts([['','请选择接任者'],...options.map(m=>[m.id,m.name+' · '+m.model])],selected,
+                successor=>setHandoffs(prev=>[...prev.filter(v=>v.team!==t.id),{team:t.id,revision:t.revision,successor}]),t.name+' 的接任者')),
+              !options.length&&hint('暂无可接任成员。请先在「我的团队」添加其他已启用且模型可用的成员。')))),
           alert,
-          confirm?box('at-box',h('p',null,'确认删除“'+a.name+'”？历史任务保留为只读记录。'),row(btn('返回',()=>setConfirm(false),'border'),btn('确认删除',remove,'danger',busy))):
-          line(a.id?btn('删除'+label,()=>setConfirm(true),'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,save,'primary',busy||!a.name.trim()||(team?!a.leader:(!info&&a.enabled)))))
+          confirm?box('at-box',h('p',null,'确认删除“'+a.name+'”？历史任务保留为只读记录。'),row(btn('返回',()=>{setConfirm(false);setHandoffs([])},'border',busy),btn('确认删除',submit,'danger',busy||incomplete||!!others.length))):
+          line(a.id?btn('删除'+label,()=>{setConfirm(true);setHandoffs([])},'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,submit,'primary',busy||incomplete||!a.name.trim()||(team?!find(a.leader)?.enabled:(!info&&a.enabled)))))
       }
       function logs(list) {
         return list.map(t=>h('button',{className:'at-log',key:t.id,onClick:()=>resume(t.id),disabled:busy},
@@ -1250,6 +1277,7 @@ window.__ModuleLoader__.load({
     }
     // Keep DSH's own markdown, tool cards, file picker and input state intact.
     // Its assistant renderer is a single keyed slot with no prefix extension.
+    const pastLeaders=new WeakMap()
     function decorate(root,speaker,mention,team){
       const selector='[data-chat-flow-kind="assistant-step"]:not([data-chat-group-part="reasoning"])'
       // Page translators can replace React's text nodes with wrappers. Subsequent
@@ -1270,7 +1298,7 @@ window.__ModuleLoader__.load({
         el.setAttribute('translate','no')
         el.classList.add('notranslate')
       }
-      const badge=()=>{
+      const badge=(speaker,mention)=>{
         const node=document.createElement(mention?'button':'div')
         node.className='at-native-sender notranslate'
         node.setAttribute('translate','no')
@@ -1291,8 +1319,16 @@ window.__ModuleLoader__.load({
         if(team&&row.matches(flow))return protect(row)
         if(team&&!row.closest(flow))protect(row)
         if(row.querySelector(':scope > .at-native-sender'))return
-        row.prepend(badge())
+        const past=pastLeaders.get(row)
+        row.prepend(badge(past||speaker,past?null:mention))
       }
+      const changeAuthor=e=>{
+        const target=e.target
+        if(target.closest('[data-conversation-content]')!==root||!target.matches(selector))return
+        target.querySelector(':scope > .at-native-sender')?.remove()
+        mark(target)
+      }
+      root.addEventListener('at-leader',changeAuthor)
       const observer=new MutationObserver(changes=>{
         for(const change of changes)for(const el of change.addedNodes){
           if(el.nodeType!==1||el.classList.contains('at-native-sender'))continue
@@ -1307,6 +1343,7 @@ window.__ModuleLoader__.load({
       observer.observe(root,{childList:true,subtree:true})
       return ()=>{
         observer.disconnect()
+        root.removeEventListener('at-leader',changeAuthor)
         for(const restore of guarded.values())restore()
         root.querySelectorAll('.at-native-sender').forEach(n=>{
           if(n.closest('[data-conversation-content]')===root)n.remove()
@@ -3419,7 +3456,7 @@ window.__ModuleLoader__.load({
         const menu=item=>h(GroupMenu,{sid,data,item,key:item.key})
         const files=m=>m.media?.length>0&&box('at26-file',m.media.map(f=>f.name).join(' · '))
         const by=id=>data.members.find(a=>a.id===id)
-        const actor=p=>({...by(p.member),name:p.name||by(p.member)?.name||'原成员'})
+        const actor=p=>({...by(p.member),name:p.name||by(p.member)?.name||'原成员',isLeader:p.isLeader??by(p.member)?.isLeader})
         const faceButton=a=>h('button',{type:'button',className:'at9-face',disabled:!a?.enabled,title:'@'+a.name,
           onClick:()=>{try{mention(sid,data.team,a)}catch{openPanel(sid)}}},face(a,36))
         const say=(key,who,body,footer,item,time,kind)=>h('div',{key,className:'at9-speech at18-line '+kind,'data-group-message':item?.key},
@@ -3439,7 +3476,7 @@ window.__ModuleLoader__.load({
           const reply=replies.get('m:'+r.replySeq)
           const done=p.status==='done'&&r.state==='done'&&reply?.run===p.run&&reply.agent===p.member&&!reply.deleted&&reply.text?.trim()
           if(done)completed.add(reply.key)
-          if(p.member===data.leader||by(p.member)?.isLeader||!(done||p.status==='running'&&r.state==='accepted'))continue
+          if((p.isLeader??(p.member===data.leader||by(p.member)?.isLeader))||!(done||p.status==='running'&&r.state==='accepted'))continue
           const input=items.find(m=>m.kind==='user'&&m.run===(p.plan&&!r.previousRun?p.plan.slice(2):p.run))
           if(!input||input.deleted)continue
           acknowledged.add(p.run)
@@ -3469,7 +3506,7 @@ window.__ModuleLoader__.load({
             rows.push(h('div',{key:m.key,className:'at9-subtle at18-removed','data-group-message':m.key},'此消息已移除'))
             continue
           }
-          const who={...by(m.agent),name:m.name}
+          const who={...by(m.agent),name:m.name,isLeader:m.isLeader??by(m.agent)?.isLeader}
           const dest=actor(p)
           if(m.kind==='accepted'){
             const running=p.status==='running'
@@ -3495,7 +3532,7 @@ window.__ModuleLoader__.load({
               null,m,m.time,'at18-request'))
           }else if(m.kind==='reply'){
             const answer=box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text))
-            const done=completed.has(m.key),leader=m.agent===data.leader||who.isLeader
+            const done=completed.has(m.key),leader=m.isLeader??(m.agent===data.leader||who.isLeader)
             if(collapse&&round.summary&&!leader&&p.kind==='group'&&m.agent===p.member&&!m.media?.length)continue
             const body=leader?answer:box('at37-delivery',
               box('at37-receipt',done&&'已执行完毕。',original(p),
@@ -3538,6 +3575,20 @@ window.__ModuleLoader__.load({
         const key=(mine?'u:':'a:')+messageId
         const item=data?.group?.find(m=>m.key===key)
         const ready=group===sid&&row?.isConnected&&row.closest('[data-conversation-content]')?.dataset.conversationSession===sid&&!!item&&data.sessionId===sid
+        onLayout(()=>{
+          if(!ready||mine||!item.formerLeader||!row.dataset.chatTurn)return
+          const sender={id:item.agent,name:item.name,isLeader:true,avatar:data.members.find(a=>a.id===item.agent)?.avatar}
+          const steps=[...row.closest('[data-conversation-content]').querySelectorAll('[data-chat-flow-kind="assistant-step"]')]
+            .filter(step=>step.dataset.chatTurn===row.dataset.chatTurn&&step.dataset.chatGroupPart!=='reasoning')
+          for(const step of steps){
+            pastLeaders.set(step,sender)
+            step.dispatchEvent(new Event('at-leader',{bubbles:true}))
+          }
+          return ()=>{for(const step of steps)if(pastLeaders.get(step)===sender){
+            pastLeaders.delete(step)
+            step.dispatchEvent(new Event('at-leader',{bubbles:true}))
+          }}
+        },[row,ready,mine,item?.formerLeader,item?.agent,item?.name])
         onLayout(()=>{
           if(!ready||!item.deleted&&!item.edited)return
           let target=row
@@ -4533,6 +4584,7 @@ window.__ModuleLoader__.load({
         const stale=form&&form.version!==r.version
         return box('at26-fields at26-controls',
           box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
+          r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
           ...(r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
           error&&box('at9-error',error),
           data.canPost&&!op&&box('at9-links',...(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&(a!=='reassign'||candidates.length)).map(a=>

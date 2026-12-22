@@ -1,6 +1,6 @@
 import {readFileSync,writeFileSync,realpathSync} from 'node:fs'
 import {join,relative} from 'node:path'
-import {waitingProjects,letProjectsFinish,cancelledDispatched,projectsOverlap,projectsMixed,dispatch41,finishFirst41} from './mock.mjs'
+import {waitingProjects,letProjectsFinish,cancelledDispatched,projectsOverlap,projectsMixed,dispatch41,finishFirst41,leaderTurns,skillChecks} from './mock.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
@@ -416,4 +416,74 @@ export async function checkWorkspace({home,team,a,b,lead,api,save,finish,boot,st
   assert.equal(verified44.execution.leaderReview.action,'accept')
   assert.equal(group44.filter(m=>m.kind==='reply'&&m.anchor===root44.key).length,2)
   console.log('DSH Web two different workers, leader review, acceptance, original root and single summary OK')
+  await checkLeaderHandover({api,save,boot,stop,x,b})
+}
+
+export async function checkLeaderHandover({api,save,boot,stop,x,b}){
+  // Use the ordinary save and chat paths. The model server can check the
+  // actual provider request independently of what sessionInfo displays.
+  const profile=async id=>(await api('list')).profiles.find(row=>row.id===id)
+  const first=await save({kind:'agent',name:'交接甲',role:'ROLE492-A',provider:'lab',model:'coder'})
+  const second=await save({kind:'agent',name:'交接乙',role:'ROLE492-C',provider:'lab',model:'coder'})
+  const fixed=await save({kind:'team',name:'交接组',leader:first,members:[first,second,b].map(id=>({id}))})
+  const ws=await api('workspaceInfo',{workspaceId:x.id})
+  const binding=await api('bindWorkspace',{workspaceId:x.id,revision:ws.bindings[0]?.revision,team:fixed})
+  const sid=binding.sessionId
+  async function request(label,target,model,persona){
+    const previous=await api('sessionInfo',{session:sid})
+    assert.equal(previous.canPost,true)
+    assert.equal(previous.leader,target)
+    const id='HANDOVER492-'+label
+    const posted=await api('sessionPost',{session:sid,target,text:id,requestId:id})
+    assert.equal(posted.mainSession,sid)
+    for(let i=0;i<80;i++){
+      await delay(125)
+      const data=await api('sessionInfo',{session:sid})
+      if(data.group.some(m=>m.key.startsWith('a:')&&!previous.group.some(old=>old.key===m.key))){
+        assert.deepEqual(leaderTurns.at(-1),{model,persona,history:true})
+        return data
+      }
+    }
+    assert.fail('missing leader response '+label)
+  }
+  await request('one',first,'coder','ROLE492-A')
+  await save({...await profile(first),name:'交接甲改名',model:'vision',role:'ROLE492-B'})
+  await request('two',first,'vision','ROLE492-B')
+  const transfer=async()=>[{team:fixed,revision:(await profile(fixed)).revision,successor:second}]
+  await api('save',{profile:{...await profile(first),enabled:false},successors:await transfer()})
+  assert.equal((await profile(fixed)).leader,second)
+  assert.equal((await profile(first)).enabled,false)
+  assert.equal((await api('openWorkspace',{workspaceId:x.id})).sessionId,sid)
+  const third=await request('three',second,'coder','ROLE492-C')
+  assert.deepEqual(third.group.filter(m=>m.key.startsWith('a:')).map(m=>m.name),['交接甲','交接甲改名','交接乙'])
+  // stop() kills the disposable server, so allow DSH to finish its turn and flush first.
+  await delay(1200)
+  await save({...await profile(first),enabled:true})
+  await save({...await profile(fixed),leader:first})
+  await api('remove',{profile:await profile(first),successors:await transfer()})
+  assert.equal(await profile(first),undefined)
+  assert.equal((await profile(fixed)).leader,second)
+  assert.equal((await api('sessionInfo',{session:sid})).canPost,true)
+  await stop()
+  await boot()
+  assert.equal((await api('openWorkspace',{workspaceId:x.id})).sessionId,sid)
+  const restored=await request('four',second,'coder','ROLE492-C')
+  assert.deepEqual(restored.group.filter(m=>m.key.startsWith('a:')).map(m=>m.name),['交接甲','交接甲改名','交接乙','交接乙'])
+  console.log('Same DSH session across live role/model changes, leader replacement, removal and restart OK')
+  for(const [label,mode,skills,want] of [['empty','selected',[],'denied'],['named','selected',['official-plugins'],'host'],['all','inherit',[],'host']]){
+    await save({...await profile(b),policy:'inherit',skillMode:mode,skills})
+    const n=skillChecks.length
+    const req='SKILL493-'+label
+    const job=await api('sessionPost',{session:sid,target:b,text:req,requestId:req})
+    let status
+    for(let i=0;i<80;i++){
+      const p=(await api('sessionInfo',{session:sid})).projects.find(p=>p.thread===job.thread)
+      status=p?.status
+      if(status==='done'||status==='blocked')break
+      await delay(125)
+    }
+    assert.equal(status,'done',label)
+    assert.deepEqual(skillChecks.slice(n),[want],label)
+  }
+  console.log('DSH worker: skill allowlist and inherited skills checked separately from tools')
 }

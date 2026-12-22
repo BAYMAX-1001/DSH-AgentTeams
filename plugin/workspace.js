@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto'
 import {relative} from 'node:path'
-import {audit,bindSession,signature} from './policy.js'
+import {audit,bindSession} from './policy.js'
 import {field,need,Notice} from './store.js'
 import {teamPresetId} from './presets.js'
-import {workspaceRoot,workspaceRoute} from './workspace-access.js'
+import {refreshTeamRoots,workspaceRoot,workspaceRoute} from './workspace-access.js'
 
 const stale='工作区绑定已变更，请刷新后再操作'
 const missing='原工作区目录不可用，请先在 DSH 恢复该目录'
@@ -18,6 +18,7 @@ export class TeamWorkspaces {
     this.db=room.db
     this.ctx=room.ctx
     this.opening=new Map()
+    this.switching=new WeakSet()
     this.db.db.exec(
       'CREATE TABLE IF NOT EXISTS workspace_bindings('+
       'id TEXT PRIMARY KEY,workspaceId TEXT NOT NULL,team TEXT NOT NULL,root TEXT NOT NULL,'+
@@ -29,6 +30,25 @@ export class TeamWorkspaces {
       'generation INTEGER NOT NULL,current INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL);'+
       "CREATE UNIQUE INDEX IF NOT EXISTS current_team_entry ON conversation_routes(binding,kind) WHERE current=1 AND kind<>'task';"+
       "CREATE UNIQUE INDEX IF NOT EXISTS task_window ON conversation_routes(thread) WHERE kind='task';")
+    this.db.tx(()=>refreshTeamRoots(this.db))
+    this.db.onLeaderChange=sessions=>{
+      for(const sid of sessions){
+        const agent=this.ctx.agents?.get?.(sid)
+        if(agent)this.syncLeader(agent)
+      }
+    }
+  }
+  syncLeader(agent){
+    // A turn started under the previous identity must not acquire the
+    // replacement's tools. DSH selects the next model only on this session.
+    if(agent.status==='running')this.switching.add(agent)
+    else this.switching.delete(agent)
+    try{
+      const sid=agent.session.id,b=this.room.sessions.binding(sid)
+      if(!['ws-team','native-team'].includes(b?.scope)||!this.room.sessions.current(b,agent.session))return
+      const leader=this.db.snapshot(b.owner).agents.find(a=>a.id===b.agent)
+      agent.model?.select?.({provider:leader.provider,model:leader.model,...(leader.effort?{reasoningEffort:leader.effort}:{})})
+    }catch(e){this.ctx.logger?.warn?.('智能体与团队：同步负责人模型失败：'+e.message)}
   }
 
   get(binding){
@@ -183,9 +203,6 @@ export class TeamWorkspaces {
     const main=this.db.tx(()=>{
       need(this.get(row.id).active,stale)
       const {snap,leader}=this.roster(row.team)
-      this.db.sql("UPDATE conversation_routes SET current=0 WHERE binding=? AND current=1 AND kind=? AND (leader<>? OR "+
-        'NOT EXISTS(SELECT 1 FROM bindings b WHERE b.session=conversation_routes.session AND b.agent=? AND b.signature=?))',
-        row.id,kind,leader.id,leader.id,signature(snap,leader))
       const previous=this.db.get('SELECT session FROM conversation_routes WHERE binding=? AND kind=? AND current=1',row.id,kind)
       return previous?.session||this.reserve(row,snap,leader,kind,'团队会话 · '+snap.name)
     })

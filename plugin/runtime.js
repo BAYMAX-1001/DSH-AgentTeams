@@ -5,6 +5,10 @@ import { charge, gate } from './policy.js'
 import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
 import { need, Notice, routeKey } from './store.js'
+import {continuation,deadlineMarker,latestDelivery,resumeReceipt} from './resume-runtime.js'
+
+const stale='无法确认原成员会话及中断回执，请核对原会话'
+const idle=agent=>agent.status==='idle'&&agent.inbox?.nextTurn?.length===0&&agent.inbox?.nextStep?.length===0
 
 // A recovered branch may have a new, unrelated turn. Never cancel it merely
 // because a previous request happened to use the same DSH session.
@@ -89,12 +93,22 @@ export class DshRuntime {
       this.branches.owned.delete(row.session)
     }
   }
+  inspectRequest(task,a,signal,requestId,meta){
+    need(requestId&&!meta?.resume,stale)
+    return this.request(task,a,undefined,undefined,signal,requestId,{...meta,recover:true})
+  }
   async request(task, a, text, image, signal, requestId=randomUUID(),meta) {
     const {sessionController: api, llm, sessions} = this.ctx
     const cfg = {provider:a.provider, model:a.model, ...(a.effort ? {reasoningEffort:a.effort} : {})}
-    await llm.resolveCallConfig(cfg)
+    const {resume,recover,timer}=meta||{}
+    const restoring=!!(resume||recover)
+    if(restoring)need(!task.lobby&&!(resume&&recover)&&requestId&&requestId!==resume?.requestId,stale)
+    // Inspection of an existing turn never contacts the provider or creates
+    // a missing branch. Configuration is checked before the next actual send.
+    if(!recover)await llm.resolveCallConfig(cfg)
     signal.throwIfAborted()
     let link = task.lobby?{session:await this.team.ensureSession(task.snap.id,a)}:this.db.get('SELECT session FROM links WHERE thread=? AND agent=?', task.id, a.id)
+    if(restoring)need(link?.session&&(!resume||link.session===resume.sessionId),stale)
     if (!link) {
       const cwd = prepare(this.db,task)
       const preset = await this.presets?.ensureAgentById?.(a.id)
@@ -115,39 +129,79 @@ export class DshRuntime {
     const {agent} = await this.branches.resolve(sessionId)
     signal.throwIfAborted()
     need(agent, '无法恢复 DSH 会话，请检查原会话是否被归档或删除')
-    const earlier=agent.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.source?.rpcId===requestId||e.type==='agent/inbox/spliced'&&e.data.inserted.some(m=>m.source?.rpcId===requestId))
-    if(!earlier)need(agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length, a.name + ' 的原会话正忙，请稍后再试')
+    const history=agent.session.snapshotEvents()
+    const earlier=history.some(e=>e.type==='user/message'&&e.data.source?.rpcId===requestId||e.type==='agent/inbox/spliced'&&e.data.inserted.some(m=>m.source?.rpcId===requestId))
+    const inspecting=restoring&&earlier
+    if(!earlier||restoring)need(idle(agent),a.name + ' 的原会话正忙，请稍后再试')
+    if(restoring){
+      need(agent.session.id===sessionId&&(!recover||earlier),stale)
+      const h=agent.session.header
+      if(task.parentSession)need(h?.id===sessionId&&h.origin==='side'&&!h.isSeeded&&h.parentSession===task.parentSession,stale)
+      if(earlier){
+        const delivery=latestDelivery(agent.session,history,requestId)
+        const blocks=delivery?.input.data.content
+        need(delivery&&(!resume||blocks.length===1&&blocks[0].type==='text'&&blocks[0].text===continuation),stale)
+      }
+    }
     // The public session.selectModel also persists the global default. Keep selection local.
-    if(!earlier)agent.model.select(cfg)
+    if(!earlier&&!resume)agent.model.select(cfg)
     need(routeKey(agent.model.current()) === routeKey(a), 'DSH 会话模型与绑定模型不一致')
     const start = earlier?0:agent.session.seq
-    const content = [{type:'text', text}, ...(image ? [image].flat() : [])]
     signal.throwIfAborted()
-    if(meta?.output)prepareOutput(this.db,task,meta.output)
-    const dispose=projectTools(this.db,agent,task,a,requestId,meta,signal)
-    const leaveGroup=this.team?.group?.install(agent,{task,request:requestId,signal})
+    if(meta?.output&&!earlier&&!resume)prepareOutput(this.db,task,meta.output)
+    const dispose=inspecting?null:projectTools(this.db,agent,task,a,requestId,meta,signal)
+    const leaveGroup=inspecting?null:this.team?.group?.install(agent,{task,request:requestId,signal})
     let unwatch
     let cancelling
+    let timedOut=false
     const stop=()=>{
-      if(cancelling||!ownsTurn(agent,requestId))return
+      if(inspecting||cancelling||!ownsTurn(agent,requestId))return
+      timedOut=!!timer?.aborted&&timer.reason===signal.reason
+      const cause=timedOut?{kind:'hook',reason:deadlineMarker(requestId)}:{kind:'user'}
       // Retry verification in drainStopped if the host rejects cancellation.
-      try{cancelling=Promise.resolve(agent.cancel({kind:'user'})).catch(()=>{})}catch{}
+      try{cancelling=Promise.resolve(agent.cancel(cause)).catch(()=>{})}catch{}
     }
     try {
       signal.addEventListener('abort',stop,{once:true})
       if(!earlier){
+        if(resume){
+          // Rebuild the proof immediately before synchronous admission. Never
+          // reopen an old checkpoint after another turn or a changed link.
+          const proof=resumeReceipt(agent.session,agent.session.snapshotEvents(),resume.requestId,a,{recover:true})
+          need(proof&&Object.keys(proof).every(k=>proof[k]===resume[k])&&
+            typeof agent.followup==='function'&&typeof meta.checkResume==='function',stale)
+          const why=gate(this.db,task.snap,a)
+          need(!why,why)
+          const check=meta.checkResume()
+          need((check===undefined||check===true)&&idle(agent)&&agent.session.seq===start&&
+            this.ctx.agents?.get?.(sessionId)===agent&&
+            this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',task.id,a.id)?.session===sessionId,stale)
+          signal.throwIfAborted()
+        }
         task.groupControl?.sending(task,a,requestId,agent)
-        try{await api.prompt({sessionId,requestId,content,mode:'queue'}, signal)}
+        try{
+          if(resume)agent.followup(Object.freeze({role:'user',id:randomUUID(),
+            content:Object.freeze([Object.freeze({type:'text',text:continuation})]),
+            source:Object.freeze({kind:'user',rpcId:requestId})}))
+          else{
+            const content=[{type:'text',text},...(image?[image].flat():[])]
+            await api.prompt({sessionId,requestId,content,mode:'queue'},signal)
+          }
+        }catch(e){
+          if(!timedOut||e!==signal.reason)throw e
+        }
         finally{task.groupControl?.received(task.run,requestId,agent.session)}
       }
       if(signal.aborted)stop()
-      unwatch=this.live?.watch(agent,task,a,meta?.slot,requestId,signal)
+      if(!inspecting)unwatch=this.live?.watch(agent,task,a,meta?.slot,requestId,signal)
       await agent.whenIdle()
       task.groupControl?.received(task.run,requestId,agent.session)
       unwatch?.()
       await sessions.flush(agent.session)
-      signal.throwIfAborted()
+      if(!timedOut)signal.throwIfAborted()
       const events = agent.session.snapshotEvents(start)
+      if(restoring)need(idle(agent)&&latestDelivery(agent.session,events,requestId)&&
+        this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',task.id,a.id)?.session===sessionId,stale)
       const input = events.find(e => e.type === 'user/message' && e.data.source?.rpcId === requestId)
       need(input, 'DSH 未确认这条消息，请在原会话中检查')
       const turn = events.find(e => e.type === 'turn/end' && e.seq > input.seq)
@@ -157,29 +211,40 @@ export class DshRuntime {
       if (reason?.kind !== 'completed') {
         const code = reason?.error?.code || reason?.kind || 'NO_TURN'
         const reasonText=gate(this.db,task.snap,a)
-        const err=new Notice(reasonText||a.name + ' 未完成回复（' + code + '）。请检查 DSH 原会话、模型授权和连接。')
+        // Keep only known causes. Provider messages can contain private input.
+        const failure=code==='aborted'?'DSH 已取消本轮执行':
+          code==='interrupted'?'DSH 会话恢复时发现上一轮未完成':
+          code==='TIMEOUT'?(/stream idle timeout/i.test(reason.error?.message||'')?'模型响应流空闲超时':'DSH 模型请求超时'):
+          a.name + ' 未完成回复（' + code + '）。请检查 DSH 原会话、模型授权和连接。'
+        const err=new Notice(reasonText||failure)
+        if(!reasonText&&idle(agent)&&sessionId===agent.session.id){
+          const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut})
+          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'))err.resume=proof
+        }
         // DSH closes an unfinished turn as "interrupted" when reopening its event log.
         const replayable=earlier&&code==='interrupted'
         const temporary=/^(TIMEOUT|RATE_LIMIT|NETWORK|UNAVAILABLE|TRANSPORT|STREAM_CLOSED|SERVER|SERVER_ERROR|HTTP_5\d\d)$/.test(code)
-        err.transient=!reasonText&&(replayable||temporary)&&!accounted.some(e=>e.type.startsWith('tool/')||e.type==='assistant/message'||e.type==='user/message'&&e.data.source?.kind==='user')
+        err.transient=!task.groupControl&&!restoring&&!reasonText&&(replayable||temporary)&&!accounted.some(e=>e.type.startsWith('tool/')||e.type==='assistant/message'||e.type==='user/message'&&e.data.source?.kind==='user')
         throw err
       }
-      const relevant = events.filter(e => e.seq > input.seq && e.seq < turn.seq)
+      signal.throwIfAborted()
+      const relevant = accounted
       const applied=this.live?.verify(task.run,requestId,sessionId,relevant)
       if(!this.live)need(!relevant.some(e=>e.type==='user/message'&&e.data.source?.kind==='user'),'会话已收到外部消息，请检查原会话')
-      const messages = relevant.filter(e => e.type === 'assistant/message').map(e => e.data.message)
-      const last = messages.at(-1)
+      const messages = relevant.filter(e => e.type === 'assistant/message')
+      const last = messages.at(-1)?.data.message
       need(last && routeKey(last.source) === routeKey(a), '模型回复来源与成员配置不符，已暂停交接')
+      if(restoring)need(!messages.at(-1).data.interrupted&&!last.content.some(b=>b.type==='tool-call'),stale)
       const result = last.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
       need(result, a.name + ' 未返回可用的文字结果，请检查 DSH 会话')
-      const tokens = relevant.filter(e => e.type === 'assistant/message').map(e => e.data.usage).filter(Boolean)
+      const tokens = messages.map(e => e.data.usage).filter(Boolean)
       return {text:result,provider:last.source.provider,model:last.source.model,sessionId,applied,
         tokens:tokens.reduce((n,u) => n + (u.totalTokens ?? (u.inputTokens + u.outputTokens + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0))),0)}
     } finally {
       signal.removeEventListener('abort',stop)
       unwatch?.()
       leaveGroup?.()
-      dispose()
+      dispose?.()
       if(signal.aborted){
         // prompt() can reject as soon as its signal fires, before the host
         // has finished the tool or model call. Keep the worker reserved.

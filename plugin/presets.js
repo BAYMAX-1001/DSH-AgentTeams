@@ -4,7 +4,7 @@ import { replyGuidance } from './reply-guidance.js'
 export function agentPresetId(agentId) { return AGENT_PRESET_PREFIX + agentId }
 export function teamPresetId(teamId) { return TEAM_PRESET_PREFIX + teamId }
 
-function personaPrefix(profile, team) {
+export function personaPrefix(profile, team) {
   const role = String(profile?.role || '').trim()
   const lines = [`你是「${profile?.name || '智能体'}」，DeepSeek Harness 中的智能体。`]
   if (role) lines.push('', role)

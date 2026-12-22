@@ -949,6 +949,37 @@ test('team editor saves roster and leader with no private assistant assignment',
   assert.equal(sent.leader,'lead')
 })
 
+for(const op of ['save','remove'])test('agent editor requires a successor before '+op,async t=>{
+  const {replies,feed,slot,mount,calls}=fixture(t)
+  const team={kind:'team',id:'a',name:'内容团队',revision:3,leader:'lead',members:feed.members.map(m=>({id:m.id}))}
+  const profiles=[team,...feed.members.map(m=>({...m,kind:'agent',role:'',provider:'mock',effort:'',policy:'inherit'}))]
+  replies.list=()=>({profiles,models:[{model:'local',provider:'mock',efforts:[]}],threads:[]})
+  replies[op]=()=>({})
+  const root=slot('main:local-agent-teams'),view=mount(root.scope.tree.type,root.scope.tree.props)
+  const button=name=>view.scope.nodes.find(el=>el.type==='button'&&el.label===name)
+  const click=async name=>{
+    const b=button(name)
+    assert.ok(b&&!b.props.disabled,name)
+    await b.props.onClick();await flush();view.render()
+  }
+  await flush();view.render()
+  await click('编辑')
+  if(op==='remove')await click('删除智能体')
+  else {
+    const label=view.scope.nodes.find(el=>el.type==='label'&&el.label==='启用智能体')
+    label.children[0].props.onChange({target:{checked:false}})
+    view.render()
+  }
+  const action=op==='remove'?'确认删除':'保存智能体'
+  assert.ok(button(action).props.disabled)
+  const picker=view.scope.nodes.find(el=>el.props['aria-label']==='内容团队 的接任者')
+  assert.equal(picker.props.value,'')
+  picker.props.onChange({target:{value:'writer'}})
+  view.render()
+  await click(action)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.action===op).successors)),[{team:'a',revision:3,successor:'writer'}])
+})
+
 test('new sessions start through DSH, obsolete creation buttons do not survive in the member menu',async t=>{
   const f=workspaceFixture(t)
   f.feed.group=[{key:'m:1',mine:true,run:'r',anchor:'r:r',version:0,text:'处理任务',kind:'user',time:100}]

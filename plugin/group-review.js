@@ -15,6 +15,7 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 // member. Tool restrictions apply independently of this conservative check.
 const sensitive=/(?:密码|私钥|密钥|口令|验证码|凭据|身份证|银行卡|敏感资料|机密|对外发送|发送邮件|发邮件|发消息给|付款|支付|转账|下单|删除文件|清空目录|正式发布|部署|上线|推送代码|合并代码|\b(?:password|credential|secret|api[_ -]?key|access[_ -]?token|deploy|publish|git\s+(?:push|commit)|send\s+(?:an?\s+)?(?:email|message))\b)/i
 
+export {sensitive}
 export function acceptance(items){
   if(items==null)return []
   need(Array.isArray(items)&&items.length<=8,'每项最多 8 条验收条件')

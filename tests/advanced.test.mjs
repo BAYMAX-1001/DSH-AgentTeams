@@ -349,7 +349,9 @@ test('native presets enforce model, role, budget and disabled states before each
   assert.equal(stats(db).owners[0].tokens,7)
   assert.equal((await step()).kind,'reject')
   edit(team,{budget:0})
-  edit(lead,{enabled:false})
+  assert.throws(()=>edit(lead,{enabled:false}),/接任者/)
+  // A legacy disabled leader on disk must still fail closed on use.
+  db.sql("UPDATE profiles SET data=json_set(data,'$.enabled',json('false')) WHERE id=?",lead)
   assert.equal((await step()).kind,'reject')
   edit(lead,{enabled:true})
   edit(team,{leader:worker})

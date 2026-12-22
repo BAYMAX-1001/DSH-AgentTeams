@@ -1,4 +1,5 @@
 import {settings,schema,audit,memo,note} from './policy.js'
+import {refreshTeamRoots} from './workspace-access.js'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,6 +32,9 @@ export class Store {
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT COLLATE NOCASE NOT NULL,
         revision INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(kind, name)
       );
+      CREATE TABLE IF NOT EXISTS group_leader_history(
+        session TEXT NOT NULL,through INTEGER NOT NULL,agent TEXT NOT NULL,name TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS group_leader_times ON group_leader_history(session,through);
       CREATE TABLE IF NOT EXISTS portraits(
         agent TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, value TEXT NOT NULL
       );
@@ -108,11 +112,33 @@ export class Store {
         ...(p.kind==='team'?{members:roster.filter(r=>r.team===p.id).map(r=>({id:r.agent,duty:r.duty}))}:{})}
     })
   }
-  save(p, models) {
+  // Run under the profile write transaction. An agent may lead several
+  // teams. A stale choice in any one of them rolls back the whole edit.
+  handover(id, rows, choices, removing, models) {
+    const teams=rows.filter(t=>t.kind==='team'&&t.leader===id)
+    need(Array.isArray(choices)&&teams.length===choices.length,
+      teams.length?'请为以下团队逐一指定接任者：'+teams.map(t=>t.name).join('、'):'团队负责人已变更，请刷新')
+    const changed=[]
+    for(const team of teams){
+      const pick=choices.find(v=>v?.team===team.id)
+      need(pick?.revision===team.revision,team.name+' 的成员或配置已变更，请刷新后重新指定接任者')
+      const next=rows.find(a=>a.kind==='agent'&&a.id===pick.successor)
+      need(next?.enabled&&next.id!==id&&team.members.some(m=>m.id===next.id),
+        '请为「'+team.name+'」指定另一名已启用的团队成员接任')
+      route(next,models)
+      this.sql("UPDATE profiles SET data=json_set(data,'$.leader',?),revision=revision+1 WHERE id=?",next.id,team.id)
+      if(removing)this.sql('DELETE FROM roster WHERE team=? AND agent=?',team.id,id)
+      audit(this,'','Web','负责人交接',team.name+' · '+rows.find(a=>a.id===id).name+' → '+next.name)
+      changed.push(...refreshTeamRoots(this,team.id))
+    }
+    return changed
+  }
+  save(p, models, choices=[]) {
     need(p && ['agent', 'team'].includes(p.kind), '无效的档案类型')
     const name = field(p.name, 48)
     need(!/[\r\n]/.test(name), '名称不能包含换行')
-    return this.tx(() => {
+    const changed=[]
+    const saved=this.tx(() => {
       const id = p.id ? field(p.id, 48) : randomUUID()
       const rows = this.profiles()
       const old = rows.find(a => a.id === id)
@@ -127,12 +153,17 @@ export class Store {
         if (data.enabled) {
           const info = route(data, models)
           need(!data.vision || info.image, '需要选择支持图片输入的模型')
+        } else if(old) {
+          changed.push(...this.handover(id,rows,choices,false,models))
         }
       } else {
         need(Array.isArray(p.members) && p.members.length > 0 && p.members.length <= 20, '每支团队请选择 1 至 20 名成员')
         need(new Set(p.members.map(m => m.id)).size === p.members.length, '不能重复添加同一成员')
         need(p.members.some(m => m.id === p.leader), '请选择团队内的一名负责人')
         for (const m of p.members) need(rows.some(a => a.kind === 'agent' && a.id === m.id), '成员不存在')
+        const lead=rows.find(a=>a.id===p.leader)
+        need(lead?.enabled,'请选择已启用的成员担任负责人')
+        if(old?.leader!==lead.id)route(lead,models)
         data = {leader:p.leader,role:field(p.role ?? '', 3000, true)}
       }
       data = {...data,...settings(p)}
@@ -148,14 +179,21 @@ export class Store {
         this.sql('DELETE FROM roster WHERE team=?', id)
         for (const m of p.members) this.sql('INSERT INTO roster VALUES(?,?,?)', id, m.id, field(m.duty ?? '', 500, true))
       }
+      changed.push(...refreshTeamRoots(this,id))
       return id
     })
+    // Host model selection appends a session event. Only publish after commit.
+    if(changed.length)this.onLeaderChange?.(changed)
+    return saved
   }
-  remove(p) {
-    need(!this.all("SELECT snapshot FROM threads WHERE status IN ('running','approval','recovering','queued')").some(r=>{const s=JSON.parse(r.snapshot);return s.id===p.id||s.agents.some(a=>a.id===p.id)}),'该档案正在执行或等待审批，请先停止关联任务')
-    const teams = this.all('SELECT name FROM profiles JOIN roster ON profiles.id=roster.team WHERE roster.agent=?', p.id)
-    need(!teams.length, '请先从以下团队移出该成员：' + teams.map(t => t.name).join('、'))
-    this.tx(()=>{
+  remove(p, choices=[], models=[]) {
+    const changed=this.tx(()=>{
+      need(!this.all("SELECT snapshot FROM threads WHERE status IN ('running','approval','recovering','queued')").some(r=>{const s=JSON.parse(r.snapshot);return s.id===p.id||s.agents.some(a=>a.id===p.id)}),'该档案正在执行或等待审批，请先停止关联任务')
+      const rows=this.profiles(),old=rows.find(a=>a.id===p.id)
+      need(old&&old.revision===p.revision,'档案已变更，请刷新')
+      const sessions=old.kind==='agent'?this.handover(p.id,rows,choices,true,models):[]
+      const teams = this.all('SELECT name FROM profiles JOIN roster ON profiles.id=roster.team WHERE roster.agent=?', p.id)
+      need(!teams.length, '请先从以下团队移出该成员：' + teams.map(t => t.name).join('、'))
       need(this.sql('DELETE FROM profiles WHERE id=? AND revision=?', p.id, p.revision).changes, '档案已变更，请刷新')
       this.sql('DELETE FROM notes WHERE scope=?',p.id)
       this.sql('DELETE FROM shares WHERE owner=?',p.id)
@@ -163,7 +201,9 @@ export class Store {
       for (const table of ['qq_accounts','qq_targets'])this.sql('DELETE FROM '+table+' WHERE peer IN (SELECT peer FROM peers WHERE owner=?)',p.id)
       this.sql('DELETE FROM peers WHERE owner=?',p.id)
       audit(this,'','Web','删除档案',p.id)
+      return sessions
     })
+    if(changed.length)this.onLeaderChange?.(changed)
   }
   snapshot(id) {
     const all = this.profiles().map(({memory,...profile})=>profile)
@@ -171,7 +211,7 @@ export class Store {
     need(p, '未找到智能体或团队')
     if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], timeout:p.timeout,retries:p.retries}
     const agents = p.members.map(m => ({...all.find(a => a.id === m.id), duty:m.duty}))
-    return {kind:p.kind, id, name:p.name, leader:p.leader, role:p.role, agents,approval:p.approval, timeout:p.timeout,retries:p.retries}
+    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval, timeout:p.timeout,retries:p.retries}
   }
   list() {
     return this.all('SELECT id, owner, title, updated, status FROM threads ORDER BY updated DESC')

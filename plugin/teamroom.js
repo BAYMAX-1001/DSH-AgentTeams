@@ -329,7 +329,7 @@ export class TeamRoom {
       {batchPlan,delegate:{room:room.thread,parentRun,request,parentSession:session.id,logRoom:link.scope==='room'},
         onBegin:task=>this.sessions.record(task,session.id,'delegate',member.id,request)})
     const job=this.flow.active.get(id)
-    const stop=()=>job?.controller.abort()
+    const stop=()=>job?.controller.abort('parent')
     signal?.addEventListener('abort',stop,{once:true})
     try{await job?.job}finally{signal?.removeEventListener('abort',stop)}
     const d=this.db.detail(id)

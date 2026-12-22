@@ -2,6 +2,7 @@ import {TeamQueue} from './team-queue.js'
 import {replyGuidance} from './reply-guidance.js'
 import {NativeProjects} from './native.js'
 import {LiveWork} from './live.js'
+import {mayContinue,mayInspect,resumeReason} from './group-resume.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {randomUUID} from 'node:crypto'
@@ -190,7 +191,15 @@ export class Flow {
     const rows=this.db.all("SELECT t.id,t.run FROM threads t WHERE t.status='recovering' AND (NOT EXISTS(SELECT 1 FROM team_rooms r WHERE r.thread=t.id) OR EXISTS(SELECT 1 FROM jobs j WHERE j.run=t.run AND json_extract(j.payload,'$.mode')='lobby')) ORDER BY t.updated,t.rowid")
     for(const {id,run} of rows){
       if(this.closing)return
-      if(this.team?.group?.control?.recover(id,run))continue
+      const control=this.team?.group?.control
+      if(control?.owns(run)){
+        // Never issue a normal request to a runtime without read-only recovery.
+        if(typeof this.runtime.inspectRequest==='function'&&mayInspect(control,id,run)){
+          try{this.resume(id,true,run);continue}catch{}
+        }
+        control.recover(id,run)
+        continue
+      }
       try{this.resume(id,true)}
       catch(e){
         this.db.sql("UPDATE threads SET status='blocked',pid=NULL WHERE id=? AND status='recovering'",id)
@@ -202,6 +211,7 @@ export class Flow {
     const d=this.db.detail(id)
     if(this.team?.group?.control?.owns(d.run))need(d.run===approvedRun,'请在本群核对后单独重试此成员')
     const task={id,run:d.run,snap:d.snapshot,title:d.title}
+    if(automatic&&approvedRun===d.run)task.inspectOnly=true
     const j=this.db.get('SELECT * FROM jobs WHERE run=?',d.run)
     need(!this.closing&&!this.active.has(id)&&j&&!j.waiting&&['interrupted','blocked','recovering'].includes(d.status),'任务当前无法恢复')
     const input=JSON.parse(j.payload)
@@ -338,8 +348,11 @@ export class Flow {
         notes?.filter(n=>n.mail).map(n=>n.body).join('\n'),
         changes&&'本轮补充要求：'+changes
       ].filter(Boolean).join('\n')
-      const info=previous?.info||JSON.stringify({name:a.name,model:a.model,provider:a.provider,phase,after,round:meta.round})
+      let info=previous?.info||JSON.stringify({name:a.name,model:a.model,provider:a.provider,phase,after,round:meta.round})
       let request=previous?.request||randomUUID(), attempt=previous?.attempt||0
+      const inspect=!!task.inspectOnly
+      if(inspect)need(groupControl&&previous?.state==='running'&&previous.request,'原任务无法确认，请核对成员会话')
+      let resume
       for(let retry=0;;retry++){
         stepSignal.throwIfAborted()
         const why=gate(db,snap,a)
@@ -347,10 +360,24 @@ export class Flow {
         const start=Date.now()
         const out=previous?.state==='running'&&retry===0
         if(!out)attempt++
-        db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
-        this.live.start(run,slot,a.id,request)
-        groupControl?.attach(run,request,notes)
-        if(!out)log({kind:'step',agentId:a.id,name:a.name,phase,model:a.model,provider:a.provider,text:phase})
+        if(resume){
+          // Rotate the RPC id, not the stage or its accounting. A crash here
+          // leaves an unacknowledged attempt that cannot be replayed.
+          db.tx(()=>{
+            info=JSON.stringify({...JSON.parse(info),resume:resume.reason})
+            need(db.sql(`UPDATE stages SET request=?,attempt=?,ts=?,info=?
+              WHERE run=? AND slot=? AND request=? AND state='running'`,
+              request,attempt,start,info,run,slot,resume.requestId).changes,'原分工已变化')
+            need(db.sql(`UPDATE work_times SET request=? WHERE run=? AND slot=? AND request=? AND ended IS NULL`,
+              request,run,slot,resume.requestId).changes,'原分工已结束')
+            audit(db,id,'调度器','自动续跑',a.name+' · '+resumeReason(resume.reason)+' · 第 '+(attempt-1)+' 次')
+          })
+        }else if(!inspect){
+          db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
+          this.live.start(run,slot,a.id,request)
+          groupControl?.attach(run,request,notes)
+          if(!out)log({kind:'step',agentId:a.id,name:a.name,phase,model:a.model,provider:a.provider,text:phase})
+        }
         const timeout=Math.min(cfg.timeout||900,snap.timeout||900)*1000
         const alarm=setTimeout(()=>{
           if(stepSignal.aborted)return
@@ -359,7 +386,15 @@ export class Flow {
         },Math.max(5000,timeout*0.75))
         const timer=AbortSignal.timeout(timeout)
         try{
-          const reply=await this.runtime.request(task,a,prompt,picture,AbortSignal.any([stepSignal,timer]),request,{...meta,slot})
+          const checkResume=()=>{
+            stepSignal.throwIfAborted()
+            need(mayContinue(groupControl,task,a,{request,attempt:attempt-1},resume),'续跑条件已变化，请核对原会话')
+          }
+          const recovery=groupControl?{timer,resume,checkResume}:{}
+          const callSignal=AbortSignal.any([stepSignal,timer])
+          const reply=inspect&&!resume
+            ?await this.runtime.inspectRequest(task,a,callSignal,request,{...meta,slot})
+            :await this.runtime.request(task,a,prompt,picture,callSignal,request,{...meta,slot,...recovery})
           stepSignal.throwIfAborted()
           timer.throwIfAborted()
           db.tx(()=>{
@@ -376,9 +411,20 @@ export class Flow {
           return reply.text
         }catch(e){
           if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
+          if(groupControl&&!stepSignal.aborted&&e?.resume?.requestId===request&&
+            mayContinue(groupControl,task,a,{attempt,request},e.resume)){
+            clearTimeout(alarm)
+            await delay(1000*2**(attempt-1),null,{signal:stepSignal}).catch(()=>{})
+            if(!stepSignal.aborted&&mayContinue(groupControl,task,a,{attempt,request},e.resume)){
+              resume=e.resume
+              request=randomUUID()
+              continue
+            }
+          }
           if(!db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND slot=? AND request=? AND state='running'",
             Date.now(),run,slot,request).changes)throw e
-          this.live.failed(run,slot,signal.aborted?new Notice('用户停止'):timer.aborted?new Notice(a.name+' 执行超时'):e)
+          this.live.failed(run,slot,signal.aborted?new Notice(signal.reason==='parent'?'上游调用已取消':'收到停止请求'):
+            timer.aborted?new Notice('团队单步超时（'+timeout/1000+' 秒）'):e)
           stepSignal.throwIfAborted()
           if(timer.aborted)throw new Notice(a.name+' 执行超时，已暂停，请确认原会话后按需恢复。')
           if(groupControl||!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e

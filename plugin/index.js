@@ -13,7 +13,7 @@ import {QQ} from './qq.js'
 import {qqSessions,qqStatus,watchQQRoutes,qqRouteStatus} from './qq-sessions.js'
 import {channelSessions} from './channels.js'
 import {roomSnapshot} from './group-snapshot.js'
-import {Presets} from './presets.js'
+import {Presets,personaPrefix} from './presets.js'
 import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
 import {Attention} from './attention.js'
@@ -72,14 +72,15 @@ export async function dispatch(db,flow,runtime,p,env={}) {
         native:flow.native.capabilities(),peers:flow.qq.list(),usage:stats(db)}
     }
     case 'save': {
-      const id=db.save(p.profile,await runtime.catalog())
+      const id=db.save(p.profile,await runtime.catalog(),p.successors)
       await afterSave(id)
       return {id}
     }
     case 'remove': {
       const id=p.profile?.id
-      db.remove(p.profile)
-      try{ await env.presets?.syncById?.(id) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：同步预设失败：'+(e?.message||e)) }
+      db.remove(p.profile,p.successors,p.successors?.length?await runtime.catalog():[])
+      if(p.successors?.length)await afterSave(id)
+      else try{ await env.presets?.syncById?.(id) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：同步预设失败：'+(e?.message||e)) }
       return {}
     }
     case 'detail': {
@@ -242,10 +243,19 @@ export function apply(ctx) {
   const state={db,flow,runtime,presets,team,controller:team,ctx}
   setTeamsState(state)
   flow.health=new MemberHealth(team)
-  ctx.on('session/event',(session,event)=>team.group.monitor.observe(session,event),{global:true})
+  ctx.on('session/event',(session,event)=>{
+    // DSH can immediately claim another queued turn without ever going idle.
+    // select() already queued the new model outside this event callback.
+    if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))
+    team.group.monitor.observe(session,event)
+  },{global:true})
   ctx.on('agent/inbox/claimed',event=>team.group.dispatch.claim(event),{global:true})
   ctx.on('agent/inbox/discarded',event=>team.group.dispatch.discard(event),{global:true})
-  ctx.on('agent/status',({agent,status})=>{if(status==='idle')team.group.dispatch.idle(agent)},{global:true})
+  ctx.on('agent/status',({agent,status})=>{
+    if(status!=='idle')return
+    if(team.workspace.switching.has(agent))team.workspace.syncLeader(agent)
+    team.group.dispatch.idle(agent)
+  },{global:true})
   installPolicy(ctx,db,flow.health)
   ctx.effect(()=>flow.attention.start(),'teams.attention')
   ctx.effect(()=>runtime.branches.listen(),'teams.idle')
@@ -289,6 +299,17 @@ export function apply(ctx) {
         const teamProfile=profiles.find(p=>p.id===teamId&&p.kind==='team')
         profile=teamProfile&&profiles.find(p=>p.id===teamProfile.leader&&p.kind==='agent')
         if(teamProfile){
+          // Preset registration is static for a live DSH agent. Shadow its
+          // persona using the current roster on each main-session turn.
+          const prompts=agent.ctx.systemPrompt
+          if((!scoped||scoped.scope==='ws-team')&&!agent.session.header?.origin&&prompts?.getSectionOrder){
+            keep(prompts.section({name:'deployment:persona-prefix',order:prompts.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+              interpolate:false,text:()=>{
+                const snap=db.snapshot(teamId)
+                const current=snap.agents.find(a=>a.id===snap.leader)
+                return personaPrefix(current,{...snap,roster:snap.agents})
+              }}))
+          }
           if(agent.session?.header?.origin!=='side'){
             try{keep(team.installCommands(agent,teamId))}catch(e){ctx.logger?.warn?.('智能体与团队：注册点名命令失败：'+(e?.message||e))}
           }
@@ -305,6 +326,7 @@ export function apply(ctx) {
         const snap=db.snapshot(nativeTeam?id.slice(TEAM_PRESET_PREFIX.length):profile.id)
         bindSession(db,session.id,nativeTeam?'native-team':'native',snap,snap.agents.find(a=>a.id===profile.id),'',session.header.cwd||ctx.workingDirectory.get(session))
       }
+      if(source!=='startup'&&nativeTeam&&bound)team.workspace.syncLeader(agent)
       if(source!=='startup'||(bound&&!scoped))return
       agent.model.select({provider:profile.provider,model:profile.model,...(profile.effort?{reasoningEffort:profile.effort}:{})})
     }catch(e){ ctx.logger?.warn?.('智能体与团队：设置预设模型失败：'+(e?.message||e)) }
@@ -325,7 +347,7 @@ export function apply(ctx) {
     // DSH can reopen an existing session before background recovery starts.
     void presets.start()
     for(const agent of ctx.agents.list?.()||[]){
-      if(db.get("SELECT 1 FROM bindings WHERE session=? AND scope='ws-team'",agent.session.id))
+      if(db.get("SELECT 1 FROM bindings WHERE session=? AND scope IN ('ws-team','native-team')",agent.session.id))
         configure({agent,source:'resume'})
     }
     const timer=setTimeout(()=>{

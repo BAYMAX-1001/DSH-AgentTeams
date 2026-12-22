@@ -79,11 +79,15 @@ export class GroupChat{
   // A separate task, side session, tool result or model reasoning never joins the feed.
   timeline(sid,snap,events=[]){
     const items=[],leader=snap.agents.find(a=>a.id===snap.leader)
+    const former=this.db.all('SELECT agent,name,through FROM group_leader_history WHERE session=? ORDER BY through,rowid',sid)
+    let turnStart,index=0
     const replies=this.dispatch.replies(sid,events)
     // Only carry a human prompt forward within the same host turn. A new
     // inbox item can be a receipt, an internal prompt or a real interruption.
     let humanKey
     for(const e of events){
+      if(e.type==='turn/start')turnStart=e.time
+      if(e.type==='turn/end')turnStart=undefined
       const key=nativeKey(e)
       if(e.type==='turn/start'||e.type==='turn/end'||e.type==='user/message'&&!injectedContext.has(e.data?.source?.kind))humanKey=undefined
       if(!key)continue
@@ -93,7 +97,10 @@ export class GroupChat{
       if(!text)continue
       if(mine)humanKey=key
       const originKey=!mine&&(replies.get(key)?.replyTo||humanKey)
-      items.push({key,time:e.time,mine,name:mine?'我':leader.name,agent:mine?undefined:leader.id,text,
+      while(index<former.length&&former[index].through<(turnStart??e.time))index++
+      const author=former[index]
+      items.push({key,time:e.time,mine,name:mine?'我':author?.name??leader.name,agent:mine?undefined:author?.agent??leader.id,text,
+        ...(!mine&&author?{formerLeader:true}:{}),
         ...(originKey?{originKey}:{}),...replies.get(key)})
     }
     const rows=this.db.all(`SELECT s.run,s.kind,s.member,s.thread,s.request,m.seq,m.time,m.data,g.sender,g.anchor,g.parent,t.snapshot,q.source
@@ -108,11 +115,12 @@ export class GroupChat{
       const m=JSON.parse(row.data)
       if(m.mailId||!m.text)continue
       const ask=m.kind==='user',sender=ask?row.sender:m.agentId
-      const roster=JSON.parse(row.snapshot).agents
+      const original=JSON.parse(row.snapshot),roster=original.agents
       const automated=ask&&row.request.startsWith('["automation",')
       const name=automated?'团队自动化':sender?roster.find(a=>a.id===sender)?.name||m.name||'原成员':'我'
       const to=ask?roster.find(a=>a.id===row.member)?.name:undefined
       items.push({key:'m:'+row.seq,time:row.time,mine:!sender&&!automated,name,agent:sender||undefined,text:m.text,to,
+        ...(sender?{isLeader:sender===original.leader}:{}),
         ...(automated?{automation:true}:{}),
         ...(ask&&row.source?{sourceKey:row.source}:{}),
         kind:m.kind,noteId:m.noteId,run:row.run,anchor:row.anchor||'r:'+row.run,parent:row.parent,thread:row.thread})
@@ -312,6 +320,7 @@ export class GroupChat{
       JSON.stringify(snap.agents.filter(a=>a.enabled).map(a=>({name:a.name,role:a.duty||a.role,model:a.model,vision:a.vision})))
   }
   scope(agent,ctx){
+    need(!this.room.workspace.switching?.has(agent),stale)
     const live=agent.session
     const sid=ctx?.task.parentSession||live.id
     const r=this.current(sid),snap=this.db.snapshot(r.team)
@@ -443,7 +452,7 @@ export class GroupChat{
         this.db.sql('INSERT INTO group_jobs VALUES(?,?,?,?,?,?)',task.run,sid,anchor,parent||null,actor.id,JSON.stringify([...chain,member.id]))
       }})
       const job=this.room.flow.active.get(id)
-      const stop=()=>{if(!old)job?.controller.abort()}
+      const stop=()=>{if(!old)job?.controller.abort('parent')}
       signal.addEventListener('abort',stop,{once:true})
       try{await job?.job}finally{signal.removeEventListener('abort',stop)}
       signal.throwIfAborted()

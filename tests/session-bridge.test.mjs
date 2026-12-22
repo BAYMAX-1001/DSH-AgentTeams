@@ -154,7 +154,7 @@ test('a native command sends one real branch turn, correlates its attachments an
 })
 
 test('native commands validate sender, target, attachments, role changes and cancellation before launch',async t=>{
-  const {room,native,separate,team,leader,designer,invoke,calls,db,models}=fixture(t)
+  const {room,native,separate,team,leader,designer,invoke,calls,db,models,wait}=fixture(t)
   room.installCommands(native,team)
   const text='@设计 请完成'
   for(const [raw,options] of [
@@ -167,9 +167,14 @@ test('native commands validate sender, target, attachments, role changes and can
   ])assert.equal((await invoke(native,raw,options)).kind,'error')
   const profile=db.profiles().find(p=>p.id===team)
   db.save({...profile,leader:designer},models)
-  assert.equal((await invoke(native,text)).kind,'error')
-  assert.equal((await room.sessionInfo(native.session.id)).canPost,false)
-  assert.equal(calls.length,0)
+  const info=await room.sessionInfo(native.session.id)
+  assert.equal(info.canPost,true)
+  assert.equal(info.leader,designer)
+  assert.equal(room.identity(separate.session.id).speaker.id,designer)
+  const command=await invoke(native,'@研究 请复查')
+  assert.equal(command.kind,'success')
+  assert.equal((await wait(JSON.parse(command.text).thread)).status,'done')
+  assert.equal(calls.length,1)
 })
 
 test('session work uses project approvals and only returns the original run, even if the project continues',async t=>{

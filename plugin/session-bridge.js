@@ -182,7 +182,7 @@ export class SessionBridge {
       const current=row.currentRun===row.run
       const status=current?row.status:row.auto?'history':'done'
       const project={thread:row.thread,run:row.run,kind:row.kind,member:row.member,name:actor?.name,model:actor?.model,
-        title:row.title,status,updated:current?row.updated:row.created,created:row.created,
+        title:row.title,status,isLeader:row.member===snap.leader,updated:current?row.updated:row.created,created:row.created,
         waiting:current&&row.waiting?JSON.parse(row.waiting):null,
         resumable:current&&['interrupted','blocked'].includes(status)&&!this.db.get("SELECT 1 FROM stages WHERE run=? AND state='blocked'",row.run),
         sessionId:latest.get(row.thread+'/'+row.member)}
@@ -274,7 +274,9 @@ export class SessionBridge {
     }
     const input=Object.freeze({role:'user',id:randomUUID(),source:Object.freeze({kind:'user',rpcId}),
       content:Object.freeze(content.map(part=>Object.freeze(part)))})
-    const submit=()=>agent.status==='running'?agent.steer(input):agent.followup(input)
+    // A prompt sent immediately after saving can race the previous turn's
+    // final step. Queue it for the new leader, never steer the retiring one.
+    const submit=()=>agent.status==='running'&&!this.room.workspace.switching.has(agent)?agent.steer(input):agent.followup(input)
     const media=this.room.group?.media
     const send=()=>media?.sendLeader?media.sendLeader(sid,route.bindingId,actor.id,input,parts,submit):submit()
     if(admit)admit(send)

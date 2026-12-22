@@ -333,25 +333,135 @@ test('quick questions and task @ commands only project into their own conversati
   assert.equal(restored.messages.find(m=>m.kind==='reply').agentId,f.member)
 })
 
-test('a replacement leader gets a fresh group without inheriting historical tasks',async t=>{
+test('a replacement leader continues the group, without taking over independent task windows',async t=>{
   const f=fixture(t)
   const root=await f.bind()
   const task=await f.create(root.session,'旧身份的任务')
   const team=f.db.profiles().find(x=>x.id===f.team)
   f.db.save({...team,leader:f.member},models)
-  for(const original of [root,task]){
-    assert.ok(f.room.workspace.route(original.session).denied)
-    assert.equal((await f.room.sessionInfo(original.session)).canPost,false)
-    await assert.rejects(f.room.sessionPost(original.session,{text:'@主管 变更'}),Notice)
-  }
+  assert.ok(f.room.workspace.route(task.session).denied)
+  assert.equal((await f.room.sessionInfo(task.session)).canPost,false)
+  await assert.rejects(f.room.sessionPost(task.session,{text:'@主管 变更'}),Notice)
   const group=await f.open()
-  assert.equal(group.generation,2)
-  assert.notEqual(group.session,root.session)
+  assert.equal(group.generation,root.generation)
+  assert.equal(group.session,root.session)
   assert.equal(group.leader,f.member)
   assert.equal(f.room.identity(group.session).speaker.name,'设计')
-  assert.deepEqual((await f.room.sessionInfo(group.session)).receipts,[])
-  assert.deepEqual((await f.room.sessionInfo(group.session)).tasks,[])
+  const info=await f.room.sessionInfo(group.session)
+  assert.equal(info.canPost,true)
+  assert.equal(info.receipts[0].thread,task.thread)
+  assert.equal(info.tasks[0].thread,task.thread)
   assert.equal(f.calls.length,2)
+  const answer=await f.room.sessionPost(group.session,{text:'@主管 请协助'})
+  assert.equal(answer.target,f.leader)
+  assert.equal((await f.wait(answer.thread)).status,'done')
+})
+
+test('profile edits, replacing and deleting the previous leader keep both preset and workspace roots writable',async t=>{
+  const f=fixture(t),{session}=await f.bind()
+  const extra='extra',w=f.registry.get('alpha')
+  const blank={id:extra,header:{id:extra,agentPreset:teamPresetId(f.team),cwd:w.path},snapshotEvents:()=>[]}
+  await w.attachSession(extra)
+  f.live.set(extra,{status:'idle',session:blank})
+  f.room.workspace.usePreset(blank,f.team)
+  const selected=[]
+  for(const sid of [session,extra])f.live.get(sid).model={select:m=>selected.push([sid,m.model])}
+  const profile=id=>f.db.profiles().find(p=>p.id===id)
+  const update=(id,patch)=>f.db.save({...profile(id),...patch},models)
+  const first=await f.room.sessionPost(session,{target:f.member,text:'原始委派'})
+  assert.equal((await f.wait(first.thread)).status,'done')
+  update(f.member,{name:'新设计',role:'负责素材'})
+  assert.equal(selected.length,0)
+  update(f.leader,{model:'设计',name:'主理人',role:'负责验收'})
+  assert.deepEqual(selected.sort(),[[session,'设计'],[extra,'设计']].sort())
+  update(f.team,{members:[{id:f.leader,duty:'检查'},{id:f.member}]})
+  assert.equal((await f.open()).session,session)
+  assert.equal(f.room.identity(extra).speaker.name,'主理人')
+  const replacement=f.db.save({kind:'agent',name:'新主管',provider:'mock',model:'主管',policy:'inherit'},models)
+  for(const id of [f.team,f.other])update(id,{leader:replacement,members:[{id:replacement},{id:f.member}]})
+  f.db.remove(profile(f.leader))
+  for(const sid of [session,extra]){
+    const info=await f.room.sessionInfo(sid)
+    assert.equal(info.canPost,true)
+    assert.equal(info.leader,replacement)
+    assert.equal(info.projects.length,sid===session?1:0)
+    assert.equal(f.room.identity(sid).speaker.name,'新主管')
+    assert.equal(access(f.ctx,f.db,f.live.get(sid).session).agent,replacement)
+    const run=await f.room.sessionPost(sid,{text:'@新设计 检查'})
+    assert.equal((await f.wait(run.thread)).status,'done')
+    assert.equal(f.calls.at(-1).parent,sid)
+  }
+  assert.equal((await f.open()).session,session)
+  assert.equal(f.created.length,1)
+})
+
+for(const op of ['disable','delete'])test(op+' requires explicit atomic handover in every team and preserves the main conversation',async t=>{
+  const f=fixture(t),{session}=await f.bind(),db=f.db
+  const get=id=>db.profiles().find(a=>a.id===id)
+  const original=get(f.leader)
+  const extra=db.save({kind:'agent',name:'接任者',model:'主管',provider:'mock',policy:'inherit'},models)
+  const third=db.save({kind:'team',name:'补充团队',leader:f.leader,members:[{id:f.leader},{id:extra}]},models)
+  const teams=db.profiles().filter(t=>t.kind==='team'&&t.leader===f.leader)
+  const choices=teams.map(t=>({team:t.id,revision:t.revision,successor:t.id===third?extra:f.member}))
+  assert.ok(choices.length>1)
+  const run=picks=>op==='disable'?db.save({...original,enabled:false},models,picks):db.remove(original,picks,models)
+  assert.throws(()=>run(),/接任者/)
+  assert.throws(()=>run(choices.slice(1)),/接任者/)
+  const replaceLast=patch=>[...choices.slice(0,-1),{...choices.at(-1),...patch}]
+  assert.throws(()=>run(replaceLast({revision:0})),/刷新/)
+  assert.throws(()=>run(replaceLast({successor:f.member})),/接任/)
+  assert.throws(()=>run(replaceLast({successor:f.leader})),/接任/)
+  db.save({...get(extra),enabled:false},models)
+  assert.throws(()=>run(choices),/接任/)
+  assert.throws(()=>db.save({...get(third),leader:extra},models),/已启用/)
+  assert.deepEqual(get(f.leader),original)
+  for(const t of teams)assert.deepEqual(get(t.id),t)
+  assert.equal(db.get('SELECT COUNT(*) n FROM group_leader_history WHERE session=?',session).n,0)
+  assert.equal(f.room.workspace.route(session).leader,f.leader)
+  db.save({...get(extra),enabled:true},models)
+  run(choices)
+  for(const pick of choices){
+    const current=get(pick.team)
+    assert.equal(current.leader,pick.successor)
+    assert.equal(current.revision,pick.revision+1)
+    assert.equal(current.members.some(m=>m.id===f.leader),op==='disable')
+  }
+  if(op==='disable')assert.equal(get(f.leader).enabled,false)
+  else assert.equal(get(f.leader),undefined)
+  assert.equal((await f.open()).session,session)
+  assert.equal((await f.room.sessionInfo(session)).canPost,true)
+  assert.equal(f.room.identity(session).speaker.name,'设计')
+})
+
+test('a legacy readonly leader root is repaired on startup, even if a newer default exists',async t=>{
+  const f=fixture(t),root=await f.bind()
+  const old=f.room.sessions.binding(root.session)
+  f.db.save({...f.db.profiles().find(p=>p.id===f.team),leader:f.member},models)
+  f.db.sql('UPDATE bindings SET agent=?,signature=? WHERE session=?',old.agent,old.signature,root.session)
+  f.db.sql('UPDATE conversation_routes SET current=0,leader=? WHERE session=?',old.agent,root.session)
+  const other=await f.open()
+  assert.notEqual(other.session,root.session)
+  await f.restart()
+  assert.equal((await f.open()).session,other.session)
+  assert.equal((await f.room.sessionInfo(root.session)).canPost,true)
+  assert.equal((await f.room.openTeam(f.team,root.session)).leader,f.member)
+  await f.bind('alpha',f.other,root.revision)
+  assert.equal((await f.room.sessionInfo(root.session)).canPost,false)
+})
+
+test('a busy main turn cannot borrow new permissions during handover',async t=>{
+  const f=fixture(t),{session}=await f.bind(),agent=f.live.get(session),selected=[]
+  agent.model={select:m=>selected.push(m)}
+  let guard
+  installPolicy({...f.ctx,tools:{guard:cb=>{guard=cb}},on(){},workingDirectory:{get:s=>s.header.cwd}},f.db,f.flow.health)
+  agent.status='running'
+  f.db.save({...f.db.profiles().find(p=>p.id===f.team),leader:f.member},models)
+  assert.equal(selected[0].model,'设计')
+  assert.match(guard({agent,name:'pwsh',arguments:{}}),/下一轮/)
+  agent.status='idle'
+  f.room.workspace.syncLeader(agent)
+  assert.equal(selected[0].model,'设计')
+  assert.equal(guard({agent,name:'pwsh',arguments:{}}),undefined)
 })
 
 test('changed host metadata, moved roots, missing or archived sessions never silently create substitutes',async t=>{

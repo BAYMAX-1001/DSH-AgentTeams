@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
-const start=source.indexOf('function decorate(root'),end=source.indexOf('const nativeStyle=',start)
+const start=source.indexOf('const pastLeaders='),end=source.indexOf('const nativeStyle=',start)
 const leader={name:'小鲸',isLeader:true}
 
 function fixture(){
@@ -17,9 +17,12 @@ function fixture(){
   }
   // Only the chat column, native steps and sender badge participate in decoration.
   function node(kind,...children){
-    const attrs=new Map()
+    const attrs=new Map(),listeners=new Map()
     const n={
       nodeType:1,kind,children:[],className:'',
+      addEventListener:(type,fn)=>listeners.set(type,fn),
+      removeEventListener:type=>listeners.delete(type),
+      emit:(type,target)=>listeners.get(type)?.({target}),
       getAttribute:k=>attrs.get(k)??null,setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),
       classList:{
         contains:c=>n.className.split(' ').includes(c),
@@ -45,9 +48,21 @@ function fixture(){
     return n
   }
   const document={createElement:node,createTextNode:text=>({nodeType:3,textContent:text})}
-  const decorate=runInNewContext(source.slice(start,end)+'\n;decorate',{document,MutationObserver,portrait:()=>({src:'avatar'})})
-  return {node,decorate,mutate:(...addedNodes)=>notify?.([{addedNodes}])}
+  const {decorate,pastLeaders}=runInNewContext(source.slice(start,end)+'\n;({decorate,pastLeaders})',{document,MutationObserver,portrait:()=>({src:'avatar'})})
+  return {node,decorate,pastLeaders,mutate:(...addedNodes)=>notify?.([{addedNodes}])}
 }
+
+test('a former leader keeps the original name without a stale mention action',()=>{
+  const {node,decorate,pastLeaders}=fixture()
+  const old=node('answer'),fresh=node('answer'),root=node('root',node('flow',old,fresh))
+  const stop=decorate(root,leader,()=>assert.fail(),'team')
+  pastLeaders.set(old,{name:'原负责人',isLeader:true})
+  root.emit('at-leader',old)
+  assert.equal(old.children[0].children[1].textContent,'原负责人')
+  assert.equal(old.children[0].onclick,undefined)
+  assert.equal(fresh.children[0].title,'@小鲸')
+  stop()
+})
 
 test('team chat protects streaming Markdown before the first paragraph and preserves the clickable leader identity',()=>{
   const {node,decorate,mutate}=fixture()

@@ -47,6 +47,124 @@ function fixture(t){
   return f
 }
 
+test('group receipts distinguish a step deadline, an idle stream, host cancellation and upstream cancellation',async t=>{
+  const f=fixture(t)
+  for(const [msg,code,label] of [
+    ['团队单步超时（900 秒）','timeout','团队单步超时（900 秒）'],
+    ['模型响应流空闲超时','timeout','模型响应流空闲超时'],
+    ['DSH 模型请求超时','timeout','DSH 模型请求超时'],
+    ['成员 未完成回复（aborted）。请检查 DSH 原会话、模型授权和连接。','aborted','DSH 已取消本轮执行']
+  ]){
+    f.execute=()=>{throw new Notice(msg)}
+    const job=await f.post()
+    await f.wait(job)
+    const r=f.receive(job)
+    assert.equal(r.code,code)
+    assert.equal(r.label,label)
+  }
+  const started=Promise.withResolvers()
+  f.execute=({signal})=>new Promise((resolve,reject)=>{
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+    started.resolve()
+  })
+  const job=await f.post()
+  await started.promise
+  f.flow.active.get(job.thread).controller.abort('parent')
+  await f.wait(job)
+  assert.equal(f.receive(job).label,'上游调用已取消')
+})
+
+function acknowledge(f,{task,member,request,branch}){
+  const session={id:branch,header:{origin:'side',parentSession:'main'},
+    snapshotEvents:()=>[{type:'user/message',data:{source:{rpcId:request}}}]}
+  f.control.sending(task,member,request,{session})
+  f.control.received(task.run,request,session)
+  return Object.assign(new Notice('模型响应流空闲超时'),{resume:{requestId:request,sessionId:branch,
+    endSeq:12,reason:'TIMEOUT',steps:0,tools:0}})
+}
+
+test('automatic continuation preserves the accepted branch, usage, elapsed time and single delivery',async t=>{
+  const f=fixture(t)
+  let original
+  f.execute=call=>{
+    if(!call.meta.resume){
+      const trouble=acknowledge(f,call)
+      f.db.sql("UPDATE work_times SET started=started-300000,tokens=111 WHERE run=?",call.task.run)
+      original=f.receive({run:call.task.run})
+      throw trouble
+    }
+    call.meta.checkResume()
+    acknowledge(f,call)
+    f.db.sql("UPDATE work_times SET tokens=tokens+7 WHERE run=?",call.task.run)
+  }
+  const r=await f.post(),d=await f.wait(r),receipt=f.receive(r)
+  assert.equal(d.status,'done')
+  assert.equal(f.calls.length,2)
+  assert.equal(f.calls[0].branch,f.calls[1].branch)
+  assert.notEqual(f.calls[0].request,f.calls[1].request)
+  assert.equal(receipt.resumes,1)
+  assert.equal(receipt.acceptedAt,original.acceptedAt)
+  assert.ok(receipt.elapsedMs>=300000)
+  assert.equal(receipt.tokens,118)
+  assert.equal(d.messages.filter(m=>m.kind==='reply').length,1)
+  assert.equal(d.messages.filter(m=>m.kind==='step').length,1)
+})
+
+test('a recovery inspection never creates a second job or duplicate reply',async t=>{
+  const f=fixture(t)
+  f.flow.runtime.inspectRequest=(task,a,signal,request,meta)=>
+    f.flow.runtime.request(task,a,undefined,undefined,signal,request,{...meta,recover:true})
+  f.execute=call=>{acknowledge(f,call);throw new Notice('暂未确认')}
+  const r=await f.post()
+  await f.wait(r)
+  f.db.sql("UPDATE threads SET status='recovering' WHERE id=?",r.thread)
+  f.db.sql("UPDATE stages SET state='running' WHERE run=?",r.run)
+  f.db.sql("UPDATE work_times SET ended=NULL,error=NULL WHERE run=?",r.run)
+  f.execute=call=>{
+    if(call.meta.recover){
+      assert.equal(call.request,f.calls[0].request)
+      assert.equal(call.prompt,undefined)
+      throw Object.assign(new Notice('中断'),{resume:{sessionId:call.branch,requestId:call.request,endSeq:99,tools:0,steps:0,reason:'INTERRUPTED'}})
+    }
+    assert.equal(call.meta.resume.reason,'INTERRUPTED')
+    call.meta.checkResume()
+    acknowledge(f,call)
+  }
+  await f.flow.recover()
+  const d=await f.wait(r)
+  assert.equal(d.status,'done')
+  assert.equal(f.calls.length,3)
+  assert.equal(f.receive(r).state,'done')
+  assert.equal(d.messages.filter(m=>m.kind==='reply').length,1)
+  await f.flow.recover()
+  assert.equal(f.calls.length,3)
+})
+
+test('configuration changes, disabled retries and a prior write prevent automatic continuation',async t=>{
+  for(const why of ['config','team','disabled','write','uncertain','unaccepted']){
+    const f=fixture(t)
+    const edit=patch=>f.db.save({...f.db.profiles().find(p=>p.id===f.a),...patch},models)
+    if(why==='disabled')edit({retries:0})
+    f.execute=call=>{
+      const err=acknowledge(f,call)
+      if(why==='config')edit({role:'新职责'})
+      if(why==='team')f.db.save({...f.db.profiles().find(p=>p.id===f.team),role:'修改团队约定'},models)
+      if(why==='unaccepted')f.db.sql('UPDATE group_deliveries SET accepted=NULL WHERE run=?',call.task.run)
+      if(['write','uncertain'].includes(why)){
+        const write=why==='write'
+        f.db.sql("INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started) VALUES(?,?,?,?,?,?,?,?)",
+          call.task.run,call.member.id,call.meta.slot,call.request,'',write?'write':'read',write?'done':'running',Date.now())
+        err.resume.tools=1
+      }
+      throw err
+    }
+    const r=await f.post()
+    await f.wait(r)
+    assert.equal(f.calls.length,1,why)
+    assert.equal(f.receive(r).resumes,0,why)
+  }
+})
+
 test('native request timed out and provider timeouts produce a safe timeout receipt',async t=>{
   const f=fixture(t)
   for(const error of ['request timed out','connect ETIMEDOUT','HTTP_504']){
