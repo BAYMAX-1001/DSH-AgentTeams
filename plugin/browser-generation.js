@@ -146,7 +146,7 @@ export class Generation{
 // remap or a different route contract never inherits write approval.
 export async function scanApproved(room,r,project,baseline){
   const plan=project.approved
-  const root=repository(room,r,plan?.ai.repo)
+  const root=repository(room,r,plan?.ai.repo||project.scanRepo||r.workspaceId)
   need(!plan||plan.ai.rootHash===fingerprint(root),'代码仓库路径已变更，请重新生成用例')
   const scan=await scanProject(root,project.config.requirement,baseline)
   if(!plan)return scan

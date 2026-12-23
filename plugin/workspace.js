@@ -4,6 +4,7 @@ import {audit,bindSession} from './policy.js'
 import {field,need,Notice} from './store.js'
 import {teamPresetId} from './presets.js'
 import {refreshTeamRoots,workspaceRoot,workspaceRoute} from './workspace-access.js'
+import {initLocations} from './browser-locations.js'
 
 const stale='工作区绑定已变更，请刷新后再操作'
 const missing='原工作区目录不可用，请先在 DSH 恢复该目录'
@@ -19,6 +20,7 @@ export class TeamWorkspaces {
     this.ctx=room.ctx
     this.opening=new Map()
     this.switching=new WeakSet()
+    initLocations(this.db)
     this.db.db.exec(
       'CREATE TABLE IF NOT EXISTS workspace_bindings('+
       'id TEXT PRIMARY KEY,workspaceId TEXT NOT NULL,team TEXT NOT NULL,root TEXT NOT NULL,'+

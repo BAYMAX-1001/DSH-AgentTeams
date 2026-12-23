@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {installEvidence} from './task-evidence.js'
 import {SourceControl} from './source-control.js'
+import {repository} from './browser-locations.js'
 import {address} from './flow.js'
 import {audit,gate} from './policy.js'
 import {field,need,Notice} from './store.js'
@@ -23,6 +24,7 @@ function schema(db){
       created INTEGER NOT NULL,updated INTEGER NOT NULL,approval INTEGER NOT NULL,ready INTEGER DEFAULT 0,fallback INTEGER DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS workspace_code_tasks(thread TEXT PRIMARY KEY REFERENCES workspace_tasks(thread));
+    CREATE TABLE IF NOT EXISTS workspace_code_roots(thread TEXT PRIMARY KEY REFERENCES workspace_code_tasks(thread),root TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS workspace_task_source ON workspace_tasks(binding,source,updated);
     CREATE TABLE IF NOT EXISTS workspace_task_requests(
       session TEXT NOT NULL,request TEXT NOT NULL,fingerprint TEXT NOT NULL,thread TEXT NOT NULL REFERENCES workspace_tasks(thread),
@@ -286,7 +288,13 @@ export class TaskWindows{
         const now=Date.now()
         this.db.sql('INSERT INTO workspace_tasks(thread,binding,source,session,title,created,updated,approval) VALUES(?,?,?,?,?,?,?,?)',
           task.id,binding,req.session,session,req.title,now,now,Number(!!p.approval))
-        if(p.code===true)this.db.sql('INSERT INTO workspace_code_tasks VALUES(?)',task.id)
+        if(p.code===true){
+          // The exact source chosen at creation remains the destination for
+          // review, apply and rollback, even after the chat is rebound.
+          const root=repository({db:this.db,workspace:this.workspace},current)
+          this.db.sql('INSERT INTO workspace_code_tasks VALUES(?)',task.id)
+          this.db.sql('INSERT INTO workspace_code_roots VALUES(?,?)',task.id,root)
+        }
         if(p.verify)this.source.verify.arm(task.id,task.run,p.verify)
         this.db.sql('UPDATE threads SET title=? WHERE id=?',req.title,task.id)
         const reserved=this.workspace.reserveTask(binding,task.id,req.title,req.session,session)

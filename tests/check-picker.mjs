@@ -72,6 +72,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     await click("document.querySelector('button[aria-label=团队面板]')")
     await until("document.body.innerText.includes('浏览器验收')")
+    if(process.argv.includes('--repositories')){
+      const {checkRepositories}=await import('./check-repositories.mjs')
+      return checkRepositories({home,click,read,until,send,button,api,first})
+    }
     await click("[...document.querySelectorAll('button')].find(e=>e.innerText.includes('浏览器验收'))")
     await until("document.body.innerText.includes('AI 生成测试用例')")
     console.log('Actual browser panel opens')

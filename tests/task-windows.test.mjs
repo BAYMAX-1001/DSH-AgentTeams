@@ -11,6 +11,7 @@ import {codeToolVeto} from '../plugin/source-policy.js'
 import {files} from '../plugin/files.js'
 import {TaskWindows} from '../plugin/task-windows.js'
 import {TeamWorkspaces} from '../plugin/workspace.js'
+import {saveBinding,locations} from '../plugin/browser-locations.js'
 import {teamPresetId} from '../plugin/presets.js'
 
 const models=['lead','member'].map(model=>({provider:'local',model,efforts:[]}))
@@ -314,6 +315,28 @@ test('stopping and resuming a queued project preserves one correction and the or
   assert.ok(receipt.mailId)
   assert.deepEqual(f.calls.filter(x=>x.prompt.includes('restored note')).map(x=>x.id),[c.id])
   assert.equal(f.db.get("SELECT count(*) n FROM project_mail WHERE run=?",c.run).n,1)
+})
+
+test('a running code task keeps its source root when the main session changes repositories',async t=>{
+  const f=await fixture(t)
+  const room={db:f.db,workspace:f.workspace},r=f.workspace.route(f.one)
+  const root=join(f.ctx.workspaceRegistry.get('two').path,'project')
+  mkdirSync(root)
+  const bind=p=>f.db.tx(()=>saveBinding(room,r,{confirmed:true,locationVersion:locations(room,r).locationVersion,scope:'session',...p}))
+  bind({path:root})
+  writeFileSync(join(root,'price.js'),'export const price = 1\n')
+  const task=await f.create(f.one,'pinned',{target:f.worker,code:true})
+  bind({repo:''})
+  const d=await f.finish(task.id)
+  assert.equal(d.status,'done')
+  const file=join(d.cwd,'source','price.js')
+  assert.equal(readFileSync(file,'utf8'),'export const price = 1\n')
+  writeFileSync(file,'export const price = 2\n')
+  const p={session:task.session,thread:task.thread,run:task.run}
+  const pre=await f.windows.source.handle({...p,action:'sourcePreview'})
+  await f.windows.source.handle({...p,action:'sourceApply',confirmed:true,revision:pre.revision})
+  assert.equal(readFileSync(join(root,'price.js'),'utf8'),'export const price = 2\n')
+  assert.throws(()=>readFileSync(join(r.workspace,'price.js')),/ENOENT/)
 })
 
 test('code tasks keep parallel copies separate and serialize competing merges to one file',async t=>{

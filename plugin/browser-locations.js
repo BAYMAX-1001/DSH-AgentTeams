@@ -8,6 +8,9 @@ import {validateTarget} from './browser-journey.js'
 // Preferences belong to the workspace. Execution authorization remains tied
 // to a separate, reviewed plan and cannot be edited by saving this form.
 export function initLocations(db){
+  db.db.exec("CREATE TABLE IF NOT EXISTS session_repositories(home TEXT NOT NULL,session TEXT NOT NULL,repo TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(home,session));"+
+    "CREATE TABLE IF NOT EXISTS workspace_git(home TEXT PRIMARY KEY,url TEXT NOT NULL);"+
+    "CREATE TABLE IF NOT EXISTS repository_checkouts(home TEXT NOT NULL,url TEXT NOT NULL,repo TEXT NOT NULL,PRIMARY KEY(home,url))")
   db.db.exec("CREATE TABLE IF NOT EXISTS browser_locations(home TEXT PRIMARY KEY,version TEXT NOT NULL,repo TEXT NOT NULL,url TEXT NOT NULL,folders TEXT NOT NULL)")
 }
 export function homepage(value,optional=false){
@@ -16,7 +19,7 @@ export function homepage(value,optional=false){
   try{validateTarget(url,'/home')}catch{throw new Notice('请填写本机或 HTTPS 项目首页，地址不带凭据、参数或片段。')}
   return url
 }
-function directory(input){
+export function directory(input){
   const value=field(input,4096).replace(/^"([^"]+)"$/,'$1')
   const local=path=>isAbsolute(path)&&(process.platform!=='win32'||/^[a-z]:[\\/]/i.test(path))
   need(local(value)&&!/[^\S ]|[\x00-\x1f]/.test(value),'请填写本机文件夹的完整绝对路径')
@@ -31,52 +34,131 @@ function directory(input){
 }
 function saved(room,r){
   const row=room.db.get('SELECT * FROM browser_locations WHERE home=?',homeKey(r))
-  return row?{...row,folders:JSON.parse(row.folders)}:{version:'',folders:[]}
+  if(row)return {...row,folders:JSON.parse(row.folders)}
+  // Existing installations may have a homepage only in the approved project.
+  const legacy=room.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_projects'")&&
+    room.db.get("SELECT json_extract(content,'$.config.url') url FROM browser_projects WHERE scope=?",JSON.stringify([r.workspaceId,r.workspace,r.team]))
+  return {version:'',folders:[],url:legacy?.url}
 }
 function entries(room,r,folders){
-  const all=[{id:r.workspaceId,name:'当前工作区',path:r.workspace},...room.workspace.info().workspaces]
+  const all=[{id:r.workspaceId,name:'当前工作区',path:r.workspace},...(room.workspace.info?.().workspaces||[])]
   const registered=[...new Map(all.filter(w=>w.path&&w.id).map(w=>[w.id,w])).values()]
     .map(w=>({id:w.id,name:w.name||basename(w.path),path:w.path}))
   return registered.concat(folders.map(({id,path})=>({id,path,name:basename(path),local:true})))
 }
+// No implicit working-directory default may hide an explicitly configured remote.
+// Already reviewed plans always pass a pinned directory, even for legacy scans.
+export const REMOTE=':git:'
+function preference(room,r){
+  const row=saved(room,r)
+  const home=homeKey(r),session=r.session||r.sessionId
+  const local=session&&room.db.get('SELECT repo,version FROM session_repositories WHERE home=? AND session=?',home,session)
+  const git=room.db.get('SELECT url FROM workspace_git WHERE home=?',home)?.url||''
+  const source=local?.repo?'session':row.repo?'workspace':git?'git':'none'
+  const checkout=source==='git'&&room.db.get('SELECT repo FROM repository_checkouts WHERE home=? AND url=?',home,git)?.repo
+  const repo=local?.repo||row.repo||checkout||(git?REMOTE:r.workspaceId)
+  const locationVersion=local?.version?row.version+'|'+local.version:row.version
+  return {row,source,repo,git,sessionRepo:local?.repo||'',workspaceRepo:row.repo||'',locationVersion}
+}
 export function repository(room,r,id){
-  if(!id||id===r.workspaceId)return r.workspace
+  if(!id)id=preference(room,r).repo
+  need(id!==REMOTE,'当前仅绑定 Git 地址，请先准备本地代码再扫描')
+  if(id===r.workspaceId)return r.workspace
   const item=entries(room,r,saved(room,r).folders).find(w=>w.id===id)
   need(item,'代码仓库不可用，请重新选择目录')
   if(item.local)need(directory(item.path)===item.path,'保存的目录指向已变化，请重新选择')
   return item.path
 }
+export function bindingInfo(room,r){
+  const {source,repo,git}=preference(room,r)
+  if(source==='none')return null
+  if(repo===REMOTE)return {source,url:git}
+  try{return {source,path:directory(repository(room,r,repo)),url:git||undefined}}
+  catch{return {source,unavailable:true,url:git||undefined}}
+}
 export function locations(room,r,project){
-  const row=saved(room,r),repos=entries(room,r,row.folders)
-  const approvedRepo=project?.approved?.ai.repo||r.workspaceId
-  return {repos,approvedRepo,repo:row.repo||approvedRepo,homeUrl:row.url??project?.config.url??'',locationVersion:row.version}
+  const {row,...selection}=preference(room,r),repos=entries(room,r,row.folders)
+  const approvedRepo=project?.approved?.ai.repo||project?.scanRepo||r.workspaceId
+  return {...selection,repos,approvedRepo,homeUrl:row.url??project?.config.url??''}
 }
 function persist(room,r,row,repo,url){
   room.db.sql('INSERT OR REPLACE INTO browser_locations VALUES(?,?,?,?,?)',homeKey(r),randomUUID(),repo,url,JSON.stringify(row.folders))
 }
+function pick(room,r,row,p){
+  if(p.path!=null){
+    const path=directory(p.path)
+    const match=entries(room,r,row.folders).find(w=>relative(w.path,path)==='')
+    if(match)return match.id
+    const id='local-'+randomUUID()
+    row.folders.push({id,path})
+    return id
+  }
+  if(p.repo==='')return ''
+  const id=field(p.repo,128)
+  directory(repository(room,r,id))
+  return id
+}
+function sessionBinding(room,r,repo){
+  const session=field(r.session||r.sessionId,128)
+  room.db.sql('INSERT OR REPLACE INTO session_repositories VALUES(?,?,?,?)',homeKey(r),session,repo,randomUUID())
+}
+export function rememberCheckout(room,r,url,path){
+  const {row,git,repo}=preference(room,r)
+  need(url===git&&repo===REMOTE,'仓库绑定已更改，请重新核对')
+  const id=pick(room,r,row,{path})
+  room.db.sql('INSERT OR REPLACE INTO repository_checkouts VALUES(?,?,?)',homeKey(r),git,id)
+  persist(room,r,row,row.repo||'',row.url||'')
+}
+export function gitAddress(value){
+  const input=field(value,1024,true)
+  if(!input)return ''
+  const msg='请使用 HTTPS、ssh:// 或 git@主机:组织/仓库 地址，不含密码、令牌、查询参数或片段'
+  need(!/[\s\\?#%\x00-\x1f]/.test(input)&&!/\/\.{1,2}(\/|$)/.test(input),msg)
+  const scp=/^git@([a-z0-9.-]+):([^/].*)$/i.exec(input)
+  const parsed=URL.parse(scp?'ssh://git@'+scp[1]+'/'+scp[2]:input)
+  need(parsed&&/^(https:\/\/|ssh:\/\/|git@)/i.test(input)&&parsed.hostname&&!parsed.password&&
+    (parsed.protocol==='https:'&&!parsed.username||parsed.protocol==='ssh:'&&(!parsed.username||parsed.username==='git'))&&
+    /^\/[\p{L}\p{N}._~-]+(?:\/[\p{L}\p{N}._~-]+)*\/?$/u.test(decodeURI(parsed.pathname)),msg)
+  return input
+}
+export function saveBinding(room,r,p,project){
+  const {row,locationVersion}=preference(room,r)
+  need(p.confirmed===true&&p.locationVersion===locationVersion,'仓库绑定已变化，请刷新后重新确认')
+  const url=row.url??project?.config.url??''
+  const count=row.folders.length
+  const repo=pick(room,r,row,p)
+  if(p.scope==='session'){
+    sessionBinding(room,r,repo)
+    if(count!==row.folders.length)persist(room,r,row,row.repo||'',url)
+  }else{
+    need(p.scope==='workspace'&&r.workspaceId,'请选择工作区或会话')
+    room.db.sql('INSERT OR REPLACE INTO workspace_git VALUES(?,?)',homeKey(r),gitAddress(p.git))
+    persist(room,r,row,repo,url)
+  }
+}
 export function saveLocation(room,r,p,project){
-  const row=saved(room,r)
-  need(p.locationVersion===row.version,'项目位置已在其他窗口更改，请重新展开验收面板')
+  const {row,locationVersion,sessionRepo,repo:effective}=preference(room,r)
+  need(p.locationVersion===locationVersion,'项目位置已在其他窗口更改，请重新展开验收面板')
   need(p.confirmed===true,'请确认要保存的项目位置')
   if(p.op==='removeLocation'){
     const id=field(p.repo,128)
     need(row.folders.some(x=>x.id===id),'仅可移除本工作区保存的本地目录')
-    need(!room.db.get("SELECT 1 FROM browser_projects WHERE json_extract(content,'$.approved.ai.repo')=?",id),
+    need(!room.db.get("SELECT 1 FROM browser_projects WHERE json_extract(content,'$.approved.ai.repo')=? OR json_extract(content,'$.scanRepo')=?",id,id),
       '该目录仍供已授权的验收使用，请先取消授权或确认其他项目')
+    need(!room.db.get('SELECT 1 FROM session_repositories WHERE home=? AND repo=?',homeKey(r),id),'仍有会话绑定此目录，请先解除会话绑定')
     row.folders=row.folders.filter(x=>x.id!==id)
-    persist(room,r,row,row.repo===id?r.workspaceId:row.repo,row.url)
+    room.db.sql('DELETE FROM repository_checkouts WHERE home=? AND repo=?',homeKey(r),id)
+    persist(room,r,row,row.repo===id?'':row.repo||'',row.url)
     return
   }
   const url=homepage(p.url??row.url??project?.config.url??'',true)
-  let repo=p.repo
-  if(p.path!=null){
-    const path=directory(p.path)
-    const match=entries(room,r,row.folders).find(w=>relative(w.path,path)==='')
-    if(match)repo=match.id
-    else{
-      repo='local-'+randomUUID()
-      row.folders.push({id:repo,path})
-    }
-  }else repository(room,r,field(repo,128))
-  persist(room,r,row,repo,url)
+  let workspaceRepo=row.repo||''
+  // Editing the homepage or authorizing a plan must never promote a session
+  // choice to the workspace default, or pin the inherited default to a chat.
+  if(p.path!=null||p.repo!==effective){
+    const id=pick(room,r,row,p)
+    if(sessionRepo)sessionBinding(room,r,id)
+    else workspaceRepo=id
+  }
+  persist(room,r,row,workspaceRepo,url)
 }

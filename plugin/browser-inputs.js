@@ -2,7 +2,7 @@ import {extractDocument,supported,limit} from './document-text.js'
 export {extractDocument}
 import {field,need} from './store.js'
 import {fingerprint} from './workspace-knowledge.js'
-import {repository} from './browser-locations.js'
+import {repository,locations} from './browser-locations.js'
 import {scanProject} from './browser-project.js'
 
 const designName=/(设计|需求|规格|原型|架构|接口说明|方案|产品说明|design|requirements?|specification|(?:^|[^a-z])prd\b)/i
@@ -52,7 +52,7 @@ export async function catalog(room,r,repo,requirement='',baseline){
   return {choices,scan,root,count:codeCount(scan),limited:scan.plan.limited}
 }
 export async function collect(room,r,p,requirements,baseline,phase){
-  const repo=field(p.repo,128)
+  const repo=field(p.repo??locations(room,r).repo,128)
   const {choices,scan,root}=await catalog(room,r,repo,requirements,baseline)
   scan.warnings=[]
   need(codeCount(scan)>0,'所选目录没有识别到项目源码，请选择包含前后端代码的 DSH 工作区')

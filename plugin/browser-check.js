@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {need,field} from './store.js'
 import {isolated,chromePath} from './browser-chrome.js'
 import {scanProject} from './browser-project.js'
-import {initLocations,locations,homepage,saveLocation} from './browser-locations.js'
+import {initLocations,locations,homepage,saveLocation,repository} from './browser-locations.js'
 import {report,writePlan} from './browser-report.js'
 import {contracts,designMarkdown,casesMarkdown} from './browser-design.js'
 
@@ -103,7 +103,7 @@ export class BrowserChecks{
     }
     if(p.op==='stop')job?.ctrl.abort()
     if(p.op==='scan'){
-      const {plan}=await scanProject(r.workspace,field(p.requirement||'',1200,true),old?.baseline)
+      const {plan}=await scanProject(repository(this.room,r),field(p.requirement||'',1200,true),old?.baseline)
       return {plan,design:designMarkdown(plan),cases:casesMarkdown(plan)}
     }
     if(['run','save','disable','forget'].includes(p.op)){
@@ -121,13 +121,16 @@ export class BrowserChecks{
           need(row&&row.team===r.team&&row.member!==r.leader,'请选择本会话内的原开发任务')
         }
         const approved=p.id?this.generations.handle(r,p):undefined
-        const {plan}=await scanApproved(this.room,r,{config,approved},old?.baseline)
+        const selection=locations(this.room,r,old)
+        const scanRepo=approved?.ai.repo||selection.repo
+        const {plan}=await scanApproved(this.room,r,{config,approved,scanRepo},old?.baseline)
+        need(locations(this.room,r,old).locationVersion===selection.locationVersion,'项目位置已变化，请重新确认用例')
         need(!plan.review&&plan.hash===p.hash&&plan.count>0,'代码或需求已变化，请重新扫描并核对用例')
         need(!this.jobs.has(key)&&this.project(key)?.version===old?.version&&active(this.room.workspace.route(p.session),key),'状态已变化，请刷新')
         const reuse=old?.config.url===config.url&&old?.config.mode===config.mode
         this.db.tx(()=>{
           if(approved)saveLocation(this.room,r,{confirmed:true,locationVersion:p.locationVersion??'',repo:approved.ai.repo,url:config.url},old)
-          this.save(key,{session:p.session,version:randomUUID(),config,baseline:old?.baseline||{},last:'',day:'',
+          this.save(key,{session:p.session,version:randomUUID(),config,scanRepo,baseline:old?.baseline||{},last:'',day:'',
             contracts:contracts(plan.design),approved,memory:readControls(this.db,r,config,reuse?old.memory||{}:{})})
         })
         this.stable.delete(key)
@@ -135,6 +138,8 @@ export class BrowserChecks{
       if(p.op==='run'){
         need(old,'请先扫描并确认项目配置')
         need(old.contracts,'升级后请重新扫描并确认项目范围')
+        const selection=locations(this.room,r,old)
+        need(selection.repo===selection.approvedRepo,'当前仓库与原验收授权不同，请先重新确认用例')
         const next={...old,session:p.session}
         need(!old.config.repairRun||old.session===p.session,'原开发任务属于另一会话，请重新选择后保存')
         this.startJob(key,next,r,'手动')

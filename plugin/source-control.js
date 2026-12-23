@@ -91,7 +91,9 @@ export class SourceControl{
     const b=this.windows.workspace.get(row.binding)
     need(b?.active&&b.team===row.owner&&b.root&&relative(homedir(),b.root)!==''&&
       relative(realpathSync(b.root),b.root)==='',inactive)
-    return b
+    const root=this.db.get('SELECT root FROM workspace_code_roots WHERE thread=?',row.thread)?.root||b.root
+    need(relative(homedir(),root)!==''&&relative(realpathSync(root),root)==='',inactive)
+    return {...b,root}
   }
   async prepare(task,row,signal){
     this.assertEditable(task.id)

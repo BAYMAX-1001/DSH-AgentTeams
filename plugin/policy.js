@@ -152,6 +152,10 @@ export function veto(p,name,args) {
   if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
+  if(name==='group_repository'){
+    if(args?.op==='status')return
+    return p.policy==='inherit'||p.policy==='custom'&&p.tools?.includes(name)?undefined:'负责人未授权同步代码仓库'
+  }
   if(p.policy==='read'&&['team_send','team_inbox','team_reply','group_send','group_inbox','group_reply'].includes(name))return
   if(['group_mention','group_history','group_progress','group_status','group_read_attachment','group_knowledge'].includes(name))return
   if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
@@ -325,6 +329,7 @@ function toolDenial(ctx,db,link,exec,switching){
   if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
     reason='仅本群主会话负责人可以在当前任务回执中验收'
   if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
+  if(exec.name==='group_repository'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||resultTurn(exec.agent.session)))reason='仅限团队主会话负责人处理当前请求'
   if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
   if(link.project?.kind==='team'&&outsideTeam.test(exec.name))
     reason='群内仅可 @ 固定成员，不能创建或引入新智能体'

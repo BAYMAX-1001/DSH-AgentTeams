@@ -21,6 +21,11 @@ export async function checkLeaderProgress({send,read,click,until,button}){
     // SessionBinding eventSource, virtualized message rows and composer.
     await sendMessage('QUEUE-HOLD-11 主会话进度检查')
     await until(row+'?.innerText.includes("等待模型响应")')
+    await until('document.querySelector("[data-at56-status=running]")!=null')
+    const point=await read(`(()=>{const r=document.querySelector('span[data-at56-status=running]').closest('[data-row-key]').getBoundingClientRect();return {x:r.x+38,y:r.y+r.height/2}})()`)
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',...point})
+    await until('document.querySelector("[data-at56-details=running]")?.innerText.includes("负责人")')
+    await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1})
     await click(row+'.querySelector("summary")')
     assert.ok(await read(row+'.open'))
     assert.ok(await read(row+'.innerText.includes("负责人已接收")'))

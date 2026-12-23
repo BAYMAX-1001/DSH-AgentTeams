@@ -13,6 +13,151 @@ window.__ModuleLoader__.load({
       if (!resp.ok || data.error&&!generationFailed) throw new Error(data.error || '无法连接团队服务（'+resp.status+'）')
       return data
     }
+    // One subscription per mounted session ID, shared by the row and hover card.
+    // The sidebar must never bind the corresponding session or wake its agent.
+    const activity56=new Map()
+    let activityTimer56,activityPoll56,activityAgain56=false
+    function scheduleActivity56(delay=60){
+      clearTimeout(activityTimer56)
+      if(document.hidden||!activity56.size)return
+      if(activityPoll56){activityAgain56=true;return}
+      activityTimer56=setTimeout(pollActivity56,delay)
+    }
+    async function pollActivity56(){
+      const list=[...activity56.keys()]
+      const ctrl=activityPoll56=new AbortController()
+      let busy=false
+      try{
+        for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
+          const sessions=list.slice(start,start+80)
+          const timer=setTimeout(()=>ctrl.abort(),9000)
+          let entries=[]
+          try{entries=(await api('sessionActivity',{sessions},ctrl.signal)).entries||[]}
+          catch{}finally{clearTimeout(timer)}
+          if(ctrl!==activityPoll56)return
+          const batch=new Map(entries.map(row=>[row.session,row]))
+          for(const id of sessions){
+            const sub=activity56.get(id),row=batch.get(id)
+            if(!sub)continue
+            if(row&&!['done','stopped','failed'].includes(row.state))busy=true
+            if(JSON.stringify(sub.value)===JSON.stringify(row))continue
+            sub.value=row
+            for(const update of sub.listeners)update(row)
+          }
+        }
+      }finally{
+        if(ctrl===activityPoll56){
+          activityPoll56=null
+          scheduleActivity56(activityAgain56?60:busy?1600:5000)
+          activityAgain56=false
+        }
+      }
+    }
+    const visibility56=()=>scheduleActivity56()
+    function watchActivity56(id,set){
+      if(!id)return
+      if(!activity56.size)document.addEventListener('visibilitychange',visibility56)
+      const sub=activity56.get(id)||{listeners:new Set()}
+      activity56.set(id,sub)
+      sub.listeners.add(set)
+      set(sub.value)
+      if(sub.listeners.size===1)scheduleActivity56()
+      return ()=>{
+        sub.listeners.delete(set)
+        if(!sub.listeners.size)activity56.delete(id)
+        if(!activity56.size){
+          document.removeEventListener('visibilitychange',visibility56)
+          clearTimeout(activityTimer56)
+          activityPoll56?.abort()
+          activityPoll56=null
+          activityAgain56=false
+        }
+      }
+    }
+    function useActivity56(id){
+      const [row,set]=useState(()=>activity56.get(id)?.value)
+      useEffect(()=>watchActivity56(id,set),[id])
+      return row?.session===id?row:undefined
+    }
+    // A first @mention is plugin-owned. DSH renders a blank tree item without
+    // trailing slots until the first native prompt. Decorate only those rows,
+    // without renaming sessions or inserting children into a React list.
+    function blankRows56(){
+      if(typeof MutationObserver==='undefined'||!document.body)return
+      const selector='[role=treeitem][data-row-key^="session:"]'
+      const mounted=new Map(),style=document.createElement('style')
+      style.textContent='[data-at56-blank]::after{content:attr(data-at56-blank);color:var(--at56-tone);font-size:11px;line-height:18px;font-weight:550;white-space:nowrap;border-radius:6px;padding:0 5px;background:color-mix(in srgb,currentColor 9%,transparent)}'
+      document.head.append(style)
+      function sync(el){
+        const id=el.isConnected&&el.matches(selector)&&el.childElementCount===2?el.dataset.rowKey.slice(8):''
+        const prev=mounted.get(el)
+        if(prev?.id===id)return
+        prev?.dispose()
+        if(!id)return
+        const paint=row=>{
+          if(!row||!tones56[row.state]){
+            delete el.dataset.at56Blank
+            delete el.dataset.at56Status
+            el.style.removeProperty('--at56-tone')
+            return
+          }
+          el.dataset.at56Blank=tones56[row.state][0]+(row.count>1&&row.state!=='done'?' '+row.count:'')
+          el.dataset.at56Status=row.state
+          el.style.setProperty('--at56-tone',tone56(row.state))
+        }
+        const off=watchActivity56(id,paint)
+        mounted.set(el,{id,dispose:()=>{off();paint();mounted.delete(el)}})
+      }
+      const observer=new MutationObserver(changes=>{
+        for(const change of changes){
+          if(mounted.has(change.target)||change.target.matches?.(selector))sync(change.target)
+          for(const el of change.addedNodes)if(el.nodeType===1){
+            if(el.matches(selector))sync(el)
+            else if(el.childElementCount)el.querySelectorAll(selector).forEach(sync)
+          }
+        }
+        for(const [el,sub] of mounted)if(!el.isConnected)sub.dispose()
+      })
+      observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-row-key']})
+      document.querySelectorAll(selector).forEach(sync)
+      return ()=>{observer.disconnect();for(const sub of mounted.values())sub.dispose();style.remove()}
+    }
+    const tones56={
+      running:['运行中','pulse','#215bc0','#90baff'],waiting:['等待中','clock','#805509','#ffcc7a'],
+      approval:['待审批','panel','#995206','#ffc078'],summary:['汇总中','branch','#6745b7','#c5adff'],
+      paused:['已暂停','pause','#826112','#ebc65e'],stopped:['已停止','stop','#606976','#b4becd'],
+      alert:['异常','info','#b04915','#ffad74'],failed:['失败','info','#bf3a43','#ff9c9c'],
+      done:['已完成','check','#177865','#78d8c2']
+    }
+    function tone56(state){
+      const [,,light,dark]=tones56[state]
+      return 'light-dark('+light+','+dark+')'
+    }
+    function badge56(row){
+      const [label,icon]=tones56[row.state]
+      const count=row.count>1&&row.state!=='done'?' '+row.count:''
+      return h('span',{'data-at56-status':row.state,'aria-label':'团队'+label+count,style:{
+        display:'inline-flex',alignItems:'center',gap:3,fontSize:11,fontWeight:550,lineHeight:'18px',
+        whiteSpace:'nowrap',borderRadius:6,padding:'0 5px',fontVariantNumeric:'tabular-nums',
+        color:tone56(row.state),background:'color-mix(in srgb,currentColor 9%,transparent)'}},
+        h('svg',{width:13,height:13,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2.1,
+          strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:iconPaths[icon]})),label+count)
+    }
+    function TeamStatusBadge({sessionId}){
+      const row=useActivity56(sessionId)
+      return row&&tones56[row.state]?badge56(row):null
+    }
+    function TeamStatusHover({sessionId}){
+      const row=useActivity56(sessionId)
+      if(!row||!tones56[row.state])return null
+      const line={display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}
+      return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
+        h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
+        ...row.items.map(({state,name,detail},key)=>h('div',{key,style:line},
+          h('span',{style:{maxWidth:116,whiteSpace:'nowrap',textOverflow:'ellipsis',overflow:'hidden'}},name),
+          h('span',{style:{color:tone56(state)}},detail))),
+        row.total>row.items.length&&h('span',null,'另有 '+(row.total-row.items.length)+' 项，请查看团队面板'))
+    }
     function Icon({size=18}) {
       return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round','aria-hidden':true},
         h('circle',{cx:9,cy:8,r:3.5}),h('path',{d:'M2 20v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1 M16 5a3 3 0 0 1 0 6m2 4a5 5 0 0 1 4 5'}))
@@ -730,6 +875,7 @@ window.__ModuleLoader__.load({
               btn('确认移除',()=>unbind(removing),'danger border at10-unbind-confirm',busy)):
               box('at10-buttons',
               btn('团队会话',()=>go(b.workspaceId,'team'),'border at10-group',busy||!p),
+              p&&h(WorkspaceRepo,{binding:b,disabled:busy}),
               btn('更换团队',()=>start('existing',b.workspaceId,p?.id),'at10-quick',busy),
               missing(b)&&btn('移除绑定',()=>{show('');pick(false);report('');tell('');askRemove(b)},'danger at10-unbind',busy)))
         }))
@@ -2298,6 +2444,118 @@ window.__ModuleLoader__.load({
       .at-native-room::backdrop{background:#12233855;backdrop-filter:blur(3px)}
     `
     const changes=new EventTarget()
+    let repositoryUi
+    const sourceTitle56={session:'会话指定',workspace:'工作区默认',git:'工作区 Git',none:'未绑定'}
+    const repositoryStyle=`
+      .at56-repo{--sea:light-dark(#087463,#6ad6bf);--line:color-mix(in srgb,currentColor 14%,transparent);--muted:color-mix(in srgb,currentColor 68%,transparent);display:grid;grid-template-columns:minmax(0,1fr);gap:13px;font-size:13px;line-height:1.5;min-width:0;padding:10px 6px;overflow-wrap:anywhere}
+      .at56-repo *{box-sizing:border-box;min-width:0}
+      .at56-repo .summary56{border-left:3px solid var(--sea);padding:9px 11px;background:color-mix(in srgb,var(--sea) 7%,transparent);border-radius:3px 8px 8px 3px}
+      .at56-repo .summary56 strong,.at56-repo .ok56{color:var(--sea)}
+      .at56-repo .path56{font-family:ui-monospace,monospace;font-size:12px;user-select:text;white-space:normal}
+      .at56-repo small{font-size:12px;color:var(--muted)}
+      .at56-repo .row56{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+      .at56-repo .tabs56{display:flex;gap:3px;background:color-mix(in srgb,currentColor 5%,transparent);padding:3px;border-radius:9px}
+      .at56-repo .tabs56 button{flex:1;border:0}
+      .at56-repo button,.at56-dialog button{font:inherit;cursor:pointer;color:inherit;background:transparent;border:1px solid var(--line);border-radius:7px;padding:6px 10px;white-space:normal}
+      .at56-repo button:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
+      .at56-repo button[aria-pressed=true]{background:light-dark(#fff,#303332);color:var(--sea);font-weight:600;box-shadow:0 1px 4px #1111}
+      .at56-repo button.commit56{background:#107763;color:#fff;border-color:transparent;font-weight:600}
+      .at56-repo button:disabled{opacity:.52;cursor:default}
+      .at56-repo label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-weight:550}
+      .at56-repo :is(input,select){font:inherit;font-weight:400;color:inherit;background:color-mix(in srgb,currentColor 3%,transparent);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;text-overflow:ellipsis}
+      .at56-repo .error56{color:light-dark(#b13d27,#ff9981)}
+      .at56-repo .folders56{display:grid;max-height:150px;overflow:auto}
+      .at56-repo .folders56 button{text-align:left;border:0}
+      dialog.at56-dialog{background:Canvas;color:CanvasText;padding:18px;border:1px solid #8884;border-radius:16px;width:min(510px,94vw);margin:auto;max-height:90dvh;box-sizing:border-box;overflow:auto;box-shadow:0 12px 56px #0002}
+      dialog.at56-dialog::backdrop{background:#16212455}
+      .at56-dialog>header{display:flex;align-items:center;justify-content:space-between;padding-inline:6px;font-size:16px}
+    `
+    function RepositoryEditor({target,onSource}){
+      const [info,set]=useState(null),[scope,tab]=useState(target.session?'session':'workspace')
+      const [repo,pick]=useState(''),[path,typePath]=useState(''),[git,typeGit]=useState(''),[listing,list]=useState(null)
+      const [error,report]=useState(''),[busy,lock]=useState(false),[note,tell]=useState(''),[pending,ask]=useState('')
+      const epoch=useRef(0)
+      const reset=(data,next)=>{
+        set(data);tab(next);pick((next==='session'?data.sessionRepo:data.workspaceRepo)||'')
+        typePath('');typeGit(data.git);list(null);ask('');report('');tell('');onSource?.(data.source)
+      }
+      const request=async op=>{
+        const seq=++epoch.current
+        lock(true);report('');tell('')
+        try{
+          const data=await api('repositoryBinding',{...target,op,scope,confirmed:op!=='status',revision:info?.revision,
+            ...op==='save'&&{git,...repo===':add:'?{path}:{repo}}})
+          if(epoch.current!==seq)return
+          reset(data,scope)
+          if(op!=='status'){
+            tell(data.result?data.result.status+' · '+(data.result.head?.slice(0,8)||data.result.path):scope==='session'?'已保存本会话设置':'已保存工作区默认设置')
+            fire('repository56',{workspaceId:data.workspaceId})
+          }
+        }catch(e){if(epoch.current===seq){report(e.message);ask('')}}
+        finally{if(epoch.current===seq)lock(false)}
+      }
+      useEffect(()=>{request('status');return ()=>{epoch.current++}},[])
+      const browse=async folder=>{
+        lock(true);report('')
+        try{
+          if(!folder&&repositoryUi?.pickDirectory){
+            try{
+              const value=await repositoryUi.pickDirectory()
+              if(value){typePath(value);list(null)}
+              return
+            }catch{}
+          }
+          const v=await repositoryUi.listDirectory(folder||path.trim()||undefined)
+          typePath(v.path);list(v)
+        }catch{report('无法打开目录选择器，请粘贴本机绝对路径。')}
+        finally{lock(false)}
+      }
+      const local=scope==='session',current=info?.current
+      const chosen=info?.repos.find(x=>x.id===repo)
+      const dirty=info&&(repo!==(local?info.sessionRepo:info.workspaceRepo)||git!==info.git)
+      const control=(text,fn,disabled=false,cls='')=>btn(text,fn,cls,busy||disabled)
+      return h('div',{className:'at56-repo'},
+        h('style',null,repositoryStyle),
+        !info&&!error&&box('','正在读取仓库设置…'),
+        info&&h(React.Fragment,null,
+          box('summary56',h('strong',null,(target.session?'当前生效':'默认仓库')+' · '+sourceTitle56[info.source]),
+            current?.unavailable?box('error56','绑定目录已失效，请重新选择'):current?.path?box('path56',current.path):
+            box('',info.git?'需要分析代码时拉取到专用目录。':'未配置代码仓库，沿用工作区目录。'),
+            info.git&&box('path56','Git · '+info.git),
+            !!info.git&&(local||!target.session||!info.sessionRepo)&&!current?.unavailable&&!dirty&&!pending&&box('row56',control(current?.path?'拉取最新代码':'拉取到本地',()=>ask(current?.path?'pull':'prepare'))),
+            pending&&box('',h('small',null,current?.path?'将更新上方目录的当前分支。非空目录须匹配 origin，仅允许快进。':'将从上方 Git 地址拉取到工作区专用目录。'),
+              box('row56',control('取消',()=>ask('')),control(busy?'拉取中…':'确认拉取',()=>request(pending),false,'commit56')))),
+          !pending&&h(React.Fragment,null,
+            target.session&&box('tabs56',...[['session','当前会话'],['workspace','工作区默认']].map(([id,label])=>
+              h('button',{type:'button',key:id,'aria-pressed':scope===id,disabled:busy,onClick:()=>reset(info,id)},label))),
+            h('label',null,local?'本会话本地仓库':'工作区本地仓库',
+              h('select',{value:repo,disabled:busy,onChange:e=>{pick(e.target.value);list(null);report('');tell('')}},
+                h('option',{value:''},local?'跟随工作区':'不指定本地仓库'),
+                repo&&repo!==':add:'&&!chosen&&h('option',{disabled:true,value:repo},'原目录不可用'),
+                ...info.repos.map(w=>h('option',{key:w.id,value:w.id},w.name+' · '+w.path)),
+                h('option',{value:':add:'},'＋ 选择其他目录…'))),
+            repo===':add:'&&h(React.Fragment,null,
+              box('row56',h('input',{style:{flex:'1 1 150px'},'aria-label':'本地仓库路径',value:path,disabled:busy,placeholder:'本机文件夹绝对路径',
+                onChange:e=>{typePath(e.target.value);list(null)}}),control('浏览…',()=>browse())),
+              listing&&box('folders56',listing.crumbs?.length>1&&control('上一级',()=>browse(listing.crumbs.at(-2).path)),
+                ...listing.entries.map(w=>h('button',{key:w.path,type:'button',disabled:busy,onClick:()=>browse(w.path)},w.name)))),
+            !local&&h('label',null,'Git 仓库地址',h('input',{value:git,disabled:busy,placeholder:'https://github.com/组织/项目.git',
+              onChange:e=>{typeGit(e.target.value);tell('');report('')}})),
+            h('small',null,local?'会话仓库优先。选择「跟随工作区」可解除单独绑定，成员跟随本会话。':
+              '本地仓库优先于 Git 地址。仅影响跟随此工作区的会话。支持 HTTPS、SSH，请勿填写令牌或密码。'),
+            box('row56',control('保存绑定',()=>request('save'),!dirty||repo===':add:'&&!path.trim(),'commit56'),
+              control('刷新',()=>request('status'))))),
+        note&&h('div',{role:'status',className:'ok56'},note),
+        error&&box('error56',h('div',{role:'alert'},error),!info&&control('重试',()=>request('status'))))
+    }
+    function WorkspaceRepo({binding,disabled}){
+      const [open,show]=useState(false),ref=useRef(null)
+      useEffect(()=>{if(open&&ref.current&&!ref.current.open)ref.current.showModal()},[open])
+      return h(React.Fragment,null,btn('代码仓库',()=>show(true),'at10-quick',disabled),
+        open&&h('dialog',{ref,className:'at56-dialog notranslate','aria-label':'工作区代码仓库',onCancel:()=>show(false)},
+          h('header',null,h('strong',null,'工作区代码仓库'),btn('关闭',()=>show(false))),
+          h(RepositoryEditor,{target:{bindingId:binding.id,workspaceId:binding.workspaceId,team:binding.team}})))
+    }
     // A workspace pick opens a different blank. A preset pick changes the
     // projection on the SAME blank. Never drive navigation from old chat logs.
     function linkTeamPicker(ctx){
@@ -7288,6 +7546,7 @@ window.__ModuleLoader__.load({
             data.group&&roster,
             (canManage||groupTools||data.group&&data.groupMail?.length>0)&&box('at26-toolbox',
               groupTools&&h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),
+              groupTools&&data.workspaceId&&h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data}),
               groupTools&&data.workspaceId&&h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data}),
               data.group&&h(GroupMailbox,{sid,data}),
               groupTools&&h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data}),
@@ -7321,6 +7580,12 @@ window.__ModuleLoader__.load({
               selected===p.run&&h(TaskView,{key:p.run,sid,data,project:p}))),
             !data.group&&quick.length>5&&btn(all?'收起历史':'全部 '+quick.length+' 项',()=>more(!all),'at9-link')))
       }
+      function RepositoryPanel({sid,data}){
+        const [open,toggle]=useState(false),[source,show]=useState('')
+        return h('section',{className:'at18-board','aria-label':'代码仓库'},
+          toolHeading('folder','代码仓库',open,()=>toggle(v=>!v),'',span('at9-subtle',sourceTitle56[source]||'会话与工作区')),
+          open&&h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team},onSource:show}))
+      }
       function ProjectLocation({info,repo,choose,url,change,adding,add,busy,save}){
         const [path,typePath]=useState(''),[listing,list]=useState(null),[browsing,wait]=useState(false)
         const [notice,tell]=useState(''),[issue,warn]=useState(''),[removing,remove]=useState(false)
@@ -7349,7 +7614,7 @@ window.__ModuleLoader__.load({
             const saved=await save(drop?'removeLocation':'saveLocation',drop?{repo}:adding?{path,url}:{repo,url})
             if(!saved)return
             close()
-            tell(drop?'已移除目录记录，源文件保留。':'已保存到当前工作区')
+            tell(drop?'已移除目录记录，源文件保留。':saved.sessionRepo?'仓库已保存到本会话，首页已保存到当前工作区':'已保存到当前工作区')
           }catch(e){warn(e.message)}
         }
         const authorized=info.repos.find(w=>w.id===info.approvedRepo)
@@ -7359,9 +7624,11 @@ window.__ModuleLoader__.load({
             onChange:e=>{reset();change('url',e.target.value)}})),
           h('label',{className:'at-qa-field'},'代码仓库',h('select',{value:adding?'':repo,disabled,title:adding?'选择其他目录':selected?.path,
             onChange:e=>{close();if(e.target.value)choose(e.target.value);else add(true)}},
-            !selected&&h('option',{value:repo,disabled:true},'原目录不可用，请重新选择'),
+            !selected&&h('option',{value:repo,disabled:true},repo===':git:'?'Git 地址 · 尚未拉取':'原目录不可用，请重新选择'),
             ...info.repos.map(w=>h('option',{key:w.id,value:w.id},(w.local?'本地 · ':'')+w.name+' · '+w.path)),
             h('option',{value:''},'＋ 选择其他目录…'))),
+          box('at9-subtle','仓库来源 · '+sourceTitle56[info.source]+(info.sessionRepo?'，改选后保存到本会话。':'，改选后保存到工作区。')+
+            (repo===':git:'?'请先展开「代码仓库」拉取源码。':'')),
           adding?box('at26-fields',
             box('at9-row',h('input',{'aria-label':'代码仓库绝对路径',className:'at9-fill',value:path,disabled,placeholder:'粘贴完整路径，如 D:\\Projects\\my-app',
               onChange:e=>{reset();list(null);typePath(e.target.value)}}),
@@ -7375,7 +7642,7 @@ window.__ModuleLoader__.load({
               selected?.local&&btn('移除记录',()=>{reset();remove(true)},'at9-link',disabled)),
           removing?box('at26-fields',box('at9-subtle','仅移除「'+selected?.name+'」的保存记录，不删除源码。'),
             box('at9-links',btn('取消',reset,'at9-link',disabled),btn('确认移除',()=>commit(true),'at9-action',disabled))):
-            box('at9-row',btn('保存项目设置',()=>commit(false),'at9-action',disabled||(adding?!path.trim():!selected)),
+            box('at9-row',btn('保存项目设置',()=>commit(false),'at9-action',disabled||(adding?!path.trim():!selected&&repo!==':git:')),
               adding&&btn('取消',close,'at9-link',disabled),
               notice&&h('small',{className:'at-qa-good',role:'status'},notice)),
           issue&&h('div',{className:'at9-error',role:'alert'},issue),
@@ -7489,6 +7756,17 @@ window.__ModuleLoader__.load({
         const [plan,preview]=useState(null),[busy,lock]=useState(false),[error,report]=useState(''),[consent,confirm]=useState(false)
         const [modified,mark]=useState(false),[repo,selectRepo]=useState(''),[adding,add]=useState(false)
         const locationVersion=useRef('')
+        const [bindingChange,refreshBinding]=useState(0)
+        useEffect(()=>{
+          const sync=e=>{
+            if(e.detail?.workspaceId!==data.workspaceId)return
+            if(open&&(busy||modified||plan||adding||repo!==info?.repo||form?.url!==info?.homeUrl||form?.requirement!==info?.config.requirement)){
+              report('仓库绑定已变化，当前草稿保留。请收起后重新打开以同步。')
+            }else refreshBinding(n=>n+1)
+          }
+          changes.addEventListener('repository56',sync)
+          return ()=>changes.removeEventListener('repository56',sync)
+        },[data.workspaceId,open,busy,modified,plan,adding,repo,form,info])
         const receive=result=>{preview({...result.plan,generation:result.id,designText:result.design,casesText:result.cases,caseFiles:result.caseFiles});confirm(false)}
         const invalidate=()=>{preview(null);confirm(false);mark(true)}
         const request=useRef(0),version=useRef(''),previousRun=useRef('')
@@ -7535,7 +7813,7 @@ window.__ModuleLoader__.load({
           }
           load(true)
           return ()=>{dead=true;clearTimeout(timer)}
-        },[open])
+        },[open,bindingChange])
         const download=(name,text)=>{
           const a=document.createElement('a')
           a.href=URL.createObjectURL(new Blob([text],{type:'application/octet-stream'}));a.download=name
@@ -7582,7 +7860,7 @@ window.__ModuleLoader__.load({
               h(ProjectLocation,{info,repo,choose,url:form.url,change,adding,add,busy,save:saveLocation}),
               field('本次需求（可选）','requirement','留空时根据交付版本和已有用例推断'),
               info.hasPlan&&!modified&&!adding&&repo===info.approvedRepo&&btn('查看已授权用例集',()=>perform('approved'),'at9-link',busy),
-              h(CaseSources,{key:sid+data.bindingId+info.version,repo,adding,call,busy,lock,report,requirement:form.requirement,onPlan:receive,invalidate}),
+              repo!==':git:'&&h(CaseSources,{key:sid+data.bindingId+info.version,repo,adding,call,busy,lock,report,requirement:form.requirement,onPlan:receive,invalidate}),
               plan?.design&&h('article',null,h('strong',null,(plan.generation?'待确认':'已授权')+'用例集 · 自动 '+plan.design.cases.length+' 项 · 人工 '+(plan.design.manual?.length||0)+' 项'),
                 box('at9-subtle',plan.ai?.model+' · 交付版本 '+plan.hash.slice(0,8)),
                 box('at9-subtle',plan.count+' 份文件 · '+plan.design.docs.length+' 份文档 · '+plan.design.tests.length+' 份测试文件'+(plan.limited?' · 达到扫描上限':'')),
@@ -7769,7 +8047,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.55.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.56.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
@@ -7825,6 +8103,9 @@ window.__ModuleLoader__.load({
           }catch(error){warn(key,error)}
         }
         installTeamRoutes(register,enterNative,workspace)
+        register('rowStatus',{name:'sidebar.session.row.trailing',id:'local-team-status',order:10},TeamStatusBadge)
+        register('rowDetails',{name:'sidebar.session.row.hover',id:'local-team-details',order:10},TeamStatusHover)
+        try{ctx.effect(blankRows56,'teams.blank-rows')}catch(error){warn('blankRows',error)}
         register('sidebar',{name:'sidebar.panellist',id:panel,order:4,locale:ns,label:()=>t?.('title')||'智能体与团队'},Icon)
         register('settings',{name:'settings.section',id:'message-channels',order:7.1,label:'消息渠道'},ChannelSessions)
         register('settingsIcon',{name:'settings.section.icon',id:'message-channels'},ChannelIcon)
@@ -7832,8 +8113,9 @@ window.__ModuleLoader__.load({
           ctx.inject(['uiWorkspace'],child=>{
             child.effect(()=>{
               navigation=child.uiWorkspace
+              repositoryUi=navigation
               state.workspace=true
-              return ()=>{navigation=undefined;state.workspace=false}
+              return ()=>{if(repositoryUi===navigation)repositoryUi=undefined;navigation=undefined;state.workspace=false}
             },'teams.navigation')
           })
         }catch(error){warn('workspace',error)}

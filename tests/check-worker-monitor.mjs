@@ -19,6 +19,8 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
     await until(chat+'?.innerText.includes("执行日志")')
     await until(tree+'!=null')
+    const badge=state=>'document.querySelector("[data-at56-status='+state+']")!=null'
+    await until(badge('running'))
     const run=await read(chat+'.dataset.logRun')
     assert.ok(run)
     assert.equal(await read(tree+'.dataset.logRun'),run)
@@ -26,8 +28,10 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until(chat+'?.innerText.includes("开始计时")')
     await wait(5500)
     await until(chat+'?.dataset.level==="warning"')
+    await until(badge('alert'))
     await until(chat+'?.dataset.level==="danger"')
     await until(chat+'?.innerText.includes("未自动续跑")')
+    await until(badge('failed'))
     await click(tree+'.querySelector(".at55-toggle")')
     const history=await read(tree+'.innerText')
     for(const expected of ['无进展超时','时限的 75%','时限的 90%','未自动续跑'])assert.ok(history.includes(expected),history)
@@ -43,6 +47,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     }
     await send('Page.reload')
     await until(chat+'?.dataset.level==="danger"')
+    await until(badge('failed'))
     assert.equal(await read(chat+'.dataset.logRun'),run)
     assert.equal(await read('document.querySelectorAll(".at18-feed .at55-log").length'),1)
     console.log('Worker monitor in chat & call tree, 75/90% warnings, idle timeout and page reload OK')

@@ -21,6 +21,8 @@ import {generateAgent} from './agent-draft.js'
 import {Attention} from './attention.js'
 import {GroupAutomation} from './group-automation.js'
 import {BrowserChecks} from './browser-check.js'
+import {repositoryBinding} from './repository-binding.js'
+import {sessionActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -64,6 +66,8 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
   switch (p.action) {
     case 'generateAgent': return generateAgent(runtime,p,signal)
     case 'browserCheck': return env.browser.handle(p)
+    case 'repositoryBinding': return repositoryBinding(env.team,p)
+    case 'sessionActivity': return sessionActivity(env.team,p.sessions)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
     case 'list': {
       // Workspaces have their own session-specific list. Keep private task titles
@@ -228,11 +232,11 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(params.action==='browserCheck'){
+      if(params.action==='browserCheck'||params.action==='repositoryBinding'){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
-          '浏览器验收仅向本机 DSH 所有者开放')
+          params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':'仓库绑定仅向本机 DSH 所有者开放')
       }
       if(params.action==='generateAgent'){
         const controller=new AbortController()
