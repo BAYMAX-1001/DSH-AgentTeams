@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
 import {BrowserChecks} from '../plugin/browser-check.js'
@@ -8,6 +8,7 @@ import {scanProject} from '../plugin/browser-project.js'
 import {modules} from '../plugin/browser-scenarios.js'
 import {applyCases} from '../plugin/browser-generation.js'
 import {casesMarkdown,designMarkdown} from '../plugin/browser-design.js'
+import {writePlan} from '../plugin/browser-report.js'
 
 function setup(t){
   const f=fixture(t),g=f.room.group,r=g.current('main')
@@ -20,6 +21,7 @@ function setup(t){
       const data=JSON.parse(input.messages[0].content[0].text.split('\n').at(-1))
       requests.push(data)
       const out=reply(data,requests.length)
+      if(out?.text)yield {type:'text-delta',text:out.text}
       if(!out?.reason)yield {type:'text-delta',text:typeof out==='string'?out:JSON.stringify(out)}
       yield {type:'finish',reason:out?.reason||{kind:'stop'}}
     }}
@@ -130,6 +132,82 @@ test('the failing file, model HTTP error and retryability are identifiable witho
   const broken=await run({design:[{name:'设计文档.docx',data:Buffer.from('broken').toString('base64')}]})
   assert.match(broken.diagnostic.stage,/设计文档第 1 份.*设计文档.docx/)
   assert.equal(requests.length,1)
+})
+const tooLong={text:'{"cases":[{"id":"API-1","title":"NEVER_PUBLISH"}',reason:{kind:'max-tokens'}}
+const cover=input=>({cases:input.candidates.map(c=>({id:c.id,title:'验证 '+c.id,steps:[c.label]}))})
+test('a cut second batch automatically splits without resending the first, merges exact IDs and writes all parts',async t=>{
+  const {put,run,model,requests,f}=setup(t)
+  put('app.js',Array.from({length:20},(_,i)=>'app.get("/api/catalog'+String(i).padStart(2,'0')+'",read)').join('\n'))
+  model((input,n)=>n===2?tooLong:cover(input))
+  const five=Array.from({length:5},(_,i)=>({name:'需求'+i+'.md',data:Buffer.from('模块说明'.repeat(1000)).toString('base64')}))
+  const result=await run({design:five})
+  assert.equal(result.percent,100,result.error)
+  const d=result.plan.design
+  assert.equal(d.batches,3)
+  assert.equal(d.splits,1)
+  assert.equal(d.parts,4)
+  assert.equal(d.drafts,0)
+  assert.equal(d.resources.length,20)
+  assert.equal(d.cases.length,21)
+  assert.equal(d.cases.filter(c=>c.dependency).length,0)
+  assert.deepEqual(requests.map(x=>x.candidates.length),[8,8,4,4,5])
+  assert.deepEqual(requests[1].candidates,[...requests[2].candidates,...requests[3].candidates])
+  assert.ok(requests[2].documents[0].excerpt.length<requests[1].documents[0].excerpt.length)
+  assert.equal(new Set(requests.filter((_,i)=>i!==1).flatMap(r=>r.candidates.map(c=>c.id))).size,21)
+  assert.doesNotMatch(JSON.stringify(result),/NEVER_PUBLISH|输出上限|缩小/)
+  assert.match(result.cases,/已自动细分/)
+  assert.deepEqual(result.caseFiles.map(f=>f.name),['cases-api-1.md','cases-api-2.md','cases-ui-1.md'])
+  const lines=text=>text.split('\n').filter(l=>l.startsWith('- QA-'))
+  assert.deepEqual(result.caseFiles.flatMap(f=>lines(f.text)),lines(result.cases))
+  await writePlan(f.path,{id:'demo',plan:result.plan},0)
+  for(const file of result.caseFiles)assert.equal(readFileSync(join(f.path,'browser-reports','demo','round-1-'+file.name),'utf8'),file.text)
+})
+test('repeated cuts down to a single operation retry compactly, never execute an unfinished response',async t=>{
+  const {put,run,model,requests}=setup(t)
+  put('app.js','app.get("/api/cards",read)')
+  model((input,n)=>n<=3?tooLong:cover(input))
+  const result=await run()
+  assert.equal(result.percent,100,result.error)
+  assert.equal(requests.length,4)
+  assert.deepEqual(requests.map(r=>r.candidates.length),[2,1,1,1])
+  assert.equal(result.plan.design.drafts,1)
+  assert.equal(result.plan.design.manual[0].target,'/api/cards')
+  assert.match(result.cases,/按源码保留草稿/)
+  assert.deepEqual(result.plan.design.resources,[])
+  assert.ok(result.plan.design.cases.every(c=>c.layer==='UI'))
+  assert.doesNotMatch(JSON.stringify(result),/NEVER_PUBLISH/)
+})
+test('an exhausted model produces only bounded, non-executable drafts and never discards the rest of the repository',async t=>{
+  const {put,run,model,requests,call}=setup(t)
+  put('app.js',Array.from({length:8},(_,i)=>'app.get("/api/list'+i+'",read)').join('\n'))
+  model(()=>tooLong)
+  const {percent,plan,cases,id,error}=await run()
+  assert.equal(percent,100,error)
+  assert.ok(requests.length<12)
+  assert.equal(plan.design.drafts,9)
+  assert.equal(plan.design.manual.length,9)
+  assert.deepEqual(plan.design.cases,[])
+  assert.match(cases,/人工检查/)
+  const config={...(await call('status')).config,url:'http://localhost:4181/'}
+  await assert.rejects(call('save',{version:'',confirmed:true,id,hash:plan.hash,config}),/只有待适配/)
+})
+test('handles a silent cut, context overflow, excessive streams and compact recovery without swallowing ordinary model errors',async t=>{
+  const {put,run,model,requests}=setup(t)
+  put('app.js','app.get("/api/cards",read)')
+  for(const failure of ['{"cases":[{"title":"unfinished', {reason:{kind:'error',failure:{status:400,code:'context_length_exceeded'}}}, 'X'.repeat(200000)]){
+    requests.length=0
+    model((input,n)=>n===1?failure:cover(input))
+    const result=await run()
+    assert.equal(result.percent,100,result.error)
+    assert.equal(requests.length,3)
+    assert.equal(result.plan.design.splits,1)
+    assert.equal(result.plan.design.cases.length,2)
+  }
+  requests.length=0
+  model((input,n)=>n===1?tooLong:{reason:{kind:'error',failure:{status:403,code:'max_tokens'}}})
+  const stopped=await run()
+  assert.equal(requests.length,2)
+  assert.match(stopped.error,/第 1 .*分段 1.1.*403/)
 })
 test('a delivery mention of design alone does not select an unrelated article',async t=>{
   const {put,g,call}=setup(t)

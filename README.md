@@ -1,12 +1,12 @@
 # DSH-AgentTeams · 智能体与团队
 
-> **v0.53.0** 浏览器验收按业务模块生成 API 和页面测试，自动合并重复项。生成失败时查看出错阶段、模块、字段及修复建议，点「保留选择并重试」。团队面板还支持从主会话总结知识、导入文件，以及汇总主会话和成员用量。参见[验收指南与可运行示例](docs/browser-acceptance.md)。使用已配对的 Chrome 请同步更新[浏览器助手 v0.7.1](https://github.com/BAYMAX-1001/DSH-Browser/releases/tag/v0.7.1)。
+> **v0.53.1** 浏览器验收会自动拆分被截断的用例请求，保留已完成的部分。可下载完整用例，也可按 API、页面和人工检查分文件下载。未能生成完整场景的项目会保留为待核对草稿。团队面板还支持从主会话总结知识、导入文件，以及汇总主会话和成员用量。参见[验收指南与可运行示例](docs/browser-acceptance.md)。使用已配对的 Chrome 请搭配[浏览器助手 v0.7.1](https://github.com/BAYMAX-1001/DSH-Browser/releases/tag/v0.7.1)。
 
 在 DeepSeek Harness（DSH）Web 里选择一个固定团队，就能在原生会话中点名成员、并行分工、核对交付，也能把有依赖关系的工作编排成可审批、可回放、可按版本重跑的多步计划。
 
-**本手册对应 v0.53.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
+**本手册对应 v0.53.1** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
 
-[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.0/DSH-AgentTeams-0.53.0-web.zip) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.0/DSH-AgentTeams-0.53.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.53.0) · [单文件 README](https://raw.githubusercontent.com/BAYMAX-1001/DSH-AgentTeams/main/README.md) · [反馈问题](https://github.com/BAYMAX-1001/DSH-AgentTeams/issues)
+[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.1/DSH-AgentTeams-0.53.1-web.zip) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.1/DSH-AgentTeams-0.53.1-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.53.1/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.53.1) · [单文件 README](https://raw.githubusercontent.com/BAYMAX-1001/DSH-AgentTeams/main/README.md) · [反馈问题](https://github.com/BAYMAX-1001/DSH-AgentTeams/issues)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 >
@@ -99,8 +99,8 @@
 
 | 场景 | 选择 | 里面有什么 |
 | --- | --- | --- |
-| 只在 DSH Web 使用 | `DSH-AgentTeams-0.53.0-web.zip` | `plugin/`、只读检查脚本、Windows 启动脚本、可选 QQ 转接脚本、验收指南与两个本地示例 |
-| 阅读源码、做二次开发、执行测试 | `DSH-AgentTeams-0.53.0-source.zip` 或仓库 | 含测试和文档。GitHub 自动生成的源码归档与手工发布的 ZIP 是不同文件 |
+| 只在 DSH Web 使用 | `DSH-AgentTeams-0.53.1-web.zip` | `plugin/`、只读检查脚本、Windows 启动脚本、可选 QQ 转接脚本、验收指南与两个本地示例 |
+| 阅读源码、做二次开发、执行测试 | `DSH-AgentTeams-0.53.1-source.zip` 或仓库 | 含测试和文档。GitHub 自动生成的源码归档与手工发布的 ZIP 是不同文件 |
 | 给另一个智能体提供使用说明 | 仓库根目录 `README.md` 的原始文件 | 当前这份完整操作文档，可单独保存。若离线缺少截图，仍可据文字和示例操作 |
 
 要求 Node.js **≥ 22.13**。插件清单声明 DSH `^0.3.0-rc.2`。已验证的组合是 Windows、DSH **0.3.0-rc.2 Web** 和 Node.js **24.24.0**。其他宿主版本请先在隔离环境验证。需要已安装的 DSH 和可用模型，无需额外的 Docker、独立数据库服务或 QQ 机器人。
@@ -111,8 +111,8 @@
 2. 从本页顶部下载 Web ZIP 和同一发行版的 `SHA256SUMS.txt`。以下 PowerShell 命令在下载目录运行，逐字符比较 Web 包摘要。缺少校验行或计算结果不符时停止。
 
 ```powershell
-$zip = 'DSH-AgentTeams-0.53.0-web.zip'
-$match = Select-String -LiteralPath .\SHA256SUMS.txt -Pattern '^([0-9a-fA-F]{64})\s+DSH-AgentTeams-0\.53\.0-web\.zip$'
+$zip = 'DSH-AgentTeams-0.53.1-web.zip'
+$match = Select-String -LiteralPath .\SHA256SUMS.txt -Pattern '^([0-9a-fA-F]{64})\s+DSH-AgentTeams-0\.53\.1-web\.zip$'
 if (@($match).Count -ne 1) { throw '校验文件缺少唯一的 Web 包记录' }
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $match.Matches[0].Groups[1].Value) { throw 'SHA-256 不一致' }
 Write-Output 'Web 包校验通过'
@@ -388,7 +388,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ## 08 工具索引
 
-下表覆盖 v0.53.0 原生团队群注册的 **13 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
+下表覆盖 v0.53.1 原生团队群注册的 **13 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
 
 | 工具 | 典型调用者 | 输入 | 何时使用 |
 | --- | --- | --- | --- |
@@ -850,7 +850,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 | 本群指定成员 | 只给某位成员的经验或说明 | 指定成员在当前群内使用，不能自行转发 |
 | 该团队的全部群聊 | 各会话都应采用的公开规范 | 同一团队其他群也可能收到，保存前检查敏感信息 |
 
-先核对原文，选择消息 **••• → 保存到知识库** 或 **团队面板 → 知识库 → 从交付中找结论**。编辑标题、内容和适用范围后由用户确认保存。0.53.0还支持 **••• → 总结到知识库** 和多选主会话消息。模型可以返回 Markdown 或纯文本。也可以点 **用选中原文编辑**。在 **知识库 → 上传文件** 预览并确认导入文档。新笔记与文档默认限于当前工作区，在源工作区可以共享到全部工作区或撤回共享。其他范围的更改请另存并确认。
+先核对原文，选择消息 **••• → 保存到知识库** 或 **团队面板 → 知识库 → 从交付中找结论**。编辑标题、内容和适用范围后由用户确认保存。0.53.1还支持 **••• → 总结到知识库** 和多选主会话消息。模型可以返回 Markdown 或纯文本。也可以点 **用选中原文编辑**。在 **知识库 → 上传文件** 预览并确认导入文档。新笔记与文档默认限于当前工作区，在源工作区可以共享到全部工作区或撤回共享。其他范围的更改请另存并确认。
 
 - 自动候选来自本群直接点名的有效交付或负责人明确通过验收的分工。带来源的候选只能存为本群或本群指定成员的知识，不能直接存为全队共享。候选需要人核对，模型的猜测不应变成长期事实。
 - 标题最多 80 字符，正文最多 2,000 字符。每个工作区共享笔记最多 60 条，每群本群知识和成员经验合计最多 60 条。定期清理过时规则。
@@ -891,7 +891,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ### 配额和计费
 
-在 **智能体与团队 → 用量与审计** 查看档案与模型统计、计价、累计预算及最近操作。**团队面板 → 成员用量** 在 0.53.0中汇总当前主会话和成员分工的已上报 Token。展开后第一行是「负责人 · 主会话」，包含派发、核对回执和直接回复等模型请求。其他行按成员汇总分工，同一分工只算一次。以原始数值相加后换算为万，未上报的部分单独标注。此处显示用量，费用和预算仍看审计页。
+在 **智能体与团队 → 用量与审计** 查看档案与模型统计、计价、累计预算及最近操作。**团队面板 → 成员用量** 在 0.53.1中汇总当前主会话和成员分工的已上报 Token。展开后第一行是「负责人 · 主会话」，包含派发、核对回执和直接回复等模型请求。其他行按成员汇总分工，同一分工只算一次。以原始数值相加后换算为万，未上报的部分单独标注。此处显示用量，费用和预算仍看审计页。
 
 | 设置 | 默认或范围 | 实际影响 |
 | --- | --- | --- |
@@ -982,7 +982,7 @@ node qq-bridge.mjs --check
 
 ### 给渠道开发智能体的接入约定
 
-完整指南在 **设置 → 消息渠道 → 接入指南 → 复制给智能体**，也可阅读 [CHANNEL_ADAPTER.md](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.0/plugin/CHANNEL_ADAPTER.md)。仅持有本 README 时也可以按下面的契约设计和测试。
+完整指南在 **设置 → 消息渠道 → 接入指南 → 复制给智能体**，也可阅读 [CHANNEL_ADAPTER.md](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.1/plugin/CHANNEL_ADAPTER.md)。仅持有本 README 时也可以按下面的契约设计和测试。
 
 **第一步**，明确目标平台、网关项目、登录身份、访问控制、普通入站消息如何打开 DSH 会话，以及回复怎样送回原来源。在网关现有 `package.json` 的 `dsh` 字段中合并渠道声明，不要覆盖现有 bundle 和入口。
 
@@ -1205,7 +1205,7 @@ Write-Output $dest
 node --test tests/*.test.mjs
 ```
 
-在 v0.53.0 的 Windows 验证环境中，上述套件共 **533 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
+在 v0.53.1 的 Windows 验证环境中，上述套件共 **537 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
 
 **集成测试** 需要可用的 DSH 安装。默认读取当前目录的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。若安装在其他位置，可用下面的 PowerShell 示例设置当前进程的 `DSH_BIN`，将路径改成实际的 `lib/bin.js`，不要填 `dsh.cmd` 或插件目录。
 
@@ -1236,7 +1236,7 @@ node tests/resume-integration.mjs
 
 ### 源码定位
 
-遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 [v0.53.0 源码](https://github.com/BAYMAX-1001/DSH-AgentTeams/tree/v0.53.0)。
+遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 [v0.53.1 源码](https://github.com/BAYMAX-1001/DSH-AgentTeams/tree/v0.53.1)。
 
 | 模块 | 主要文件 | 查什么 |
 | --- | --- | --- |
@@ -1259,6 +1259,7 @@ node tests/resume-integration.mjs
 
 | 版本阶段 | 阅读旧截图或旧教程时需要知道的变化 |
 | --- | --- |
+| v0.53.1 | 模型输出被截断时自动细分当前段，支持分文件下载和人工核对草稿 |
 | v0.53.0 | 分模块生成验收用例、自动纠错和失败定位，支持工作区知识库、项目设置、成员与主会话用量汇总 |
 | v0.49.7 | 多步计划横向调用链、上下游高亮、节点跳转和执行回放。团队面板重新布局，会话显示移到更多菜单 |
 | v0.49.5 | 重复启动保护、组件独立注册、前后台加载检查、不同阶段的权限查询与回执文件授权 |
@@ -1275,6 +1276,6 @@ node tests/resume-integration.mjs
 
 我是否在正确的主会话或分支？实际接收人、原问题与授权是否相符？用户要的是操作、计划还是状态？每个已完成结论是否有可核对的结果？还有没有未处理审批、未验证文件或可能重复的副作用？只把能确认的答案、产物和必要的未决事项交给用户。
 
-[返回智能体速读](#01-智能体先读) · [版本内操作说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.0/plugin/README.md) · [渠道接入指南](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.0/plugin/CHANNEL_ADAPTER.md) · [所有发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases)
+[返回智能体速读](#01-智能体先读) · [版本内操作说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.1/plugin/README.md) · [渠道接入指南](https://github.com/BAYMAX-1001/DSH-AgentTeams/blob/v0.53.1/plugin/CHANNEL_ADAPTER.md) · [所有发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases)
 
 DSH-AgentTeams 是独立的社区插件。

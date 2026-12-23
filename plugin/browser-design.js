@@ -136,8 +136,30 @@ export function designMarkdown(plan){
 }
 export function casesMarkdown(plan){
   const d=plan.design
-  return ['# 本次验收用例',d.version,...['API','UI'].flatMap(layer=>['## '+layer,...d.cases.filter(c=>c.layer===layer).map(c=>'- '+c.id+'　'+(c.root||'')+'　'+c.label+(c.steps?.length?'。'+c.steps.join(' → '):'')+(c.goal?'。场景目标 · '+c.goal:'')+'。自动断言 · '+c.expected)]),
-    ...(d.manual?.length?['## 人工检查',...d.manual.map(m=>'- '+[m.title,m.target,m.steps?.join(' → '),m.expected,m.reason].filter(Boolean).join(' · '))]:[]),
+  return ['# 本次验收用例',d.version,...caseGroups(d).flatMap(g=>['## '+g.title,...g.lines]),
     ...(d.notes?.length?['## 生成说明',...d.notes]:[]),
     ...(d.uncovered.length?['## 暂无自动化覆盖',d.uncovered.join('、')]:[])].join('\n\n')+'\n'
+}
+function caseGroups(d){
+  const groups=['API','UI'].map(layer=>({
+    key:layer.toLowerCase(),title:layer,
+    lines:d.cases.filter(c=>c.layer===layer).map(c=>'- '+c.id+'　'+(c.root||'')+'　'+c.label+
+      (c.steps?.length?'。'+c.steps.join(' → '):'')+(c.goal?'。场景目标 · '+c.goal:'')+'。自动断言 · '+c.expected)
+  }))
+  if(d.manual?.length)groups.push({key:'manual',title:'人工检查',lines:d.manual.map(m=>
+    '- '+[m.title,m.target,m.steps?.join(' → '),m.expected,m.reason].filter(Boolean).join(' · '))})
+  return groups
+}
+// Build the smaller files from the reviewed, deduplicated plan, including
+// dependencies. The full document remains the canonical export.
+export function caseFiles(plan){
+  const files=[]
+  for(const {key,title,lines} of caseGroups(plan.design)){
+    for(let i=0;i<lines.length;i+=12){
+      const part=i/12+1,label=title+(lines.length>12?' · 第 '+part+' 份':'')
+      const text=['# 验收用例 · '+label,plan.design.version,...lines.slice(i,i+12)].join('\n\n')+'\n'
+      files.push({name:'cases-'+key+'-'+part+'.md',label,text})
+    }
+  }
+  return files.length>1?files:[]
 }

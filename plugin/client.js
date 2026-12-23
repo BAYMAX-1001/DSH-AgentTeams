@@ -6739,7 +6739,7 @@ window.__ModuleLoader__.load({
         const [plan,preview]=useState(null),[busy,lock]=useState(false),[error,report]=useState(''),[consent,confirm]=useState(false)
         const [modified,mark]=useState(false),[repo,selectRepo]=useState(''),[adding,add]=useState(false)
         const locationVersion=useRef('')
-        const receive=result=>{preview({...result.plan,generation:result.id,designText:result.design,casesText:result.cases});confirm(false)}
+        const receive=result=>{preview({...result.plan,generation:result.id,designText:result.design,casesText:result.cases,caseFiles:result.caseFiles});confirm(false)}
         const invalidate=()=>{preview(null);confirm(false);mark(true)}
         const request=useRef(0),version=useRef(''),previousRun=useRef('')
         const call=(op,params)=>api('browserCheck',{session:sid,bindingId:data.bindingId,team:data.team,op,...params})
@@ -6836,11 +6836,13 @@ window.__ModuleLoader__.load({
               plan?.design&&h('article',null,h('strong',null,(plan.generation?'待确认':'已授权')+'用例集 · 自动 '+plan.design.cases.length+' 项 · 人工 '+(plan.design.manual?.length||0)+' 项'),
                 box('at9-subtle',plan.ai?.model+' · 交付版本 '+plan.hash.slice(0,8)),
                 box('at9-subtle',plan.count+' 份文件 · '+plan.design.docs.length+' 份文档 · '+plan.design.tests.length+' 份测试文件'+(plan.limited?' · 达到扫描上限':'')),
-                plan.design.batches&&box('at9-subtle','已分析 '+plan.design.batches+' 批 · 自动合并 '+plan.design.duplicates+' 条重复用例'),
+                plan.design.batches&&box('at9-subtle','已分析 '+plan.design.batches+' 批'+(plan.design.parts>plan.design.batches?' · 分 '+plan.design.parts+' 段':'')+' · 合并 '+plan.design.duplicates+' 条重复用例'),
                 !!plan.design.notes?.length&&h('details',{open:true},h('summary',null,'生成说明 · '+plan.design.notes.length),
                   box('at52-pick',...plan.design.notes.map((msg,i)=>h('p',{key:i},msg)))),
                 box('at9-links',btn('下载设计文档',()=>download(plan.hash+'-design.md',plan.designText),'at9-link'),
                   btn('下载测试用例',()=>download(plan.hash+'-cases.md',plan.casesText),'at9-link')),
+                !!plan.caseFiles?.length&&h('details',null,h('summary',null,'分文件下载 · '+plan.caseFiles.length+' 份'),
+                  box('at9-links',...plan.caseFiles.map(f=>btn(f.label,()=>download(plan.hash+'-'+f.name,f.text),'at9-link')))),
                 h('details',null,h('summary',null,'设计依据与变更文件'),
                   ...[['本次变更',plan.changed],['前端',plan.front],['后端',plan.back],['参考资料',[...plan.design.docs,...plan.design.tests].map(x=>x.path)]].map(([label,files])=>
                     h('p',{key:label},label+' · '+(files.join('、')||'未发现')))),
@@ -6860,8 +6862,8 @@ window.__ModuleLoader__.load({
                     ...(m.steps||[]).map((s,j)=>h('div',{key:j},(j+1)+'. '+s)),
                     h('div',null,'预期 · '+m.expected)))),
                 !plan.design.cases.length&&box('at9-subtle','仅生成了人工场景。可下载用例，未启动浏览器或授权任何请求。'),
-                !plan.design.resources.length&&box('at9-error','未找到可信接口定义，接口覆盖将标为待确认。'),
-                !!plan.design.uncovered.length&&box('at9-error','待补充覆盖 · '+plan.design.uncovered.join('、')),
+                !plan.design.resources.length&&box('at9-subtle','本次没有可自动执行的接口检查。'),
+                !!plan.design.uncovered.length&&box('at9-subtle','待补充覆盖 · '+plan.design.uncovered.join('、')),
                 ...plan.design.resources.map(r=>h('div',{key:r.root},h('b',null,r.root+' · '+(r.write?'本轮数据可写':'仅读取')),
                   box('at9-subtle',r.methods.join('、')||'GET '+r.list)))),
               select('执行方式','mode',[['isolated','隔离 Chrome'],['paired','浏览器助手 · 已配对 Chrome']]),
@@ -7013,7 +7015,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.53.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.53.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

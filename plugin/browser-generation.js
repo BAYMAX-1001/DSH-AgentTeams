@@ -1,12 +1,13 @@
 import {randomUUID} from 'node:crypto'
 import {need,Notice,field} from './store.js'
-import {buildDesign,contracts,designMarkdown,casesMarkdown} from './browser-design.js'
+import {buildDesign,contracts,designMarkdown,casesMarkdown,caseFiles} from './browser-design.js'
 import {scanProject} from './browser-project.js'
 import {collect} from './browser-inputs.js'
 import {repository} from './browser-locations.js'
 import {fingerprint} from './workspace-knowledge.js'
-import {generateJSON,leader,redact,ResponseFormatError} from './team-generation.js'
-import {modules,interpret,applyBatches,PlanFormatError} from './browser-scenarios.js'
+import {generateJSON,leader,redact} from './team-generation.js'
+import {modules,interpret,applyBatches} from './browser-scenarios.js'
+import {generatePages} from './browser-pages.js'
 import {operations} from './browser-journey.js'
 
 const prompt='AT_QA_PLAN_V2\n结合所选设计文档、实现和原用例独立设计中文回归场景，说明操作和预期。按本批业务模块覆盖正常、异常与边界。'+
@@ -14,11 +15,11 @@ const prompt='AT_QA_PLAN_V2\n结合所选设计文档、实现和原用例独立
   '可验证的场景附加 candidates 中唯一的 id，或仅用 target 精确引用已有 GET 路径（例如 GET /api/items）。不重复使用 id。'+
   '仅 API list 可以附加 field（响应顶层字段），仅 UI open 可以附加 visible（页面短文本）。不要填写无关字段。'+
   '超出原有操作的场景可不填 id，放入 manual，格式同 cases。小程序原生操作、自定义业务请求和不能自动断言的场景都应保留为人工用例。'+
-  '资料不足时注明待核对。禁止编造接口、权限、凭据或执行代码。每个场景最多三步。'
+  '资料不足时注明待核对。禁止编造接口、权限、凭据或执行代码。只设计当前分段内的场景。每个场景最多三步，每步不超过 40 字，预期不超过 60 字。人工场景选最重要的三项。'
 const stepHint=percent=>percent<=10?'检查所选仓库是否存在、可读，重新识别项目。':
   percent<=30?'核对文档版本、格式和大小，重新选择出错的资料。':
   percent<=45?'检查项目模块、负责人模型和团队绑定。':
-  percent<95?'保留当前资料后可重试，或减少资料、缩小需求范围、更换负责人模型。':'核对执行范围和代码版本后重新生成。'
+  percent<95?'可保留选择重试，若仍失败请按提示检查负责人模型。':'核对执行范围和代码版本后重新生成。'
 function failure(e,state){
   const code=({ENOENT:'文件已移动或不存在',EACCES:'没有读取权限',EPERM:'没有访问权限',EBUSY:'文件正在被占用'})[e?.code]
   const reason=e instanceof Notice?e.message:code||'插件处理异常，请查看 DSH 服务日志'
@@ -36,6 +37,9 @@ async function prepare(room,r,p,baseline,job){
   const requirement=field(p.requirement||'',1200,true)
   const phase=(percent,message,extra={})=>{
     job.ctrl.signal.throwIfAborted()
+    // Multiple calls can take longer than a preview's lifetime. Expire
+    // idle jobs, then allow the full review window after the last page.
+    job.timer.refresh()
     job.state={id:job.id,percent,message,...extra}
   }
   phase(10,'扫描仓库和交付中心')
@@ -46,7 +50,8 @@ async function prepare(room,r,p,baseline,job){
   plan.steps=operations
   const d=plan.design=buildDesign(inputs,plan,requirement)
   const originalContracts=contracts(d)
-  const batches=modules(d),results=[],recoveries=[]
+  const batches=modules(d),results=[]
+  let splits=0
   const agent=leader(room,r)
   const verify=()=>{
     job.ctrl.signal.throwIfAborted()
@@ -55,41 +60,43 @@ async function prepare(room,r,p,baseline,job){
     const now=leader(room,r)
     need(now.id===agent.id&&now.provider===agent.provider&&now.model===agent.model,'负责人模型已更改，请重新生成')
   }
-  const documents=excerpts(refs,18000)
   const changed=new Set(plan.changed)
   for(const [index,b] of batches.entries()){
-    const files=new Set(b.resources.flatMap(r=>r.sources))
-    const score=s=>Number(files.has(s.name))*8+Number(s.service||s.ui||s.mini)*2+Number(changed.has(s.name))
-    const source=main.slice().sort((a,b)=>score(b)-score(a)).slice(0,16)
-    const candidates=b.cases.map(({id,layer,key,root,label,expected})=>({id,layer,key,root,label,expected}))
-    const context={goal:redact(requirement),documents,code:excerpts(source,14000),modules:b.names,candidates,
-      custom:index?[]:d.pending,miniPages:index?[]:d.miniPages}
     const batch='第 '+(index+1)+' / '+batches.length+' 批 · '+b.names.join('、')
-    const progress=n=>50+Math.floor(44*(index+n)/batches.length)
-    let correction=''
-    for(let attempt=1;attempt<=2;attempt++){
-      verify()
-      const info={batch,attempt}
-      const msg=attempt===1?'负责人模型正在设计测试场景':'模型正在纠正格式'
-      phase(progress(attempt===1?0:0.6),msg,info)
-      try{
-        const reply=await generateJSON(room,r,prompt+correction,context,job.ctrl.signal,()=>{
-          if(job.state.message===msg)phase(progress(attempt===1?0.3:0.75),'接收模型返回的用例',info)
-        })
-        phase(progress(attempt===1?0.5:0.9),'校验用例字段和执行范围',info)
-        results.push(interpret(b,reply))
-        break
-      }catch(e){
-        if(!(e instanceof PlanFormatError||e instanceof ResponseFormatError)||attempt===2)throw e
-        recoveries.push(batch+' · '+e.message+'，已自动纠正。')
-        correction='\n上一次输出未通过校验。'+e.message+'。请重新输出完整、简洁的 JSON，不确定的场景保留为人工检查。'
+    const page={cases:b.cases,custom:index?[]:d.pending,miniPages:index?[]:d.miniPages}
+    const generated=await generatePages({page,names:b.names,verify,
+      phase(fraction,message,part,attempt){
+        const percent=50+Math.floor(44*(index+fraction)/batches.length)
+        phase(Math.max(job.state.percent,percent),message,{batch:batch+' · '+part,attempt})
+      },
+      request(part,{depth,brief,correction},streaming){
+        const roots=new Set(part.cases.map(c=>c.root))
+        const files=new Set([...b.resources.filter(r=>roots.has(r.root)),...part.custom].flatMap(r=>r.sources).concat(part.miniPages))
+        const score=s=>Number(files.has(s.name))*8+Number(s.service||s.ui||s.mini)*2+Number(changed.has(s.name))
+        const factor=brief?0.08:Math.max(0.15,0.6**depth)
+        const source=main.slice().sort((a,b)=>score(b)-score(a)).slice(0,Math.ceil(16*factor))
+        const candidates=part.cases.map(({id,layer,key,root,label,expected})=>({id,layer,key,root,label,expected}))
+        const context={goal:redact(requirement),documents:excerpts(refs,18000*factor),code:excerpts(source,14000*factor),
+          modules:b.names,candidates,custom:part.custom,miniPages:part.miniPages}
+        const instruction=brief?'\n仅返回一条，标题、操作和预期各一句，合计不超过 60 字。':
+          depth?'\n只生成当前分段的精简用例，勿补写其他模块。':''
+        const fix=correction?'\n上一次输出未通过校验。'+correction+'。请重新输出完整、简洁的 JSON。':''
+        return generateJSON(room,r,prompt+instruction+fix,context,job.ctrl.signal,streaming)
       }
-    }
+    })
+    splits+=generated.splits
+    for(const result of generated.results)results.push({...result,batch:index+1})
   }
   phase(95,'合并用例并检查执行范围')
   verify()
   applyBatches(plan,results)
-  d.notes.unshift(...recoveries,...(scan.warnings||[]))
+  d.batches=batches.length
+  d.parts=results.length
+  d.splits=splits
+  d.drafts=results.reduce((n,r)=>n+(r.drafts||0),0)
+  d.notes.unshift(...(scan.warnings||[]))
+  if(splits)d.notes.unshift('已自动细分并合并用例，完整结果可一次下载。')
+  if(d.drafts)d.notes.unshift(d.drafts+' 项仅有源码草稿，请在人工检查中核对。')
   if(d.mini)d.notes.unshift('已识别小程序，原生页面操作需在小程序环境验证。浏览器只检查可访问的 Web 页面及其同源接口。')
   if(d.omitted)d.notes.push('另有 '+d.omitted+' 个资源超出本次扫描范围，请按子目录分别生成。')
   const sourceHash=plan.hash
@@ -97,9 +104,9 @@ async function prepare(room,r,p,baseline,job){
   plan.ai={model:agent.model,repo,meta,sourceHash,rootHash:fingerprint(root),contracts:originalContracts}
   job.plan=plan
   job.requirement=requirement
-  phase(100,'测试用例集已生成')
+  phase(100,d.drafts?'已整理用例，含待核对草稿':'测试用例集已生成')
 }
-export const preview=plan=>({plan,design:designMarkdown(plan),cases:casesMarkdown(plan)})
+export const preview=plan=>({plan,design:designMarkdown(plan),cases:casesMarkdown(plan),caseFiles:caseFiles(plan)})
 export class Generation{
   constructor(room){this.room=room;this.jobs=new Map()}
   close(){

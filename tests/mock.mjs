@@ -137,7 +137,9 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const generated=recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
   const summary=recent.includes('总结主会话中可复用的已确认结论')&&'# 计量约定\n\n合计包含主会话和成员分工。'
-  const text = (generated&&recent.includes('INVALID-SCENARIO-53')&&scenarioFailures++<2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+  const scenario=generated&&recent.includes('INVALID-SCENARIO-53')?++scenarioFailures:0
+  const cut=scenario===3
+  const text = (cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
@@ -208,7 +210,7 @@ export const mock=http.createServer(async(req,res)=>{
       return res.end('data: [DONE]\n\n')
     }
   }
-  for(const [delta,finish_reason] of [[{role:'assistant',content:text},null],[{},'stop']]) res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+  for(const [delta,finish_reason] of [[{role:'assistant',content:text},null],[{},cut?'length':'stop']]) res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta,finish_reason}]})+'\n\n')
   res.write('data: '+JSON.stringify({...base,choices:[],usage:{prompt_tokens:16,completion_tokens:6,total_tokens:22}})+'\n\n')
   res.end('data: [DONE]\n\n')
 }).listen(39183,'127.0.0.1',()=>console.log('Mock ready'))

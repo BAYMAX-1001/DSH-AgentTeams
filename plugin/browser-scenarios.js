@@ -28,7 +28,7 @@ export function modules(d){
   }
   if(!batches.length)batches.push({names:['项目'],resources:[],cases:[]})
   for(const c of d.cases.filter(c=>!c.root)){
-    let target=batches.find(b=>b.cases.length<32)
+    let target=batches.find(b=>b.cases.length<8)||batches.find(b=>b.cases.length<32)
     if(!target){
       target={names:['项目'],resources:[],cases:[]}
       batches.push(target)
@@ -107,7 +107,7 @@ export function applyBatches(plan,results){
       if(manual.has(key))duplicates++
       else manual.set(key,item)
     }
-    for(const msg of result.notes)d.notes.push('第 '+(i+1)+' 批 · '+msg)
+    for(const msg of result.notes)d.notes.push('第 '+(result.batch||i+1)+' 批 · '+msg)
   }
   if(duplicates)d.notes.unshift('已合并 '+duplicates+' 条重复用例。')
   d.manual=[...manual.values()]

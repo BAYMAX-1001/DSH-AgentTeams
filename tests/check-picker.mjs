@@ -107,6 +107,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(within+".querySelector('.at53-diagnostic')==null")
       console.log('Generation failure displays batch, phase and invalid field after one correction')
       await until(within+".innerText.includes('接口验证')&&"+within+".innerText.includes('页面操作')")
+      assert.match(await read(within+'.innerText'),/已自动细分并合并用例/)
+      assert.doesNotMatch(await read(within+'.innerText'),/INCOMPLETE-531|输出上限|生成失败/)
+      const parts="[..."+within+".querySelectorAll('details')].find(d=>d.querySelector('summary')?.innerText.includes('分文件下载'))"
+      await click(parts+".querySelector('summary')")
+      assert.deepEqual(await read("[..."+parts+".querySelectorAll('button')].map(b=>b.innerText)"),['API','UI'])
+      console.log('Provider length limit recovered automatically with separate API and UI downloads')
       assert.equal(await read(within+".innerText.includes('集合接口')"),false)
       assert.ok(await read(within+".querySelector('progress').value===100"))
       assert.ok(await read(within+".innerText.includes('2 份文档')"))

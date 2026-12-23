@@ -9,6 +9,11 @@ export function leader(room,r){
   need(agent?.provider&&agent.model,'请先为负责人配置可用模型')
   return agent
 }
+// Callers that can partition the work handle a cut reply separately from
+// malformed JSON. Never attach the untrusted partial response to the error.
+export class GenerationLimit extends Notice {
+  constructor(){super('模型未完成本次输出')}
+}
 async function generateText(room,r,prompt,data,signal,streaming){
   const {model,provider,id}=leader(room,r)
   need(room.ctx?.llm?.stream,'DSH 模型服务不可用，请检查负责人模型')
@@ -23,17 +28,18 @@ async function generateText(room,r,prompt,data,signal,streaming){
       if(event.type==='block-end'&&event.block?.type==='text')blocks+=event.block.text||''
       if(event.type==='finish'){reason=event.reason;break}
       if(part||blocks)streaming?.()
-      need(part.length+blocks.length<200000,'模型输出过长，请缩小范围')
+      if(part.length+blocks.length>=200000)throw new GenerationLimit()
     }
   }catch(e){
     if(e instanceof Notice)throw e
     throw new Notice(stop.aborted?'生成已取消或超时，请重试':'负责人模型请求失败，请检查 DSH 模型配置')
   }
   const status=reason?.failure?.status
-  if(reason?.kind==='max-tokens')throw new ResponseFormatError('模型输出未完成，达到输出上限，请缩小本次需求范围')
+  need(!stop.aborted,'生成已取消或超时，请重试')
+  if(reason?.kind==='max-tokens'||reason?.kind==='length')throw new GenerationLimit()
   if(reason?.kind==='error'){
-    const why=status===429?'调用频率或额度受限，请稍后重试':status===401||status===403?'请核对负责人模型的凭据及访问权限':
-      /context|too.long|input.limit/i.test(reason.failure?.code||'')?'上下文超限，请减少所选文档或使用长上下文模型':'请检查 DSH 负责人模型服务'
+    if(![401,403,429].includes(status)&&/context[_-]?(length|window|limit)|too.long|input.limit|max[_-]?tokens/i.test(reason.failure?.code||''))throw new GenerationLimit()
+    const why=status===429?'调用频率或额度受限，请稍后重试':status===401||status===403?'请核对负责人模型的凭据及访问权限':'请检查 DSH 负责人模型服务'
     throw new Notice('模型请求失败'+(Number.isInteger(status)?'（HTTP '+status+'）':'')+'，'+why)
   }
   need(reason?.kind==='stop',reason?.kind==='refusal'?'模型拒绝生成，请检查本次需求和资料':
@@ -53,6 +59,11 @@ function unpack(text){
 export class ResponseFormatError extends Notice {}
 export async function generateJSON(room,r,prompt,data,signal,streaming){
   const text=await generateText(room,r,prompt+'\n只输出一个 JSON 对象。',data,signal,streaming)
+  // Some adapters signal stop even when the JSON stream ends mid-array.
+  if(/^(?:\x60{3}(?:json)?\s*)?\{\s*"(?:cases|manual)"\s*:\s*\[/i.test(text)){
+    try{JSON.parse(text.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''))}
+    catch(e){if(/unexpected end|unterminated string/i.test(e.message))throw new GenerationLimit()}
+  }
   const result=unpack(text)
   if(result&&typeof result==='object'&&!Array.isArray(result))return result
   if(!text)throw new ResponseFormatError('模型未返回可见正文，请检查模型的输出设置')

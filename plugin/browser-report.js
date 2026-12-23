@@ -1,6 +1,6 @@
 import {writeFile,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
-import {designMarkdown,casesMarkdown} from './browser-design.js'
+import {designMarkdown,casesMarkdown,caseFiles} from './browser-design.js'
 
 export async function writePlan(base,run,index){
   const folder=join(base,'browser-reports',run.id)
@@ -9,6 +9,9 @@ export async function writePlan(base,run,index){
     const text=format(run.plan)
     await writeFile(join(folder,'round-'+(index+1)+'-'+file),text)
     await writeFile(join(folder,file),text)
+  }
+  for(const file of caseFiles(run.plan)){
+    await writeFile(join(folder,'round-'+(index+1)+'-'+file.name),file.text)
   }
 }
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
