@@ -5,7 +5,7 @@ import {resumeReadOnly} from './resume-runtime.js'
 // A new RPC may only continue an acknowledged worker in the same DSH
 // branch. Never use a failure string (or model output) as replay authority.
 const reasons=new Map([
-  ['TIMEOUT','模型请求超时'],['STEP_TIMEOUT','成员单步超时'],
+  ['TIMEOUT','模型请求超时'],['STEP_TIMEOUT','成员单步超时'],['IDLE_TIMEOUT','成员无进展超时'],
   ['STREAM_CLOSED','响应流关闭'],['NETWORK','连接异常'],['SERVER','服务暂不可用'],
   ['RATE_LIMIT','请求限流'],['EMPTY_RESPONSE','模型未返回内容'],['INTERRUPTED','服务恢复']
 ])

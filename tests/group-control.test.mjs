@@ -8,6 +8,7 @@ import {TeamRoom} from '../plugin/teamroom.js'
 import {teamPresetId} from '../plugin/presets.js'
 import {Flow} from '../plugin/flow.js'
 import {GroupControl} from '../plugin/group-control.js'
+import {currentDeadline,markDeadlineProgress} from '../plugin/deadline.js'
 
 const models=['负责人','甲','乙','丙'].map(model=>({provider:'test',model,efforts:[]}))
 function fixture(t){
@@ -530,4 +531,75 @@ test('a missing binding still seals a crashed native task and a stale serial nod
   await f.flow.recover()
   assert.equal(f.db.detail(r.thread).status,'interrupted')
   assert.equal(f.calls.length,1)
+})
+
+function timedGroup(t,member,team){
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  const f=fixture(t)
+  const update=(id,params)=>f.db.save({...f.db.profiles().find(p=>p.id===id),...params},models)
+  update(f.a,member)
+  update(f.team,team)
+  const events=[]
+  f.room.group.monitor.deadline=e=>events.push(e)
+  return Object.assign(f,{events,tick:ms=>t.mock.timers.tick(ms)})
+}
+
+test('a group idle deadline renews on progress and rejects a late answer even before the timer callback',async t=>{
+  const f=timedGroup(t,{idleTimeout:30},{timeout:90,idleTimeout:20})
+  f.execute=({task,request})=>{
+    assert.equal(currentDeadline(task.run,request).reason,'idle')
+    f.tick(15000)
+    assert.equal(markDeadlineProgress(task.run,request),true)
+    f.tick(20001)
+    assert.equal(markDeadlineProgress(task.run,request),false)
+  }
+  const r=await f.post()
+  assert.equal((await f.wait(r)).status,'blocked')
+  assert.equal(f.db.get('SELECT error FROM work_times WHERE run=?',r.run).error,'团队无进展超时（20 秒）')
+  assert.deepEqual(f.events.map(e=>e.kind),['start','expired','failed'])
+  assert.equal(f.events[1].reason,'idle')
+  assert.equal(f.calls.length,1)
+  assert.equal(currentDeadline(r.run,f.calls[0].request),undefined)
+})
+
+test('a verified continuation gets fresh step time without restarting the team budget',async t=>{
+  const f=timedGroup(t,{retries:3,totalTimeout:50},{totalTimeout:20,retries:3})
+  f.execute=call=>{
+    if(!call.meta.resume){
+      const error=acknowledge(f,call)
+      f.tick(18000)
+      throw error
+    }
+    call.meta.checkResume()
+    const error=acknowledge(f,call)
+    f.tick(3000)
+    throw error
+  }
+  const r=await f.post()
+  assert.equal((await f.wait(r)).status,'blocked')
+  assert.equal(f.calls.length,2)
+  const starts=f.events.filter(e=>e.kind==='start')
+  assert.equal(starts.length,2)
+  assert.equal(starts[1].started,starts[0].started)
+  assert.equal(starts[1].deadline,starts[0].deadline)
+  assert.equal(starts[1].attemptStarted-starts[0].attemptStarted,18000)
+  assert.equal(f.events.find(e=>e.kind==='resuming').previousRequest,starts[0].request)
+  assert.equal(f.db.get('SELECT error FROM work_times WHERE run=?',r.run).error,'团队分工总超时（20 秒）')
+  assert.equal(f.events.at(-1).kind,'failed')
+})
+
+test('a recovered group cannot start a new attempt beyond its persisted assignment limit',async t=>{
+  const f=timedGroup(t,{totalTimeout:50},{totalTimeout:15})
+  f.flow.runtime.inspectRequest=()=>{throw Error('must not inspect an expired assignment')}
+  f.execute=call=>{acknowledge(f,call);throw new Notice('暂未确认')}
+  const r=await f.post()
+  await f.wait(r)
+  f.db.sql("UPDATE threads SET status='recovering' WHERE id=?",r.thread)
+  f.db.sql("UPDATE stages SET state='running' WHERE run=?",r.run)
+  f.db.sql('UPDATE work_times SET ended=NULL,error=NULL WHERE run=?',r.run)
+  f.tick(20000)
+  await f.flow.recover()
+  assert.equal((await f.wait(r)).status,'blocked')
+  assert.equal(f.calls.length,1)
+  assert.equal(f.db.get('SELECT error FROM work_times WHERE run=?',r.run).error,'团队分工总超时（15 秒）')
 })

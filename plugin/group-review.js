@@ -107,6 +107,9 @@ export class GroupReview{
   safeFailure(row,spec,snap,receipt){
     const {run,member,thread}=row
     const actor=snap.agents.find(a=>a.id===member)
+    // Automatic replacement must not turn an exhausted total budget into a
+    // brand-new run. An explicit user retry is still a separate decision.
+    if(receipt.code==='timeout'&&receipt.detail?.startsWith('团队分工总超时'))return false
     if(spec.retried||!actor?.retries||!snap.retries||!['timeout','network','rate'].includes(receipt.code)||
       receipt.toolCount||receipt.supplements.length||!receipt.actions.includes('retry'))return false
     if(this.db.get(`SELECT 1 FROM workspace_tool_events WHERE run=?

@@ -209,9 +209,10 @@ export class Store {
     const all = this.profiles().map(({memory,...profile})=>profile)
     const p = all.find(a => a.id === id)
     need(p, '未找到智能体或团队')
-    if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], timeout:p.timeout,retries:p.retries}
+    const limits={timeout:p.timeout,idleTimeout:p.idleTimeout,totalTimeout:p.totalTimeout,retries:p.retries}
+    if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], ...limits}
     const agents = p.members.map(m => ({...all.find(a => a.id === m.id), duty:m.duty}))
-    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval, timeout:p.timeout,retries:p.retries}
+    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval, ...limits}
   }
   list() {
     return this.all('SELECT id, owner, title, updated, status FROM threads ORDER BY updated DESC')

@@ -1,7 +1,8 @@
 // A continuation is an instruction in the original branch. Model text, tool
 // arguments, partial output and provider errors never become a new prompt.
 export const continuation='上轮执行中断。请在原任务和授权范围内，从本会话最后一个已确认的步骤继续，只完成剩余工作。复用已有结果，不要重复调用已完成的工具、重新派单或外发。若无法确认进度，请说明并暂停。'
-export const deadlineMarker=requestId=>'agent-teams/timeout/'+requestId
+export const deadlineMarker=(requestId,reason)=>'agent-teams/'+
+  (reason==='idle'?'idle-timeout':reason==='total'?'total-timeout':'timeout')+'/'+requestId
 
 const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch',
   'group_history','group_status','group_read_attachment','group_knowledge','group_permissions'])
@@ -20,6 +21,7 @@ function interruption(reason,requestId,{recover,timeout}={}){
     const cause=reason.reason
     if(cause?.kind==='disposed'&&recover)return 'INTERRUPTED'
     if((timeout||recover)&&cause?.kind==='hook'&&cause.reason===deadlineMarker(requestId))return 'STEP_TIMEOUT'
+    if((timeout||recover)&&cause?.kind==='hook'&&cause.reason===deadlineMarker(requestId,'idle'))return 'IDLE_TIMEOUT'
   }
   if(reason?.kind==='error'&&reason.error)return temporary(reason.error)
 }

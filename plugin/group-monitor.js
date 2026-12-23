@@ -1,5 +1,7 @@
 import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
+import {ExecutionLog} from './execution-log.js'
+import {markDeadlineProgress} from './deadline.js'
 import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
 
@@ -78,13 +80,21 @@ export class GroupMonitor{
     this.stop=new AbortController()
     this.compacting=new Map()
     installEvidence(this.db)
+    this.log=new ExecutionLog(this.db,markDeadlineProgress)
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_samples(
       run TEXT NOT NULL,request TEXT NOT NULL,seq INTEGER NOT NULL,data TEXT NOT NULL,
       PRIMARY KEY(run,request),FOREIGN KEY(run,request) REFERENCES group_deliveries(run,request));
       CREATE INDEX IF NOT EXISTS group_delivery_branch ON group_deliveries(branch,request);
       CREATE INDEX IF NOT EXISTS group_runs_kind ON team_session_runs(kind,created);`)
   }
-  close(){this.stop.abort()}
+  close(){this.stop.abort();this.log.close()}
+  deadline(event){
+    if(!this.stop.signal.aborted)this.log.deadline(event)
+  }
+  stream({agent,frame}){
+    if(this.stop.signal.aborted)return
+    try{this.log.stream(this.active.get(agent?.session),frame)}catch{}
+  }
   observe(session,event){
     if(this.stop.signal.aborted||session?.header?.origin!=='side'||count(event?.seq)===null)return
     try{
@@ -110,13 +120,16 @@ export class GroupMonitor{
           const previous=this.db.get('SELECT seq,data FROM group_samples WHERE run=? AND request=?',row.run,request)
           this.active.set(session,{run:row.run,request,seq:previous?.seq??event.seq,
             sample:previous?JSON.parse(previous.data):{scheduled:0,started:0,pending:null}})
+          if(!previous)this.log.event(this.active.get(session),event.type,Date.now())
         }
         return
       }
       const active=this.active.get(session)
-      if(!active||event.seq<=active.seq||!update(active.sample,event))return
+      if(!active||event.seq<=active.seq)return
       active.seq=event.seq
       if(event.type==='turn/end')this.active.delete(session)
+      if(event.type!=='user/message')this.log.event(active,event.type,Date.now())
+      if(!update(active.sample,event))return
       this.db.sql(`INSERT INTO group_samples VALUES(?,?,?,?) ON CONFLICT(run,request) DO UPDATE
         SET seq=excluded.seq,data=excluded.data WHERE excluded.seq>group_samples.seq`,
         active.run,active.request,event.seq,JSON.stringify(active.sample))
@@ -130,6 +143,7 @@ export class GroupMonitor{
   decorate(data){
     if(!data.projects.length)return
     const args=[data.sessionId,data.team]
+    const attachLog=this.log.views(...args)
     const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
     const projects=new Map(data.projects.map(p=>[p.run,p]))
     const decisions=new Map(),previous=new Map()
@@ -202,6 +216,7 @@ export class GroupMonitor{
         context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null},
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
+      attachLog(p.execution)
       // The compaction capability, version and branch ID are owner-only.
       p.compact=this.capability(p)
     }

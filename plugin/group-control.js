@@ -29,6 +29,8 @@ const failures=[
   [/模型|图片/i,'model','模型调用未完成','检查提供方、模型和输入类型。']
 ]
 function diagnose(reason){
+  if(/^团队无进展超时（\d{1,5} 秒）$/.test(reason))return {code:'timeout',detail:reason,advice:'时限内未观察到新进展，请核对最后一次模型或工具回执。'}
+  if(/^团队分工总超时（\d{1,5} 秒）$/.test(reason))return {code:'timeout',detail:reason,advice:'本次分工累计用时已达上限，请核对已有交付后再安排剩余步骤。'}
   if(/^团队单步超时（\d{1,5} 秒）$/.test(reason))return {code:'timeout',detail:reason,advice:'核对工具和审批进度。单步时限取团队和成员设置中的较小值。'}
   const [,code,detail,advice]=failures.find(([pattern])=>pattern.test(reason))||
     [null,'unknown','未收到完整交付','请查看成员原会话中的模型和工具执行记录。']

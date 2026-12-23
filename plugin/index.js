@@ -17,6 +17,7 @@ import {roomSnapshot} from './group-snapshot.js'
 import {Presets,personaPrefix} from './presets.js'
 import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
+import {generateAgent} from './agent-draft.js'
 import {Attention} from './attention.js'
 import {GroupAutomation} from './group-automation.js'
 import {BrowserChecks} from './browser-check.js'
@@ -30,7 +31,7 @@ const path = '/plugins/dsh-agent-teams-local/api'
 export const inject = ['webServer','llm','sessionController','sessions','tools','skills','workingDirectory','agents','agentPresets','workspaceRegistry','sessionQuery']
 
 const taskChanges=new Set(['worker','approve','resume','control','stop','hold','rework','intervene','direct','upload','memo','retryNative','followNative'])
-export async function dispatch(db,flow,runtime,p,env={}) {
+export async function dispatch(db,flow,runtime,p,env={},signal) {
   const write=taskChanges.has(p.action)
   if(['listTasks','openTask','archiveTask','createTask','followTask','sourcePreview','sourceApply','sourceRollback'].includes(p.action))
     await env.team.workspace.checkSource(p.session)
@@ -61,6 +62,7 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     if(saved?.kind==='team')try{ await env.team?.ensureRoom?.(id,saved) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：准备团队工作区失败：'+(e?.message||e)) }
   }
   switch (p.action) {
+    case 'generateAgent': return generateAgent(runtime,p,signal)
     case 'browserCheck': return env.browser.handle(p)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
     case 'list': {
@@ -111,6 +113,8 @@ export async function dispatch(db,flow,runtime,p,env={}) {
     case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
+    case 'groupAnswerMode': return env.team.group.answer.change(p)
+    case 'groupCompactMain': return env.team.group.answer.compact(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)
@@ -230,8 +234,19 @@ export function handler(call) {
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
           '浏览器验收仅向本机 DSH 所有者开放')
       }
+      if(params.action==='generateAgent'){
+        const controller=new AbortController()
+        const abort=()=>controller.abort()
+        res.once('close',abort)
+        try{
+          const result=await call(params,controller.signal)
+          if(!res.destroyed)send(200,result)
+        }finally{res.off('close',abort)}
+        return
+      }
       send(200,await call(params))
     } catch (e) {
+      if(res.destroyed)return
       send(e instanceof Notice ? 400 : 500, {error:e instanceof Notice ? e.message : '操作失败，请检查数据并刷新页面。'})
     }
   }
@@ -248,7 +263,7 @@ export function apply(ctx) {
   // Reserve the exact route before opening SQLite, starting timers or publishing state.
   let serve
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path,auth:'required',
-    handler:handler(p=>{need(serve,'团队服务正在初始化');return serve(p)})}),'teams.api')
+    handler:handler((p,signal)=>{need(serve,'团队服务正在初始化');return serve(p,signal)})}),'teams.api')
   const db = new Store(join(process.env.DSH_HOME || join(homedir(),'.dsh'),'agent-teams-local'))
   const presets = new Presets(ctx,db)
   const runtime = new DshRuntime(ctx,db,presets)
@@ -289,6 +304,7 @@ export function apply(ctx) {
     if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))
     team.group.monitor.observe(session,event)
   },{global:true})
+  ctx.on('agent/assistant-stream',event=>team.group.monitor.stream(event),{global:true})
   ctx.on('agent/inbox/claimed',event=>team.group.dispatch.claim(event),{global:true})
   ctx.on('agent/inbox/discarded',event=>team.group.dispatch.discard(event),{global:true})
   ctx.on('agent/status',({agent,status})=>{
@@ -402,7 +418,7 @@ export function apply(ctx) {
   },'teams.recovery')
   const env={ctx,presets,team,browser}
   browser.start()
-  serve=p=>dispatch(db,flow,runtime,p,env)
+  serve=(p,signal)=>dispatch(db,flow,runtime,p,env,signal)
   ctx.effect(()=>{
     try{return ctx.webServer.register({kind:'exact',path:checkPath,auth:'required',handler:uiCheck})}
     catch(e){ctx.logger?.warn?.('无法注册团队加载检查页：'+e.message)}

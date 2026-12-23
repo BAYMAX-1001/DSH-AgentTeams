@@ -137,15 +137,25 @@ export const mock=http.createServer(async(req,res)=>{
   }
   const generated=recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
   const summary=recent.includes('总结主会话中可复用的已确认结论')&&'# 计量约定\n\n合计包含主会话和成员分工。'
+  const agent=recent.includes('AT_AGENT_DRAFT_V1')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
+  const agentOutput=agent&&agent.requirement.includes('格式恢复测试')?
+    (recent.includes('改用纯文本')?'名称：文档编辑\n权限：none\n角色要求：整理文档中的操作步骤。':'{"profile":') :
+    agent&&agent.answers.length&&agent.requirement.includes('手动转入测试')?'配置格式错误' :
+    agent&&JSON.stringify(!agent.answers.length&&!agent.requirement.includes('不需要追问')?
+    {questions:[{question:'主要面向哪些读者？',options:['开发和测试人员','业务负责人']},
+      {question:'希望怎样组织交付内容？',options:['按优先级列出建议','按场景整理表格']}]}
+    :{name:'需求评审助手',role:[agent.requirement,...agent.answers.map(a=>a.answer),agent.supplement].join('\n'),
+      policy:'read',needsImages:true,advice:'如需查看界面截图，请选用支持图片的模型。'})
   const scenario=generated&&recent.includes('INVALID-SCENARIO-53')?++scenarioFailures:0
   const cut=scenario===3
   const text = (cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+    agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
     model==='vision'&&supplemental?'已纳入蓝色要求':prompt?.includes('验收结论') || prompt?.includes('核对交付依据') ? JSON.stringify({decision:'accept',answer:label?label+' 已核对成员交付':'已核对成员交付'}) :
     prompt?.includes('仅规划，不执行') ? JSON.stringify({tasks:[{member:'看图',task:'分析',after:[]},{member:'开发',task:'写代码',after:['看图']}]}) :
-    model+' '+(image ? 'image received' : 'text received')+' turns '+history.length)
+    model+' '+(image ? 'image received' : 'text received')+' turns '+history.length))
   console.log('fixture',model,image,text.slice(0,70))
   const base={id:'chatcmpl-fixture',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model}
   const names=input.tools?.map(t=>t.function?.name)

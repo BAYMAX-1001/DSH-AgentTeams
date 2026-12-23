@@ -1,0 +1,150 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+
+const code=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
+function part(start,end){
+  const a=code.indexOf(start),b=code.indexOf(end,a)
+  assert.ok(a>0&&b>a,start)
+  return code.slice(a,b)
+}
+const h=(type,props,...children)=>({type,props:props||{},children})
+const box=(className,...items)=>h('div',{className},...items)
+const btn=(label,onClick,className,disabled)=>h('button',{onClick,className,disabled},label)
+const all=node=>Array.isArray(node)?node.flatMap(all):node?.type?[node,...all(node.children)]:[]
+const by=(tree,cls)=>all(tree).find(n=>n.props.className?.split(' ').includes(cls))
+const text=node=>Array.isArray(node)?node.map(text).join(''):node?.type?text(node.children):typeof node==='string'?node:''
+const logs=tree=>all(tree).filter(n=>n.type?.name==='WorkerLog')
+const noop=()=>{}
+const helpers={h,box,span:box,btn,React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
+
+function fixture(){
+  let open=false
+  const route=[],sid='room',anchor='u:first',started=1798000000000
+  const f=runInNewContext(part('function GroupFeed(','function NativeGroupActions(')+
+    part('function CallTree(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
+      ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
+      useRef:()=>({}),useEffect:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
+      portraits:{},GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
+      runBars:noop,MarkdownText:null,scope43:()=>true,locate43:(sid,data,key)=>route.push([sid,key]),
+      viewRun:(sid,p)=>route.push([sid,p.sessionId]),openRun:(sid,p)=>route.push([sid,p.run]),
+      ctx:{uiWorkspace:{openSession:s=>route.push([sid,s])}}
+    })
+  const log=runInNewContext(part('function WorkerLog(','function NativeGroupActions(')+';WorkerLog',{
+    ...helpers,useState:()=>[open,value=>{open=typeof value==='function'?value(open):value}]
+  })
+  const projects=['A','B'].map((run,i)=>({run,anchor,member:'member',thread:'t'+run,sessionId:'s'+run,
+    name:'小鱼',status:'running',kind:'group',receipt:{accepted:true,acceptedAt:started+5+i,state:'accepted',actions:[]},
+    execution:{task:'任务'+run,label:'已接单',monitor:{level:'warning',title:'执行较久 '+run,detail:'等待模型响应 '+run,
+      startedAt:started,deadlineAt:started+900000,lastProgressAt:started+3,attempt:1,lastSuccess:'已读取资料 '+run,
+      events:[{at:started+3,label:'已接单'},{at:started+675000,label:'慢任务预警',detail:'已有部分进展 '+run,args:'private-argument'}],
+      raw:'private-raw'}}}))
+  const group=[{key:anchor,mine:true,text:'并行验收',time:started},
+    ...projects.map((p,i)=>({key:'m:'+i,kind:'user',agent:'leader',name:'负责人',text:p.execution.task,run:p.run,
+      thread:p.thread,anchor,time:started+i}))]
+  const data={sessionId:sid,members:[{id:'leader',name:'负责人',isLeader:true},{id:'member',name:'小鱼'}],
+    canPost:true,leader:'leader',group,projects,callChains:[{source:anchor,key:anchor,created:started,nodes:projects.map(p=>({run:p.run}))}]}
+  return {projects,group,route,log,feed:()=>f.GroupFeed({sid,data,anchor}),tree:()=>f.CallTree({sid,data})}
+}
+
+test('worker monitor stays with its own run and expands only the selected public event fields',()=>{
+  const {feed,log,projects}=fixture()
+  const receipts=logs(feed())
+  assert.deepEqual(receipts.map(n=>n.props.p.run),['A','B'])
+  const props=receipts[0].props
+  const collapsed=log(props)
+  assert.match(text(collapsed),/执行较久 A.*执行日志.*等待模型响应 A/)
+  assert.doesNotMatch(text(collapsed),/慢任务预警|已有部分进展/)
+  assert.equal(by(collapsed,'at55-toggle').props['aria-expanded'],false)
+  by(collapsed,'at55-toggle').props.onClick()
+  projects[0].execution.monitor.truncated=true
+  const expanded=log(props)
+  assert.equal(by(expanded,'at55-toggle').props['aria-expanded'],true)
+  assert.match(text(expanded),/已读取资料 A.*最近进展.*本次截止.*慢任务预警.*已有部分进展 A.*已接单.*更早/)
+  assert.doesNotMatch(text(expanded),/private|进展 B/)
+  assert.equal(projects[0].execution.monitor.events.at(-1).label,'慢任务预警')
+  by(expanded,'at55-toggle').props.onClick()
+  assert.ok(!by(log(props),'at55-history'))
+})
+
+test('a timeout in chat retains the original task and session links, without replaying or exposing tool args',()=>{
+  const {feed,log,projects,route}=fixture()
+  const p=projects[0]
+  p.status='blocked'
+  p.receipt={state:'failed',label:'团队单步超时',detail:'等待模型响应 A',actions:[]}
+  Object.assign(p.execution.monitor,{level:'danger',title:'单步超时',advice:'未续跑，请核对已有操作'})
+  const chat=feed(),traces=logs(chat)
+  assert.equal(traces.length,2)
+  assert.equal(traces[0].props.p,p)
+  assert.match(text(log(traces[0].props)),/最后成功.*已读取资料 A.*未续跑，请核对已有操作/)
+  assert.doesNotMatch(text(chat),/等待模型响应 A|单独重试/)
+  by(chat,'at18-execution').props.onClick()
+  by(chat,'at37-original').props.onClick()
+  assert.deepEqual(route,[['room','A'],['room','sA']])
+})
+
+test('automatic continuation shows on the same accepted row, never hiding later warnings',()=>{
+  const {projects,feed,log}=fixture()
+  const p=projects[0]
+  Object.assign(p.receipt,{resumes:1,label:'自动续跑中'})
+  Object.assign(p.execution.monitor,{level:'info',title:'执行日志',attempt:2})
+  assert.match(text(log(logs(feed())[0].props)),/自动续跑中.*执行日志/)
+  Object.assign(p.execution.monitor,{level:'warning',title:'即将达到时限',advice:'已达到当前时限的 90%'})
+  const row=text(log(logs(feed())[0].props))
+  assert.match(row,/即将达到时限.*90%/)
+  assert.doesNotMatch(row,/自动续跑中/)
+})
+
+test('recovered run gets one log on the final receipt, while legacy runs have none',()=>{
+  const {projects,group,feed,log}=fixture()
+  const [p,b]=projects
+  delete b.execution.monitor
+  p.status='done'
+  Object.assign(p.receipt,{state:'done',replySeq:21})
+  Object.assign(p.execution.monitor,{level:'recovered',title:'已恢复',attempt:2})
+  group.push({run:p.run,thread:p.thread,key:'m:21',agent:p.member,kind:'reply',text:'已经验收',anchor:p.anchor,time:p.receipt.acceptedAt+10})
+  const traces=logs(feed())
+  assert.equal(traces.length,1)
+  assert.equal(traces[0].props.p.run,p.run)
+  assert.match(text(log(traces[0].props)),/已恢复/)
+  p.execution.task=null
+  assert.equal(log(traces[0].props),null)
+})
+
+test('call tree exposes log and question navigation outside the original-session button',async()=>{
+  const {tree,route,log,group}=fixture()
+  const card=tree()
+  assert.equal(logs(card).length,2)
+  const original=by(card,'at37-original')
+  assert.equal(logs(original).length,0)
+  by(log(logs(card)[1].props),'at55-locate').props.onClick()
+  await original.props.onClick()
+  assert.deepEqual(route,[['room','u:first'],['room','sA']])
+  group[0].deleted=true
+  assert.equal(logs(tree()).length,0)
+})
+
+test('team and member forms preserve both optional timeout settings and reject out-of-range values',()=>{
+  for(const kind of ['agent','team']){
+    const draft={kind,name:'甲',enabled:true,members:[],leader:'member',idleTimeout:0,totalTimeout:0}
+    const field=(name,el)=>h('label',null,name,el)
+    const edit=runInNewContext(part('const number=(label,','const saveRate=')+
+      part('function editor(){','function logs(')+';editor',{
+        ...helpers,field,draft,modelOf:()=>({efforts:[]}),profiles:[],agents:[],models:[],builder:null,confirm:false,busy:false,
+        alert:null,tag:noop,hint:noop,check:noop,row:box,line:box,grants:noop,input:noop,opts:noop,route:noop,
+        PortraitEditor:noop,setError:noop,find:()=>({enabled:true}),change:patch=>Object.assign(draft,patch)
+      })
+    const control=label=>all(edit()).find(n=>n.type==='label'&&n.children[0].startsWith(label)).children[1]
+    const save=()=>all(edit()).find(n=>n.type==='button'&&text(n).startsWith('保存'))
+    assert.equal(control('单步超时').props.value,900)
+    for(const [name,key] of [['无进展超时','idleTimeout'],['分工总时限','totalTimeout']]){
+      for(const [value,disabled] of [['0',false],['14',true],['15',false],['42.5',true],['86401',true],['86400',false]]){
+        control(name).props.onChange({target:{value}})
+        assert.equal(draft[key],value)
+        assert.equal(control(name).props.value,value)
+        assert.equal(save().props.disabled,disabled)
+      }
+    }
+  }
+})

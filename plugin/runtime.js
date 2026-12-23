@@ -157,7 +157,7 @@ export class DshRuntime {
     const stop=()=>{
       if(inspecting||cancelling||!ownsTurn(agent,requestId))return
       timedOut=!!timer?.aborted&&timer.reason===signal.reason
-      const cause=timedOut?{kind:'hook',reason:deadlineMarker(requestId)}:{kind:'user'}
+      const cause=timedOut?{kind:'hook',reason:deadlineMarker(requestId,meta.deadline?.reason)}:{kind:'user'}
       // Retry verification in drainStopped if the host rejects cancellation.
       try{cancelling=Promise.resolve(agent.cancel(cause)).catch(()=>{})}catch{}
     }
@@ -178,6 +178,8 @@ export class DshRuntime {
             this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',task.id,a.id)?.session===sessionId,stale)
           signal.throwIfAborted()
         }
+        meta?.deadline?.check()
+        signal.throwIfAborted()
         task.groupControl?.sending(task,a,requestId,agent)
         try{
           if(resume)agent.followup(Object.freeze({role:'user',id:randomUUID(),
@@ -219,7 +221,7 @@ export class DshRuntime {
         const err=new Notice(reasonText||failure)
         if(!reasonText&&idle(agent)&&sessionId===agent.session.id){
           const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut})
-          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'))err.resume=proof
+          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT'))err.resume=proof
         }
         // DSH closes an unfinished turn as "interrupted" when reopening its event log.
         const replayable=earlier&&code==='interrupted'

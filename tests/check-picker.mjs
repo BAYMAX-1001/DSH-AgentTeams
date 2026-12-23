@@ -37,6 +37,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     await until("['工作组','界面测试组'].includes("+ws+"?.innerText)")
     if(await read(button('继续')+'!=null'))await click(button('继续'))
+    if(process.argv.includes('--agent-draft')){
+      const {checkAgentDraft}=await import('./check-agent-draft.mjs')
+      return checkAgentDraft({send,read,until,click,button,api})
+    }
     const first=await read(ws+".innerText")
     const second=first==='工作组'?'界面测试组':'工作组'
     await until(button('团队 · '+first)+'!=null')
@@ -54,6 +58,18 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(800)
     assert.ok(await read(paired(first)))
     console.log('Workspace → preset OK',first)
+    if(process.argv.includes('--worker-monitor')){
+      const {checkWorkerMonitor}=await import('./check-worker-monitor.mjs')
+      return checkWorkerMonitor({send,read,click,until,api,save,a})
+    }
+    if(process.argv.includes('--leader-progress')){
+      const {checkLeaderProgress}=await import('./check-leader-progress.mjs')
+      return checkLeaderProgress({send,read,click,until,button})
+    }
+    if(process.argv.includes('--clipboard')){
+      const {checkClipboard}=await import('./check-clipboard.mjs')
+      return checkClipboard({send,read,click,until,home,api,editor:"document.querySelector('[data-composer-card] [contenteditable=true]')"})
+    }
     await click("document.querySelector('button[aria-label=团队面板]')")
     await until("document.body.innerText.includes('浏览器验收')")
     await click("[...document.querySelectorAll('button')].find(e=>e.innerText.includes('浏览器验收'))")

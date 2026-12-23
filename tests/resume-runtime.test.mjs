@@ -207,7 +207,8 @@ test('unknown, mutating, unpaired, failed and repaired calls never become a chec
 })
 
 test('only our deadline hook can attest a timer cancellation, never a racing user stop',async()=>{
-  for(const user of [false,true]){
+  for(const [user,reason,expected] of [[false,undefined,'STEP_TIMEOUT'],[true,undefined,undefined],
+    [false,'idle','IDLE_TIMEOUT'],[true,'idle',undefined],[false,'total',undefined]]){
     const f=fixture(),timer=new AbortController(),stop=new AbortController(),idle=Promise.withResolvers()
     const signal=AbortSignal.any([timer.signal,stop.signal])
     f.agent.whenIdle=()=>idle.promise
@@ -225,9 +226,9 @@ test('only our deadline hook can attest a timer cancellation, never a racing use
       timer.abort(new DOMException('deadline','TimeoutError'))
       throw signal.reason
     }
-    const err=await failure(f.request('first',{timer:timer.signal},signal))
-    assert.deepEqual(f.cancelled,[{kind:'hook',reason:deadlineMarker('first')}])
-    assert.equal(err.resume?.reason,user?undefined:'STEP_TIMEOUT')
-    if(!user)assert.equal(err.resume.tools,1)
+    const err=await failure(f.request('first',{timer:timer.signal,deadline:{reason,check(){}}},signal))
+    assert.deepEqual(f.cancelled,[{kind:'hook',reason:deadlineMarker('first',reason)}])
+    assert.equal(err.resume?.reason,expected)
+    if(expected)assert.equal(err.resume.tools,1)
   }
 })

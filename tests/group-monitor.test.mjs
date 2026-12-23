@@ -185,3 +185,111 @@ test('owner overview resolves only a verified native team root and stays out of 
     writeHead:c=>{code=c},end(){}},{principal:{kind:'guest'}})
   assert.equal(code,403)
 })
+
+test('answer mode scopes effort to one root, respects native changes, and skips unrelated history on a new prompt',async t=>{
+  const f=fixture(t),agent=f.agents.get('main'),leader=f.ids[0]
+  let selected={model:'甲',provider:'local',reasoningEffort:'medium'}
+  agent.model={current:()=>selected,select:v=>{selected=v}}
+  agent.status='idle'
+  const main=await f.room.sessionInfo('main')
+  assert.equal(main.answerMode.mode,'auto')
+  const menus=await f.room.runtime.catalog()
+  menus[0].efforts=['low','medium','high'].map(id=>({id}))
+  const mode=(mode,p={})=>f.api('groupAnswerMode',{mode,leader,...p})
+  await assert.rejects(mode('auto',{leader:f.ids[1]}),Notice)
+  await assert.rejects(mode('owner'),Notice)
+  await assert.rejects(mode('fast',{bindingId:'wrong'}),Notice)
+  assert.equal((await mode('fast')).mode,'fast')
+  assert.equal(selected.reasoningEffort,'low')
+  assert.equal((await f.room.sessionInfo('other')).answerMode.mode,'auto')
+  const {group}=f.room
+  const original=group.timeline
+  const user={type:'user/message',time:5000,data:{source:{kind:'user'},id:'prompt55',content:[{type:'text',text:'帮我核对标题'}]}}
+  agent.session.snapshotEvents=()=>[{type:'turn/start',time:4900},user]
+  let count=0
+  group.timeline=function(...args){count++;return original.apply(this,args)}
+  assert.match(group.leaderContext(agent.session),/优先简短直接回答/)
+  assert.equal(count,0)
+  f.db.sql('INSERT INTO group_marks VALUES(?,?,?,?)','main','u:prompt55',1,JSON.stringify({edited:true,text:'检查新标题'}))
+  assert.match(group.leaderContext(agent.session),/检查新标题/)
+  assert.equal(count,1)
+  assert.equal((await mode('deep')).effort,'high')
+  assert.match(group.leaderContext(agent.session),/核实关键事实/)
+  assert.equal((await mode('auto')).mode,'auto')
+  assert.equal(selected.reasoningEffort,'medium')
+  await mode('fast')
+  selected.reasoningEffort='high'
+  await mode('auto')
+  assert.equal(selected.reasoningEffort,'high')
+  agent.status='running'
+  await assert.rejects(mode('fast'),Notice)
+  agent.status='idle'
+  menus[0].efforts=[]
+  assert.equal((await mode('fast')).effort,null)
+  assert.equal(selected.reasoningEffort,'high')
+})
+
+test('main compaction requires a confirmed unchanged idle owner session, no pending work and the original leader',async t=>{
+  const f=fixture(t),agent=f.agents.get('main'),leader=f.ids[0]
+  let invoked=0
+  agent.status='idle'
+  agent.session.seq=300
+  agent.model={current:()=>({model:'甲',provider:'local'})}
+  const compact=(p={})=>f.api('groupCompactMain',{leader,seq:300,confirmed:true,...p})
+  await assert.rejects(compact(),Notice)
+  f.ctx.compaction={compactNow:async a=>{assert.equal(a,agent);invoked++;return {shadowedSeqs:[1,2]}}}
+  assert.equal((await f.room.sessionInfo('main')).mainContext.seq,300)
+  for(const p of [{leader:f.ids[1]},{seq:299},{confirmed:false},{bindingId:'b'}])await assert.rejects(compact(p),Notice)
+  agent.inbox={nextTurn:[{}]}
+  await assert.rejects(compact(),Notice)
+  agent.inbox.nextTurn=[]
+  agent.status='running'
+  await assert.rejects(compact(),Notice)
+  agent.status='idle'
+  assert.equal(invoked,0)
+  assert.deepEqual(await compact(),{count:2})
+  assert.equal(invoked,1)
+})
+
+test('worker log retains only bounded verified events with per-request alerts and pending tool diagnostics',async t=>{
+  const f=fixture(t),ready=Promise.withResolvers(),release=Promise.withResolvers()
+  f.execute=async c=>{ready.resolve(c);await release.promise}
+  const {run}=await f.post()
+  const {agent,request,emit}=await ready.promise
+  try{
+    const timeline=async()=> (await f.room.sessionInfo('main')).projects.find(p=>p.run===run).execution.monitor
+    const fire=(kind,x={})=>f.monitor.deadline({kind,run,request,ts:Date.now(),...x})
+    const frame=frame=>f.monitor.stream({agent,frame})
+    frame({type:'start',attemptId:1})
+    frame({type:'chunk',attemptId:1,index:0,chunk:{type:'reasoning-delta',text:'NEVER-STORE-PRIVATE'}})
+    for(let i=0;i<42;i++){emit('step/start');emit('assistant/message',{message:{content:'NEVER-STORE-TEXT'}})}
+    const before=await timeline()
+    assert.equal(before.truncated,true)
+    assert.equal(before.events.length,64)
+    const trace=toolEvents(f.db),exec={name:'read',arguments:{key:'NEVER-STORE-PATH'}}
+    const link={project:{kind:'team'},thread:agent.session.id.replace(/^branch-/,''),agent:f.ids[1]}
+    trace.begin(exec,link)
+    trace.end(exec,false)
+    trace.begin({name:'browser_click',arguments:{token:'NEVER-STORE-ARG'}},link)
+    fire('warning75',{request:'unrelated'})
+    assert.equal((await timeline()).level,'info')
+    fire('warning75');fire('warning75')
+    const warned=await timeline()
+    assert.equal(warned.events.filter(e=>e.label.includes('75%')).length,1)
+    assert.equal(warned.level,'warning')
+    assert.equal(warned.lastSuccess,'读取文件')
+    fire('renewed')
+    assert.equal((await timeline()).level,'info')
+    fire('warning90')
+    fire('expired',{reason:'idle'})
+    fire('failed',{unconfirmed:true})
+    const failed=await timeline()
+    assert.equal(failed.level,'danger')
+    assert.match(failed.detail,/浏览器操作/)
+    assert.match(failed.advice,/缺少成功回执/)
+    assert.doesNotMatch(JSON.stringify(f.db.all('SELECT * FROM group_execution_logs')),/NEVER-STORE/)
+    assert.equal((await f.room.sessionInfo('other')).projects.length,0)
+    fire('warning90')
+    assert.deepEqual(await timeline(),failed)
+  }finally{release.resolve()}
+})

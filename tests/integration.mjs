@@ -16,6 +16,7 @@ const patch=resolve(home,'fixture.yml')
 const nested=process.argv.includes('--nested')
 const local=process.argv.includes('--local')
 let config=readFileSync('tests/fixture.yml','utf8')
+if(process.argv.includes('--clipboard'))config=config.replace('input: [text]','input: [text, image]')
 if(local){
   const port=Number(process.env.DSH_TEST_MODEL_PORT)
   const model=process.env.DSH_TEST_MODEL
@@ -56,7 +57,10 @@ try {
   execFileSync(process.execPath,[cli,'plugin','--profile','web','add','./plugin','--offline','--ignore-scripts'],{env,windowsHide:true})
   await boot()
   const save=async profile=>(await api('save',{profile})).id
-  if(local){
+  if(local&&process.argv.includes('--agent-draft')){
+    const {checkAgentDraftLocal}=await import('./check-agent-draft.mjs')
+    await checkAgentDraftLocal({api,model:process.env.DSH_TEST_MODEL})
+  }else if(local){
     const {checkLocal}=await import('./check-local.mjs')
     await checkLocal({api,save,model:process.env.DSH_TEST_MODEL})
   }else{
@@ -79,7 +83,7 @@ try {
   if(process.argv.includes('--portal')){
     const {checkPortal}=await import('./check-portal.mjs')
     await checkPortal({home,team,api})
-  }else if(process.argv.includes('--picker')){
+  }else if(['--picker','--clipboard','--agent-draft','--leader-progress','--worker-monitor'].some(flag=>process.argv.includes(flag))){
     const {checkPicker}=await import('./check-picker.mjs')
     await checkPicker({api,save,lead,a,team,host,cookie,home})
   }else if(process.argv.includes('--browser')){

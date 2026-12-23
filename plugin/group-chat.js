@@ -11,6 +11,7 @@ import {GroupMemory,safeForRecall} from './group-memory.js'
 import {GroupQuality} from './group-quality.js'
 import {GroupMail,mailGuide} from './group-mail.js'
 import {GroupMonitor} from './group-monitor.js'
+import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
@@ -83,6 +84,7 @@ export class GroupChat{
     this.workflow=new GroupWorkflow(this)
     this.mail=new GroupMail(this)
     this.monitor=new GroupMonitor(this)
+    this.answer=new AnswerMode(this)
     this.dispatch=new GroupDispatch(this)
     this.review=new GroupReview(this)
   }
@@ -225,6 +227,8 @@ export class GroupChat{
     attachCalls(this.db,data,runs)
     this.monitor.decorate(data)
     const leader=this.db.snapshot(data.team).agents.find(a=>a.id===data.leader)
+    data.answerMode=this.answer.view(data,leader)
+    data.mainContext=this.answer.metrics(data,events)
     data.groupDelegate=!!leader&&!veto(leader,'team_dispatch',{})
     return data
   }
@@ -283,20 +287,31 @@ export class GroupChat{
     // jobs or unapproved output from the most recent conversation to it.
     if(this.dispatch.summarizing(session))return '当前仅处理本次团队任务回执。'+reviewGuide
     const snap=this.db.snapshot(r.team),leader=snap.agents.find(a=>a.id===snap.leader)
-    if(veto(leader,'group_history',{}))return ''
+    const style=this.answer.prompt(session.id,r,leader)
+    if(veto(leader,'group_history',{}))return style
     const events=session.snapshotEvents?.()||[]
     const boundary=events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end')
     const pending=events[boundary]?.type==='turn/start'&&claimed?.turn===events[boundary].data?.turn&&claimed
     const last=events.findLastIndex(e=>nativeKey(e)?.startsWith('u:'))
     if(pending&&nativeKey(events[last]||{})!==pending.key)
-      return this.memory.prompt(session.id,snap.leader,currentRequest(pending.text))
-    if(last<0||last<boundary)return ''
+      return [style,this.memory.prompt(session.id,snap.leader,currentRequest(pending.text))].filter(Boolean).join('\n')
+    if(last<0||last<boundary)return style
+    // Most fresh prompts have neither a message edit nor anchored work. Avoid
+    // materializing every old task, file and reply for a single new question.
+    const key=nativeKey(events[last])
+    if(!this.db.get(`SELECT 1 FROM group_marks WHERE session=? AND item=?
+      UNION ALL SELECT 1 FROM group_jobs WHERE session=? AND anchor=?
+      UNION ALL SELECT 1 FROM group_workflows WHERE session=? AND anchor=? LIMIT 1`,
+      session.id,key,session.id,key,session.id,key)){
+      const text=readText(events[last].data)
+      return [style,text&&this.memory.prompt(session.id,snap.leader,currentRequest(text))].filter(Boolean).join('\n')
+    }
     const items=this.timeline(session.id,snap,events)
     const request=items.find(m=>m.key===nativeKey(events[last]))
     if(!request||request.deleted)return ''
     const notes=this.memory.prompt(session.id,snap.leader,currentRequest(request.text))
     const current=items.filter(m=>m.key===request.key&&m.edited||m.anchor===request.key)
-    return [notes,this.context(current)].filter(Boolean).join('\n')
+    return [style,notes,this.context(current)].filter(Boolean).join('\n')
   }
   async workerPrompt(task,a){
     const job=this.db.get("SELECT kind,session,request FROM team_session_runs WHERE run=? AND thread=? AND kind IN ('group','mention')",task.run,task.id)
@@ -557,7 +572,10 @@ export class GroupChat{
           const result=await this.monitor.status(sid,args,notice&&anchor)
           signal.throwIfAborted()
           need(this.scope(agent,ctx).notice?.id===notice?.id,stale)
-          return JSON.stringify(result)
+          // Keep full timelines in the Web panel. A roster query should not
+          // re-inject every past tool event into the leader's context.
+          return JSON.stringify(result,(key,value)=>key==='monitor'?
+            (value.level==='info'?undefined:{level:value.level,title:value.title,detail:value.detail,advice:value.advice}):value)
         })
         add('group_self_check','负责人要求团队自测是否可调用时使用。并行委派固定成员，等待本人回复并返回逐人回执。省略 members 检测全部执行成员。',{
           members:{type:'array',minItems:1,items:{type:'string'},description:'仅指定执行成员的完整名称，不含负责人'}

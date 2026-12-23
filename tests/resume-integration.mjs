@@ -13,7 +13,10 @@ const cli=resolve(process.env.DSH_BIN||'node_modules/@deepseek-ai/dsh/lib/bin.js
 const home=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-resume-')))
 const env={...process.env,DSH_HOME:home,DSH_AGENTS_HOME:join(home,'agents'),TMP:home,TEMP:home,
   NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',AGENT_TEAMS_FIXTURE_KEY:'test-only'}
-const idleMs=1600
+// --deadlines lets the real plugin clock expire before the provider's
+// stream timeout. Keep the fast transport tests independent by default.
+const deadlines=process.argv.includes('--deadlines')
+const idleMs=deadlines?45000:1600
 const options={env,windowsHide:true,cwd:home}
 const patch=join(home,'fixture.yml')
 const file='deliverables/probe.txt'
@@ -160,8 +163,15 @@ async function respond(req,res){
     // DSH receives a valid first chunk, then silence or a broken connection.
     s.stalls++
     const start=Date.now()
-    part({role:'assistant',content:'PARTIAL-'+s.tag})
+    part({role:'assistant',content:s.tag==='EXTEND'?'RESULT-':'PARTIAL-'+s.tag})
     res.once('close',()=>{s.durations.push(Date.now()-start)})
+    if(s.tag==='EXTEND'){
+      await delay(12000)
+      part({content:'EXTEND'})
+      await delay(4200)
+      part({},'stop')
+      res.end('data: [DONE]\n\n')
+    }
     if(s.tag==='DISCONNECT'){
       await delay(100)
       res.destroy()
@@ -172,7 +182,7 @@ async function respond(req,res){
 }
 async function waitFor(check){
   let state
-  for(let n=0;n<200;n++){
+  for(let n=0;n<(deadlines?300:200);n++){
     if(mockError)throw mockError
     state=await view()
     if(check(state))return state
@@ -184,8 +194,8 @@ async function run(tag,tool){
   const s=scenario={tag,tool,ask:'ASK-RESUME-'+tag,task:'TASK-RESUME-'+tag,calls:0,stalls:0,durations:[],dispatches:0,receipts:[]}
   const post=await api('sessionPost',{...room,target:leader,text:'请安排成员处理 '+s.ask,requestId:s.ask})
   assert.equal(post.mainSession,room.session)
-  const stop=tag==='STOP',success=['READ','IDLE','DISCONNECT','RESTART'].includes(tag)
-  const resumed=success||tag==='EXHAUST'
+  const stop=tag==='STOP',success=['READ','IDLE','DISCONNECT','RESTART','MEMBER_IDLE','EXTEND'].includes(tag)
+  const resumed=success&&tag!=='EXTEND'||tag==='EXHAUST'
   const first=await waitFor(()=>s.stalls>0)
   if(tag==='RESTART'){
     // Kill only our disposable web process while the read has completed but the reply is still streaming.
@@ -218,13 +228,24 @@ async function run(tag,tool){
   assert.equal(final.group.filter(m=>m.replyTo===p.anchor&&m.agent===leader).length,s.receipts.length)
   assert.equal(s.stalls,tag==='EXHAUST'?2:1)
   assert.equal(s.durations.length,s.stalls)
-  if(!stop&&!['DISCONNECT','RESTART'].includes(tag))
+  if(deadlines){
+    const events=p.execution.monitor.events
+    assert.equal(p.execution.monitor.level,{MEMBER_IDLE:'recovered',TOTAL:'danger',EXTEND:'info'}[tag])
+    const labels=events.map(e=>e.label)
+    console.log(tag,'timeline',labels.join(' → '))
+    assert.ok(labels.includes('达到时限的 75%'))
+    assert.ok(labels.includes('达到时限的 90%'))
+    assert.ok(labels.includes({MEMBER_IDLE:'无进展超时',TOTAL:'分工总时限已到',EXTEND:'已延长单步时限'}[tag]))
+    assert.ok(s.durations.every(ms=>ms>=14000&&ms<idleMs),'Unexpected member runtime')
+    assert.ok(!JSON.stringify(events).includes('PARTIAL-'))
+  }else if(!stop&&!['DISCONNECT','RESTART'].includes(tag))
     assert.ok(s.durations.every(ms=>ms>=idleMs-200),'Stream closed before idle timeout')
   assert.equal(s.calls,1+Number(!!tool)+Number(resumed))
   assert.equal(r.toolCount,Number(!!tool))
   assert.equal(r.attempt,resumed?2:1)
   assert.equal(r.resumes,r.attempt-1)
   if(tag==='RESTART')assert.equal(r.resumeReason,'服务恢复')
+  else if(tag==='MEMBER_IDLE')assert.equal(r.resumeReason,'成员无进展超时')
   else if(tag==='DISCONNECT')assert.ok(['连接异常','响应流关闭'].includes(r.resumeReason))
   else if(resumed)assert.equal(r.resumeReason,'模型请求超时')
   assert.equal(r.accepted,true)
@@ -252,23 +273,35 @@ async function run(tag,tool){
   else{
     assert.equal(p.status,'blocked')
     assert.equal(r.code,'timeout')
-    assert.equal(r.label,'模型响应流空闲超时')
+    assert.equal(r.label,tag==='TOTAL'?'团队分工总超时（15 秒）':'模型响应流空闲超时')
   }
 }
 try{
   await install()
   await boot()
   await bind()
-  await run('RESTART','read')
-  await run('DISCONNECT')
-  await run('READ','read')
-  await run('IDLE')
-  await run('EXHAUST')
-  await run('WRITE','write')
-  await run('STOP')
-  const profile=(await api('list')).profiles.find(p=>p.id===worker)
-  await api('save',{profile:{...profile,retries:0}})
-  await run('DISABLED')
+  const configure=async options=>{
+    const profile=(await api('list')).profiles.find(p=>p.id===worker)
+    await api('save',{profile:{...profile,...options}})
+  }
+  if(deadlines){
+    await configure({idleTimeout:15})
+    await run('MEMBER_IDLE')
+    await configure({idleTimeout:0,totalTimeout:15})
+    await run('TOTAL')
+    await configure({timeout:15,totalTimeout:30})
+    await run('EXTEND')
+  }else{
+    await run('RESTART','read')
+    await run('DISCONNECT')
+    await run('READ','read')
+    await run('IDLE')
+    await run('EXHAUST')
+    await run('WRITE','write')
+    await run('STOP')
+    await configure({retries:0})
+    await run('DISABLED')
+  }
   if(mockError)throw mockError
 } catch(e){
   console.error(output.replace(/token=\S+/g,'token=***').slice(-1200))

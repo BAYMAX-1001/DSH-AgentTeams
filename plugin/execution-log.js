@@ -1,0 +1,219 @@
+import {currentDeadline} from './deadline.js'
+
+// Replayable owner-facing diagnostics. Never store arguments, source text,
+// assistant content, raw errors or identifiers supplied by a model.
+const tools=new Map(Object.entries({
+  read:'读取文件',read_image:'读取图片',grep:'检索内容',glob:'查找文件',write:'写入文件',edit:'编辑文件',
+  bash:'运行命令',pwsh:'运行命令',web_search:'联网检索',web_fetch:'读取网页',
+  group_mention:'派发分工',group_history:'读取群历史',group_read_attachment:'读取附件',
+  group_knowledge:'查询知识库',group_progress:'上报进度',group_inbox:'查收消息',group_reply:'回复成员',
+  group_send:'发送协作消息',group_permissions:'检查权限',skill:'调用技能'
+}))
+const operation=name=>tools.get(name)||(/^browser[_-]/.test(name)?'浏览器操作':'调用工具')
+const reasons={idle:'无进展超时',total:'分工总时限已到',step:'单步超时'}
+const terminal=new Set(['finished','failed','cancelled'])
+const cap=64
+const traces=new WeakMap()
+const asTime=(n,fallback)=>Number.isSafeInteger(n)&&n>0?n:fallback
+const timeLabel=n=>n>=60000?Math.floor(n/60000)+' 分 '+Math.floor(n/1000%60)+' 秒':Math.floor(n/1000)+' 秒'
+function append(log,at,label,detail='',level='info'){
+  log.events.push({at,label,detail,level,attempt:log.attempt})
+  if(log.events.length>cap){
+    // Retain prior attempt boundaries ahead of routine intermediate activity.
+    const drop=log.events.findIndex((e,i)=>i>0&&e.level==='info'&&e.label!=='开始计时')
+    log.events.splice(drop>0&&drop<cap?drop:1,1)
+    log.truncated=true
+  }
+}
+function activity(log,at,label,detail='',progress=false,success=false){
+  if(log.expired||log.end)return
+  if(progress)log.lastProgressAt=at
+  if(success)log.lastSuccess=detail||label
+  log.waiting=label
+  append(log,at,label,detail)
+}
+function pending(log){
+  const list=Object.values(log.tools)
+  if(list.length)return [...new Set(list)].join('、')+' 尚无完成回执'
+  return log.waiting||'尚未收到成员接单回执'
+}
+function display(log,execution){
+  const {attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated}=log
+  const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
+    level:'info',title:'执行日志',detail:pending(log),advice:''}
+  if(execution.delivered||log.end==='finished'){
+    const recovered=log.retried
+    return {...out,level:recovered?'recovered':'info',title:recovered?'续跑已恢复':'已完成',detail:'已收到成员交付。'}
+  }
+  if(log.end==='cancelled'||['stopped','replaced'].includes(execution.state))
+    return {...out,title:'已停止原分工',detail:'请核对停止前已执行的操作。'}
+  if(log.expired){
+    const title=reasons[log.expired]||'已超时'
+    const detail='超时前记录为「'+log.atTimeout+'」。'+
+      (log.lastProgressAt?'距上次确认进展 '+timeLabel(Math.max(0,log.expiredAt-log.lastProgressAt))+'。':'')
+    return {...out,level:'danger',title,detail,advice:log.end==='failed'?
+      (log.unconfirmed?'未自动续跑。有工具缺少成功回执，请先核对结果，避免重复执行。':
+       log.risky?'未自动续跑。已有写入、命令或外部操作，请先核对结果，避免重复执行。':
+       '未自动续跑。请检查原会话、剩余时限和重试次数，再决定是否重试或改派。'):
+      '已请求中止，正在核对执行回执。请勿重复提交。'}
+  }
+  if(log.end==='failed'||['failed','interrupted'].includes(execution.state))
+    return {...out,level:'danger',title:execution.label||'执行中断',detail:execution.reason||out.detail,advice:'请先核对原会话中的执行结果。'}
+  if(execution.approval)return {...out,level:'warning',title:execution.approval,detail:'请查看原审批请求。'}
+  if(log.warning){
+    return {...out,level:'warning',title:log.warning===90?'即将达到时限':'执行较久',
+      advice:'已达到当前时限的 '+log.warning+'%。暂无回执不代表操作已失败。'}
+  }
+  if(log.resuming)return {...out,title:'自动续跑中',advice:'原会话正在继续处理，请勿重复派发。'}
+  return out
+}
+
+// The tool hook also handles work outside native group sessions. Correlate
+// both IDs and the open attempt before allowing a sample to affect its clock.
+export function recordTool(db,row,state,at){
+  try{traces.get(db)?.tool(row,state,at)}catch{} // diagnostics cannot fail tools
+}
+
+export class ExecutionLog{
+  constructor(db,progress){
+    this.db=db
+    this.progress=progress
+    db.db.exec(`CREATE TABLE IF NOT EXISTS group_execution_logs(
+      run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE,
+      request TEXT NOT NULL, data TEXT NOT NULL)`)
+    traces.set(db,this)
+  }
+  close(){if(traces.get(this.db)===this)traces.delete(this.db)}
+  read(run,request){
+    const row=this.db.get('SELECT request,data FROM group_execution_logs WHERE run=?',run)
+    if(row&&(!request||row.request===request))return JSON.parse(row.data)
+  }
+  save(run,request,log){
+    this.db.sql(`INSERT INTO group_execution_logs VALUES(?,?,?)
+      ON CONFLICT(run) DO UPDATE SET request=excluded.request,data=excluded.data`,run,request,JSON.stringify(log))
+  }
+  views(sid,team){
+    const entries=new Map(this.db.all(`SELECT r.run,l.request,l.data FROM team_session_runs r
+      JOIN group_execution_logs l ON l.run=r.run WHERE r.session=? AND r.team=?`,sid,team)
+      .map(row=>[row.run,row]))
+    return execution=>{
+      const row=entries.get(execution.run)
+      if(row)try{
+        const log=JSON.parse(row.data),clock=currentDeadline(row.run,row.request)
+        if(clock&&!log.end&&!log.expired){
+          log.deadlineAt=clock.deadline
+          if(clock.lastProgress>log.startedAt)log.lastProgressAt=clock.lastProgress
+        }
+        execution.monitor=display(log,execution)
+      }catch{}
+    }
+  }
+  deadline(e){
+    const {run,request,kind,reason}=e
+    if(!run||!request)return
+    const at=asTime(e.ts,Date.now())
+    let log=this.read(run,kind==='start'?null:request)
+    if(kind==='start'){
+      const stage=this.db.get(`SELECT 1 FROM stages s JOIN team_session_runs r ON r.run=s.run AND r.member=s.agent
+        WHERE s.run=? AND s.request=? AND s.state='running'`,run,request)
+      if(!stage||log&&this.read(run,request))return
+      log={events:log?.events||[],truncated:!!log?.truncated,attempt:e.attempt,tools:{},
+        startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
+        lastSuccess:log?.lastSuccess||null,retried:!!log?.retried}
+      append(log,at,'开始计时','单步 '+e.timeout+' 秒'+(e.idleTimeout?' · 无进展 '+e.idleTimeout+' 秒':'')+
+        (e.totalTimeout?' · 总时限 '+e.totalTimeout+' 秒':''))
+    }else{
+      if(!log||log.end)return
+      if(e.deadline)log.deadlineAt=e.deadline
+      if(e.lastProgress>log.startedAt)log.lastProgressAt=Math.max(log.lastProgressAt||0,e.lastProgress)
+      if(terminal.has(kind)){
+        log.end=kind
+        if(e.sideEffects)log.risky=true
+        if(e.unconfirmed)log.unconfirmed=true
+        append(log,at,{finished:'收到交付',failed:'执行结束，未完成',cancelled:'本次已停止'}[kind],
+          log.expired&&kind==='failed'?'未自动续跑，请核对原会话。':'',kind==='failed'?'danger':'info')
+      }else if(kind==='resuming'){
+        log.retried=log.resuming=true
+        append(log,at,'自动续跑','沿用原成员会话，重新核对任务授权。','warning')
+      }else if(kind==='warning75'||kind==='warning90'){
+        const pct=kind==='warning75'?75:90
+        if(log.warning>=pct||log.expired)return
+        log.warning=pct
+        append(log,at,'达到时限的 '+pct+'%',pending(log),'warning')
+      }else if(kind==='renewed'){
+        log.warning=0
+      }else if(kind==='extended'){
+        log.warning=0
+        append(log,at,'已延长单步时限','最近确认有新进展，仍受总时限约束。')
+      }else if(kind==='expired'&&!log.expired){
+        log.expired=Object.hasOwn(reasons,reason)?reason:'step'
+        log.expiredAt=at
+        log.atTimeout=pending(log)
+        append(log,at,reasons[log.expired],log.atTimeout+'。已请求中止。','danger')
+      }else return
+    }
+    this.save(run,request,log)
+  }
+  tool(row,state,at){
+    const {run,request,name,id}=row
+    const useful=state==='done'&&!['group_status','group_permissions','group_inbox'].includes(name)
+    if(useful)this.progress(run,request,at)
+    const log=this.read(run,request)
+    if(!log||log.end||log.expired)return
+    const label=operation(name)
+    if(state==='running'){
+      log.tools[id]=label
+      if(['write','edit','pwsh','bash','group_send','group_reply'].includes(name))log.risky=true
+      activity(log,at,'开始操作',label)
+    }else if(state==='denied')activity(log,at,'未获授权',label)
+    else{
+      delete log.tools[id]
+      if(state==='done'){
+        activity(log,at,'操作完成',label,useful,true)
+        log.waiting='上一步操作已完成，等待下一步'
+      }else activity(log,at,'操作未成功',label)
+    }
+    this.save(run,request,log)
+  }
+  event(active,type,at){
+    const {run,request}=active
+    const labels={
+      'user/message':'成员已接单','step/start':'准备下一步','request/header':'等待模型响应',
+      'request/context':'等待模型响应','assistant/message':'模型已响应','compaction/start':'正在整理历史',
+      'compaction/end':'历史整理完成','llm/retry':'等待模型重试','llm/retry-started':'正在重试模型请求',
+      'stream':'模型正在生成','turn/end':'当前回合结束'}
+    if(!Object.hasOwn(labels,type))return
+    const label=labels[type],progress=['assistant/message','compaction/end','stream'].includes(type)
+    if(progress)this.progress(run,request,at)
+    const log=this.read(run,request)
+    if(!log||log.end||log.expired)return
+    if(type==='turn/end'){
+      // Closing a cancelled turn is not evidence that its pending tool
+      // succeeded. Keep the last known waiting phase for a timeout report.
+      append(log,at,label)
+    }else if(log.waiting===label){
+      if(!progress)return
+      log.lastProgressAt=at
+    }else activity(log,at,label,'',progress,progress&&type!=='stream')
+    this.save(run,request,log)
+  }
+  stream(active,frame){
+    if(!active||!frame)return
+    if(frame.type==='start'){
+      active.streamId=frame.attemptId
+      active.index=-1
+      active.sampleAt=0
+      return
+    }
+    if(active.streamId!==frame.attemptId||frame.type!=='chunk'||!(frame.index>active.index))return
+    active.index=frame.index
+    const chunk=frame.chunk
+    if(!(chunk?.type==='tool-call-delta'?chunk.argumentsDelta:
+      (chunk?.type==='text-delta'||chunk?.type==='reasoning-delta')&&chunk.text))return
+    const now=Date.now()
+    // Observe real deltas in memory, never write their text or one row per token.
+    if(now-active.sampleAt<10000){this.progress(active.run,active.request,now);return}
+    active.sampleAt=now
+    this.event(active,'stream',now)
+  }
+}

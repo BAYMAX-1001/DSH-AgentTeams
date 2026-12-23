@@ -3,6 +3,8 @@ import {replyGuidance} from './reply-guidance.js'
 import {NativeProjects} from './native.js'
 import {LiveWork} from './live.js'
 import {mayContinue,mayInspect,resumeReason} from './group-resume.js'
+import {deadlineLimits,deadlineText,workerDeadline} from './deadline.js'
+import {resumeReadOnly} from './resume-runtime.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {randomUUID} from 'node:crypto'
@@ -352,6 +354,10 @@ export class Flow {
       let request=previous?.request||randomUUID(), attempt=previous?.attempt||0
       const inspect=!!task.inspectOnly
       if(inspect)need(groupControl&&previous?.state==='running'&&previous.request,'原任务无法确认，请核对成员会话')
+      const limits=groupControl?deadlineLimits(cfg,snap):deadlineLimits({timeout:cfg.timeout},{timeout:snap.timeout})
+      // A supplement has its own slot, but still belongs to the original
+      // assignment. Persisted work times also cover recovery after restart.
+      let first=groupControl?db.get('SELECT min(started) ts FROM work_times WHERE run=?',run).ts:null
       let resume
       for(let retry=0;;retry++){
         stepSignal.throwIfAborted()
@@ -378,24 +384,30 @@ export class Flow {
           groupControl?.attach(run,request,notes)
           if(!out)log({kind:'step',agentId:a.id,name:a.name,phase,model:a.model,provider:a.provider,text:phase})
         }
-        const timeout=Math.min(cfg.timeout||900,snap.timeout||900)*1000
-        const alarm=setTimeout(()=>{
-          if(stepSignal.aborted)return
-          once('提醒-'+slot+'-'+attempt,{kind:'notice',text:a.name+' 执行较久，请检查原会话是否在等待工具审批。'})
-          this.notify(id,run,'slow-'+slot+'-'+attempt)
-        },Math.max(5000,timeout*0.75))
-        const timer=AbortSignal.timeout(timeout)
+        first??=start
+        const deadline=workerDeadline({run,slot,request,attempt,started:first,attemptStarted:start,limits,
+          signal:stepSignal,observe:groupControl?event=>this.team.group.monitor?.deadline?.(event):null,
+          slow:()=>{
+            once('提醒-'+slot+'-'+attempt,{kind:'notice',text:a.name+' 执行较久，请检查原会话是否在等待工具审批。'})
+            this.notify(id,run,'slow-'+slot+'-'+attempt)
+          }})
+        const timer=deadline.signal
         try{
+          timer.throwIfAborted()
+          if(resume)deadline.emit('resuming',{reason:resume.reason,previousRequest:resume.requestId})
           const checkResume=()=>{
             stepSignal.throwIfAborted()
+            deadline.check()
+            timer.throwIfAborted()
             need(mayContinue(groupControl,task,a,{request,attempt:attempt-1},resume),'续跑条件已变化，请核对原会话')
           }
-          const recovery=groupControl?{timer,resume,checkResume}:{}
+          const recovery=groupControl?{timer,resume,checkResume,deadline}:{}
           const callSignal=AbortSignal.any([stepSignal,timer])
           const reply=inspect&&!resume
             ?await this.runtime.inspectRequest(task,a,callSignal,request,{...meta,slot})
             :await this.runtime.request(task,a,prompt,picture,callSignal,request,{...meta,slot,...recovery})
           stepSignal.throwIfAborted()
+          deadline.check()
           timer.throwIfAborted()
           db.tx(()=>{
             need(db.sql("UPDATE stages SET state='done',result=?,ts=? WHERE run=? AND slot=? AND agent=? AND request=? AND state='running' "+
@@ -408,14 +420,19 @@ export class Flow {
             if(!hide&&group)this.team.group.media.deliver(task,a,reply.text)
             audit(db,id,a.name,'完成步骤',phase+' · '+(Date.now()-start)+' ms',run+'-'+slot)
           })
+          deadline.emit('finished')
           return reply.text
         }catch(e){
+          if(stepSignal.aborted&&!this.closing)deadline.emit('cancelled')
           if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
-          if(groupControl&&!stepSignal.aborted&&e?.resume?.requestId===request&&
+          deadline.check()
+          deadline.stop()
+          if(groupControl&&!stepSignal.aborted&&deadline.remaining()>0&&e?.resume?.requestId===request&&
             mayContinue(groupControl,task,a,{attempt,request},e.resume)){
-            clearTimeout(alarm)
-            await delay(1000*2**(attempt-1),null,{signal:stepSignal}).catch(()=>{})
-            if(!stepSignal.aborted&&mayContinue(groupControl,task,a,{attempt,request},e.resume)){
+            await delay(Math.min(deadline.remaining(),1000*2**(attempt-1)),null,{signal:stepSignal}).catch(()=>{})
+            if(stepSignal.aborted&&!this.closing)deadline.emit('cancelled')
+            if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
+            if(!stepSignal.aborted&&deadline.remaining()>0&&mayContinue(groupControl,task,a,{attempt,request},e.resume)){
               resume=e.resume
               request=randomUUID()
               continue
@@ -423,15 +440,20 @@ export class Flow {
           }
           if(!db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND slot=? AND request=? AND state='running'",
             Date.now(),run,slot,request).changes)throw e
+          const timeoutMessage=deadlineText(limits,deadline.reason)
           this.live.failed(run,slot,signal.aborted?new Notice(signal.reason==='parent'?'上游调用已取消':'收到停止请求'):
-            timer.aborted?new Notice('团队单步超时（'+timeout/1000+' 秒）'):e)
+            timer.aborted?new Notice(timeoutMessage):e)
           stepSignal.throwIfAborted()
-          if(timer.aborted)throw new Notice(a.name+' 执行超时，已暂停，请确认原会话后按需恢复。')
+          if(groupControl){
+            const tools=db.all('SELECT DISTINCT state,name FROM workspace_tool_events WHERE run=?',run)
+            deadline.emit('failed',{unconfirmed:tools.some(x=>x.state!=='done'),sideEffects:tools.some(x=>!resumeReadOnly(x.name))})
+          }
+          if(timer.aborted)throw new Notice(a.name+' '+timeoutMessage+'，已暂停，请确认原会话后按需恢复。')
           if(groupControl||!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e
           request=randomUUID()
           log({kind:'notice',text:a.name+' 遇到暂时性错误，正在重试 '+(retry+1)})
           await delay(500*2**retry,null,{signal:stepSignal})
-        }finally{clearTimeout(alarm)}
+        }finally{deadline.stop()}
       }
     }
     if(native)return this.native.run(task,{input:native,text,mode,leader,ask,signal,checkpoint,once,approval,json})

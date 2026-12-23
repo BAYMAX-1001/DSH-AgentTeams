@@ -1,3 +1,5 @@
+import {recordTool} from './execution-log.js'
+
 // Keep trace data within a managed workspace task. Never store tool inputs,
 // credentials, results or a model transcript in the execution ledger.
 export function installEvidence(db){
@@ -19,13 +21,17 @@ export function toolEvents(db){
       const now=Date.now()
       const {lastInsertRowid}=db.sql('INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended) VALUES(?,?,?,?,?,?,?,?,?)',
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)
-      if(!reason)active.set(exec,lastInsertRowid)
+      const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
+      if(!reason)active.set(exec,ref)
+      if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
     end(exec,failed){
-      const id=active.get(exec)
-      if(!id)return
+      const ref=active.get(exec)
+      if(!ref)return
       active.delete(exec)
-      db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",failed?'failed':'done',Date.now(),id)
+      const at=Date.now(),state=failed?'failed':'done'
+      if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes)
+        recordTool(db,ref,state,at)
     }
   }
 }

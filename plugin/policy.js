@@ -14,9 +14,14 @@ export function limit(n,max=1e12) {
   return Number.isFinite(n) && n>=0 ? Math.min(n,max) : 0
 }
 const entries=s=>[...new Set((Array.isArray(s)?s:String(s||'').split(/[,，\s]+/)).map(x=>String(x).trim()).filter(Boolean))].slice(0,150)
+function optionalTimeout(value){
+  const seconds=limit(value,86400)
+  return seconds>0?Math.max(15,Math.round(seconds)):0
+}
 export function settings(p) {
   return {allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
     timeout:Math.round(Math.max(15,limit(p.timeout || 900,86400))),retries:Math.floor(limit(p.retries??1,3)),
+    idleTimeout:optionalTimeout(p.idleTimeout),totalTimeout:optionalTimeout(p.totalTimeout),
     groupSearchLimit:Math.floor(limit(p.groupSearchLimit??defaultSearchLimit,10000)),groupTokenLimit:Math.floor(limit(p.groupTokenLimit)),
     policy:['none','read','custom','inherit'].includes(p.policy)?p.policy:'read',
     tools:entries(p.tools),skills:entries(p.skills),mcp:entries(p.mcp),skillMode:p.skillMode||'selected',
