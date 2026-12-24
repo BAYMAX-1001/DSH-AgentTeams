@@ -8,7 +8,7 @@
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**当前发行版 v0.65.1**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.65.1/DSH-AgentTeams-0.65.1-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.65.1/DSH-AgentTeams-v0.65.1.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.65.1/DSH-AgentTeams-0.65.1-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.65.1/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.65.1)
+**当前发行版 v0.66.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.66.0/DSH-AgentTeams-0.66.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.66.0/DSH-AgentTeams-v0.66.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.66.0/DSH-AgentTeams-0.66.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.66.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.66.0)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 >
@@ -817,15 +817,17 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 当工作包含「先完成 A 和 B，再由 C 结合两份交付验收」，或需要先审核分工、重用模板、按历史交付重跑时，使用多步计划。两个互不依赖的小问题可以直接并行派单。
 
-![多步计划横向调用链，显示执行进度、多个分支、依赖汇合和待运行步骤](docs/workflow-graph.png)
+![订单导出计划总图，步骤 B 正在并行排查，步骤 C 等待交付](docs/workflow-graph.png)
 
-*图为离线演示。节点是步骤，箭头从前置步骤指向使用其交付的下游。*
+*图为 DSH 隔离环境中的模拟订单导出任务。步骤 B 的两名成员正在并行核对分页请求与筛选条件。*
 
 ### 总图、分步图与多人协作
 
 **计划总图** 每个步骤显示一次，正在执行的步骤会高亮。点步骤查看协作图，点同一步骤可收起。在大图里选中节点后，使用「展开本步协作图」。图中的分工节点对应真正的工作，前置交付、验收条件和汇合节点不额外调用模型。下游要等上游各分支都通过才能执行。
 
 **调整计划** 在总图下填写建议，例如「把排查拆成前端抓请求和后端查分页，两人同时做，再由测试员交叉验证」。点击「根据建议生成预览」，核对调整后的总图、每步协作图和全部新分工。建议、目标和分工会交给负责人模型，生成预览期间原计划继续运行。选择「应用到草案」后仍需确认启动。已有执行记录时，「确认调整并执行」保留已启动和受保护的分工，替换未启动的部分并按依赖执行。原审批规则继续生效。若期间成员或进度发生变化，请重新生成。
+
+![步骤 C 的协作图，追加两名成员并行核对后汇总差异并验收](docs/workflow-step.png)
 
 **查看历史** 选择步骤后，在「当前协作图」下拉框切换旧版本。历史图只供查看，可打开对应成员会话和执行日志。调整、重跑、改派和自动返工时保存原图，分工状态取对应运行的最新记录。升级前没有保存的图无法补全，已有的交付版本仍可在分工详情中查看。
 
