@@ -23,7 +23,7 @@ function fixture(){
   let open=false
   const route=[],sid='room',anchor='u:first',started=1798000000000
   const f=runInNewContext(part('function GroupFeed(','function NativeGroupActions(')+
-    part('function CallTree(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
+    part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
       ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
       useRef:()=>({}),useEffect:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
       portraits:{},GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
@@ -45,7 +45,7 @@ function fixture(){
       thread:p.thread,anchor,time:started+i}))]
   const data={sessionId:sid,members:[{id:'leader',name:'负责人',isLeader:true},{id:'member',name:'小鱼'}],
     canPost:true,leader:'leader',group,projects,callChains:[{source:anchor,key:anchor,created:started,nodes:projects.map(p=>({run:p.run}))}]}
-  return {projects,group,route,log,feed:()=>f.GroupFeed({sid,data,anchor}),tree:()=>f.CallTree({sid,data})}
+  return {projects,group,route,log,feed:()=>f.GroupFeed({sid,data,anchor}),tree:()=>f.CallTree({sid,data,open:true,toggleSection:noop})}
 }
 
 test('worker monitor stays with its own run and expands only the selected public event fields',()=>{

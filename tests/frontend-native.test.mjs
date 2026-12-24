@@ -9,7 +9,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve))
 
 // Exercise the public DSH plugin slots with local fixtures only. No DSH service,
 // persistent store, live user sessions, module loader or model is contacted.
-function fixture(t){
+function fixture(t,localStorage){
   const sid='team-root',remote=[],calls=[],slots=new Map(),disposers=[],opens=[],navigation=[]
   const sessionContext={},input={phase:'plain',draft:'',occurrences:[],draftRev:2}
   const members=[
@@ -70,7 +70,7 @@ function fixture(t){
   class FileReader {
     readAsDataURL(file){this.result='data:application/octet-stream;base64,'+file.data;this.onload()}
   }
-  runInNewContext(source,{FileReader,ResizeObserver,TextEncoder,window:{__ModuleLoader__:{load:value=>{loaded=value}}},document,console,fetch,crypto:webcrypto,
+  runInNewContext(source,{localStorage,FileReader,ResizeObserver,TextEncoder,window:{__ModuleLoader__:{load:value=>{loaded=value}}},document,console,fetch,crypto:webcrypto,
     Event,EventTarget,CustomEvent,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){}})
   const app=loaded.factory(name=>name==='react'?React:name==='react-dom'?
     {createPortal:(child,target)=>React.createElement('portal',{target},child)}:{MarkdownText:'native-markdown'})
@@ -774,8 +774,8 @@ test('the team library opens the DSH session without a second workbench',async t
   assert.ok(!calls.some(c=>['start','createTask','team'].includes(c.action)))
 })
 
-function workspaceFixture(t,kind='team'){
-  const f=fixture(t),{sid,identity,feed,replies,slot,mount}=f
+function workspaceFixture(t,kind='team',localStorage){
+  const f=fixture(t,localStorage),{sid,identity,feed,replies,slot,mount}=f
   const route={bindingId:'bind1',workspaceId:'ws1',workspace:'D:/examples/north',bindingRevision:3,revision:3,
     active:true,kind,canPost:true,leader:'lead'}
   Object.assign(identity,route)
@@ -1595,6 +1595,60 @@ test('team pane prioritizes its call tree and fixed members, with settings and w
   await press(view,'at10-manageWorkspaces')
   assert.deepEqual(panels,['local-agent-teams-workspaces'])
   assert.equal(view.find('at26-tools'),undefined)
+})
+
+test('panel folds are independent, scoped and persistent, with temporary reveal for explicit task navigation',async t=>{
+  const saved=new Map()
+  const f=workspaceFixture(t,'team',{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)})
+  Object.assign(f.feed,{group:[],groupDelegate:true,health:[],callChains:[]})
+  let pane=await f.side()
+  const calls=()=>childView(f,pane,'CallTree')
+  const foldCalls=async()=>{await press(calls(),'at26-fold');pane.render()}
+  assert.equal(calls().find('at26-fold').props['aria-expanded'],true)
+  assert.equal(pane.find('at26-fold').props['aria-expanded'],true)
+  await press(pane,'at17-probe')
+  assert.ok(pane.find('at17-test'))
+  await press(pane,'at26-fold')
+  assert.ok(!pane.find('at17-test')&&!pane.find('at17-probe')&&!control(pane,'点名 小鱼'))
+  assert.equal(calls().find('at19-chains').props.hidden,false)
+  await foldCalls()
+  assert.equal(saved.size,2)
+  f.feed.projects.push({run:'r',name:'小鱼',member:'writer',status:'running',title:'核对简报'})
+  f.feed.callChains.push({key:'r:r',created:1,nodes:[{run:'r',via:'mention'}]})
+  pane.render()
+  assert.equal(calls().find('at19-chains').props.hidden,true)
+  assert.match(calls().find('at26-fold').label,/调用链1.*1 条进行中/)
+  f.feed.projects[0].status='approval'
+  pane=await f.side()
+  assert.match(calls().find('at26-fold').label,/1 条待审批/)
+  assert.equal(pane.find('at26-fold').props['aria-expanded'],false)
+  pane=await f.side({run:'r'})
+  assert.equal(calls().find('at19-chains').props.hidden,false)
+  assert.ok(calls().find('at19-info'))
+  assert.equal(pane.find('at26-fold').props['aria-expanded'],false)
+  pane=await f.side()
+  assert.equal(calls().find('at19-chains').props.hidden,true)
+  const storage={getItem:k=>saved.get(k)}
+  const other=workspaceFixture(t,'team',storage)
+  Object.assign(other.feed,{group:[],bindingId:'different-binding'})
+  const otherPane=await other.side()
+  assert.equal(otherPane.find('at26-fold').props['aria-expanded'],true)
+  assert.equal(childView(other,otherPane,'CallTree').find('at19-chains').props.hidden,false)
+  await press(pane,'at26-fold')
+  assert.ok(control(pane,'点名 小鱼')&&!pane.find('at17-test'))
+  assert.equal(saved.size,1)
+  assert.equal(calls().find('at19-chains').props.hidden,true)
+  await foldCalls()
+  assert.equal(saved.size,0)
+})
+
+test('collapsing team members works in a task pane without browser storage',async t=>{
+  const f=workspaceFixture(t,'task'),pane=await f.side()
+  assert.match(pane.find('at26-fold').label,/团队成员2/)
+  await press(pane,'at26-fold')
+  assert.ok(!pane.find('at9-person'))
+  await press(pane,'at26-fold')
+  assert.ok(pane.find('at9-person'))
 })
 
 test('the sidebar separates live activity from health checks and keeps the question above branch controls',async t=>{

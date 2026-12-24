@@ -1999,10 +1999,8 @@ window.__ModuleLoader__.load({
       [data-at18-hidden]>[data-slot="conversation.chat.node"],[data-at18-hidden]>.at-native-sender{display:none!important}
       .at18-board{border-top:1px solid var(--at9-border);padding:10px 0 5px;margin-top:14px}
       .at19-tree{--rail:color-mix(in srgb,var(--at9-sea) 18%,var(--at9-border));--branch:28px;border-top:none;margin-top:0;padding:12px 0 0;min-width:0}
-      .at19-tree .at19-head{display:flex;align-items:center;gap:7px;min-height:27px;margin-bottom:8px}
-      .at19-tree .at19-head strong{font-size:14px;font-weight:620}
       .at19-tree svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;flex:none}
-      .at19-head>svg{color:var(--at9-sea);width:17px;height:17px}
+      .at19-tree .at19-chains:not([hidden]){padding-top:6px}
       .at19-tree .at19-chain{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden}
       .at19-chain+.at19-chain{margin-top:10px}
       .at19-tree .at19-call,.at19-tree .at19-root,.at19-tree .at19-captain{display:flex;width:100%;min-width:0;text-align:start;align-items:flex-start;gap:9px;padding:9px 8px;background:none;font:inherit;color:inherit;border:none}
@@ -2331,9 +2329,18 @@ window.__ModuleLoader__.load({
       .at26-tools .at43c-modes button{flex:1;min-width:39px;white-space:nowrap;padding:4px 6px;border-radius:6px;color:var(--at9-dim)}
       .at26-tools .at43c-modes button[aria-pressed=true]{background:light-dark(white,#363b40);color:var(--at9-sea);font-weight:600;box-shadow:0 1px 3px #0001}
       .at10-space .at26-members,.at10-space .at26-tasks{border-top:1px solid var(--at9-border);margin-top:16px;padding-top:3px}
-      .at10-space .at26-members h3,.at10-space .at26-tasks h3{font-size:14px;min-height:27px}
-      .at10-space .at26-members h3>.ico,.at10-space .at26-tasks h3>.ico{color:var(--at9-sea)}
-      .at10-space .at26-members .at17-probe{margin-inline-start:auto;font-weight:500;gap:4px}
+      .at10-space .at26-tasks h3{font-size:14px;min-height:27px}
+      .at10-space .at26-tasks h3>.ico{color:var(--at9-sea)}
+      .at10-space .at26-sectionHead{display:flex;align-items:center;position:relative;gap:6px;min-width:0;padding-inline:6px;border-radius:8px}
+      .at10-space .at26-sectionHead:has(.at26-fold:hover){background:var(--at9-wash)}
+      .at10-space .at26-sectionHead:has(.at26-fold:focus-visible){outline:2px solid var(--at9-sea)}
+      .at10-space .at26-sectionHead .at26-fold{position:static;flex:1;min-width:0;min-height:40px;justify-content:flex-start;gap:8px;padding:0;background:none;color:inherit;font-size:14px;outline:none}
+      .at10-space .at26-fold::after{content:"";position:absolute;inset:0}
+      .at10-space .at26-fold>svg{color:var(--at9-sea);width:17px;height:17px;flex:none}
+      .at10-space .at26-sectionHead>.at26-caret{width:14px;height:14px;flex:none;color:var(--at9-dim);pointer-events:none}
+      .at10-space .at26-sectionHead>button+button{position:relative;flex:none;font-weight:500;gap:4px}
+      .at10-space .at26-members:has(.at26-fold[aria-expanded=false]){margin-top:8px}
+      .at10-space .at19-chains[hidden]{display:none!important}
       .at10-space .at26-members .at9-person{padding:7px 0;gap:10px}
       .at10-space .at9-person .at9-at{background:none;border:1px solid var(--at9-border);color:var(--at9-dim);flex:none;width:28px;height:28px;padding:0}
       .at10-space .at9-person .at9-at:is(:hover,:focus-visible){background:var(--at9-pale);color:var(--at9-sea);border-color:transparent}
@@ -7529,6 +7536,29 @@ window.__ModuleLoader__.load({
         return h('button',{type:'button',className:'at9-link at9-row at26-tool '+cls,'aria-expanded':expanded,onClick},
           glyph(icon),h('strong',{className:'at9-fill'},title),meta,glyph(expanded?'down':'chev','at26-caret'))
       }
+      function usePanelSection(sid,data,section,focus=false){
+        // WorkspacePane is keyed by the same session, team and binding.
+        const key='agentteams.panel.fold.'+JSON.stringify([sid,data.team,data.bindingId,section])
+        const [open,setOpen]=useState(()=>{
+          if(focus)return true
+          try{return localStorage.getItem(key)!=='closed'}catch{return true}
+        })
+        const toggle=()=>{
+          setOpen(!open)
+          try{
+            if(open)localStorage.setItem(key,'closed')
+            else localStorage.removeItem(key)
+          }catch{}
+        }
+        return [open,toggle,()=>setOpen(true)]
+      }
+      function sectionHeading(icon,title,count,open,toggle,action,notice=null){
+        return box('at26-sectionHead',
+          h('button',{type:'button',className:'at9-link at26-fold','aria-expanded':open,
+            title:(open?'收起':'展开')+title,onClick:toggle},
+            icon,h('strong',null,title),span('at9-count',count),!open&&notice),
+          open&&action,glyph(open?'down':'chev','at26-caret'))
+      }
       function GroupMailbox({sid,data,letters}){
         const find=run=>data.projects.find(p=>p.run===run)
         const member=(name,run)=>find(run)?btn(name,()=>viewRun(sid,find(run)),'at9-link'):name
@@ -7541,7 +7571,7 @@ window.__ModuleLoader__.load({
             box('at9-plain',(m.intent==='support'?'求助 · ':'消息 · ')+m.text),
             m.answer&&box('at9-plain','答复 · '+m.answer))))
       }
-      function CallTree({sid,data,selected,select,nav}){
+      function CallTree({sid,data,selected,select,nav,open,toggleSection}){
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
         const target=useRef(null)
         const projects=new Map(data.projects.map(p=>[p.run,p]))
@@ -7556,10 +7586,10 @@ window.__ModuleLoader__.load({
         const match=selected&&chains.find(c=>c.nodes.some(n=>n.run===selected))
         const visible=new Set([...active,chains[0],match].filter(Boolean))
         useEffect(()=>{
-          if(!match)return
+          if(!open||!match)return
           const id=requestAnimationFrame(()=>target.current?.scrollIntoView?.({block:'nearest',inline:'nearest'}))
           return ()=>cancelAnimationFrame(id)
-        },[selected,match?.key,nav])
+        },[selected,match?.key,nav,open])
         const leader=people.get(data.leader)
         const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',retry:'重试',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
         const state=p=>p.status==='running'?
@@ -7687,13 +7717,18 @@ window.__ModuleLoader__.load({
               chosen.compact?.allowed&&h(ExecutionDetails,{key:'compact-'+chosen.run,sid,data,p:chosen})))
         }
         const earlier=chains.length-visible.size
+        const awaiting=!open&&active.filter(c=>c.nodes.some(n=>projects.get(n.run)?.status==='approval')).length
+        const notice=awaiting?span('at19-status approval',awaiting+' 条待审批'):
+          active.length?span('at19-status running',active.length+' 条进行中'):null
         return h('section',{className:'at18-board at19-tree','aria-label':'群聊调用链'},
-          box('at19-head',h('svg',{viewBox:'0 0 24 24','aria-hidden':true},h('path',{d:'M6 8v8c0 1.1.9 2 2 2h6M6 8v1c0 1.1.9 2 2 2h6'}),
+          sectionHeading(h('svg',{viewBox:'0 0 24 24','aria-hidden':true},h('path',{d:'M6 8v8c0 1.1.9 2 2 2h6M6 8v1c0 1.1.9 2 2 2h6'}),
             h('circle',{cx:6,cy:5,r:3}),h('rect',{x:14,y:8,width:7,height:5,rx:1.4}),h('rect',{x:14,y:16,width:7,height:5,rx:1.4})),
-            h('strong',null,'调用链'),span('at9-count',chains.length),span('at9-fill'),
-            earlier>0&&btn(history?'收起历史':'历史记录 · '+earlier,()=>showHistory(!history),'at9-link at19-history')),
-          !chains.length&&box('at9-empty','在群里 @ 成员，或让负责人分工后，这里会显示调用关系和执行状态。'),
-          openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain))
+            '调用链',chains.length,open,toggleSection,
+            earlier>0&&btn(history?'收起历史':'历史记录 · '+earlier,()=>showHistory(!history),'at9-link at19-history'),notice),
+          // Keep in-progress intervention drafts mounted when the whole tree folds.
+          h('div',{className:'at19-chains',hidden:!open},
+            !chains.length&&box('at9-empty','在群里 @ 成员，或让负责人分工后，这里会显示调用关系和执行状态。'),
+            openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain)))
       }
       function WorkspacePane({sid,data,options,nav,hide}){
         const window=data.kind==='task'
@@ -7702,7 +7737,13 @@ window.__ModuleLoader__.load({
         const {tasks=[],receipts=[]}=data
         const [probe,setProbe]=useState(false),[probing,checking]=useState(false)
         const scroll=useRef(null)
-        const [busy,setBusy]=useState(false),[issue,report]=useState(''),[selected,select]=useState(options?.run)
+        const [busy,setBusy]=useState(false),[issue,report]=useState(''),[selected,setSelected]=useState(options?.run)
+        const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run)
+        const [membersOpen,toggleMembers]=usePanelSection(sid,data,'members')
+        const select=run=>{
+          setSelected(run)
+          if(run&&data.group)revealCalls()
+        }
         const [showArchive,expand]=useState(false),[all,more]=useState(false)
         const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
         const [overview,showOverview]=useState(false)
@@ -7780,14 +7821,15 @@ window.__ModuleLoader__.load({
         const members=data.group?data.members.slice().sort((a,b)=>priority(a)-priority(b)):data.members
         const previewCount=data.group?Math.max(4,members.filter(a=>priority(a)<2).length):members.length
         const roster=h('section',{className:'at26-members','aria-label':'团队成员'},
-          h('h3',null,glyph('team'),data.group?'固定成员':'团队成员',span('at9-count',members.length),
+          sectionHeading(glyph('team'),data.group?'固定成员':'团队成员',members.length,membersOpen,
+            ()=>{setProbe(false);toggleMembers()},
             canManage&&data.health&&h('button',{type:'button',className:'at9-link at17-probe',disabled:busy,'aria-expanded':probe,
               onClick:()=>setProbe(!probe)},glyph('pulse'),probing?'检测中…':'测试响应')),
-          probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
+          membersOpen&&probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
             box('at9-links',btn('确认检测',checkTeam,'at9-primary at17-test',busy),btn('取消',()=>setProbe(false),'at9-link',busy))),
-          ...(fullTeam?members:members.slice(0,previewCount)).map(person),
-          members.length>previewCount&&h('button',{type:'button',className:'at9-link at26-secondary at26-allMembers',
-            'aria-expanded':fullTeam,onClick:()=>showTeam(!fullTeam)},glyph('down'),fullTeam?'收起成员':'另有 '+(members.length-previewCount)+' 名成员'))
+          membersOpen&&(fullTeam?members:members.slice(0,previewCount)).map(person),
+          membersOpen&&members.length>previewCount&&h('button',{type:'button',className:'at9-link at26-secondary at26-allMembers',
+            'aria-expanded':fullTeam,onClick:()=>showTeam(!fullTeam)},glyph('down'),fullTeam?'仅显示前 '+previewCount+' 名':'另有 '+(members.length-previewCount)+' 名成员'))
         const quick=window?[]:data.projects.filter(p=>!tasks.some(t=>t.thread===p.thread)).slice().reverse()
         const quickRows=all?quick:quick.slice(0,5)
         const chosen=quick.find(p=>p.run===selected)
@@ -7800,7 +7842,7 @@ window.__ModuleLoader__.load({
             ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
               onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
           !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
-          h(CallTree,{key:sid,sid,data,selected,select,nav}))
+          h(CallTree,{key:sid,sid,data,selected,select,nav,open:callsOpen,toggleSection:toggleCalls}))
         const groupTools=data.group&&data.canPost
         const directory=directoryName(data)
         const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
@@ -8332,7 +8374,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.58.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.58.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

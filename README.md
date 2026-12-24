@@ -1,14 +1,14 @@
 # DSH-AgentTeams · 智能体与团队
 
-> **v0.58.0 使用手册**　先看[团队会话状态](#团队会话状态)和[代码仓库绑定](#代码仓库绑定)。负责人长时间未回答时，查看[进度与回答模式](#主会话响应慢)。成员超时时，查看[分工执行日志与告警](#分工执行日志与告警)。
+> **v0.58.1 使用手册**　先看[团队会话状态](#团队会话状态)和[代码仓库绑定](#代码仓库绑定)。负责人长时间未回答时，查看[进度与回答模式](#主会话响应慢)。成员超时时，查看[分工执行日志与告警](#分工执行日志与告警)。
 
 在 DeepSeek Harness（DSH）Web 里选择一个固定团队，就能在原生会话中点名成员、并行分工、核对交付，也能把有依赖关系的工作编排成可审批、可回放、可按版本重跑的多步计划。
 
-**本手册对应 v0.58.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
+**本手册对应 v0.58.1** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**v0.58.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.0/DSH-AgentTeams-0.58.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.0/DSH-AgentTeams-v0.58.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.0/DSH-AgentTeams-0.58.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.58.0)
+**v0.58.1**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.1/DSH-AgentTeams-0.58.1-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.1/DSH-AgentTeams-v0.58.1.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.1/DSH-AgentTeams-0.58.1-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.58.1/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.58.1)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 >
@@ -102,7 +102,7 @@
 
 ### 选择安装包
 
-上方 **v0.58.0 Web 安装包** 已包含项目资料自动匹配、团队分支、委派回复合并和图文草稿迁移。升级后刷新已打开的 DSH 页面，在「智能体与团队 → 加载检查」核对前端和后台均为 **0.58.0**。
+v0.58.1 增加了调用链和成员列表的独立折叠。请核对安装包版本，升级后刷新已打开的 DSH 页面，在「智能体与团队 → 加载检查」检查前端和后台版本均与安装包一致。
 
 | 场景 | 选择 | 里面有什么 |
 | --- | --- | --- |
@@ -356,6 +356,8 @@ node check-agentteams.mjs
 
 ## 06 调用链和任务管理
 
+从 v0.58.1 起，点击 **调用链** 或 **固定成员**（任务窗口中叫 **团队成员**）的标题或箭头，即可单独收起整个区块。两者默认展开，浏览器按会话记住选择。收起后仍显示数量，调用链优先提示待审批事项。新任务不会自动展开区块。点击聊天中的 **管理任务** 定位具体分工时，调用链会临时展开。
+
 **普通调用链** 记录已经发生的分工和引用。**多步计划图** 记录预期的步骤依赖，也能显示尚未开始的步骤。一个节点对应一次调用或一个计划步骤，同一个成员可重复出现。
 
 1. 在 **团队面板 → 调用链** 选择原问题。通常先显示最近一条、正在进行和当前选中的链。点链头展开或收起，点 **历史记录** 查看较早分工。
@@ -488,7 +490,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ## 08 工具索引
 
-下表覆盖 v0.58.0 原生团队群注册的 **14 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
+下表覆盖 v0.58.1 原生团队群注册的 **14 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
 
 | 工具 | 典型调用者 | 输入 | 何时使用 |
 | --- | --- | --- | --- |
@@ -1347,7 +1349,7 @@ node --test tests/*.test.mjs
 
 运行 `node tests/integration.mjs --conversation58 --screenshots` 可在隔离的 DSH Web 中检查图文草稿迁移、连续委派倒序完成、按消息创建团队分支。请按下文配置 DSH 路径。
 
-在 v0.58.0 的 Windows 验证环境中，上述套件共 **603 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
+在 v0.58.1 的 Windows 验证环境中，上述套件共 **605 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
 
 **集成测试** 需要可用的 DSH 安装。默认读取当前目录的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。若安装在其他位置，可用下面的 PowerShell 示例设置当前进程的 `DSH_BIN`，将路径改成实际的 `lib/bin.js`，不要填 `dsh.cmd` 或插件目录。
 
@@ -1388,7 +1390,7 @@ node tests/resume-integration.mjs --deadlines
 
 ### 源码定位
 
-遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.58.0 的源码根目录。
+遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.58.1 的源码根目录。
 
 | 模块 | 主要文件 | 查什么 |
 | --- | --- | --- |
@@ -1416,6 +1418,7 @@ node tests/resume-integration.mjs --deadlines
 
 | 版本阶段 | 阅读旧截图或旧教程时需要知道的变化 |
 | --- | --- |
+| v0.58.1 | 调用链与成员名单可分别收起，按会话记住选择，支持从聊天定位分工 |
 | v0.58.0 | 按实际委派合并负责人回复，团队分支保留身份，新会话切换时携带图文草稿 |
 | v0.57.0 | 团队主会话和成员自动匹配项目资料，按任务查看协作记录，从「更多」打开全部团队任务 |
 | v0.56.0 | 会话列表团队状态与悬停详情、团队主会话仓库绑定、工作区默认目录与 Git 地址、按需拉取及快进更新 |
