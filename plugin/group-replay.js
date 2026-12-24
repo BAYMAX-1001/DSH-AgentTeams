@@ -147,6 +147,7 @@ export class GroupReplay {
     if(p.op==='previewRerun')return result
     need(p.op==='rerun'&&p.confirmed===true&&!result.blocked&&result.token&&result.token===p.token,result.blocked||changed)
     const note=field(p.note??'',2000,true)
+    this.workflow.revisions.capture(w)
     const rows=this.workflow.runs(w.id)
     // Capture the old graph of pre-upgrade plans before changing any slot.
     for(const row of rows){

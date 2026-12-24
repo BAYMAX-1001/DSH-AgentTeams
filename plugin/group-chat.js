@@ -393,6 +393,7 @@ export class GroupChat{
     const policy=this.workflow.policy(sid,binding,snap)
     const planning=policy.autoPlan?
       '简单问题直接回答，独立工作直接分派。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
+      '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 16 项。'+
       '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤，多个目标先问清。已有计划用原 id 和 version 编辑或追加。用户只要方案或要求先确认时传 draftOnly=true。'+
       (policy.mode==='confirm'?'草案须由用户在调用链确认。':'新计划默认按依赖自动执行。')+

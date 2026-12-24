@@ -129,7 +129,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupFollowup': return env.team.group.followups.act(p)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p)
-    case 'groupWorkflow': return env.team.group.workflow.act(p)
+    case 'groupWorkflow': return env.team.group.workflow.act(p,undefined,signal)
     case 'groupMemory': return env.team.group.memory.act(p)
     case 'groupNotes': {
       const source=await env.team.workspace.checkSource(field(p.session,128))
@@ -243,7 +243,7 @@ export function handler(call) {
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
           params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':'仓库绑定仅向本机 DSH 所有者开放')
       }
-      if(params.action==='generateAgent'){
+      if(params.action==='generateAgent'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)

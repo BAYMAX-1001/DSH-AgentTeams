@@ -75,6 +75,106 @@ function fixture(t){
 
 const node=(id,member='',after=[],rest={})=>({id,member,task:'完成 '+id,after,...rest})
 
+function revisionModel(f,tasks){
+  const prompts=[]
+  f.room.ctx.llm={stream:async function*({messages}){
+    prompts.push(messages[0].content[0].text)
+    yield {type:'text-delta',text:JSON.stringify({summary:'并行检查后合并',tasks})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  return prompts
+}
+const scoped=(id,member,phase,after=[])=>node(id,member,after,{phase,phaseTitle:'阶段 '+phase})
+
+test('phase boundaries join all terminal actions and reject cycles in the contracted graph',async t=>{
+  const f=fixture(t)
+  await assert.rejects(f.draft([scoped('A1',f.a,'A'),scoped('B',f.b,'B',['A1']),scoped('A2',f.c,'A',['B'])]),/成环/)
+  const plan=await f.draft([scoped('A1',f.a,'A'),scoped('A2',f.b,'A'),scoped('A3',f.c,'A',['A1']),
+    scoped('B1',f.a,'B',['A1']),scoped('B2',f.b,'B')])
+  for(const node of f.list()[0].draft.slice(-2))assert.deepEqual(node.after,['A2','A3'])
+  await f.command('confirm',plan)
+  await f.drain()
+  assert.equal(f.calls.length,5)
+  assert.equal(f.list()[0].state,'done')
+})
+
+test('reviewed revision remains a draft, and multiple same-step executions stay accessible after restart',async t=>{
+  const f=fixture(t)
+  const draft=await f.draft([scoped('A0',f.a,'A')])
+  const prompts=revisionModel(f,[scoped('A1','甲','A'),scoped('A2','乙','A',['A1'])])
+  const preview=await f.command('suggest',{...draft,feedback:'分开检查 password=notForModel'})
+  assert.doesNotMatch(prompts[0],/notForModel/)
+  assert.equal(preview.draft[0].member,f.a)
+  assert.ok(!('eligible' in preview.draft[0]))
+  assert.equal(f.list()[0].draft[0].id,'A0')
+  const apply={...preview,draftOnly:true}
+  await assert.rejects(f.command('applyRevision',{...apply,confirmed:false}),Notice)
+  await assert.rejects(f.command('applyRevision',{...apply,tasks:[scoped('Z','甲','A')]}),Notice)
+  const edited=await f.command('applyRevision',apply)
+  assert.equal(f.calls.length,0)
+  await f.command('confirm',edited)
+  await f.drain()
+  const prior=f.list()[0],original=prior.tasks.map(t=>t.run)
+  revisionModel(f,[scoped('A3','丙','A',['A2'])])
+  const more=await f.command('suggest',{id:prior.id,version:prior.version,feedback:'补充验证'})
+  assert.deepEqual(more.locked,['A1','A2'])
+  const latest=await f.command('applyRevision',{...more,draftOnly:false})
+  await f.drain()
+  assert.equal(f.calls.length,3)
+  await f.restart()
+  const graphs=(await f.command('history',{...latest,phase:'A'})).graphs
+  assert.deepEqual(graphs[0].tasks.map(t=>t.run),original)
+  assert.deepEqual(graphs.at(-1).tasks.map(t=>t.id),['A0'])
+  assert.ok(graphs[0].tasks.every(t=>t.status==='done'&&t.thread))
+  assert.equal(f.list()[0].state,'done')
+  await assert.rejects(f.command('history',{...latest,phase:'A',session:'other',bindingId:f.room.workspace.route('other').bindingId}),Notice)
+})
+
+test('an intervening completion invalidates suggested changes even at the same plan version',async t=>{
+  const f=fixture(t)
+  let release
+  const wait=new Promise(r=>{release=r})
+  f.execute=()=>wait
+  const draft=await f.draft([scoped('A',f.a,'A'),scoped('B',f.b,'B',['A'])])
+  const active=await f.command('confirm',draft)
+  revisionModel(f,[scoped('C','丙','C',['A'])])
+  let proposed
+  try{proposed=await f.command('suggest',{...active,feedback:'改为丙验证'})}
+  finally{release()}
+  await f.drain()
+  assert.deepEqual(proposed.locked,['A'])
+  await assert.rejects(f.command('applyRevision',{...proposed,draftOnly:false}),Notice)
+  assert.deepEqual(f.list()[0].tasks.map(t=>t.id),['A','B'])
+})
+
+test('a working phase keeps its current run while a reviewed change replaces only waiting actions',async t=>{
+  const f=fixture(t)
+  let release
+  const wait=new Promise(r=>{release=r})
+  f.execute=()=>wait
+  const draft=await f.draft([scoped('A1',f.a,'A'),scoped('B1',f.b,'B',['A1'])])
+  const active=await f.command('confirm',draft)
+  const run=f.list()[0].tasks[0].run
+  revisionModel(f,[scoped('A2','乙','A',['A1']),scoped('B2','丙','B',['A1'])])
+  let applied
+  try{
+    const preview=await f.command('suggest',{...active,feedback:'增加核对，再由丙负责下游'})
+    assert.deepEqual(preview.draft[1].after,['A2'])
+    applied=await f.command('applyRevision',{...preview,draftOnly:false})
+    assert.equal(f.list()[0].tasks[0].run,run)
+    assert.ok(f.list()[0].tasks.slice(1).every(task=>!task.run))
+  }finally{release()}
+  await f.drain()
+  assert.equal(f.list()[0].state,'done')
+  assert.deepEqual(f.list()[0].tasks.map(t=>t.id),['A1','A2','B2'])
+  assert.equal(f.calls.length,3)
+  const more=await f.command('append',{...applied,tasks:[scoped('C1',f.c,'C',['B2'])]})
+  const graphs=(await f.command('history',{...more,phase:'A'})).graphs
+  assert.equal(graphs.filter(g=>g.tasks.some(t=>t.run)).length,1)
+  assert.equal(graphs[0].tasks[0].run,run)
+  await assert.rejects(f.command('confirm',{...more,version:applied.version}),Notice)
+})
+
 test('parallel assignments retain logical steps through edit, template, restart, append and confirmation',async t=>{
   const f=fixture(t)
   const steps=[{id:'A',task:'联合排查',members:[f.a,f.b],duties:['前端','后端']},node('A__2',f.c,['A'])]
@@ -352,7 +452,7 @@ test('quality result gates dependants, explicit opt-in adds just one fix and rev
     passed:run=>f.w.step(run)?.node!=='R'
   })
   const draft=await f.draft([node('A',f.a,[],{kind:'develop',acceptance:['生成输出']}),
-    node('R',f.b,['A'],{kind:'review',acceptance:['输出有效']}),node('C',f.c,['R'])],{autoRepair:true})
+    node('R',f.b,['A'],{phase:'QA',phaseTitle:'核查输出',kind:'review',acceptance:['输出有效']}),node('C',f.c,['R'])],{autoRepair:true})
   await f.command('confirm',draft)
   await f.drain()
   const w=f.list()[0]
@@ -360,6 +460,9 @@ test('quality result gates dependants, explicit opt-in adds just one fix and rev
   assert.equal(w.tasks[1].quality.status,'failed')
   assert.equal(w.tasks[3].kind,'fix')
   assert.equal(w.tasks[4].kind,'review')
+  assert.deepEqual(w.tasks.filter(t=>t.phase==='QA').map(t=>t.kind),['review','fix','review'])
+  const archive=await f.command('history',{id:w.id,version:w.version,phase:'QA'})
+  assert.equal(archive.graphs[0].tasks[0].run,w.tasks[1].run)
   assert.deepEqual(w.tasks[2].after,[w.tasks[4].id])
   assert.equal(w.state,'done')
   assert.equal(f.calls.length,5)

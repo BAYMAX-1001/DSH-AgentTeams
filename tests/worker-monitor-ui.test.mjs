@@ -109,7 +109,7 @@ test('recovered run gets one log on the final receipt, while legacy runs have no
   const traces=logs(feed())
   assert.equal(traces.length,1)
   assert.equal(traces[0].props.p.run,p.run)
-  assert.match(text(log(traces[0].props)),/已恢复/)
+  assert.equal(text(log(traces[0].props)),'执行日志')
   p.execution.task=null
   assert.equal(log(traces[0].props),null)
 })

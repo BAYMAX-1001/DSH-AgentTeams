@@ -146,6 +146,10 @@ export const mock=http.createServer(async(req,res)=>{
     invoke62=undefined
     reply41='验收1：通过 | 已检查历史订单和 120 条分页结果。'
   }
+  if(recent.includes('这是用户已确认的多步计划')&&recent.includes('列明每项差异')){
+    invoke62=undefined
+    reply41='验收1：通过 | 订单 120 条，导出 120 行，逐项比对无差异。'
+  }
   const ask63=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PLAN63 先定位再验证'))
   if(ask63>=0&&model==='coder'){
     const n=input.messages.slice(ask63+1).filter(m=>m.role==='tool').length
@@ -186,7 +190,12 @@ export const mock=http.createServer(async(req,res)=>{
     }
   }
   const generated=recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
-  const summary=recent.includes('总结主会话中可复用的已确认结论')&&'# 计量约定\n\n合计包含主会话和成员分工。'
+  const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
+  const summary=revision?JSON.stringify({summary:'补充双人核对并收拢',tasks:[
+    {id:'C1',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对订单数',member:revision.members[0]},
+    {id:'C2',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对导出文件',member:revision.members[1]},
+    {id:'C3',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C1','C2'],task:'整理差异',member:revision.members[0],acceptance:['列明每项差异']}
+  ]}):recent.includes('总结主会话中可复用的已确认结论')&&'# 计量约定\n\n合计包含主会话和成员分工。'
   const agent=recent.includes('AT_AGENT_DRAFT_V1')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
   const agentOutput=agent&&agent.requirement.includes('格式恢复测试')?
     (recent.includes('改用纯文本')?'名称：文档编辑\n权限：none\n角色要求：整理文档中的操作步骤。':'{"profile":') :

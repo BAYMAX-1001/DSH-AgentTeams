@@ -242,7 +242,7 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   const plan=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain)
   view=f.mount(plan.type,plan.props)
   assert.match(view.scope.text,/验收 · 按钮可见、可点按/)
-  assert.equal(view.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,2)
+  assert.equal(view.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
   await click('确认并启动')
   assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
 })
@@ -295,7 +295,7 @@ test('ordinary delegation renders all admitted edges, a public progress update a
 test('ordinary nodes isolate inspection, logs and management by run even with the same member',async t=>{
   const f=workspaceFixture(t)
   const projects=['a','b'].map(run=>({run,member:'writer',name:'小鱼',title:'核对 '+run,sessionId:'session-'+run,
-    status:'done',execution:{actualModel:'模型 '+run,monitor:{level:'info',title:'记录 '+run}}}))
+    status:'done',receipt:{actions:['retry']},execution:{actualModel:'模型 '+run,monitor:{level:'info',title:'记录 '+run}}}))
   Object.assign(f.feed,{projects,group:[],callChains:[{key:'r:a',nodes:projects.map(p=>({run:p.run,via:'parallel'}))}]})
   const pane=await f.side(),tree=childView(f,pane,'CallTree')
   const graph=()=>childView(f,tree,'WorkflowGraph')
@@ -333,7 +333,7 @@ test('read-only inspection never offers a write and removed dispatches expose no
   const tree=childView(f,await f.side({run:'a'}),'CallTree')
   const graph=childView(f,tree,'WorkflowGraph')
   const log=childView(f,graph,'WorkerLog')
-  assert.ok(log.find('at37-original')&&log.find('at42-call'))
+  assert.ok(log.find('at37-original')&&!log.find('at42-call'))
   assert.ok(!log.find('at37-actions')&&!tree.find('at19-info'))
   f.feed.group[0].deleted=true
   tree.render()
@@ -366,7 +366,7 @@ function planFixture42(t){
     const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
     assert.ok(panel,'workflow should be inside the chain')
     const v=f.mount(panel.type,panel.props)
-    assert.ok(v.find('at65-stage'))
+    assert.ok(!v.find('at65-stage'))
     return v
   }
   return {...f,w,preview,mountPanel:mount}
@@ -385,11 +385,13 @@ test('the total and individual step graphs select the right run even when two me
     const el=panel.scope.nodes.find(n=>n.type?.name==='WorkflowGraph'&&n.props.mode==='step')
     return f.mount(el.type,el.props)
   }
-  focus(b.id)
+  assert.equal(childView(f,panel,'WorkflowGraph').scope.nodes.filter(n=>n.props['data-workflow-pick']).length,2)
+  focus(a.id)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-workflow-pick']).length,2)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-to']===':out').length,2)
-  sub().find('at42-call').props.onClick()
-  assert.equal(f.navigation.at(-1)[1].params.run,b.run)
+  sub().scope.nodes.find(n=>n.props['data-workflow-pick']===b.id).props.onClick();panel.render()
+  panel.find('at37-original').props.onClick()
+  assert.equal(f.opens.at(-1),b.run+'-original')
   focus(c.id)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-workflow-pick']).length,1)
   assert.equal(panel.find('at65-stage').props['data-stage'],c.id)
@@ -414,13 +416,13 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   assert.equal(edges.find(n=>n.props['data-from']==='Y').props['data-relation'],'other')
   assert.equal(edges.find(n=>n.props['data-to']==='X').props['data-relation'],'other')
   assert.equal(edges.find(n=>n.props['data-to']==='E').props['data-relation'],'downstream')
-  graph.find('at42-call').props.onClick()
-  assert.deepEqual({...f.navigation.at(-1)[1].params},{run:'C2',thread:'C2-thread'})
+  panel.find('at37-original').props.onClick()
+  assert.equal(f.opens.at(-1),'C2-original')
   step(graph,'A').props.onClick();panel.render()
   assert.equal(step(diagram(),'X').props['data-relation'],'downstream')
   assert.equal(step(diagram(),'Y').props['data-relation'],'other')
   assert.equal(card('A').props['data-relation'],'selected')
-  card('A').children[0].props.onClick();panel.render()
+  step(diagram(),'A').props.onClick();panel.render()
   assert.equal(step(diagram(),'X').props['data-relation'],undefined)
 })
 
@@ -502,7 +504,7 @@ test('scrubbing the workflow graph only uses current matched receipt times and n
 test('old delivery preview exposes files, keeps the exact old run and binds one confirmation to the chosen scope',async t=>{
   const f=planFixture42(t)
   f.w.tasks[0].versions[1].reference={run:'C1',ordinal:1}
-  const events=()=>f.calls.filter(p=>p.action==='groupWorkflow')
+  const events=()=>f.calls.filter(p=>p.action==='groupWorkflow'&&p.op!=='history')
   f.replies.groupWorkflow=p=>p.op==='previewRerun'?f.preview(p.includeSource):{id:'plan',version:5,state:'active'}
   const view=await f.mountPanel()
   childView(f,view,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='E').props.onClick();view.render()
@@ -513,7 +515,7 @@ test('old delivery preview exposes files, keeps the exact old run and binds one 
   const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')
   const buttons=old.children.find(c=>c?.props?.className==='at9-links').children
   buttons[0].props.onClick()
-  assert.deepEqual({...f.navigation.at(-1)[1].params},{run:'C1',thread:'C1-thread'})
+  assert.equal(f.opens.at(-1),'C1-original')
   await buttons[1].props.onClick();view.render()
   assert.deepEqual(events(),[{action:'groupWorkflow',session:f.sid,team:'a',bindingId:'bind1',
     op:'previewRerun',id:'plan',version:4,run:'C1',includeSource:false}])
