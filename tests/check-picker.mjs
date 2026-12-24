@@ -275,7 +275,19 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.ok(updated.group.some(m=>m.followup?.state==='started'))
       assert.equal(updated.group.find(m=>m.followup?.state==='started').followup.question,true)
       assert.equal(await read(sid),branch.sessionId)
-      await click("[...document.querySelectorAll('.at41-reply button')].find(b=>b.innerText==='查看本题全部消息'&&b.parentElement.innerText.includes('ASK62'))")
+      // Wait for the receipt and the sticky notice to settle before clicking a chat action.
+      const clickReceipt=async selector=>{
+        await until(`(async()=>{
+          const e=${selector}
+          if(!e)return false
+          e.scrollIntoView({block:'center',behavior:'instant'})
+          const b=e.getBoundingClientRect()
+          await new Promise(resolve=>setTimeout(resolve,180))
+          return e.isConnected&&e.getBoundingClientRect().y===b.y&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))
+        })()`)
+        await click(selector)
+      }
+      await clickReceipt("[...document.querySelectorAll('.at41-reply button')].find(b=>b.innerText==='查看本题全部消息'&&b.parentElement.innerText.includes('ASK62'))")
       if(await read("document.body.innerText.includes('SUMMARY41-B')"))
         console.log('Filtered rows',await read("Array.from(document.querySelectorAll('[data-chat-flow-kind]')).filter(e=>e.offsetHeight).map(e=>[e.dataset.chatFlowKind,e.dataset.chatTurn,e.innerText.slice(0,18)])"))
       await until("!document.body.innerText.includes('SUMMARY41-B')&&document.body.innerText.includes('ADDED62')&&document.body.innerText.includes('DONE62')")
@@ -291,6 +303,44 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         target:a,text:'浏览器联调 63 · 排查分页问题',requestId:'chain63'})
       const trace63="[...document.querySelectorAll('.at19-chain')].find(c=>c.innerText.includes('浏览器联调 63'))"
       const cmd63=name=>"[...("+trace63+"?.querySelectorAll('button')||[])].find(b=>b.clientWidth&&b.innerText.trim()==="+JSON.stringify(name)+")"
+      const memberNode=trace63+"?.querySelector('[data-diagram=dispatch] [data-call-run]')"
+      const memberDetail=trace63+"?.querySelector('[data-diagram=dispatch] .at65-detail')"
+      await until(memberNode+"?.dataset.callState==='done'")
+      assert.equal(await read(memberNode+".dataset.callRun"),direct63.run)
+      assert.ok(await read("!"+trace63+".querySelector('.at19-call,.at65-detail,.at19-info,.at55-log')"))
+      await click(memberNode)
+      await until(memberDetail+"?.querySelector('.at55-toggle')!=null")
+      assert.equal(await read(memberDetail+".querySelectorAll('.at37-original,.at42-call,.at37-actions,.at55-toggle').length"),4)
+      assert.ok(await read("!"+trace63+".querySelector('.at19-info,.at19-call')"))
+      assert.equal(await read(memberDetail+".querySelector('.at55-log').dataset.logRun"),direct63.run)
+      assert.ok(await read(memberDetail+".scrollWidth<="+memberDetail+".clientWidth+1"))
+      assert.ok(await read("!"+memberDetail+".innerText.includes('排查分页问题')"))
+      if(process.argv.includes('--screenshots')){
+        await read(trace63+".scrollIntoView({block:'center'})")
+        const clip=await read("(()=>{const b="+trace63+".getBoundingClientRect();return {x:b.x-6,y:b.y-6,width:b.width+12,height:b.height+12,scale:1.5}})()")
+        await writeFile('.sandbox/node651.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+      }
+      const ordinary=trace63+".querySelector('.at65-ordinary')"
+      await read(ordinary+".style.width='284px'")
+      await until(memberNode+".offsetTop>140")
+      assert.ok(await read(ordinary+".scrollWidth<="+ordinary+".clientWidth+1"))
+      assert.ok(await read(memberDetail+".scrollWidth<="+memberDetail+".clientWidth+1"))
+      await read(ordinary+".style.removeProperty('width')")
+      await until(memberNode+".offsetTop<140")
+      await click(memberDetail+".querySelector('.at55-toggle')")
+      await until(memberDetail+"?.querySelector('.at55-history')!=null")
+      await click(memberNode)
+      await until("!"+memberDetail)
+      await click(trace63+".querySelector('[data-diagram=dispatch] .at50-open')")
+      await until(trace63+".querySelector('dialog[open]')!=null")
+      await click(memberNode)
+      await until(memberDetail+"?.closest('dialog[open]')!=null")
+      await click(memberDetail+".querySelector('.at37-actions')")
+      await until(trace63+".querySelector('.at19-info')!=null&&!"+trace63+".querySelector('dialog[open]')")
+      await click(trace63+".querySelector('[aria-label=关闭分工操作]')")
+      await click(memberNode)
+      await until("!"+memberDetail)
+      console.log('Single dispatch node, compact details, scoped worker log and explicit management OK')
       await click(cmd63('＋ 安排后续'))
       await click(cmd63('修复并验证'))
       await until(cmd63('确认后续 2 步')+"!=null")
@@ -340,7 +390,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const plan63="[...document.querySelectorAll('button')].find(e=>e.clientWidth&&e.innerText.includes('查看并确认计划')&&e.innerText.includes('核对页面跳转'))"
       await until("document.body.innerText.includes('PLAN63 草案已拟好')")
       await until("document.querySelector('.at62-notice')?.innerText.includes('计划待确认')")
-      await click(plan63)
+      await clickReceipt(plan63)
       await until(button('确认并启动')+'!=null')
       assert.equal(await read("document.querySelector('.at19-tree .at26-fold').getAttribute('aria-expanded')"),'true')
       const draft63=await api('sessionInfo',{session:branch.sessionId})

@@ -10,7 +10,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
   const updated=await profile()
   assert.equal(updated.idleTimeout,15)
   assert.equal(updated.totalTimeout,60)
-  const chat='document.querySelector(".at18-feed .at55-log")',tree='document.querySelector(".at19-call .at55-log")'
+  const chat='document.querySelector(".at18-feed .at55-log")',tree='document.querySelector(".at65-detail .at55-log")'
   const calls='document.querySelector(".at19-tree .at26-fold")',members='document.querySelector(".at26-members .at26-fold")'
   const folded=section=>section+'?.getAttribute("aria-expanded")==="false"'
   try{
@@ -24,6 +24,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await send('Input.insertText',{text:'QUEUE-HOLD-11 等待用户指定资料'})
     for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
     await until(chat+'?.innerText.includes("执行日志")')
+    await click('document.querySelector(".at19-tree [data-call-run]")')
     await until(tree+'!=null')
     await click('document.querySelector(".at26-members .at26-caret")')
     await until(folded(members))

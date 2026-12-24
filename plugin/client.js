@@ -1825,13 +1825,6 @@ window.__ModuleLoader__.load({
       .at55-event[data-level=danger] b{color:var(--at9-warn)}
       .at55-event[data-level=warning] b{color:light-dark(#905908,#ffc669)}
       .at18-progress>.at55-log{flex-basis:100%;color:light-dark(#263c41,#e7eef0)}
-      .at19-tree .at19-call:has(>.at55-log){flex-wrap:wrap;row-gap:2px}
-      .at19-tree .at19-call:has(>.at55-log)>.at37-original{flex-basis:100%}
-      .at19-call>.at55-log{flex:0 0 calc(100% - 36px);margin-inline-start:36px}
-      @container at-native (max-width:360px){
-        .at19-call>.at55-log{margin-inline-start:26px;flex-basis:calc(100% - 26px)}
-        .at19-call>.at55-log:is([data-level=warning],[data-level=danger]){padding-inline:6px}
-      }
       .at43c-tools,.at43c-only,.at43c-round,.at43c-progress{display:flex;align-items:center;min-width:0;gap:6px}
       .at43c-tools{flex:none;padding-inline:3px;font-size:13px;white-space:nowrap}
       .at43c-tools select{min-width:0;width:7.5em;height:30px;padding:0 5px;border-radius:8px;border:1px solid var(--at9-border);background:transparent;color:inherit;font:inherit;cursor:pointer;text-overflow:ellipsis}
@@ -2161,6 +2154,19 @@ window.__ModuleLoader__.load({
       .at19-tree .at63-plan .at9-primary{padding:7px 12px;border-radius:8px}
       .at19-tree .at63-prior{background:var(--at9-wash);padding:8px 10px;border-radius:9px;color:var(--at9-sea);font-size:13px}
       .at65-ordinary{min-width:0;padding:10px 12px 0}
+      .at65-ordinary .at65-metrics{font-size:11.5px;line-height:16px;color:var(--idle);font-variant-numeric:tabular-nums}
+      .at65-ordinary .at65-peek{display:inline-flex;align-items:center;color:var(--trace,var(--run));gap:2px}
+      .at65-ordinary .at65-peek .ico{width:13px;height:13px}
+      .at65-ordinary [aria-expanded=true] .at65-peek .ico{transform:rotate(180deg)}
+      .at65-ordinary .at50-wrap>.at65-detail{border-top:1px solid var(--hair);padding:7px 12px}
+      .at65-detail .at65-summary{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px}
+      .at65-detail .at50-muted{white-space:normal;overflow-wrap:anywhere}
+      .at65-detail .at55-head{align-items:center;gap:3px 12px}
+      .at9 .at65-detail .at55-head .at9-link{padding:3px 0;font-size:12.5px;white-space:nowrap}
+      .at65-detail .at55-head strong{max-width:100%}
+      .at65-detail .at55-log[data-level=info] .at55-head strong{order:1}
+      .at65-detail :is(.at65-warning,.at55-log:has(.at55-history)){flex-basis:100%}
+      .at65-ordinary .at50-dialog{--at9-sea:var(--run);--at9-dim:var(--idle);--at9-warn:var(--bad);--at9-border:var(--hair)}
       .at65-stage{min-width:0;border-top:1px solid var(--at9-border);padding-top:10px}
       .at65-tabs{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
       .at65-tabs:before{content:"分步查看";font-size:12px;color:var(--at9-dim);margin-right:4px}
@@ -2190,31 +2196,21 @@ window.__ModuleLoader__.load({
       .at19-tree .at63-graph summary{font-size:13px;cursor:pointer;color:var(--at9-sea);padding-block:4px}
       .at19-tree .at63-graph{min-width:0;border-top:1px solid var(--at9-border);padding-top:6px}
       .at19-tree [hidden]{display:none!important}
-      .at19-tree .at19-call,.at19-tree .at19-root{display:flex;width:100%;min-width:0;text-align:start;align-items:flex-start;gap:9px;padding:9px 8px;background:none;font:inherit;color:inherit;border:none}
-      .at19-tree .at19-root{padding:11px 12px;background:color-mix(in srgb,currentColor 3%,transparent)}
-      .at19-tree .at19-root:hover,.at19-tree .at19-call:has(.at37-original:enabled:hover){background:var(--at9-wash)}
-      .at19-tree .at37-original{display:flex;align-items:flex-start;gap:9px;flex:1;min-width:0;font:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;white-space:normal}
-      .at19-tree .at37-original:enabled,.at19-tree .at19-root{cursor:pointer}
-      .at19-tree .at37-original:enabled:hover .at19-name{text-decoration:underline;color:var(--at9-sea)}
-      .at19-tree .at37-original:focus-visible,.at19-tree .at19-root:focus-visible{outline:2px solid var(--at9-sea);outline-offset:-2px}
-      .at19-tree .at19-call.active{background:var(--at9-pale)}
-      .at19-tree .at37-actions{position:absolute;inset-inline-end:5px;top:6px}
-      .at19-tree .at19-call:has(>.at37-actions) .at19-line{padding-inline-end:30px}
-      .at19-root>img,.at19-call>img{margin-top:1px}
+      .at19-tree .at19-root{display:flex;width:100%;min-width:0;text-align:start;align-items:flex-start;gap:9px;cursor:pointer;
+        padding:11px 12px;background:color-mix(in srgb,currentColor 3%,transparent);font:inherit;color:inherit;border:none}
+      .at19-tree .at19-root:hover{background:var(--at9-wash)}
+      .at19-tree .at19-root:focus-visible{outline:2px solid var(--at9-sea);outline-offset:-2px}
+      .at19-root>img{margin-top:1px}
       .at19-tree .at19-body{display:block;min-width:0;flex:1;line-height:1.5}
       .at19-tree .at19-line{display:flex;align-items:center;gap:6px;min-width:0;min-height:21px}
       .at19-line strong{font-size:13.5px;font-weight:600}
       .at19-line .at9-role{flex:none}
       .at19-tree .at19-stamp{font-size:11.5px;color:var(--at9-dim);flex:none}
-      .at19-tree .at19-caption,.at19-tree .at19-message{display:block;font-size:12.5px;margin-top:2px;line-height:1.55}
-      .at19-tree .at19-caption{color:color-mix(in srgb,currentColor 74%,transparent)}
-      .at19-tree .at19-message{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px}
+      .at19-tree .at19-message{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;margin-top:2px;line-height:1.55}
       .at19-root[aria-expanded=false] .at19-message{-webkit-line-clamp:1}
       .at19-tree .at19-line>.ico{color:var(--at9-dim);height:13px;width:13px}
       .at19-tree .at19-summary{margin-inline-start:auto;display:flex;align-items:center;gap:6px;font-size:11.5px;white-space:nowrap;color:var(--at9-dim)}
       .at19-tree .at19-summary svg{width:14px;height:14px}
-      .at19-tree .at19-call{position:relative;border-radius:8px}
-      .at19-tree .at19-name{min-width:0}
       .at19-tree .at19-status{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:11.5px;line-height:1.6;margin-inline-start:auto;white-space:nowrap;color:var(--at9-dim)}
       .at19-tree .at19-status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
       .at19-tree .at19-status.done,.at19-tree .at19-note{color:var(--at9-sea)}
@@ -2222,10 +2218,6 @@ window.__ModuleLoader__.load({
       .at19-tree .at19-status.running:before{box-shadow:0 0 0 3px color-mix(in srgb,currentColor 13%,transparent)}
       .at19-tree .at19-status.approval{color:light-dark(#996116,#eeb35c)}
       .at19-tree .at19-status:is(.failed,.interrupted,.blocked,.rejected),.at19-tree .at19-failure{color:var(--at9-warn)}
-      .at19-tree .at19-meta{display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap;color:var(--at9-dim);font-size:11.5px;margin-top:4px;font-variant-numeric:tabular-nums}
-      .at19-tree .at19-model{max-width:100%}
-      .at19-tree .at19-model:not(:last-child){max-width:56%}
-      .at19-tree .at19-metrics{min-width:0;text-wrap:balance}
       .at19-tree .at19-info{border-top:1px solid var(--at9-border);padding:11px 13px 12px}
       .at19-tree .at19-info .at9-taskBody{padding:0;border:0;margin:0}
       .at19-tree .at19-info .at9-result{margin-top:6px}
@@ -2247,15 +2239,12 @@ window.__ModuleLoader__.load({
       @container at-native (max-width:420px){
         .at19-tree{--branch:26px}
         .at19-tree .at19-root{padding-inline:9px}
-        .at19-tree .at19-call{gap:7px;padding-inline-end:4px}
         .at19-tree .at19-line{gap:4px}
         .at19-tree .at19-line .at9-role{max-width:32%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .at19-tree .at19-model:not(:last-child){max-width:100%}
       }
       @container at-native (max-width:320px){
         .at19-tree .at19-stamp{display:none}
-        .at19-tree .at19-call .at19-line,.at19-tree .at19-root .at19-line{flex-wrap:wrap}
-        .at19-tree .at19-call .at19-name{min-width:min(52%,55px)}
+        .at19-tree .at19-root .at19-line{flex-wrap:wrap}
         .at19-chain>.at26-controls{padding-inline:5px}
         .at19-chain>.at26-controls>.at9-links button{padding-inline:4px}
       }
@@ -4940,7 +4929,7 @@ window.__ModuleLoader__.load({
       }
       // Only render the server's public event labels and summaries. Keep the
       // log attached to its run, even when this member is working in parallel.
-      function WorkerLog({p,chat=false,locate}){
+      function WorkerLog({p,chat=false,locate,actions}){
         const [open,toggle]=useState(false)
         const m=p.execution?.monitor
         if(!m||p.execution.task===null)return null
@@ -4951,8 +4940,9 @@ window.__ModuleLoader__.load({
         const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
         const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
         const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
-        return h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
+        const content=h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
           box('at55-head',
+            !alert&&actions,
             (tone!=='info'||open||resuming)&&title&&h('strong',{role:chat&&alert?'status':undefined},title),
             h('button',{type:'button',className:'at9-link at55-toggle','aria-expanded':open,
               'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
@@ -4975,6 +4965,7 @@ window.__ModuleLoader__.load({
                   text(event.detail)&&box('at55-note',text(event.detail))))),
               m.truncated&&box('at55-note','更早的事件已省略。')):
               box('at55-note','暂无可核对的执行事件。')))
+        return actions&&alert?box('at65-warning',box('at55-head',actions),content):content
       }
       function NativeGroupActions({sid,messageId,mine}){
         const [group,enable]=useState(false),[row,setRow]=useState(null),slot=useRef(null)
@@ -7616,7 +7607,7 @@ window.__ModuleLoader__.load({
         }
         return [...times].sort((a,b)=>a-b)
       }
-      function WorkflowGraph({tasks,relations,pick,who,record,plan,projectOf,members,label='计划总图',mode='plan',openSource}){
+      function WorkflowGraph({tasks,relations,pick,who,record,plan,projectOf,members,label='计划总图',mode='plan',openSource,dispatchTools}){
         const [width,size]=useState(320),surface=useRef(null),dialog=useRef(null),viewport=useRef(null)
         const [wide,expand]=useState(false),[space,measure]=useState([1100,530]),[zoom,magnify]=useState(null)
         const [at,seek]=useState(null),[playing,play]=useState(false)
@@ -7647,6 +7638,23 @@ window.__ModuleLoader__.load({
         }
         const byId=new Map(rows.map(r=>[r.t.id,r]))
         const selected=rows.find(r=>relations.get(r.t.id)?.side==='selected')
+        const dispatch=mode==='dispatch'
+        // Only repeat text in the inspector when the actual node clipped it.
+        const [clipped,setClipped]=useState('')
+        onLayout(()=>{
+          if(!dispatch||!selected||replaying)return
+          const node=(wide?viewport:surface).current?.querySelector('.at50-node[aria-pressed=true]')
+          if(!node)return
+          const measure=()=>setClipped(['at50-title','at65-action','at65-metrics'].filter(cls=>{
+            const el=node.querySelector('.'+cls)
+            return el&&(el.scrollHeight>el.clientHeight+1||el.scrollWidth>el.clientWidth+1)
+          }).join(' '))
+          measure()
+          if(typeof ResizeObserver==='undefined')return
+          const observer=new ResizeObserver(measure)
+          observer.observe(node)
+          return ()=>observer.disconnect()
+        },[dispatch,selected?.t.id,selected?.t.task,selected?.activity,selected?.t.metrics,wide,replaying,width])
         const count=side=>rows.filter(r=>!r.t.boundary&&relations.get(r.t.id)?.side===side).length
         const jobs=rows.filter(r=>!r.t.boundary)
         const stat=s=>jobs.filter(r=>r.state[0]===s).length
@@ -7703,23 +7711,28 @@ window.__ModuleLoader__.load({
           const t=e.s,r=relations.get(t.id),row=byId.get(t.id),name=member(row),agent=members.find(m=>m.id===t.member)
           const code=t.caption||t.stageId||t.id
           const activity=!replaying&&row.activity
-          const title=[code,name,row.state[1],t.task,t.duty,activity].filter(Boolean).join(' · ')
+          const job=dispatch&&!t.boundary,expanded=r?.side==='selected'
+          const metrics=job&&!replaying&&!activity&&t.metrics
+          const title=[code,name,row.state[1],t.task,t.duty,activity,metrics,job&&(expanded?'收起详情':'查看详情')].filter(Boolean).join(' · ')
           return h(t.boundary?'div':'button',{key:t.id,type:t.boundary?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
             'data-workflow-pick':t.boundary?undefined:t.id,'data-relation':r?.side,'data-distance':r?.depth,
-            ...t.boundary?{'data-boundary':t.id}:{'aria-pressed':r?.side==='selected',onClick:()=>pick(t.id)},
+            ...job?{'data-call-run':t.run,'data-call-state':t.status,'aria-expanded':expanded}:{},
+            ...t.boundary?{'data-boundary':t.id}:{'aria-pressed':expanded,onClick:()=>pick(t.id)},
             style:{left:e.x,top:e.y,width:layout.w,height:layout.h}},
             span('at50-id',span('at9-ell',code),status(row.state)),
             span('at50-title',t.duty||t.task),
             activity&&span('at65-action at9-ell',activity),
+            metrics&&span('at65-metrics at9-ell',metrics),
             span('at50-person',agent?face(agent,18):glyph('team'),span('at9-ell',name),
-              r&&r.side!=='other'&&span('at50-tag',r.label)))
+              job?span('at50-tag at65-peek',expanded?'收起':r&&r.side!=='other'?r.label:'详情',glyph('down')):
+                r&&r.side!=='other'&&span('at50-tag',r.label)))
         }
         const map=()=>h('div',{className:'at50-area',style:{width:Math.ceil(layout.width*scale),height:Math.ceil(layout.height*scale)}},
           h('div',{style:{width:layout.width,height:layout.height,transform:'scale('+scale+')',transformOrigin:'0 0'}},
             h('svg',{className:'at50-wires',style:{width:layout.width,height:layout.height},'aria-hidden':true},...layout.edges.map(edge)),
             ...layout.nodes.map(card)))
         const inspector=()=>{
-          if(!selected)return box('at50-hint',glyph('info'),wide?'点选步骤查看前置依赖、执行成员和调用记录':'点选步骤查看上下游')
+          if(!selected)return dispatch&&!wide?null:box('at50-hint',glyph('info'),wide?'点选步骤查看前置依赖、执行成员和调用记录':'点选步骤查看上下游')
           const {t,project:p,state}=selected,r=p?.receipt
           const jump=(id,side)=>{
             const row=byId.get(id)
@@ -7728,6 +7741,23 @@ window.__ModuleLoader__.load({
               row.t.caption||row.t.stageId?(row.t.caption||row.t.stageId)+' · '+member(row):id)
           }
           const parents=t.after.filter(id=>byId.has(id)&&!byId.get(id).t.boundary),children=tasks.filter(s=>!s.boundary&&s.after.includes(t.id))
+          const adjacent=wide&&(parents.length>0||children.length>0)&&box('at50-row',
+            parents.length>0&&span('at50-up','直接上游'),...parents.map(id=>jump(id,'up')),
+            children.length>0&&span('at50-down','直接下游'),...children.map(s=>jump(s.id,'down')))
+          if(dispatch&&!replaying){
+            const closeDialog=wide?close:null
+            const stats=[jobs.length>1&&member(selected),t.model?'模型 '+t.model:'未知模型',
+              (selected.activity||clipped.includes('at65-metrics'))&&t.metrics].filter(Boolean)
+            return h('div',{key:t.id,className:'at50-info at65-detail','data-tone':state[0]},
+              clipped.includes('at50-title')&&box('at50-text',t.task),
+              clipped.includes('at65-action')&&box('at50-reason',selected.activity),
+              adjacent,
+              t.hidden?box('at50-muted','此消息已移除'):box('at65-summary',
+                span('at50-muted',stats.join(' · ')),
+                dispatchTools(t,closeDialog,h(React.Fragment,null,
+                  p?.sessionId&&btn('成员会话 ↗',()=>{closeDialog?.();openSource(p)},'at9-link at37-original'),
+                  record(t,t.run,closeDialog)))))
+          }
           const stats=[member(selected),!replaying&&(p?.execution?.actualModel||p?.model||t.model),
             !replaying&&elapsed(p?.execution?.elapsedMs??r?.elapsedMs),!replaying&&memberTokens(p?.execution?.tokens??r?.tokens)].filter(Boolean)
           return h('div',{className:'at50-info','data-tone':state[0]},
@@ -7736,9 +7766,7 @@ window.__ModuleLoader__.load({
               mode!=='step'&&span('at50-down','下游 '+count('downstream')),control('x','清除高亮',()=>pick(null))),
             box('at50-text',t.task),
             t.duty&&box('at50-text','个人分工 · '+t.duty),
-            wide&&(parents.length>0||children.length>0)&&box('at50-row',
-              parents.length>0&&span('at50-up','直接上游'),...parents.map(id=>jump(id,'up')),
-              children.length>0&&span('at50-down','直接下游'),...children.map(s=>jump(s.id,'down'))),
+            adjacent,
             !replaying&&selected.activity&&box('at50-reason',selected.activity),
             box('at50-row',span('at9-fill',stats.join(' · ')),
               !replaying&&openSource&&p?.sessionId&&btn('成员会话 ↗',()=>{if(wide)close();openSource(p)},'at9-link'),
@@ -8273,6 +8301,9 @@ window.__ModuleLoader__.load({
       function CallTree({sid,data,selected,select,nav,open,toggleSection,focus}){
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
         const [saved,onSaved]=useState(null)
+        // Inspecting a graph node must not open the intervention form or scroll the sidebar.
+        const [inspected,inspect]=useState(null)
+        useEffect(()=>{if(selected)inspect(selected)},[selected,nav])
         const target=useRef(null)
         const projects=new Map(data.projects.map(p=>[p.run,p]))
         const people=new Map(data.members.map(a=>[a.id,a]))
@@ -8301,7 +8332,6 @@ window.__ModuleLoader__.load({
         const state=p=>p.status==='running'?
           (p.stats?.attempt>1?'重试中':p.accepted||p.stats?.state==='running'?'执行中':'等待接单'):
           ({blocked:'受阻',interrupted:'已中断',failed:'失败',history:'历史记录'}[p.status]||statusName(p.status))
-        const caption=(text,cls='')=>text&&h('span',{className:'at19-caption at9-ell '+cls,title:text},text)
         const brief=text=>{
           const summary=String(text||'').trim().split(/\r?\n|(?<=[。！？!?])\s*/u,1)[0].replace(/\s+/g,' ')
           return summary.length>88?summary.slice(0,87)+'…':summary
@@ -8349,6 +8379,7 @@ window.__ModuleLoader__.load({
           const expanded=!!chosen||(folded?.size===revision?!folded.closed:visible.has(c))
           const toggle=()=>{
             if(chosen)select(null)
+            if(c.nodes.some(n=>n.run===inspected))inspect(null)
             setFold(prev=>new Map(prev).set(c.key,{size:revision,closed:expanded}))
           }
           const states=plan?.tasks.map(t=>workflowState(t,projects.get(t.run),false)[0])||[]
@@ -8381,7 +8412,10 @@ window.__ModuleLoader__.load({
               const name=p.name||people.get(p.member)?.name||'原成员'
               const task=hidden?'此消息已移除':p.execution?.task||p.todo||req?.text||p.title||'等待分工'
               const tone=workflowState({status:p.status,quality:p.quality},p,false)[0]
+              const stats=p.execution||{},fallback=p.receipt||p.stats||{}
               return {id:n.run,run:n.run,after,member:p.member,name,task,hidden,status:p.status,
+                model:hidden?'':stats.actualModel||p.model||people.get(p.member)?.model,
+                metrics:hidden?'':[elapsed(stats.elapsedMs??fallback.elapsedMs),memberTokens(stats.tokens??fallback.tokens)].filter(Boolean).join(' · '),
                 displayState:[tone,callState(p)],caption:n.stage?'第 '+n.stage+' 步':action[n.via]||'分工 '+(i+1)}
             })
             const fromLead=branches.filter(t=>t.after.includes(leadId))
@@ -8391,34 +8425,33 @@ window.__ModuleLoader__.load({
             if(fromLead.length)roots.push({id:leadId,caption:'负责人',boundary:true,member:leader.id,name:leader.name,
               after:[],task:label,displayState:['done','已派发']})
             const tasks=[...roots,...branches]
-            const focus=branches.find(t=>t.run===chosen?.run)||branches.find(t=>currentRun(t.status))||branches.at(-1)
-            const p=projects.get(focus.run),stats=p.execution||p.receipt||p.stats||{}
-            const model=p.execution?.actualModel||p.model||people.get(p.member)?.model||'未知模型'
-            const log=t=>{
+            const activeRun=chosen?.run||inspected
+            const pick=run=>{
+              if(chosen)select(null)
+              inspect(run===activeRun?null:run)
+            }
+            const log=(t,close,actions)=>{
               const job=projects.get(t.run)
-              return !t.hidden&&job.execution?.monitor&&h(WorkerLog,{key:t.run,p:job,
-                locate:origin&&scope43(sid,data)?()=>locate43(sid,data,origin.key):null})
+              return !t.hidden&&job.execution?.monitor&&h(WorkerLog,{key:t.run,p:job,actions,
+                locate:origin&&scope43(sid,data)?()=>{close?.();locate43(sid,data,origin.key)}:null})
+            }
+            const alert=t=>['warning','danger'].includes(projects.get(t.run).execution?.monitor?.level)
+            const dispatchTools=(t,close,links)=>{
+              const managing=chosen?.run===t.run
+              const actions=h(React.Fragment,null,links,
+                data.canPost&&h('button',{type:'button',className:'at9-link at37-actions',
+                  'aria-label':'管理 '+t.name+' 的分工','aria-expanded':managing,
+                  onClick:()=>{close?.();select(managing?null:t.run)}},managing?'收起管理':'管理分工'))
+              return log(t,close,actions)||box('at55-head',actions)
             }
             return box('at65-ordinary',
               h(WorkflowGraph,{tasks,mode:'dispatch',label:plan?'原始委派':'委派流程图',members:data.members,
-                plan:{goal:label,version:revision,draft:[]},relations:workflowRelations(tasks,chosen?.run),
-                pick:id=>select(id===selected?null:id),who:id=>people.get(id)?.name||'原成员',
+                plan:{goal:label,version:revision,draft:[]},relations:workflowRelations(tasks,activeRun),
+                pick,dispatchTools,who:id=>people.get(id)?.name||'原成员',
                 projectOf:(t,run)=>t.hidden?null:projects.get(run),openSource:original,
                 record:(t,run,close)=>t.hidden?null:btn('调用记录 ↗',()=>{close?.();openRun(sid,projects.get(run))},'at9-link at42-call')}),
-              h('div',{className:'at19-call',ref:chosen===p?target:undefined,'data-call-run':p.run,'data-call-state':p.status},
-                h('button',{type:'button',className:'at37-original',disabled:!p.sessionId,
-                  title:p.sessionId?'打开原始会话':'成员会话尚未创建','aria-label':focus.name+'，'+callState(p)+(p.sessionId?'，打开原始会话':'，尚无原始会话'),
-                  onClick:()=>p.sessionId&&original(p)},face({...people.get(p.member),name:focus.name},27),
-                  span('at19-body',span('at19-line',h('strong',{className:'at9-ell at19-name'},focus.name+(p.sessionId?' ↗':'')),
-                    span('at19-status '+p.status,callState(p))),
-                    caption(brief(focus.duty||focus.task)),
-                    span('at19-meta',h('span',{className:'at19-model at9-ell',title:model},model),
-                      span('at19-metrics',(elapsed(stats.elapsedMs)||'耗时待统计')+' · '+(memberTokens(stats.tokens)||'Token 待统计'))))),
-                data.canPost&&h('button',{type:'button',className:'at9-icon at37-actions',title:'管理分工',
-                  'aria-label':'管理 '+focus.name+' 的分工','aria-expanded':chosen===p,onClick:()=>select(chosen===p?null:p.run)},glyph('more')),
-                log(focus)),
-              ...branches.filter(t=>t!==focus&&['warning','danger'].includes(projects.get(t.run).execution?.monitor?.level))
-                .map(t=>!t.hidden&&h('div',{key:t.run,className:'at65-alert'},h('strong',null,t.name),log(t))))
+              ...branches.filter(t=>!t.hidden&&t.run!==activeRun&&alert(t))
+                .map(t=>h('div',{key:t.run,className:'at65-alert'},h('strong',null,t.name+' · '+t.caption),log(t))))
           }
           const source=origin&&!origin.mine&&origin.agent?people.get(origin.agent):null
           const runs=new Set(c.nodes.map(n=>n.run))
@@ -8438,7 +8471,7 @@ window.__ModuleLoader__.load({
             expanded&&letters.length>0&&box('at26-toolbox',h(GroupMailbox,{sid,data,letters})),
             expanded&&!plan&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
               h(WorkControls,{key:w.anchor,sid,data,anchor:w.anchor})),
-            chosen&&data.canPost&&h('div',{className:'at19-info',ref:chosen.workflow?target:undefined},
+            chosen&&data.canPost&&h('div',{className:'at19-info',ref:target},
               box('at9-row at19-detailHead',h('strong',{className:'at9-fill'},chosen.name+' · 管理分工'),
                 h('button',{type:'button',className:'at9-icon','aria-label':'关闭分工操作',onClick:()=>select(null)},glyph('x'))),
               (review||prior)&&box('at26-fields at44-review',
@@ -9227,7 +9260,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.65.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.65.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

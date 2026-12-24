@@ -292,6 +292,57 @@ test('ordinary delegation renders all admitted edges, a public progress update a
   assert.equal(card.props['data-tone'],'running')
 })
 
+test('ordinary nodes isolate inspection, logs and management by run even with the same member',async t=>{
+  const f=workspaceFixture(t)
+  const projects=['a','b'].map(run=>({run,member:'writer',name:'小鱼',title:'核对 '+run,sessionId:'session-'+run,
+    status:'done',execution:{actualModel:'模型 '+run,monitor:{level:'info',title:'记录 '+run}}}))
+  Object.assign(f.feed,{projects,group:[],callChains:[{key:'r:a',nodes:projects.map(p=>({run:p.run,via:'parallel'}))}]})
+  const pane=await f.side(),tree=childView(f,pane,'CallTree')
+  const graph=()=>childView(f,tree,'WorkflowGraph')
+  const pick=run=>{
+    graph().scope.nodes.find(n=>n.props['data-call-run']===run).props.onClick()
+    tree.render()
+    return graph()
+  }
+  assert.ok(!tree.find('at19-call')&&!graph().find('at50-info'))
+  for(const p of projects){
+    const view=pick(p.run)
+    assert.ok(!tree.find('at19-info'))
+    assert.equal(view.scope.nodes.filter(n=>n.props['aria-expanded']===true).length,1)
+    const log=view.scope.nodes.find(n=>n.type?.name==='WorkerLog')
+    assert.equal(log.props.p.run,p.run)
+    const controls=childView(f,view,'WorkerLog')
+    assert.equal(controls.find('at55-log').props['data-log-run'],p.run)
+    await press(controls,'at37-original')
+    assert.equal(f.opens.at(-1),p.sessionId)
+  }
+  assert.ok(!pick('b').find('at50-info'))
+  await press(childView(f,pick('a'),'WorkerLog'),'at37-actions')
+  pane.render()
+  const selected=childView(f,pane,'CallTree')
+  assert.ok(selected.find('at19-info'))
+  assert.equal(childView(f,selected,'WorkflowGraph').scope.nodes.find(n=>n.props['aria-pressed']).props['data-call-run'],'a')
+})
+
+test('read-only inspection never offers a write and removed dispatches expose no logs or links',async t=>{
+  const f=workspaceFixture(t)
+  const job={run:'a',member:'writer',sessionId:'member-session',status:'done',title:'原始分工',model:'旧模型',
+    execution:{task:'原始分工',tokens:13400,monitor:{level:'danger',detail:'历史告警'}}}
+  Object.assign(f.feed,{projects:[job],group:[{key:'m:a',kind:'user',run:'a',text:'原始分工'}],canPost:false,
+    callChains:[{key:'r:a',source:'m:a',nodes:[{run:'a',via:'mention'}]}]})
+  const tree=childView(f,await f.side({run:'a'}),'CallTree')
+  const graph=childView(f,tree,'WorkflowGraph')
+  const log=childView(f,graph,'WorkerLog')
+  assert.ok(log.find('at37-original')&&log.find('at42-call'))
+  assert.ok(!log.find('at37-actions')&&!tree.find('at19-info'))
+  f.feed.group[0].deleted=true
+  tree.render()
+  const removed=childView(f,tree,'WorkflowGraph')
+  assert.doesNotMatch(removed.scope.text,/原始分工|旧模型|历史告警|1\.34 万 Token/)
+  assert.ok(!removed.find('at37-original')&&!removed.find('at42-call'))
+  assert.ok(![...tree.scope.nodes,...removed.scope.nodes].some(n=>n.type?.name==='WorkerLog'))
+})
+
 function planFixture42(t){
   const f=workspaceFixture(t)
   const version=(id,ordinal,current=true)=>({run:id+ordinal,ordinal,current,available:true,status:'done',
@@ -716,10 +767,13 @@ test('call tree is a compact summary and opens only the actual member session on
   replies.groupOverview=p=>({items:p.history?[row]:[]})
   replies.groupLocate=p=>({sessionId:p.session,thread:p.thread,run:p.run})
   const pane=await f.side({run:'r'}),tree=childView(f,pane,'CallTree')
-  assert.match(tree.scope.text,/校对一份材料。.*真实模型.*1 秒.*0\.12 万 Token/)
-  assert.doesNotMatch(tree.scope.text,/执行详情|第二句话|read|DSH 请求重试|高级工作台|步骤明细/)
-  assert.equal(tree.find('at37-original').props.disabled,false)
-  await press(tree,'at37-original')
+  const graph=childView(f,tree,'WorkflowGraph')
+  assert.match(graph.scope.text,/校对一份材料。.*1 秒.*0\.12 万 Token.*真实模型/)
+  assert.doesNotMatch(tree.scope.text,/校对一份材料|第二句话/)
+  assert.doesNotMatch(graph.scope.text,/执行详情|read|DSH 请求重试|高级工作台|步骤明细/)
+  assert.equal(graph.scope.text.split('校对一份材料').length,2)
+  assert.equal(graph.scope.nodes.filter(n=>n.props.className?.includes('at37-original')).length,1)
+  await press(graph,'at37-original')
   assert.equal(f.opens.at(-1),'branch')
   assert.ok(!calls.some(c=>c.action==='detail'))
   const detail=childView(f,tree,'ExecutionDetails')
@@ -1784,9 +1838,10 @@ test('the sidebar separates live activity from health checks and keeps the quest
   assert.ok(control(pane,'点名 小鱼'))
   const tree=childView(f,pane,'CallTree')
   const rows=tree.scope.nodes
-  assert.ok(tree.find('at37-original')&&rows.indexOf(tree.find('at37-original'))<rows.findIndex(n=>n.type?.name==='WorkControls'))
+  const diagram=rows.findIndex(n=>n.type?.name==='WorkflowGraph'&&n.props.mode==='dispatch')
+  assert.ok(diagram>=0&&diagram<rows.findIndex(n=>n.type?.name==='WorkControls'))
   await press(tree,'at19-root')
-  assert.ok(!tree.find('at37-original')&&!tree.scope.nodes.some(n=>n.type?.name==='WorkControls'))
+  assert.ok(!tree.scope.nodes.some(n=>['WorkflowGraph','WorkControls'].includes(n.type?.name)))
   assert.match(tree.scope.text,/帮我核对数字/)
 })
 

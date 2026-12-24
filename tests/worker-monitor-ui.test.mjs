@@ -23,10 +23,11 @@ function fixture(){
   let open=false
   const route=[],sid='room',anchor='u:first',started=1798000000000
   const f=runInNewContext(part('function GroupFeed(','function NativeGroupActions(')+
+    part('function taskLayers(','function taskLayout(')+
     part('function workflowRelations(','function WorkflowPanel(')+
     part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
       ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
-      useRef:()=>({}),useEffect:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
+      useRef:()=>({}),useEffect:noop,onLayout:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
       portraits:{},GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
       runBars:noop,MarkdownText:null,scope43:()=>true,locate43:(sid,data,key)=>route.push([sid,key]),
       viewRun:(sid,p)=>route.push([sid,p.sessionId]),openRun:(sid,p)=>route.push([sid,p.run]),
@@ -117,10 +118,16 @@ test('call tree exposes log and question navigation outside the original-session
   const {tree,route,log,group}=fixture()
   const card=tree()
   assert.equal(logs(card).length,2)
-  const original=by(card,'at37-original')
-  assert.equal(logs(original).length,0)
+  const graph=all(card).find(n=>n.type?.name==='WorkflowGraph')
+  assert.ok(!by(card,'at37-original'))
   by(log(logs(card)[1].props),'at55-locate').props.onClick()
-  await original.props.onClick()
+  const selected=graph.type({...graph.props,relations:new Map([['A',{side:'selected'}]])})
+  assert.equal(logs(selected).length,1)
+  assert.equal(logs(selected)[0].props.p.run,'A')
+  const tools=log(logs(selected)[0].props)
+  assert.equal(by(tools,'at55-log').props['data-level'],'warning')
+  assert.equal(logs(by(tools,'at37-original')).length,0)
+  await by(tools,'at37-original').props.onClick()
   assert.deepEqual(route,[['room','u:first'],['room','sA']])
   group[0].deleted=true
   assert.equal(logs(tree()).length,0)
