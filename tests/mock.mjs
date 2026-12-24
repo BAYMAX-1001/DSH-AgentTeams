@@ -137,6 +137,19 @@ export const mock=http.createServer(async(req,res)=>{
       reply41='ACK62 已安排排查。'
     }
   }
+  if(recent.includes('这是用户已确认的多步计划')&&recent.includes('浏览器联调 63')){
+    invoke62=undefined
+    reply41='验收1：通过 | 已检查历史订单和 120 条分页结果。'
+  }
+  const ask63=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PLAN63 先定位再验证'))
+  if(ask63>=0&&model==='coder'){
+    const n=input.messages.slice(ask63+1).filter(m=>m.role==='tool').length
+    invoke62=n===0?['group_plan',{op:'list'}]:n===1?['group_plan',{op:'draft',goal:'核对页面跳转',tasks:[
+      {id:'A',member:'报告作者',task:'定位跳转入口'},
+      {id:'B',member:'报告作者',task:'核对跳转结果',after:['A']}
+    ]}]:undefined
+    reply41='PLAN63 草案已拟好'
+  }
   const req44=input.messages.findLastIndex(m=>m.role==='user'&&/ASK44-REVIEW|TASK44-(?:VERIFY|WRITE)/.test(read(m)))
   let reply44,invoke44
   if(req44>=0){

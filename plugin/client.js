@@ -2134,6 +2134,29 @@ window.__ModuleLoader__.load({
       .at19-tree .at19-chains:not([hidden]){padding-top:6px}
       .at19-tree .at19-chain{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden}
       .at19-chain+.at19-chain{margin-top:10px}
+      .at19-tree .at63-plan{min-width:0;gap:7px;padding:10px 12px;overflow-wrap:anywhere}
+      .at19-tree .at19-chains>.at63-plan{padding:0 4px 9px}
+      .at19-tree .at63-plan .at9-links{margin:0;flex-wrap:wrap}
+      .at19-tree .at63-plan .at9-links button{font-size:13px}
+      .at19-tree .at63-plan .at9-primary{padding:7px 12px;border-radius:8px}
+      .at19-tree .at63-prior{background:var(--at9-wash);padding:8px 10px;border-radius:9px;color:var(--at9-sea);font-size:13px}
+      .at19-tree .at63-step{position:relative;display:grid;gap:4px;min-width:0;padding:3px 0 3px 31px}
+      .at19-tree .at63-step+.at63-step:before{content:"";position:absolute;left:11px;bottom:calc(100% - 3px);height:15px;border-left:1px solid var(--at9-border)}
+      .at19-tree .at63-line{min-height:24px;gap:6px;flex-wrap:wrap}
+      .at19-tree .at63-dot{position:absolute;top:4px;left:0;display:grid;place-items:center;width:23px;height:23px;border-radius:50%;
+        background:var(--at9-wash);font-size:12px;font-weight:600;color:var(--at9-dim)}
+      .at19-tree .at63-step[data-state=running] .at63-dot{background:light-dark(#eaf2ff,#18324d);color:light-dark(#2356a7,#a8c8ff)}
+      .at19-tree .at63-step[data-state=done] .at63-dot{color:var(--at9-sea);background:color-mix(in srgb,var(--at9-sea) 12%,transparent)}
+      .at19-tree .at63-name{font-size:13.5px;font-weight:600;min-width:0}
+      .at19-tree button.at63-caption{display:flex;gap:5px;align-items:center;justify-content:space-between;width:100%;min-width:0;text-align:left;
+        background:none;border:0;padding:1px 0;font-size:13px;color:inherit;line-height:1.55;cursor:pointer}
+      .at19-tree .at63-caption:hover,.at19-tree .at63-graph summary:hover{color:var(--at9-sea)}
+      .at19-tree .at63-caption[aria-expanded=false] .at63-task{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+      .at19-tree .at63-step[data-state=draft] .at63-caption .at63-task{display:block;overflow:visible}
+      .at19-tree .at63-step .at35-node{margin-left:-31px}
+      .at19-tree .at63-graph summary{font-size:13px;cursor:pointer;color:var(--at9-sea);padding-block:4px}
+      .at19-tree .at63-graph{min-width:0;border-top:1px solid var(--at9-border);padding-top:6px}
+      .at19-tree [hidden]{display:none!important}
       .at19-tree .at19-call,.at19-tree .at19-root,.at19-tree .at19-captain{display:flex;width:100%;min-width:0;text-align:start;align-items:flex-start;gap:9px;padding:9px 8px;background:none;font:inherit;color:inherit;border:none}
       .at19-tree .at19-root{padding:11px 12px;background:color-mix(in srgb,currentColor 3%,transparent)}
       .at19-tree .at19-root:hover,.at19-tree .at19-call:has(.at37-original:enabled:hover){background:var(--at9-wash)}
@@ -6001,7 +6024,7 @@ window.__ModuleLoader__.load({
       }
       // Keep only event IDs locally. A remount must neither drop an unread
       // result nor replay the entire room as new on the first visit.
-      function signals62(index){
+      function signals62(index,data){
         const signals=new Map()
         for(const r of index.rounds.values()){
           if(!r.dispatch58||r.prompt.deleted)continue
@@ -6021,6 +6044,15 @@ window.__ModuleLoader__.load({
             issue?'执行异常':missed?'修复尚未启动':key===r.summary?'有新结果':(last.name||'成员')+'已交付'
           signals.set(r.anchor,{id:[issue?.run,label,key].join('|'),label,key,issue,attention:!!issue||!!missed})
         }
+        for(const w of data.workflows||[]){
+          if(!w.id||index.messages.get(w.anchor)?.deleted)continue
+          const issue=w.tasks.find(t=>t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
+            (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
+          const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
+            w.draft.length?'计划待确认':w.state==='done'?'计划已完成':''
+          if(label)signals.set('plan:'+w.id,{id:[w.id,w.version,issue?.run,label].join('|'),plan:w,label,issue,
+            attention:w.state!=='done'||!!w.draft.length||!!issue})
+        }
         return signals
       }
       function LateResults58({sid,data,index}){
@@ -6031,14 +6063,20 @@ window.__ModuleLoader__.load({
           try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread:unread.slice(-100)}))}catch{}
           set(unread)
         }
+        const current=signals62(index,data)
         useEffect(()=>{
           if(!previous.current)try{
             const state=JSON.parse(localStorage.getItem(storage))
             if(Array.isArray(state?.events)&&Array.isArray(state.unread))previous.current={events:new Map(state.events),unread:state.unread}
           }catch{}
-          const prev=previous.current,current=signals62(index),events=new Map(),unread=new Set()
+          const prev=previous.current,events=new Map(),unread=new Set()
           const latest=[...index.rounds.keys()].at(-1)
-          if(!latest)return
+          if(!latest&&!data.workflows?.length)return
+          for(const w of data.workflows||[]){
+            const k='plan:'+w.id,signal=current.get(k)
+            events.set(k,signal?.id||'')
+            if(signal&&(prev?.unread.includes(k)||(prev?.events.has(k)?prev.events.get(k)!==signal.id:signal.attention)))unread.add(k)
+          }
           for(const r of index.rounds.values()){
             if(!r.dispatch58)continue
             const k=r.anchor,signal=current.get(k)
@@ -6051,20 +6089,21 @@ window.__ModuleLoader__.load({
           if(prev&&prev.events.size===events.size&&[...events].every(([k,v])=>prev.events.get(k)===v)&&
             next.length===alerts.length&&next.every((k,i)=>alerts[i]===k))return
           save(events,next)
-        },[index])
+        },[index,data.workflows])
         const anchor=alerts[0],r=index.rounds.get(anchor)
-        const entry=r&&signals62(index).get(anchor)
+        const entry=current.get(anchor)
         if(!entry)return null
         const dismiss=()=>save(previous.current.events,alerts.slice(1))
         const view=()=>{
           dismiss()
           if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+          else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
           else locate43(sid,data,entry.key||anchor)
         }
         return h('div',{className:'at9 at62-notice',role:'status','data-attention':entry.attention},
           h('strong',null,entry.label+(alerts.length>1?'（'+alerts.length+' 条）':'')),
-          span('at9-ell',roundExcerpt37(r.prompt.text)),
-          btn(entry.issue?.status==='approval'?'处理审批':'查看结果',view,'at9-link'),
+          span('at9-ell',roundExcerpt37(entry.plan?.goal||r?.prompt.text||'')),
+          btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':'查看结果',view,'at9-link'),
           btn('已读',dismiss,'at9-link'))
       }
       function GroupRows({sid,root,data}){
@@ -6100,7 +6139,7 @@ window.__ModuleLoader__.load({
               h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
-          view&&view.mode!=='detail'&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+          view&&(view.mode!=='detail'||data.workflows?.length>0)&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
           view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
           only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
             btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
@@ -7710,32 +7749,30 @@ window.__ModuleLoader__.load({
               h('div',{className:'at50-surface',ref:viewport,tabIndex:0,role:'group','aria-label':'计划依赖画布'},map()),
               transport(),box('at50-inspect',inspector()))))
       }
-      function WorkflowPanel({sid,data,focus,nav}){
+      function WorkflowPanel({sid,data,chain,nav,focus,onSaved,manage,openSource}){
         const plans=data.workflows||[],templates=data.workflowTemplates||[]
-        const [open,expand]=useState(!!focus||plans.some(w=>w.draft.length))
-        const [selected,select]=useState(focus||''),[form,edit]=useState(null),[pending,wait]=useState(false)
+        const [open,expand]=useState(false),[basis,choose]=useState(null),[graph,showGraph]=useState(false)
+        const [form,edit]=useState(null),[pending,wait]=useState(false)
         const [issue,report]=useState(''),[ask,confirm]=useState(null),[name,rename]=useState('')
         const root=useRef(null),lock=useRef(false)
         const [node,highlight]=useState(null),[replay,review]=useState(null),[started,tell]=useState(null)
         const previewBox=useRef(null)
         const kinds=[['general','一般'],['develop','开发'],['fix','修复'],['verify','验证'],['review','评审']]
-        const ready=plans.filter(w=>w.draft.length),w=plans.find(x=>x.id===selected)||ready[0]||plans[0]
+        const w=chain?.workflow
         const people=data.members.filter(a=>a.enabled)
         const who=id=>id?data.members.find(a=>a.id===id)?.name||'原成员':'空闲成员领取'
-        const label=w=>w.draft.length?'待确认':w.held|| (w.state==='done'?'已完成':'已确认')
         const claim=(label,fn,secondary=false,disabled=false)=>btn(label,fn,secondary?'at9-link':'at9-action',pending||disabled)
         const input=(label,value,change,maxLength=100)=>h('input',{'aria-label':label,placeholder:label,maxLength,value,
           disabled:pending,onChange:e=>change(e.target.value)})
         const area=(label,value,change,maxLength,rows=3)=>h('textarea',{'aria-label':label,placeholder:label,maxLength,rows,
           value,disabled:pending,onChange:e=>change(e.target.value)})
         const tick=(label,on,change)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending,onChange:e=>change(e.target.checked)}),label)
-        const visit=id=>{select(id);edit(null);confirm(null);report('');highlight(null);review(null);tell(null)}
+        const clear=()=>{edit(null);confirm(null);report('');highlight(null);review(null);tell(null);choose(null);expand(false)}
         useEffect(()=>{
-          if(!focus)return
-          expand(true);visit(focus)
+          if(!focus||!w||focus!==w.id)return
           const timer=requestAnimationFrame(()=>root.current?.scrollIntoView?.({block:'nearest'}))
           return ()=>cancelAnimationFrame(timer)
-        },[focus,nav])
+        },[focus,nav,w?.id])
         const act=async body=>{
           if(lock.current)return
           lock.current=true;wait(true);report('')
@@ -7743,7 +7780,8 @@ window.__ModuleLoader__.load({
             const result=await api('groupWorkflow',{...body,session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
             if(body.op==='rerun'&&(result.id!==body.id||!(result.version>body.version)))
               throw Error('未能确认重跑结果，请刷新计划查看当前进度。')
-            visit(result.id||'')
+            clear()
+            if(['draft','use'].includes(body.op))onSaved(result.id)
             if(body.op==='rerun'){
               highlight(replay.node)
               tell('已提交重跑 · '+replay.preview.affected.map(t=>t.id).join('、')+'。历史交付已保留。')
@@ -7760,8 +7798,8 @@ window.__ModuleLoader__.load({
         }
         const action=(op,plan=w)=>({op,id:plan?.id,version:plan?.version})
         const tasks=w?[...w.tasks,...w.draft]:[]
-        const relations=workflowRelations(tasks,w?.id===selected?node:null)
-        const pick=id=>{select(w.id);highlight(id===node?null:id)}
+        const relations=workflowRelations(tasks,node)
+        const pick=id=>highlight(id===node?null:id)
         const projectOf=(t,run)=>run&&data.projects.find(p=>p.run===run&&(!p.workflow||p.workflow===w.id)&&
           (!p.node||p.node===t.id)&&(run!==t.run||!t.thread||t.thread===p.thread))
         const record=(t,run,beforeOpen)=>{
@@ -7773,7 +7811,7 @@ window.__ModuleLoader__.load({
           if(lock.current||!v.available)return
           const body={...action('previewRerun'),session:sid,team:data.team,bindingId:data.bindingId,run:v.run,includeSource}
           const frame={...body,node:t.id,note}
-          lock.current=true;wait(true);select(w.id);highlight(t.id);review(frame);tell(null);report('');confirm(null)
+          lock.current=true;wait(true);highlight(t.id);review(frame);tell(null);report('');confirm(null)
           try{
             const p=await api('groupWorkflow',body)
             const scope=workflowRelations(w.tasks,t.id)
@@ -7843,7 +7881,7 @@ window.__ModuleLoader__.load({
           review(null);tell(null)
           const existing=op==='edit'||op==='append'?w:null
           const draft=source?.tasks||(op==='edit'?w.draft:null)
-          edit({op,id:existing?.id,version:existing?.version,goal:existing?.goal||'',autoRepair:existing?.autoRepair||false,
+          edit({op,id:existing?.id,version:existing?.version,goal:existing?.goal||basis?.task||'',autoRepair:existing?.autoRepair||false,
             prior:existing?.tasks||[],tasks:draft?draft.map(t=>({...t,acceptance:t.acceptance.join('\n'),tools:t.tools.join(' ')})):
               [blank(existing?.tasks||[])]})
           confirm(null);report('')
@@ -7851,6 +7889,7 @@ window.__ModuleLoader__.load({
         const change=patch=>edit({...form,...patch})
         const update=(row,patch)=>change({tasks:form.tasks.map(t=>t===row?{...t,...patch}:t)})
         const save=()=>act({op:form.op,id:form.id,version:form.version,goal:form.goal,autoRepair:form.autoRepair,
+          ...basis?{fromRun:basis.run,stamp:basis.stamp}:{},
           tasks:form.tasks.map(t=>({...t,acceptance:t.acceptance.split('\n').map(s=>s.trim()).filter(Boolean),tools:t.tools.split(/[\s,，]+/).filter(Boolean)}))})
         const editor=()=>{
           const all=[...form.prior,...form.tasks]
@@ -7913,33 +7952,99 @@ window.__ModuleLoader__.load({
                     disabled:pending||!data.groupDelegate,onClick:()=>preview(t,v)},'从此版重跑')),
                 replay?.id===w.id&&replay.node===t.id&&replay.run===v.run&&rerunBox(t,v)))))
         }
+        const prior=w?.basis||basis
+        const readBasis=async run=>{
+          if(lock.current)return
+          lock.current=true;wait(true);report('');choose(null)
+          try{
+            const ref=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,op:'basis',run})
+            if(ref.run!==run||!ref.stamp)throw Error('交付已变化，请刷新后重试。')
+            choose(ref);expand(true)
+          }catch(e){report(e.message||'原交付不可用，请刷新。')}
+          finally{lock.current=false;wait(false)}
+        }
+        const quick=fix=>{
+          const member=people.find(a=>a.id===basis.member)?.id||''
+          const second=people.find(a=>a.id!==member&&a.id!==data.leader)?.id||''
+          const title=fix?'修复并验证':'复核交付'
+          const tasks=fix?[
+            {id:'Fix',kind:'fix',member,task:'沿用已交付的排查结论，在授权范围内修复已确认的问题。证据不足时停止并说明缺口。',
+              acceptance:['说明根因和修改位置，提供修复前后的验证结果']},
+            {id:'Verify',kind:'verify',member:second,after:['Fix'],task:'根据修复交付执行回归验证，检查原问题和相关场景。',
+              acceptance:['列出验证步骤、实际结果和仍存在的风险']}
+          ]:[{id:'Review',kind:'review',member:second,task:'复核原交付的结论、依据和遗漏，给出明确的复核结论。',
+            acceptance:['逐项列出核对依据与未解决问题']}]
+          act({op:'draft',fromRun:basis.run,stamp:basis.stamp,goal:title+' · '+basis.task,tasks})
+        }
+        const compact=(t,draft)=>{
+          const project=projectOf(t,t.run)
+          const [state,label]=workflowState(t,project,draft)
+          const expanded=node===t.id||replay?.node===t.id
+          const parents=t.after.map(id=>tasks.findIndex(t=>t.id===id)+1)
+          const stats=project?.execution||project?.receipt||project?.stats
+          const meta=stats&&[project.execution?.actualModel||project.model,elapsed(stats.elapsedMs),memberTokens(stats.tokens)].filter(Boolean).join(' · ')
+          const name=who(t.member)
+          return h('div',{key:t.id,className:'at63-step','data-step':t.id,'data-state':state},
+            box('at9-row at63-line',
+              span('at63-dot',state==='done'?'✓':String(tasks.indexOf(t)+1)),
+              project?.sessionId?btn(name+' ↗',()=>openSource(project),'at9-link at63-name'):h('strong',{className:'at63-name'},name),
+              span('at9-role',kinds.find(k=>k[0]===t.kind)?.[1]),
+              span('at19-status '+({draft:'approval',error:'blocked',hold:'approval',wait:'waiting'}[state]||state),label),
+              project&&h('button',{type:'button',className:'at9-icon','aria-label':'管理步骤 '+t.id,onClick:()=>manage(project.run)},glyph('more'))),
+            h('button',{type:'button',className:'at63-caption',onClick:()=>pick(t.id),'aria-expanded':expanded},
+              span('at63-task',t.task),glyph(expanded?'down':'chev')),
+            t.reason&&box('at9-subtle',t.reason),
+            !t.reason&&parents.length>0&&box('at9-subtle','依赖第 '+parents.join('、')+' 步'),
+            meta&&box('at9-subtle',meta),
+            draft&&!expanded&&t.acceptance.length>0&&box('at9-subtle','验收 · '+t.acceptance.join('、')),
+            (expanded||graph)&&h('div',{hidden:!expanded},step(t,draft)))
+        }
+        const outcomes=w?.state==='done'?w.tasks.filter(t=>t.run&&!t.supersededBy&&!w.tasks.some(x=>x.after.includes(t.id))):[]
         const selectedPlan=w&&box('at26-fields at42-flow',
-          plans.length>1&&opts(plans.map(p=>[p.id,label(p)+' · '+p.goal.slice(0,48)]),w.id,visit,'选择计划'),
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
           w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
           w.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,anchor:w.anchor}),
           started&&h('div',{className:'at9-subtle',role:'status'},started),
-          tasks.length>0&&h(WorkflowGraph,{key:w.id,tasks,relations,pick,who,record,plan:w,projectOf,members:data.members}),
-          ...w.tasks.map(t=>step(t)),
+          ...w.tasks.map(t=>compact(t,false)),
           w.draft.length>0&&box('at26-fields',h('strong',null,w.tasks.length?'待确认的追加步骤':'待确认的分工'),
-            ...w.draft.map(t=>step(t,true)),
-            box('at9-links',btn(w.tasks.length?'确认追加':'确认并启动',()=>act(action('confirm')),'at9-primary',pending||!data.groupDelegate),
-              claim('编辑',()=>start('edit')),claim('丢弃草案',()=>confirm(action('discard')),true))),
+            ...w.draft.map(t=>compact(t,true)),
+            box('at9-links',btn(w.tasks.length?'确认追加':w.basis?'确认后续 '+w.draft.length+' 步':'确认并启动',()=>act(action('confirm')),'at9-primary',pending||!data.groupDelegate||!!w.basis?.error),
+              claim('调整分工',()=>start('edit')),claim('丢弃草案',()=>confirm(action('discard')),true))),
+          outcomes.length>0&&h('details',{className:'at63-graph'},h('summary',null,'查看最终交付 · '+outcomes.length+' 项'),
+            ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
+              box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),
+              box('at9-small',t.versions?.find(v=>v.run===t.run)?.excerpt||t.task)))),
+          tasks.length>0&&h('details',{className:'at63-graph at63-map',open:graph,onToggle:e=>showGraph(e.currentTarget.open)},
+            h('summary',null,'依赖图与回放 · '+tasks.length+' 步'),
+            graph&&h(WorkflowGraph,{key:w.id,tasks,relations,pick,who,record,plan:w,projectOf,members:data.members})),
           box('at9-links',!w.draft.length&&w.tasks.length<16&&claim('追加步骤',()=>start('append')),
             !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',()=>act(action('resumePending')),true),
             claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
           w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))
-        return h('section',{ref:root,className:'at18-board at26-fields','aria-label':'多步计划'},
-          toolHeading('panel','多步计划',open,()=>expand(!open),'at26-knowledge',
-            ready.length?span('at9-count at26-pending',ready.length+' 待确认'):span('at9-count',plans.length)),
-          open&&box('at26-fields',issue&&box('at9-error',issue),
+        const candidates=chain?.sources||[]
+        const planning=!w&&(!chain||candidates.length>0)
+        if(!w&&!planning)return null
+        return h('section',{ref:root,className:'at63-plan at26-fields','aria-label':w?'执行计划':chain?'安排后续':'新建计划', 'data-plan-id':w?.id},
+          planning&&box('at9-links',claim(chain?open?'收起后续':'＋ 安排后续':open?'收起新建':'＋ 新建计划',()=>{
+            if(!open&&chain&&candidates.length===1)return readBasis(candidates[0].run)
+            if(!open&&!chain&&!templates.length&&!form)start('draft')
+            expand(!open)
+          },true,!data.groupDelegate)),
+          issue&&box('at9-error',issue),
+          (w||open)&&box('at26-fields',
+            prior&&(prior.error?box('at9-error',prior.error):box('at63-prior',
+              h('strong',null,'沿用 '+who(prior.member)+' 的交付 · 无需重跑'),box('at9-small',prior.excerpt))),
             form?editor():h(React.Fragment,null,
-              box('at9-links',claim('新建计划',()=>start('draft'),false,!data.groupDelegate),
-                claim('刷新',()=>refresh(sid,true),true)),
-              templates.length>0&&h('details',null,h('summary',null,'团队模板 · '+templates.length),
+              planning&&chain&&!basis&&box('at26-fields',h('strong',null,'选择要沿用的交付'),
+                ...candidates.map(p=>claim(who(p.member)+' · '+(p.todo||p.title||p.run).slice(0,65),()=>readBasis(p.run),true))),
+              !w&&basis&&box('at26-fields',box('at9-subtle','选择后生成草案，确认前不会派发。'),
+                box('at9-links',claim('修复并验证',()=>quick(true)),claim('复核交付',()=>quick(false)),
+                  candidates.length>1&&claim('重选交付',()=>choose(null),true))),
+              planning&&(!chain||basis)&&claim(chain?'自定义步骤':'手动编排',()=>start('draft'),true),
+              planning&&(!chain||basis)&&templates.length>0&&h('details',null,h('summary',null,'团队模板 · '+templates.length),
                 ...templates.map(t=>h('div',{key:t.id,className:'at9-links'},claim(t.name,()=>start('draft',t),true),
                   claim('移除',()=>confirm({op:'removeTemplate',template:t.id}),true)))),
-              selectedPlan||box('at9-subtle','为复杂目标安排分工和前置条件。也可以在群里请负责人先拟计划。'),
+              selectedPlan,
               ask&&box('at9-approval',ask.op==='saveTemplate'?box('at26-fields',
                 input('模板名称',name,rename,60),box('at9-subtle','分工、成员、验收和依赖将在该团队各会话共享。请移除敏感内容。不会共享目标、回执或执行记录。')):
                 ask.op==='removeTemplate'?'确认移除这份团队模板？':'确认丢弃待确认的草案？已启动的工作会保留。',
@@ -7985,8 +8090,36 @@ window.__ModuleLoader__.load({
             box('at9-plain',(m.intent==='support'?'求助 · ':'消息 · ')+m.text),
             m.answer&&box('at9-plain','答复 · '+m.answer))))
       }
-      function CallTree({sid,data,selected,select,nav,open,toggleSection}){
+      // Scheduled nodes may not have a run yet. Join only by the server-issued
+      // request anchor; never infer a relationship from text, member or timing.
+      function planChains(data,projects){
+        const chains=(data.callChains||[]).map(c=>({...c}))
+        const byKey=new Map(chains.map(c=>[c.key,c]))
+        for(const w of data.workflows||[]){
+          let c=byKey.get(w.anchor)
+          if(!c){
+            c={key:w.anchor,source:w.anchor,created:w.updated||Date.now(),nodes:[]}
+            chains.push(c)
+            byKey.set(w.anchor,c)
+          }
+          c.workflow=w
+        }
+        for(const c of chains){
+          if(c.workflow||!data.groupDelegate)continue
+          c.sources=c.nodes.map(n=>projects.get(n.run)).filter(p=>p&&p.status==='done'&&!p.workflow&&!p.plan&&
+            !p.receipt?.nextRun&&!p.receipt?.previousRun&&!p.execution?.leaderReview?.nextRun&&
+            (!p.quality||p.quality.status==='passed')&&
+            (p.kind==='group'&&p.dispatchState==='done'&&!p.parent&&p.anchor===c.key||
+              p.kind==='mention'&&c.key==='r:'+p.run))
+        }
+        // Keep the server's recent activity order for ordinary branches.
+        const priority=c=>c.workflow?.draft?.length?2:c.workflow&&!c.nodes.length?1:0
+        return data.workflows?.length?chains.sort((a,b)=>priority(b)-priority(a)||
+          (priority(a)?b.workflow.updated-a.workflow.updated:0)):chains
+      }
+      function CallTree({sid,data,selected,select,nav,open,toggleSection,focus}){
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
+        const [saved,onSaved]=useState(null)
         const target=useRef(null)
         const projects=new Map(data.projects.map(p=>[p.run,p]))
         const people=new Map(data.members.map(a=>[a.id,a]))
@@ -7995,10 +8128,16 @@ window.__ModuleLoader__.load({
           messages.set(m.key,m)
           if(m.kind==='user')requests.set(m.run,m)
         }
-        const chains=data.callChains||[]
-        const active=chains.filter(c=>c.nodes.some(n=>currentRun(projects.get(n.run)?.status)))
+        const chains=planChains(data,projects)
+        const active=chains.filter(c=>c.workflow?.draft.length||c.workflow?.state==='active'||c.nodes.some(n=>currentRun(projects.get(n.run)?.status)))
         const match=selected&&chains.find(c=>c.nodes.some(n=>n.run===selected))
-        const visible=new Set([...active,chains[0],match].filter(Boolean))
+        const focused=chains.find(c=>c.workflow&&c.workflow.id===(saved||focus))
+        const visible=new Set([...active,chains[0],match,focused].filter(Boolean))
+        useEffect(()=>{if(focus){onSaved(null);setFold(prev=>{
+          const next=new Map(prev)
+          for(const c of chains)if(c.workflow?.id===focus)next.delete(c.key)
+          return next
+        })}},[focus,nav])
         useEffect(()=>{
           if(!open||!match)return
           const id=requestAnimationFrame(()=>target.current?.scrollIntoView?.({block:'nearest',inline:'nearest'}))
@@ -8022,11 +8161,13 @@ window.__ModuleLoader__.load({
         }
         const renderChain=c=>{
           const origin=messages.get(c.source)
+          const plan=c.workflow
           const children=new Map()
           let done=0,busy=0,problem=0,approval=0,queued=0
           for(const n of c.nodes){
             const p=projects.get(n.run)
             if(!p)continue
+            if(plan&&p.workflow===plan.id)continue
             const parent=n.parent||(n.via==='dispatch'?'captain':'root')
             if(!children.has(parent))children.set(parent,[])
             children.get(parent).push(n)
@@ -8051,15 +8192,26 @@ window.__ModuleLoader__.load({
               label+' · '+(people.get(other.member)?.name||other.name||'原成员')+' ↗')
           }
           const folded=fold.get(c.key)
-          const expanded=!!chosen||(folded?.size===c.nodes.length?!folded.closed:visible.has(c))
+          const revision=[c.nodes.length,plan?.id,plan?.version].join('/')
+          const expanded=!!chosen||(folded?.size===revision?!folded.closed:visible.has(c))
           const toggle=()=>{
             if(chosen)select(null)
-            setFold(prev=>new Map(prev).set(c.key,{size:c.nodes.length,closed:expanded}))
+            setFold(prev=>new Map(prev).set(c.key,{size:revision,closed:expanded}))
           }
-          const summary=approval?approval+' 项待审批':waitingCount?(busy-waitingCount)+' 执行 · '+waitingCount+' 等待':
+          const states=plan?.tasks.map(t=>workflowState(t,projects.get(t.run),false)[0])||[]
+          const passed=states.filter(s=>s==='done'||s==='review').length
+          const progress=passed+' / '+states.length
+          const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
+            plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
+            plan.draft.length?[plan.draft.length+' 步待确认','approval']:
+            states.includes('error')?['需处理 · '+progress,'blocked']:
+            states.includes('hold')?['已暂停 · '+progress,'waiting']:
+            states.includes('running')?['执行中 · '+progress,'running']:
+            plan.state==='done'?['已完成 · '+progress,'done']:['等待中 · '+progress,'waiting']
+          const summary=planStatus?planStatus[0]:approval?approval+' 项待审批':waitingCount?(busy-waitingCount)+' 执行 · '+waitingCount+' 等待':
             busy?busy+' 项执行中'+(queued?' · '+queued+' 等待':''):problem?problem+' 项需处理':queued?queued+' 等待接力':done+' / '+done+' 完成'
-          const tone=approval?'approval':busy||queued?'running':problem?'blocked':done?'done':'history'
-          const label=origin?.deleted?'此消息已移除':brief(origin?.text||projects.get(c.nodes[0]?.run)?.title||'群内协作')
+          const tone=planStatus?planStatus[1]:approval?'approval':busy||queued?'running':problem?'blocked':done?'done':'history'
+          const label=origin?.deleted?'此消息已移除':brief((!plan?.anchor?.startsWith('w:')&&origin?.text)||plan?.goal||projects.get(c.nodes[0]?.run)?.title||'群内协作')
           const memberRow=(n,depth)=>{
             const p=projects.get(n.run),agent=people.get(p.member)
             const caller=projects.get(n.parent)
@@ -8093,7 +8245,7 @@ window.__ModuleLoader__.load({
           }
           const branch=(parent,depth)=>{
             const rows=children.get(parent)||[]
-            const lead=parent==='root'&&c.captain&&leader
+            const lead=parent==='root'&&c.captain&&leader&&children.has('captain')
             if(!rows.length&&!lead)return null
             return h('ol',{className:'at19-list'+(depth===1?' at19-main':'')+(depth>5?' at19-deep':'')},
               lead&&h('li',{key:'captain','data-call-role':'leader'},
@@ -8106,16 +8258,19 @@ window.__ModuleLoader__.load({
           const runs=new Set(c.nodes.map(n=>n.run))
           const letters=expanded&&(data.groupMail||[]).filter(m=>runs.has(m.srcRun)||runs.has(m.dstRun)||
             (!m.srcRun&&!m.dstRun&&m.anchor===c.key))
-          return h('section',{className:'at19-chain'+(busy||approval?' live':''),key:c.key},
+          return h('section',{className:'at19-chain'+(busy||approval||plan&&plan.state!=='done'?' live':''),key:c.key},
             h('button',{type:'button',className:'at19-root','aria-expanded':expanded,onClick:toggle,title:label},
               origin?.automation?h(Icon,{size:26}):source?face(source,26):h('img',{src:portraits.me,alt:'',width:26,height:26,style:{borderRadius:7}}),
               span('at19-body',span('at19-line',h('strong',{className:'at9-ell'},origin?.automation?'团队自动化':source?.name||'我'),
-                h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
+                plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
                 span('at19-status '+tone,summary),glyph(expanded?'down':'chev')),
               span('at19-message',label))),
             expanded&&branch('root',1),
+            data.canPost&&(plan||!origin?.deleted&&!origin?.automation&&c.sources?.length>0)&&h('div',{hidden:!expanded},
+              h(WorkflowPanel,{key:plan?.id||c.key,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,
+                manage:run=>select(selected===run?null:run)})),
             expanded&&letters.length>0&&box('at26-toolbox',h(GroupMailbox,{sid,data,letters})),
-            expanded&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
+            expanded&&!plan&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
               h(WorkControls,{key:w.anchor,sid,data,anchor:w.anchor})),
             chosen&&data.canPost&&box('at19-info',
               box('at9-row at19-detailHead',h('strong',{className:'at9-fill'},chosen.name+' · 管理分工'),
@@ -8132,7 +8287,8 @@ window.__ModuleLoader__.load({
         }
         const earlier=chains.length-visible.size
         const awaiting=!open&&active.filter(c=>c.nodes.some(n=>projects.get(n.run)?.status==='approval')).length
-        const notice=awaiting?span('at19-status approval',awaiting+' 条待审批'):
+        const drafts=active.filter(c=>c.workflow?.draft.length).length
+        const notice=drafts?span('at19-status approval',drafts+' 份计划待确认'):awaiting?span('at19-status approval',awaiting+' 条待审批'):
           active.length?span('at19-status running',active.length+' 条进行中'):null
         return h('section',{className:'at18-board at19-tree','aria-label':'群聊调用链'},
           sectionHeading(h('svg',{viewBox:'0 0 24 24','aria-hidden':true},h('path',{d:'M6 8v8c0 1.1.9 2 2 2h6M6 8v1c0 1.1.9 2 2 2h6'}),
@@ -8141,16 +8297,17 @@ window.__ModuleLoader__.load({
             earlier>0&&btn(history?'收起历史':'历史记录 · '+earlier,()=>showHistory(!history),'at9-link at19-history'),notice),
           // Keep in-progress intervention drafts mounted when the whole tree folds.
           h('div',{className:'at19-chains',hidden:!open},
-            !chains.length&&box('at9-empty','在群里 @ 成员，或让负责人分工后，这里会显示调用关系和执行状态。'),
+            data.canPost&&data.groupDelegate&&h(WorkflowPanel,{key:'creator',sid,data,onSaved}),
+            !chains.length&&box('at9-empty','可以直接说「先排查，再修复并验证」。负责人拟好计划后，在这里确认。'),
             openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain)))
       }
-      const shortcuts60={calls:'调用链',members:'固定成员',plans:'多步计划',repo:'代码仓库',browser:'浏览器验收',files:'交付中心',notes:'知识库',usage:'成员用量'}
+      const shortcuts60={calls:'调用链',members:'固定成员',repo:'代码仓库',browser:'浏览器验收',files:'交付中心',notes:'知识库',usage:'成员用量'}
       function useDaily60(id){
         const key='agentteams.panel60.'+id
         function read(){
           try{
             const x=JSON.parse(localStorage.getItem(key))
-            if(x&&Array.isArray(x.pins))return {key,daily:x.daily===true,pins:x.pins.filter(k=>Object.hasOwn(shortcuts60,k))}
+          if(x&&Array.isArray(x.pins))return {key,daily:x.daily===true,pins:[...new Set(x.pins.map(k=>k==='plans'?'calls':k).filter(k=>Object.hasOwn(shortcuts60,k)))]}
           }catch{}
           return {key,daily:false,pins:['members']}
         }
@@ -8208,7 +8365,7 @@ window.__ModuleLoader__.load({
         const [probe,setProbe]=useState(false),[probing,checking]=useState(false)
         const scroll=useRef(null)
         const [busy,setBusy]=useState(false),[issue,report]=useState(''),[selected,setSelected]=useState(options?.run)
-        const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run)
+        const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run||options?.workflow)
         const [membersOpen,toggleMembers]=usePanelSection(sid,data,'members')
         const select=run=>{
           setSelected(run)
@@ -8224,7 +8381,8 @@ window.__ModuleLoader__.load({
           showExtras(false)
           showOverview(false)
           if(options?.run)select(options.run)
-        },[nav,options?.run,sid,data.bindingId])
+          if(options?.workflow)revealCalls()
+        },[nav,options?.run,options?.workflow,sid,data.bindingId])
         useEffect(()=>{if(scroll.current&&(!data.group||options?.message))scroll.current.scrollTop=0},[data.group?null:selected,options?.message])
         useEffect(()=>{
           if(!options?.list)return
@@ -8312,7 +8470,8 @@ window.__ModuleLoader__.load({
             ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
               onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
           !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
-          (show('calls')||selected||data.projects.some(p=>p.status==='approval'))&&h(CallTree,{key:sid,sid,data,selected,select,nav,open:callsOpen,toggleSection:toggleCalls}))
+          (show('calls')||selected||options?.workflow||data.workflows?.some(w=>w.draft.length||w.state==='active')||
+            data.projects.some(p=>p.status==='approval'))&&h(CallTree,{key:sid,sid,data,selected,select,nav,focus:options?.workflow,open:callsOpen,toggleSection:toggleCalls}))
         const groupTools=data.group&&data.canPost
         const directory=directoryName(data)
         const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
@@ -8353,7 +8512,6 @@ window.__ModuleLoader__.load({
             board,
             data.group&&(show('members')||probe)&&roster,
             (canManage||groupTools)&&box('at26-toolbox',
-              groupTools&&tool('plans',h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),options?.workflow||data.workflows?.some(w=>w.draft?.length||w.tasks?.some(t=>currentRun(t.status)))),
               groupTools&&data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
               groupTools&&data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data}),
                 daily&&/浏览器验收|自动化验收|页面验收|端到端测试|\be2e\b/i.test(data.group.findLast(m=>m.mine&&!m.deleted)?.text||'')),
@@ -8902,7 +9060,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.62.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.63.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

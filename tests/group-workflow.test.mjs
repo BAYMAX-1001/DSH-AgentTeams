@@ -75,6 +75,51 @@ function fixture(t){
 
 const node=(id,member='',after=[],rest={})=>({id,member,task:'完成 '+id,after,...rest})
 
+test('chain continuation pins the selected delivery across restart and launches only the two new steps',async t=>{
+  const f=fixture(t)
+  f.reply=()=> '排查交付 63 号'
+  const first=await f.post()
+  await f.drain()
+  const ref=f.w.deliveries('main',f.team,f.keys.bindingId)
+  assert.equal(ref[0]?.run,first.run)
+  const items=[node('Fix',f.a),node('Verify',f.b,['Fix'])]
+  const draft=await f.draft(items,{fromRun:first.run})
+  await assert.rejects(f.draft(items,{fromRun:first.run}),/已有计划/)
+  await assert.rejects(f.draft(items,{fromRun:first.run,session:'other',bindingId:f.room.workspace.route('other').bindingId}),Notice)
+  await f.restart()
+  assert.equal(f.calls.length,1)
+  assert.equal(f.list()[0].basis.run,first.run)
+  assert.equal(f.list()[0].anchor,'r:'+first.run)
+  f.reply=({member})=>'新交付 '+member.name
+  await f.command('confirm',draft)
+  await assert.rejects(f.command('confirm',draft),Notice)
+  await f.drain()
+  assert.equal(f.calls.length,3)
+  assert.match(f.calls[1].prompt,/排查交付 63 号/)
+  assert.match(f.calls[2].prompt,/新交付 甲/)
+  assert.equal(f.list()[0].state,'done')
+  const data=await f.room.sessionInfo('main')
+  assert.equal(data.callChains.length,1)
+  assert.equal(data.callChains[0].nodes.length,3)
+})
+
+test('a withdrawn source blocks continuation and the discarded draft cannot be reused',async t=>{
+  const f=fixture(t),first=await f.post()
+  await f.drain()
+  const create=()=>f.draft([node('Review',f.b)],{fromRun:first.run})
+  const old=await create()
+  await f.command('discard',old)
+  const next=await create()
+  assert.notEqual(next.id,old.id)
+  await assert.rejects(f.command('confirm',old),Notice)
+  const reply=f.room.group.plan.answer({...first,session:'main',member:f.a})
+  f.db.sql('INSERT INTO group_marks(session,item,data) VALUES(?,?,?)','main','m:'+reply.seq,JSON.stringify({deleted:true}))
+  assert.ok(f.list()[0].basis.error)
+  await assert.rejects(f.command('confirm',next),Notice)
+  await f.command('discard',next)
+  assert.equal(f.calls.length,1)
+})
+
 test('revising a single draft spends no calls, validates identities, dependency graph, approvals and versions',async t=>{
   const f=fixture(t)
   for(const bad of [[node('A','other')],[node('A'),node('A')],[node('A','',['B'])],[node('A','',['B']),node('B','',['A'])],

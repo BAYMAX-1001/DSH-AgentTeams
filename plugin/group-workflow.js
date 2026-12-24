@@ -25,6 +25,7 @@ const toolProps={
   id:{type:'string',description:'编辑或追加时必须使用 list 返回的本群计划 id'},
   version:{type:'integer',description:'编辑或追加时必须提供当前版本'},
   goal:{type:'string'},template:{type:'string'},autoRepair:{type:'boolean'},
+  fromRun:{type:'string',description:'仅在用户明确要求沿用某项已交付的分工时，从 list.deliveries 选择唯一对应的 run。仅新草案可用。'},
   tasks:{type:'array',minItems:1,maxItems:16,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
     id:{type:'string',description:'本次计划唯一，如 A、B、C'},task:{type:'string'},
     member:{type:'string',description:'固定成员完整姓名，留空由空闲执行成员领取'},
@@ -51,7 +52,9 @@ export class GroupWorkflow{
       'CREATE UNIQUE INDEX IF NOT EXISTS group_workflow_current ON group_workflow_runs(workflow,node) WHERE current=1;'+
       'CREATE TABLE IF NOT EXISTS group_workflow_templates(id TEXT PRIMARY KEY,team TEXT NOT NULL,name TEXT NOT NULL,'+
       'tasks TEXT NOT NULL,UNIQUE(team,name));'+
-      'CREATE TABLE IF NOT EXISTS group_workflow_wait(workflow TEXT,node TEXT,reason TEXT,PRIMARY KEY(workflow,node));')
+      'CREATE TABLE IF NOT EXISTS group_workflow_wait(workflow TEXT,node TEXT,reason TEXT,PRIMARY KEY(workflow,node));'+
+      'CREATE TABLE IF NOT EXISTS group_workflow_basis(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
+      'run TEXT NOT NULL REFERENCES team_session_runs(run),stamp TEXT NOT NULL);')
     this.replay=new GroupReplay(this)
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
@@ -128,6 +131,51 @@ export class GroupWorkflow{
     return this.db.all('SELECT id,name,tasks FROM group_workflow_templates WHERE team=? ORDER BY rowid DESC',team)
       .map(t=>({...t,tasks:JSON.parse(t.tasks)}))
   }
+  // Keep the original run in its own history. Only the new steps are schedulable.
+  delivery(sid,team,binding,run){
+    const row=this.group.control.row(sid,field(run,128))
+    const unavailable='原分工尚未交付、已变化或不可用，请重新选择'
+    need(row?.team===team&&row.status==='done'&&!row.parent&&!/^\["(?:self-check|automation)",/.test(row.command)&&
+      !this.db.get('SELECT 1 FROM group_workflow_runs WHERE run=?',run)&&
+      !this.db.get('SELECT 1 FROM group_steps WHERE run=?',run)&&
+      !this.db.get('SELECT 1 FROM group_references WHERE run=?',run)&&
+      !this.db.get('SELECT 1 FROM group_replacements WHERE previousRun=? OR run=?',run,run),unavailable)
+    const anchor=row.anchor||'r:'+run
+    if(row.kind==='group'){
+      need(anchor.startsWith('u:')&&this.db.get("SELECT 1 FROM group_dispatches WHERE run=? AND session=? AND binding=? AND anchor=? AND state='done'",
+        run,sid,binding,anchor)&&!this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND anchor=? AND state IN ('sent','pending')",sid,anchor)&&
+        !this.db.get('SELECT 1 FROM group_leader_reviews WHERE run=? AND nextRun IS NOT NULL',run),unavailable)
+    }else need(row.kind==='mention'&&!row.anchor,unavailable)
+    const control=this.group.control
+    const reply=this.group.plan.answer(row)
+    need(reply?.text?.trim()&&!reply.deleted&&this.replay.unchanged(sid,anchor)&&this.replay.unchanged(sid,'m:'+reply.seq)&&
+      !control.isStopped(sid,run)&&!control.isPaused(sid,run)&&control.summary(sid,run)?.state==='done'&&
+      this.group.quality.passed(run),unavailable)
+    const task=this.replay.original(row)
+    const files=this.replay.files(row,reply)
+    const approval=this.replay.approvals(run)
+    const stamp=hash([sid,team,binding,anchor,run,task,row.member,reply,files,approval])
+    return {run,anchor,member:row.member,task:task.slice(0,160),excerpt:reply.text.trim().slice(0,160),stamp,approval,reply}
+  }
+  basis(w){
+    const pin=this.db.get('SELECT run,stamp FROM group_workflow_basis WHERE workflow=?',w.id)
+    if(!pin)return
+    const ref=this.delivery(w.session,w.team,w.binding,pin.run)
+    need(ref.stamp===pin.stamp&&ref.anchor===w.anchor,'原交付已变化，请重新核对')
+    return ref
+  }
+  deliveries(sid,team,binding){
+    const options=[]
+    for(const {run} of this.db.all(`SELECT s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+      WHERE s.session=? AND s.team=? AND s.kind IN ('mention','group') AND t.status='done' ORDER BY s.created DESC LIMIT 12`,sid,team)){
+      try{
+        const {anchor,member,task}=this.delivery(sid,team,binding,run)
+        if(!this.count(sid,anchor))options.push({run,member,task})
+      }catch(e){if(!(e instanceof Notice))throw e}
+      if(options.length>=5)break
+    }
+    return options
+  }
   async act(p,source){
     const sid=field(p.session,128),team=field(p.team,50),binding=field(p.bindingId,128)
     const root=await this.room.workspace.checkSource(sid)
@@ -143,17 +191,30 @@ export class GroupWorkflow{
         need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&
           !veto(leader,'group_plan',{})&&['list','draft','edit','append','use'].includes(p.op),denied)
       }
-      if(p.op==='list')return {workflows:this.list(sid,team),templates:this.templates(team)}
+      if(p.op==='list')return {workflows:this.list(sid,team),templates:this.templates(team),
+        deliveries:source&&!veto(leader,'group_history',{})?this.deliveries(sid,team,binding):[]}
+      if(!source&&p.op==='basis'){
+        const ref=this.delivery(sid,team,binding,p.run)
+        return {run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt,stamp:ref.stamp}
+      }
       if(p.op==='removeTemplate'){
         need(p.confirmed===true&&this.db.sql('DELETE FROM group_workflow_templates WHERE id=? AND team=?',field(p.template,50),team).changes,stale)
         return {}
       }
       const fresh=['draft','use'].includes(p.op)
+      need(p.fromRun==null||fresh,stale)
+      if(source&&p.fromRun!=null)need(!veto(leader,'group_history',{}),denied)
+      const basis=p.fromRun!=null?this.delivery(sid,team,binding,p.fromRun):null
+      if(basis&&p.stamp!=null)need(basis.stamp===p.stamp,'所选交付已变化，请重新选择')
       const id=fresh?randomUUID():field(p.id,50)
       const old=fresh?null:this.read(id)
       if(!fresh)need(old?.session===sid&&old.team===team&&old.binding===binding&&old.version===p.version&&old.state!=='discarded',stale)
-      const anchor=old?.anchor||source?.anchor||'w:'+id
-      if(fresh)need(!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',sid,anchor),'本次请求已有计划，请查看原计划并编辑')
+      const anchor=old?.anchor||basis?.anchor||source?.anchor||'w:'+id
+      if(fresh){
+        // A discarded, never-confirmed draft must not permanently occupy the request.
+        this.db.sql("UPDATE group_workflows SET anchor='discarded:'||id WHERE session=? AND anchor=? AND state='discarded'",sid,anchor)
+        need(!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',sid,anchor),'本次请求已有计划，请查看原计划并编辑')
+      }
       if(p.op==='saveTemplate'){
         const name=field(p.name,60)
         need(p.confirmed===true,'请确认分工和验收内容可在整个团队中复用')
@@ -179,6 +240,7 @@ export class GroupWorkflow{
         return {id,version:w.version,state:w.state}
       }else{
         need(!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader),denied)
+        if(old)this.basis(old)
         need(!this.group.control?.isWorkStopped?.(sid,anchor),'本次工作已停止')
         if(p.op==='confirm'){
           need(p.confirmed===true&&w.draft.length&&w.leader===digest(snap,leader),stale)
@@ -201,6 +263,7 @@ export class GroupWorkflow{
         this.limit(w)
       }
       this.save(w)
+      if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state}
     })
@@ -224,10 +287,10 @@ export class GroupWorkflow{
         const {sid,snap,anchor}=scope
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
-        if(args.op!=='list')return JSON.stringify({...result,notice:'已保存到团队面板的多步计划。等待用户确认，未启动新分支。'})
+        if(args.op!=='list')return JSON.stringify({...result,notice:'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})
         const named=({versions,...t})=>({...t,member:t.member?snap.agents.find(a=>a.id===t.member)?.name||'已移出成员':''})
         return JSON.stringify({workflows:result.workflows.map(w=>({...w,tasks:w.tasks.map(named),draft:w.draft.map(named)})),
-          templates:result.templates.map(({id,name})=>({id,name}))})
+          deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})
       })
   }
   verify(w){
@@ -235,6 +298,7 @@ export class GroupWorkflow{
     need(current.team===w.team&&this.room.sessions.current(this.room.sessions.binding(w.session)),stale)
     const snap=this.db.snapshot(w.team),leader=snap.agents.find(a=>a.id===snap.leader)
     need(leader?.enabled&&digest(snap,leader)===w.leader&&!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader),denied)
+    this.basis(w)
     return snap
   }
   hold(w){
@@ -284,6 +348,9 @@ export class GroupWorkflow{
     need(step.current,stale)
     const node=w.tasks.find(t=>t.id===step.node),rows=this.runs(w.id)
     const answers=this.results(w,node,rows,canRead)
+    const prior=!node.after.length&&this.basis(w)
+    if(prior)answers.unshift({from:prior.reply.name,source:'m:'+prior.reply.seq,role:'已完成的原分工，沿用交付，无需重跑',
+      ...prerequisite(prior.reply,1,canRead)})
     return ['这是用户已确认的多步计划。只完成当前步骤，直接提交真实结果，不要自行转派。总目标仅供理解本步范围。',
       '总目标：'+w.goal,'当前步骤：'+step.node+' · '+step.kind,
       node.replay?.note&&'本次重跑说明：'+node.replay.note,
@@ -380,7 +447,7 @@ export class GroupWorkflow{
     let task
     const replay=node.replay
     const text=replay?this.replay.instruction(node,rows.find(r=>r.run===(replay.revise?replay.source:replay.previous))):node.task
-    this.room.flow.start({owner:snap.id,target:actor.id,targetName:actor.name,text,approval:replay?.approval},catalog,null,{
+    this.room.flow.start({owner:snap.id,target:actor.id,targetName:actor.name,text,approval:this.basis(w)?.approval||replay?.approval},catalog,null,{
       parentSession:w.session,groupTarget:true,defer:true,onBegin:t=>{
         task={...t,title:node.task.slice(0,60)}
         const request=['workflow',id,nodeId]
@@ -475,7 +542,13 @@ export class GroupWorkflow{
           status:row?.status||'queued',quality,reason}
       })
       const stale=w.state==='done'&&tasks.some(t=>t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')
+      let basis
+      try{
+        const ref=this.basis(w)
+        if(ref)basis={run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt}
+      }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
+        updated:w.updated,...basis?{basis}:{},
         held,tasks,draft:w.draft.map(publicTask)}
     })
   }

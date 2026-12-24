@@ -7,6 +7,38 @@ import {Notice} from '../plugin/store.js'
 import {resultTurn} from '../plugin/group-dispatch.js'
 import {fixture,item,parse,reason} from './dispatch-fixture.mjs'
 
+test('leader can propose work on an explicit prior delivery, with human confirmation and exact original anchor',async t=>{
+  const f=fixture(t)
+  f.user('lookup','查明订单缺少的原因')
+  const [first,other]=await f.send([item('查订单'),item('查其他数据','乙')])
+  await f.pending(2)
+  await f.end('等待结果')
+  await Promise.all([f.deliver(first,'已核实的分页结论'),f.deliver(other,'不关联的记录')])
+  await f.end('已核实')
+  assert.equal(f.state(first).state,'done')
+  f.user('next','接着订单的排查交付拟一份修复计划')
+  const ask={op:'draft',goal:'修订分页',tasks:[{id:'A',member:'乙',task:'修复分页'}]}
+  const list=await f.call('group_plan',{op:'list'})
+  assert.equal(list.deliveries.find(d=>d.run===first.run).member,'甲')
+  const draft=await f.call('group_plan',{...ask,fromRun:first.run})
+  await assert.rejects(f.call('group_plan',{...ask,fromRun:other.run}),/已有计划/)
+  await assert.rejects(f.call('group_plan',{...draft,op:'confirm'}),Notice)
+  await f.end('确认后开始')
+  const w=f.room.group.workflow
+  assert.equal(w.read(draft.id).anchor,'u:lookup')
+  assert.equal(f.calls.length,2)
+  await w.act({...draft,session:'main',team:f.team,bindingId:f.room.workspace.route('main').bindingId,op:'confirm',confirmed:true})
+  await f.pending(3)
+  const [run]=w.runs(draft.id)
+  assert.match(w.prompt(run.run),/已核实的分页结论/)
+  assert.doesNotMatch(w.prompt(run.run),/不关联的记录/)
+  await f.deliver(run,'修复完成')
+  const data=await f.room.sessionInfo('main')
+  assert.equal(data.callChains.length,1)
+  assert.equal(data.callChains[0].nodes.length,3)
+  assert.equal(data.workflows[0].state,'done')
+})
+
 test('one leader releases immediately, parallel jobs keep distinct runs and later requests receive separate native turns',async t=>{
   const f=fixture(t)
   const cancel=new AbortController()

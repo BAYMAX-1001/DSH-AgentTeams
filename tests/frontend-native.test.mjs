@@ -213,17 +213,16 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   const f=workspaceFixture(t)
   Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[],workflowTemplates:[]})
   f.replies.groupWorkflow=p=>{
-    if(p.op==='draft')f.feed.workflows=[{id:'same',version:3,state:'draft',goal:p.goal,draft:p.tasks,tasks:[]}]
+    if(p.op==='draft')f.feed.workflows=[{id:'same',anchor:'w:same',version:3,state:'draft',goal:p.goal,draft:p.tasks,tasks:[]}]
     return {id:'same'}
   }
-  const view=childView(f,await f.side(),'WorkflowPanel')
+  let view=childView(f,childView(f,await f.side(),'CallTree'),'WorkflowPanel')
   const click=async label=>{
     const el=view.scope.nodes.find(n=>n.type==='button'&&n.label===label)
     assert.ok(el&&!el.props.disabled,label+' missing in '+view.scope.text)
     await el.props.onClick();await flush();view.render()
   }
-  await press(view,'at26-knowledge')
-  await click('新建计划')
+  await click('＋ 新建计划')
   fill(view,'本次总目标','复核页面')
   fill(view,'T1 要求','检查样式')
   fill(view,'T1 任务类型','review')
@@ -238,7 +237,12 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   assert.equal(actions().length,1)
   assert.deepEqual(actions()[0].tasks[1].after,['T1'])
   assert.deepEqual(actions()[0].tasks[0].acceptance,['按钮可见','可点按'])
-  assert.match(view.scope.text,/验收 0 \/ 2 项通过/)
+  const tree=childView(f,await f.side(),'CallTree')
+  assert.match(tree.scope.text,/2 步待确认/)
+  const plan=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain)
+  view=f.mount(plan.type,plan.props)
+  assert.match(view.scope.text,/验收 · 按钮可见、可点按/)
+  assert.ok(!view.scope.nodes.some(n=>n.type?.name==='WorkflowGraph'))
   await click('确认并启动')
   assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
 })
@@ -262,8 +266,12 @@ function planFixture42(t){
     affected:(includeSource?['C','D','E']:['D','E']).map(id=>describe(id)),
     preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
   const mount=async()=>{
-    const v=childView(f,await f.side(),'WorkflowPanel')
-    if(!v.find('at26-knowledge').props['aria-expanded'])await press(v,'at26-knowledge')
+    const tree=childView(f,await f.side(),'CallTree')
+    const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
+    assert.ok(panel,'workflow should be inside the chain')
+    const v=f.mount(panel.type,panel.props)
+    v.find('at63-map').props.onToggle({currentTarget:{open:true}})
+    v.render()
     return v
   }
   return {...f,w,preview,mountPanel:mount}
@@ -1620,7 +1628,7 @@ test('team pane prioritizes its call tree and fixed members, with settings and w
   const nodes=view.scope.nodes
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')>=0)
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')<nodes.indexOf(view.find('at26-members')))
-  assert.ok(nodes.indexOf(view.find('at26-members'))<nodes.findIndex(n=>n.type?.name==='WorkflowPanel'))
+  assert.ok(!nodes.some(n=>n.type?.name==='WorkflowPanel'),'plans have no second panel below members')
   assert.match(view.find('at26-headline').label,/内容团队.*north · 团队会话.*更多/)
   assert.match(view.find('at26-members').label,/固定成员7.*小鲸.*成员4/s)
   assert.doesNotMatch(view.scope.text,/成员3|插件负责提供能力|高级工作台|工作区管理|团队设置/)

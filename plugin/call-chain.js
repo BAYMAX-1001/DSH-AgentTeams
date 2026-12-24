@@ -17,7 +17,8 @@ export function callChains(projects,group,leader,references=[]){
     if(previous){
       parent=previous
       via=p.receipt.op||refs.get(p.run)?.kind||'retry'
-    }else if(p.workflow&&p.kind==='mention'&&(p.anchor==='w:'+p.workflow||p.anchor?.startsWith('u:')&&p.sender===leader)){
+    }else if(p.workflow&&p.kind==='mention'&&(p.anchor==='w:'+p.workflow||p.anchor?.startsWith('u:')&&p.sender===leader||
+      p.anchor?.startsWith('r:')&&chains.has(p.anchor))){
       // A dependency is not a call. The workflow view renders these edges
       // separately from the actual initiating user or leader.
       plan=p.anchor
