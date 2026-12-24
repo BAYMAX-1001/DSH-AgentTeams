@@ -1834,6 +1834,14 @@ window.__ModuleLoader__.load({
       .at43c-tools select:focus-visible{outline:2px solid var(--at9-sea);outline-offset:1px}
       .at43c-only{justify-content:space-between;background:var(--at9-pale);padding:4px 10px;border-radius:9px;margin-bottom:5px;font-size:13px}
       .at43c-only button{white-space:nowrap;flex:none}
+      .at9.at62-notice,.at9.at62-follow{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;font-size:14px;line-height:1.6;overflow-wrap:anywhere;
+        background:var(--at9-pale);color:var(--at9-sea);padding:9px 13px;border-radius:10px;margin-block:6px}
+      .at9.at62-notice{border-inline-start:3px solid currentColor;font-size:15px}
+      .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
+      .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}
+      .at62-follow select{max-width:100%;min-width:0;flex:1 1 200px;padding:5px;border:1px solid var(--at9-border);border-radius:7px;background:var(--at9-bg);color:inherit}
+      .at62-notice .at9-link,.at62-follow .at9-link,.at62-follow strong,.at62-notice strong{font-weight:600;font-size:inherit;color:inherit}
+      .at58-turn .at62-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px;margin-block:7px}
       .at43c-round{flex-wrap:wrap;justify-content:flex-end;font-size:12px;border-top:1px solid var(--at9-border);padding-top:4px}
       .at43c-round:empty{display:none}
       .at43c-round .at43c-fold{margin-inline-end:auto}
@@ -3933,6 +3941,16 @@ window.__ModuleLoader__.load({
               (m.agent===dispatch.sender||m.agent===data.leader)&&!m.media?.length)
           }
         }
+        // The user's extra message still owns its real DSH turn. Link only
+        // the filtered view, never move that answer into the original card.
+        for(const r of rounds.values()){
+          const origin=rounds.get(r.prompt.followup?.anchor)
+          if(!origin||origin.prompt.deleted||origin===r||r.projects.length||r.prompt.deleted)continue
+          r.parent62=origin.anchor
+          ;(origin.extras62??=[]).push(r.prompt)
+          owners.set(r.anchor,origin)
+          for(const m of r.answers58||[])owners.set(m.key,origin)
+        }
         const index={rounds,tails,owners,messages,runs}
         roundCache37.set(data,index)
         return index
@@ -4671,7 +4689,7 @@ window.__ModuleLoader__.load({
         const open=display.folds.get(anchor)===false
         const current=projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
         const latest=current.length?current:projects
-        const attention=latest.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.quality?.status==='failed'||
+        const attention=latest.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.execution?.leaderReview?.action==='ask'||p.quality?.status==='failed'||
           p.execution?.monitor?.level==='danger'||!['running','queued','recovering','done'].includes(p.status))
         const pending=latest.filter(p=>p.status!=='done')
         const owners=list=>[...new Set(list.map(p=>p.name||data.members.find(a=>a.id===p.member)?.name).filter(Boolean))].join('、')
@@ -4681,10 +4699,11 @@ window.__ModuleLoader__.load({
         const highlight=!!(attention.length||pending.length||waiting&&!finals.length)
         const phase=stopped?'paused':attention.length?'attention':paused?'paused':'busy'
         const status=stopped?'已停止':attention.some(p=>p.status==='approval')?'等待你的审批':
+          attention.some(p=>p.execution?.leaderReview?.action==='ask')?'需要你确认':
           attention.some(p=>p.dispatchState==='failed')?'负责人汇总未完成':attention.length?'需要处理':
           paused?'后续分工已暂停':pending.length?pending.every(p=>p.status==='queued')?'已排队':
           pending.every(p=>p.status==='recovering')?'正在恢复':'正在处理':finals.length?'已完成':waiting?'等待负责人汇总':'成员已交付'
-        const leadNote=answers.findLast(m=>!m.replyTo)
+        const leadNotes=answers.filter(m=>!m.replyTo)
         const detail=latest.length>1?(latest.length-pending.length)+' / '+latest.length+' 项已完成':
           !pending.length?'成员已交付':phase==='busy'?pending[0].receipt?.label||'已委派':''
         const target='已委派给 '+(owners(latest)||'团队成员')
@@ -4733,8 +4752,7 @@ window.__ModuleLoader__.load({
                   h('span',{className:'at61-heading',role:'status','aria-atomic':true},
                     h('span',{className:'at61-target'},target),
                     h('span',{className:'at61-phase'},h('strong',null,status),
-                      detail&&detail!==status&&detail!=='已接单'&&detail!=='已委派'&&h('span',{className:'at61-meta'},detail))),
-                  !open&&leadNote&&h('span',{className:'at61-brief at9-ell'},roundExcerpt37(leadNote.text))),
+                      detail&&detail!==status&&detail!=='已接单'&&detail!=='已委派'&&h('span',{className:'at61-meta'},detail)))),
                 h('button',{type:'button',className:'at61-toggle','aria-expanded':open,onClick:toggle,
                   'aria-label':(open?'收起过程':'展开查看')+' · '+target},
                   h('span',{className:'at61-action'},open?'收起过程':'展开查看')),
@@ -4746,12 +4764,17 @@ window.__ModuleLoader__.load({
                 h('button',{type:'button',className:'at9-link','aria-expanded':open,onClick:toggle},
                   (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工'),
                 open&&display.only!==anchor&&btn('只看此问题',()=>filter43(sid,data,anchor),'at9-link')),
+              ...leadNotes.map(render),
+              box('at62-actions',
+                round.prompt.issueCode&&pending.length>0&&h(Append62,{sid,item:round.prompt}),
+                finals.length>0&&btn('查看最新回复',()=>locate43(sid,data,finals.at(-1).key),'at9-link at62-latest'),
+                !!round.extras62?.length&&btn('追加 '+round.extras62.length+' 条',()=>filter43(sid,data,anchor),'at9-link')),
               data.reviewRows&&h(ExecutionSummary59,{sid,data,anchor,projects}),
               attention.map(p=>h('button',{type:'button',className:'at9-link',key:p.run,onClick:()=>openRun(sid,p)},
                 (p.name||'成员')+' · '+(p.status==='approval'?'处理审批':p.dispatchState==='failed'?'汇总失败，查看交付':
+                  p.execution?.leaderReview?.action==='ask'?p.execution.leaderReview.reason||'需要你确认':
                   p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
-              open&&box('at58-events',...answers.filter(m=>!m.replyTo).map(render),...rows),
-              ...finals.map(render),
+              open&&box('at58-events',...rows),
               !open&&attachments.map(m=>h(DeliveryFiles,{sid,data,item:m,key:m.key})))))
       }
       function GroupFeed({sid,data,anchor,direct,question}){
@@ -4762,6 +4785,8 @@ window.__ModuleLoader__.load({
         const items=data.group.filter(m=>m.anchor===anchor)
         const projects=data.projects.filter(p=>p.anchor===anchor||!p.anchor&&p.run===direct)
         const workflow=data.workflows?.find(w=>w.anchor===anchor&&anchor.startsWith('u:'))
+        if(round?.prompt.followup&&!round.prompt.deleted&&!items.length&&!workflow)
+          return h(Followup62,{sid,data,index,item:round.prompt})
         if(!items.length&&!workflow)return null
         const rows=[]
         if(!merged&&data.reviewRows&&projects.length)rows.push(h(ExecutionSummary59,{key:'summary59',sid,data,anchor,projects}))
@@ -4866,7 +4891,8 @@ window.__ModuleLoader__.load({
               box('at37-receipt',done&&'已执行完毕。',original(p),
                 round&&!round.prompt.deleted&&btn('定位原问题',()=>locate43(sid,data,round.prompt.key),'at9-link at43c-ref'),
                 detail&&btn('执行详情',()=>openRun(sid,p),'at9-link at43c-info')),
-              h('details',{className:'at37-result'},h('summary',null,done?'查看结果':'查看回复'),answer),
+              h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
+                open:display?.reveal===m.key||undefined},h('summary',null,done?'查看结果':'查看回复'),answer),
               done&&trace(p))
             rows.push(say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),
               leader&&box('at9-links',original(p))),m,m.time,'at18-result'))
@@ -5684,8 +5710,9 @@ window.__ModuleLoader__.load({
           const tasks=data.projects.filter(p=>p.anchor===anchor&&!p.parent&&!p.receipt?.nextRun)
           openPanel(sid,{message:prompt.key,run:tasks.length===1?tasks[0].run:undefined})
         }
-        return h('div',{className:'at9 at9-row at41-reply','data-at43c-anchor':anchor},span('at9-subtle','团队任务回执'),
-          prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'))
+        return h('div',{className:'at9 at9-row at41-reply','data-at43c-anchor':anchor},span('at9-subtle','团队进展'),
+          prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'),
+          prompt&&scope43(sid,data)&&btn('只看本题',()=>filter43(sid,data,anchor),'at9-link'))
       }
       function filter43(sid,data,anchor){
         const view=display43(sid,data)
@@ -5700,7 +5727,7 @@ window.__ModuleLoader__.load({
         const view=display43(sid,data),index=teamRounds37(data)
         const item=index.messages.get(key),round=index.owners.get(key)
         if(!view||!item||item.deleted)return
-        if(round&&key!==round.prompt.key)view.folds.set(round.anchor,false)
+        if(round&&key!==round.prompt.key&&!item.replyTo)view.folds.set(round.anchor,false)
         change43(sid,data,{only:round?.anchor===view.only?view.only:null,reveal:key,jump:{key}})
       }
       function jump43(host,sid,data,jump){
@@ -5753,9 +5780,18 @@ window.__ModuleLoader__.load({
           if(!turn||kind==='command')continue
           if(!turns.has(turn))turns.set(turn,{rows:[],owners:new Set()})
           const entry=turns.get(turn)
+          // A team fork inherits DSH messages, not the parent's dispatch DB.
+          // Use the host receipt in this turn only for display filtering.
+          if(kind==='turn-trigger')entry.receipt=owner
+          if(kind==='user'||kind==='steering')entry.receipt=null
           if(owner)entry.owners.add(owner.anchor)
           if(['user','steering','turn-trigger'].includes(kind)&&!owner)entry.unknown=true
           if(kind==='turn-tail'&&native?.startsWith('a:')&&owner){entry.tail=owner;entry.end=entry.rows.length}
+          if(kind==='turn-tail'&&!owner&&entry.receipt&&entry.owners.size===1&&!entry.unknown){
+            entry.tail=entry.receipt
+            entry.end=entry.rows.length
+            if(entry.tail.anchor!==only)hidden.add(row)
+          }
           entry.rows.push(row)
         }
         for(const {rows,owners,tail,end,unknown} of turns.values()){
@@ -5813,7 +5849,7 @@ window.__ModuleLoader__.load({
         }
         for(const {group,sources,tail,unsafe} of turns.values()){
           const round=index.tails.get(tail)
-          if(unsafe||!round?.dispatch58||!mounted.has(round.anchor)||!round.answers58.some(m=>m.key===tail)||
+          if(unsafe||!round?.dispatch58||!mounted.has(round.anchor)||!round.answers58.some(m=>m.key===tail&&!m.replyTo)||
             sources.some(k=>k!==round.anchor))continue
           for(const el of group)hidden.add(el)
         }
@@ -5912,25 +5948,124 @@ window.__ModuleLoader__.load({
                 if(view.mode!==mode)change43(sid,data,{mode,reveal:null})
               }},label))))
       }
+      function Append62({sid,item}){
+        const [error,report]=useState('')
+        const append=()=>{
+          try{
+            const input=facade(sid),draft=input.state.getSnapshot()
+            if(draft.phase!=='plain'||draft.draft.startsWith('【追加 #')||
+              !input.insertText('【追加 #'+item.issueCode+'】 ',{start:0,end:0,draftRev:draft.draftRev}))
+              throw Error('请先检查输入框中已有的指令。')
+            input.focus()
+            report('')
+          }catch{report('请先检查输入框中已有的指令。')}
+        }
+        return h(React.Fragment,null,btn('追加到本题',append,'at9-link at62-append'),error&&span('at9-error',error))
+      }
+      function Followup62({sid,data,index,item}){
+        const f=item.followup,root=index.rounds.get(f.anchor)
+        const [error,report]=useState(''),[busy,lock]=useState(false)
+        const act=async(op,anchor)=>{
+          if(busy)return
+          lock(true);report('')
+          try{
+            await api('groupFollowup',{session:sid,team:data.team,bindingId:data.bindingId,source:item.key,confirmed:true,op,anchor})
+            await refresh(sid,true)
+          }catch(e){report(e.message||'未能更新追加要求，请核对原任务。')}
+          finally{lock(false)}
+        }
+        const task=index.runs.get(f.nextRun)
+        const choosing=f.state==='choose',cancelled=f.state==='cancelled',repair=f.kind==='repair'
+        const waiting=root?.projects.some(p=>['pending','sent'].includes(p.dispatchState))
+        const asked=root?.projects.some(p=>p.execution?.leaderReview?.action==='ask')
+        const missed=repair&&f.state==='pending'&&!waiting
+        const answer=root?.summary&&index.messages.get(root.summary)
+        const status=choosing?'请选择要追加的问题':cancelled?'已撤销':f.state==='held'?'自动修复已暂停':
+          f.kind==='cancel'?'已取消后续自动修复':f.kind==='hold'?'自动修复已暂停':
+          f.note?'补充要求 · '+(noteStatus[f.note]||'待核实'):
+          task?'修复与验证 · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
+          missed?'修复尚未启动，请查看回复':repair?'已登记 · 查明后修复并验证':
+          waiting?f.label+' · 等待汇总':answer?'负责人已回复':'未收到汇总'
+        return h('div',{className:'at9 at62-follow',role:'status','data-attention':!!(choosing||missed||asked||task?.status==='approval')},
+          h('strong',null,status),repair&&f.question&&!cancelled&&span('',answer?'追问 · 查看回复':'追问 · 待核实'),
+          choosing&&h('select',{'aria-label':'选择原问题',disabled:busy,value:'',onChange:e=>{if(e.target.value)act('select',e.target.value)}},
+            h('option',{value:''},'选择原问题…'),...f.choices.map(a=>{
+              const m=index.messages.get(a)
+              return m&&h('option',{key:a,value:a},roundExcerpt37(m.text)+' · '+tick(m.time)+' · '+m.issueCode)
+            })),
+          root&&btn('↳ '+roundExcerpt37(root.prompt.text),()=>locate43(sid,data,root.anchor),'at9-link at9-ell'),
+          answer&&btn('查看回复',()=>locate43(sid,data,answer.key),'at9-link'),
+          task&&btn(task.status==='approval'?'处理审批':'查看进度',()=>openRun(sid,task),'at9-link'),
+          (choosing||repair&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':'撤销自动修复',()=>act('cancel'),'at9-link',busy),
+          error&&span('at9-error',error))
+      }
+      // Keep only event IDs locally. A remount must neither drop an unread
+      // result nor replay the entire room as new on the first visit.
+      function signals62(index){
+        const signals=new Map()
+        for(const r of index.rounds.values()){
+          if(!r.dispatch58||r.prompt.deleted)continue
+          const active=r.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
+          const issue=active.find(p=>p.status==='approval'||p.execution?.leaderReview?.action==='ask'||
+            p.dispatchState==='failed'||['blocked','interrupted','failed','rejected'].includes(p.status))
+          const last=active.findLast(p=>p.receipt?.replySeq!=null)
+          const member=last&&index.messages.get('m:'+last.receipt.replySeq)
+          const valid=member&&!member.deleted&&member.kind==='reply'&&member.run===last.run&&member.agent===last.member&&
+            index.owners.get(member.key)===r
+          const missed=r.extras62?.some(m=>m.followup.kind==='repair'&&m.followup.state==='pending')&&
+            active.every(p=>!['pending','sent'].includes(p.dispatchState))
+          const waiting=last&&['pending','sent'].includes(last.dispatchState)
+          const key=waiting&&valid?member.key:r.summary||(valid?member.key:null)
+          if(!issue&&!key&&!missed)continue
+          const label=issue?.status==='approval'?'待审批':issue?.execution?.leaderReview?.action==='ask'?'需要你确认':
+            issue?'执行异常':missed?'修复尚未启动':key===r.summary?'有新结果':(last.name||'成员')+'已交付'
+          signals.set(r.anchor,{id:[issue?.run,label,key].join('|'),label,key,issue,attention:!!issue||!!missed})
+        }
+        return signals
+      }
       function LateResults58({sid,data,index}){
+        const storage='agentteams.updates.62.'+scope43(sid,data)
         const previous=useRef(null),[alerts,set]=useState([])
+        const save=(events,unread)=>{
+          previous.current={events,unread}
+          try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread:unread.slice(-100)}))}catch{}
+          set(unread)
+        }
         useEffect(()=>{
-          const current=new Map(),latest=[...index.rounds.keys()].at(-1),added=[]
+          if(!previous.current)try{
+            const state=JSON.parse(localStorage.getItem(storage))
+            if(Array.isArray(state?.events)&&Array.isArray(state.unread))previous.current={events:new Map(state.events),unread:state.unread}
+          }catch{}
+          const prev=previous.current,current=signals62(index),events=new Map(),unread=new Set()
+          const latest=[...index.rounds.keys()].at(-1)
+          if(!latest)return
           for(const r of index.rounds.values()){
             if(!r.dispatch58)continue
-            current.set(r.anchor,r.summary)
-            if(r.anchor!==latest&&r.summary&&previous.current?.has(r.anchor)&&previous.current.get(r.anchor)!==r.summary)
-              added.push(r.anchor)
+            const k=r.anchor,signal=current.get(k)
+            events.set(k,signal?.id||'')
+            if(!signal)continue
+            if(prev?.unread.includes(k)||(!prev?.events.has(k)&&signal.attention&&!r.old)||(prev?.events.has(k)&&prev.events.get(k)!==signal.id&&
+              (k!==latest||!!r.extras62?.length||signal.attention)))unread.add(k)
           }
-          previous.current=current
-          if(added.length||alerts.some(k=>!current.has(k)))set(old=>[...new Set([...old,...added])].filter(k=>current.has(k)))
+          const next=[...unread].sort((a,b)=>Number(current.get(b).attention)-Number(current.get(a).attention))
+          if(prev&&prev.events.size===events.size&&[...events].every(([k,v])=>prev.events.get(k)===v)&&
+            next.length===alerts.length&&next.every((k,i)=>alerts[i]===k))return
+          save(events,next)
         },[index])
-        const key=alerts[0],r=index.rounds.get(key)
-        if(!r)return null
-        const dismiss=()=>set(old=>old.filter(k=>k!==key))
-        return h('div',{className:'at9 at43c-only',role:'status'},
-          span('at9-ell','有新结果'+(alerts.length>1?'（'+alerts.length+' 条）':'')+' · '+roundExcerpt37(r.prompt.text)),
-          btn('查看',()=>{dismiss();locate43(sid,data,key)},'at9-link'),btn('忽略',dismiss,'at9-link'))
+        const anchor=alerts[0],r=index.rounds.get(anchor)
+        const entry=r&&signals62(index).get(anchor)
+        if(!entry)return null
+        const dismiss=()=>save(previous.current.events,alerts.slice(1))
+        const view=()=>{
+          dismiss()
+          if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+          else locate43(sid,data,entry.key||anchor)
+        }
+        return h('div',{className:'at9 at62-notice',role:'status','data-attention':entry.attention},
+          h('strong',null,entry.label+(alerts.length>1?'（'+alerts.length+' 条）':'')),
+          span('at9-ell',roundExcerpt37(r.prompt.text)),
+          btn(entry.issue?.status==='approval'?'处理审批':'查看结果',view,'at9-link'),
+          btn('已读',dismiss,'at9-link'))
       }
       function GroupRows({sid,root,data}){
         const [targets,render]=useState([])
@@ -5961,7 +6096,7 @@ window.__ModuleLoader__.load({
         const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
           h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
             value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
-            h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted).map(r=>
+            h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
               h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
@@ -8767,7 +8902,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.61.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.62.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

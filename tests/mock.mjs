@@ -7,6 +7,8 @@ export let projectsOverlap=false, projectsMixed=false
 const inFlight=new Set(), projectPair=Promise.withResolvers()
 const queueWaiter=Promise.withResolvers()
 const firstWorker41=Promise.withResolvers()
+const lookup62=Promise.withResolvers()
+export const finishLookup62=()=>lookup62.resolve()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
 export const leaderTurns=[]
@@ -114,6 +116,27 @@ export const mock=http.createServer(async(req,res)=>{
   // Use the actual receipt rather than a synthetic run id. Validate that
   // the reviewer receives the report and both return to the same leader.
   const read=m=>typeof m.content==='string'?m.content:(m.content||[]).map(part=>part.text||'').join('\n')
+  const ix62=input.messages.findLastIndex(m=>m.role==='user'&&/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m)))
+  let invoke62
+  if(ix62>=0){
+    const text=read(input.messages[ix62]),called=input.messages.slice(ix62+1).some(m=>m.role==='tool')
+    if(model==='vision'&&text.includes('针对原排查问题执行修复'))reply41='验收1：通过 | REPAIRED62 修复分页\n验收2：通过 | 已验证120条'
+    else if(model==='vision'){
+      await Promise.race([lookup62.promise,new Promise(r=>setTimeout(r,30000).unref())])
+      reply41='FOUND62 导出只读取了第一页，历史订单也受影响。'
+    }else if(text.includes('【团队任务回执】')){
+      const run=text.match(/"results":\[\{.*?"run":"([^"]+)"/)?.[1]
+      if(text.includes('REPAIRED62'))reply41='DONE62 已修复并验证。'
+      else if(text.includes('历史订单也受影响吗')&&run){
+        if(!called)invoke62=['group_review',{decisions:[{run,action:'accept',reason:'已复现分页漏导并查明根因。'}]}]
+        reply41='FOUND62 历史订单也受影响，已提交修复。'
+      }else reply41='MISSING62'
+    }else if(text.includes('历史订单也受影响吗'))reply41='ADDED62 已登记，等待排查。'
+    else{
+      if(!called)invoke62=['group_mention',{tasks:[{member:'报告作者',task:'LOOKUP62 查明漏导原因'}]}]
+      reply41='ACK62 已安排排查。'
+    }
+  }
   const req44=input.messages.findLastIndex(m=>m.role==='user'&&/ASK44-REVIEW|TASK44-(?:VERIFY|WRITE)/.test(read(m)))
   let reply44,invoke44
   if(req44>=0){
@@ -174,6 +197,7 @@ export const mock=http.createServer(async(req,res)=>{
     const result=JSON.stringify(tool.content)
     skillChecks.push(result.includes('此技能未授权')?'denied':result.includes('official-plugins')&&!result.includes('Error: skill "official-plugins"')?'host':'other')
   }
+  if(invoke62)return call(...invoke62)
   if(invoke44)return call(...invoke44)
   if(!reply44&&ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
   if(markdown&&!reply41&&!input.messages.some(m=>m.role==='tool'))

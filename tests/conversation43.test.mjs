@@ -90,13 +90,16 @@ test('only confirmed dispatches combine, even with identical prompts, reversed r
   const a=row('user','1','u:A','u:A'),b=row('user','2','u:B','u:B')
   const trigger=row('turn-trigger','3',null,'u:A'),step=row('assistant-step','3'),tail=row('turn-tail','3','a:first')
   assert.equal(f.mergedRows58([b,trigger,step,tail],index).size,0)
-  assert.deepEqual([...f.mergedRows58([a,b,trigger,step,tail],index)],[trigger,step,tail])
+  assert.equal(f.mergedRows58([a,b,trigger,step,tail],index).size,0)
+  const ack=row('turn-tail','2','a:b')
+  assert.deepEqual([...f.mergedRows58([a,b,trigger,step,tail,ack],index)],[ack])
   for(const risky of [row('steering','3'),row('approval','3'),row('turn-error','3'),row('user','3','u:B')])
     assert.equal(f.mergedRows58([a,b,trigger,step,risky,tail],index).size,0)
   const card=f.feed('u:A')
   assert.equal(card.type.name,'Delegation58')
   const rendered=card.type(card.props)
-  assert.deepEqual(by(rendered,'at9-plain').map(n=>n.children[0]),['总结 A'])
+  assert.deepEqual(by(rendered,'at9-plain').map(n=>n.children[0]),[])
+  assert.equal(by(rendered,'at62-latest').length,1)
   f.change43(sid,d,{mode:'detail'})
   assert.notEqual(f.feed('u:A').type.name,'Delegation58')
 })
@@ -114,7 +117,7 @@ test('delegation banner exposes acknowledgement, progress, approval and summary 
   const runningCard=render('running','pending')
   assert.equal(by(runningCard,'at61-progress')[0].props['data-phase'],'busy')
   assert.equal(by(runningCard,'at61-target')[0].children[0],'已委派给 作者')
-  assert.equal(by(runningCard,'at61-brief')[0].children[0],'确认 B')
+  assert.equal(by(runningCard,'at9-plain')[0].children[0],'确认 B')
   assert.equal(by(runningCard,'at61-toggle')[0].props['aria-expanded'],false)
   const state=(...args)=>by(render(...args),'at61-phase')[0].children[0].children[0]
   assert.equal(state('approval','pending'),'等待你的审批')
@@ -286,6 +289,9 @@ test('filtering one problem handles shared turns, late summaries, a command, and
   for(const node of [first,prior,...one,recycled,live,unknown])assert.equal(excluded.has(node),false)
   for(const node of [second,confirmation,tail,...two,direct])assert.equal(excluded.has(node),true)
   assert.equal(f.excluded43(rows,index,'u:not-here').size,0)
+    const inherited=[hostRow('turn-trigger',5,null,'u:B'),hostRow('assistant-step',5),hostRow('turn-tail',5,'a:forked')]
+    assert.equal(f.excluded43(inherited,index,'u:A').size,3)
+    assert.equal(f.excluded43(inherited,index,'u:B').size,0)
 })
 
 test('a shared reasoning and response key cannot hide a leader answer, pending input, approval, tool error or live step',()=>{

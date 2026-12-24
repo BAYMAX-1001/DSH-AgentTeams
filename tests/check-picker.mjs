@@ -144,7 +144,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await until(merged+".length===1")
         const live=merged+"[0]?.querySelector('.at61-progress')"
         await until(live+"?.innerText.includes('正在处理')")
-        await until(live+"?.innerText.includes('ACK41-A')")
+        await until(merged+"[0]?.innerText.includes('ACK41-A')")
         assert.match(await read(live+'.innerText'),/已委派给 报告作者/)
         assert.equal(await read("getComputedStyle("+live+".querySelector('.at61-target')).fontSize"),'16px')
         assert.equal(await read(live+".scrollWidth<="+live+".clientWidth+1"),true)
@@ -160,7 +160,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.equal(await read("getComputedStyle("+merged+"[0].querySelector('.at18-order')).fontSize"),'16px')
         await post('B')
         await waitFor('SUMMARY41-B')
-        await until(merged+"[1]?.innerText.includes('SUMMARY41-B')")
+        await until("document.body.innerText.includes('SUMMARY41-B')")
         assert.equal(await read(live+".querySelector('button').getAttribute('aria-expanded')"),'true')
         assert.match(await read(merged+'[0].innerText'),/WORK41-A/)
         await click(live+".querySelector('button')")
@@ -169,10 +169,18 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       }finally{finishFirst41()}
       const result=await waitFor('SUMMARY41-A')
       const turns="document.querySelectorAll('[data-at58-anchor]')"
-      await until(turns+"[0]?.innerText.includes('SUMMARY41-A')")
+      await until("document.body.innerText.includes('SUMMARY41-A')")
       await until("!document.querySelector('.at61-progress')")
       await until("document.body.innerText.includes('有新结果')")
+      await send('Page.reload',{ignoreCache:true})
+      await wait(850)
+      await until("document.querySelector('.at62-notice')?.innerText.includes('有新结果')")
+      await click("document.querySelector('.at62-notice button')")
+      await until("!document.querySelector('.at62-notice')")
+      await until("document.body.innerText.includes('SUMMARY41-A')")
+      console.log('Unread result survived reload and was acknowledged OK')
       assert.equal(await read(turns+'.length'),2)
+      assert.ok(await read("document.body.innerText.indexOf('SUMMARY41-A')>document.body.innerText.indexOf('SUMMARY41-B')"))
       await wait(300)
       if(process.argv.includes('--screenshots')){
         const shot=await send('Page.captureScreenshot',{format:'png'})
@@ -185,7 +193,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const origin=result.group.find(m=>m.text?.includes(answer)).replyTo
         assert.equal(await read(block+'.dataset.at58Anchor'),origin)
         assert.equal(await read('document.body.innerText.split("'+answer+'").length'),2)
-        assert.doesNotMatch(await read(block+'.innerText'),/ACK41|WORK41|收到委派/)
+        assert.doesNotMatch(await read(block+'.innerText'),/SUMMARY41|WORK41|收到委派/)
+        assert.match(await read(block+'.innerText'),new RegExp('ACK41-'+tag))
+        assert.equal(await read('document.body.innerText.split("ACK41-'+tag+'").length'),2)
         const toggle=block+".querySelector('button[aria-expanded]')"
         await click(toggle)
         await until(block+'.innerText.includes("WORK41-'+tag+'")')
@@ -217,7 +227,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(summary)
       await until("document.querySelector('.at59-worker')!=null")
       await click(summary)
-      const late="[..."+turns+"[1].querySelectorAll('button')].find(b=>b.innerText==='在新对话中分支')"
+      const answerKey=result.group.find(m=>m.text==='SUMMARY41-B').key
+      const tail="[...document.querySelectorAll('.at18-native')].find(el=>el.dataset.groupMessage==="+JSON.stringify(answerKey)+").closest('[data-chat-flow-kind]')"
+      const late="[..."+tail+".querySelectorAll('[data-actions-reveal] button')].find(b=>/分支/.test(b.getAttribute('aria-label')||b.title))"
+      await until(late+'?.disabled===false')
+      await read(late+'.scrollIntoView({block:"center",behavior:"instant"})')
+      await wait(380)
       await click(late)
       await until(sid+'!=='+JSON.stringify(to))
       const branch=await api('sessionInfo',{session:await read(sid)})
@@ -226,6 +241,31 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal((await review(branch)).rows.length,0)
       assert.ok(branch.group.some(m=>m.text==='SUMMARY41-B')&&!branch.group.some(m=>m.text==='SUMMARY41-A'))
       console.log('Reverse completion, dispatch details, exact branch cutoff OK')
+      const {finishLookup62}=await import('./mock.mjs')
+      const issue=async(text,requestId)=>api('sessionPost',{session:branch.sessionId,bindingId:branch.bindingId,
+        team:branch.team,target:lead,text,requestId})
+      try{
+        await issue('ASK62 排查订单漏导','lookup62')
+        await until("document.body.innerText.includes('ACK62')&&!!document.querySelector('.at62-append')")
+        await issue('你查到对应问题之后，直接启动修复工作流去修复。顺便告诉我，历史订单也受影响吗？','extra62')
+        await until("document.querySelector('.at62-follow')?.innerText.includes('已登记')")
+        await until("document.body.innerText.includes('ADDED62')")
+      }finally{finishLookup62()}
+      await until("document.body.innerText.includes('DONE62')")
+      await until("document.querySelector('.at62-follow')?.innerText.includes('修复与验证')")
+      const updated=await api('sessionInfo',{session:branch.sessionId})
+      assert.equal(updated.projects.length,2)
+      assert.equal(updated.projects[0].anchor,updated.projects[1].anchor)
+      assert.ok(updated.group.some(m=>m.followup?.state==='started'))
+      assert.equal(updated.group.find(m=>m.followup?.state==='started').followup.question,true)
+      assert.equal(await read(sid),branch.sessionId)
+      await click("[...document.querySelectorAll('.at41-reply button')].find(b=>b.innerText==='只看本题'&&b.parentElement.innerText.includes('ASK62'))")
+      if(await read("document.body.innerText.includes('SUMMARY41-B')"))
+        console.log('Filtered rows',await read("Array.from(document.querySelectorAll('[data-chat-flow-kind]')).filter(e=>e.offsetHeight).map(e=>[e.dataset.chatFlowKind,e.dataset.chatTurn,e.innerText.slice(0,18)])"))
+      await until("!document.body.innerText.includes('SUMMARY41-B')&&document.body.innerText.includes('ADDED62')&&document.body.innerText.includes('DONE62')")
+      await click("document.querySelector('.at43c-clear')")
+      await until("document.body.innerText.includes('SUMMARY41-B')")
+      console.log('Same team: conditional repair, separate question and repair receipt OK')
       await click('[...document.querySelectorAll("button,a,[role=button]")].find(e=>e.clientWidth&&e.innerText.trim()==="智能体与团队")')
       await click(button('用量与审计'))
       await click("document.querySelector('.at59-open')")

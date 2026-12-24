@@ -173,7 +173,7 @@ test('a late leader summary links only to its original question and never hides 
   link.props.onClick()
   assert.deepEqual(f.opened,[[sid,'u:first','first']])
   data.group[0].deleted=true
-  assert.equal(text(receipt()),'团队任务回执')
+  assert.equal(text(receipt()),'团队进展')
   f.row.dataset={chatTurn:'1'}
   f.row.previousElementSibling={dataset:{chatTurn:'1',chatFlowKind:'steering'}}
   assert.equal(f.safeTail37(f.row,sid),false)

@@ -16,6 +16,7 @@ import {GroupMail,mailGuide} from './group-mail.js'
 import {GroupMonitor} from './group-monitor.js'
 import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
+import {GroupFollowups} from './group-followups.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
 import {readReview} from './project-review.js'
@@ -93,6 +94,7 @@ export class GroupChat{
     this.answer=new AnswerMode(this)
     this.dispatch=new GroupDispatch(this)
     this.review=new GroupReview(this)
+    this.followups=new GroupFollowups(this)
   }
   current(sid,binding){
     const r=this.room.workspace.route(sid)
@@ -238,6 +240,7 @@ export class GroupChat{
     }
     attachCalls(this.db,data,runs)
     this.monitor.decorate(data)
+    this.followups.view(data,events)
     const leader=this.db.snapshot(data.team).agents.find(a=>a.id===data.leader)
     data.answerMode=this.answer.view(data,leader)
     data.mainContext=this.answer.metrics(data,events)
@@ -307,7 +310,8 @@ export class GroupChat{
     const snap=this.db.snapshot(r.team),leader=snap.agents.find(a=>a.id===snap.leader)
     const answer=this.answer.prompt(session.id,r,leader)
     if(veto(leader,'group_history',{}))return answer||''
-    const style=[answer,repositoryHint(this.room,r),leanContext(this.db,r)&&
+    const hint=this.followups.hint(session,claimed?.key)
+    const style=[hint,answer,repositoryHint(this.room,r),leanContext(this.db,r)&&
       '简单查询直接回答。保留用户点名和强制复核。其余只派独立交付或需要不同能力的工作，写明目标、边界、验收条件和资料版本，避免重复粘贴原文。'].filter(Boolean).join('\n')
     const events=session.snapshotEvents?.()||[]
     const boundary=events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end')
@@ -350,7 +354,7 @@ export class GroupChat{
     const canRead=!veto(a,'group_history',{})
     const plan=this.plan.prompt(task.run,canRead)
     const review=this.review.prompt(task,a)
-    if(job.request.startsWith('["leader-review",'))return [
+    if(job.request.startsWith('["leader-review",')||job.request.startsWith('["user-repair",'))return [
       review,canRead&&'用 group_history 按 source 读取原文，group_read_attachment 只读相关附件。',
       '只以本人身份交付结果和依据。无法完成时报告具体阻塞，禁止请求他人代办。'
     ].filter(Boolean).join('\n')
@@ -466,6 +470,7 @@ export class GroupChat{
     need(!from.notice,'任务回执仅可使用 group_review 判断后续分工')
     need(ctx||!soloRequest(agent.session,anchor),'用户要求亲自处理，不可转派')
     const background=!ctx&&!checking
+    if(background)need(!this.followups.reserved(sid,from.binding,anchor),'追加已登记，等待原任务结果。不要重复派发。')
     need(ctx||from.direct,'仅可按本轮用户的明确请求派发任务')
     need(!parent||!this.workflow.step(parent),'多步计划由调度器统一派发，请直接交付本步骤')
     need(parent||!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
@@ -557,7 +562,7 @@ export class GroupChat{
        !this.db.get("SELECT 1 FROM team_session_runs WHERE session=? AND run=? AND kind IN ('mention','group')",ctx.task.parentSession,ctx.task.run)))return ()=>{}
     const run=ctx&&this.db.get('SELECT member,request FROM team_session_runs WHERE run=?',ctx.task.run)
     if(run?.request.startsWith('["self-check",'))return ()=>{}
-    const followup=run?.request.startsWith('["leader-review",')
+    const followup=run?.request.startsWith('["leader-review",')||run?.request.startsWith('["user-repair",')
     const automated=run?.request.startsWith('["automation",')
     const disposers=[]
     let open=true

@@ -126,6 +126,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupOverview': return env.team.group.monitor.overview(p)
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)
+    case 'groupFollowup': return env.team.group.followups.act(p)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p)
     case 'groupWorkflow': return env.team.group.workflow.act(p)
@@ -307,6 +308,7 @@ export function apply(ctx) {
   }, 'teams.store')
   setTeamsState(state)
   ctx.on('session/event',(session,event)=>{
+    if(event.type==='user/message'&&event.data?.source?.kind==='user')team.group.followups.observe(session,event.data)
     // DSH can immediately claim another queued turn without ever going idle.
     // select() already queued the new model outside this event callback.
     if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))

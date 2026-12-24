@@ -428,7 +428,7 @@ export class GroupControl{
     signal.throwIfAborted()
     need(!this.isStopped(sid,run),stale)
   }
-  intervene(p,session){
+  intervene(p,session,onNote){
     const {db,room}=this
     const {op,run,thread}=p
     const stop=op==='stop'
@@ -474,6 +474,7 @@ export class GroupControl{
         need(db.get('SELECT count(*) n FROM group_notes WHERE run=?',run).n<10,'本次补充已达上限，请另行点名')
         noteId=randomUUID()
         db.sql("INSERT INTO group_notes(id,run,body,status) VALUES(?,?,?,'queued')",noteId,run,text)
+        onNote?.(noteId)
         db.log(thread,{kind:'intervention',run,phase:'补充要求',name:'用户',text,noteId})
         if(row.status==='approval'&&d.waiting.slot==='plan'){
           d.waiting.details+='\n补充要求：'+text

@@ -1,0 +1,208 @@
+import {createHash} from 'node:crypto'
+import {field,need} from './store.js'
+import {soloRequest,veto} from './policy.js'
+import {sensitive} from './group-review.js'
+
+const hash=text=>createHash('sha256').update(text).digest('hex')
+const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
+const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id
+const textOf=m=>m.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()||''
+const requestOf=m=>m.source?.rpcId?.startsWith?.('leader-')?textOf(m).replace(/^@\S+\s+/,''):textOf(m)
+const humanInputs=events=>new Map(events.filter(human).map(e=>['u:'+e.data.id,e.data]))
+const labels={repair:'查明原因后修复并验证',hold:'修复前等我确认',cancel:'取消自动修复',question:'跟进追问',note:'补充排查要求'}
+// Deliberately narrow. Similar topics, pasted examples and member output never
+// authorize a change. Issue IDs are routing hints, not permission tokens.
+export function followIntent(raw){
+  if(!raw||raw.length>2000)return
+  const pin=raw.match(/^【追加 #([a-f0-9]{10})】\s*/u)
+  const text=raw.slice(pin?.[0].length||0).trim()
+  if(!text||/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/.test(text))return
+  const clauses=text.split(/[。！!；;\n]+|[，,](?=顺便|另外还|同时|还有|再确认)/u).map(s=>s.trim()).filter(Boolean)
+  const compact=clauses[0]?.replace(/[\s，,]/g,'')||''
+  const stop=/(?:别|不必|不用|不要|无需|取消|暂停|撤销|停止|先不|暂不|等我|确认后|先问我|先确认|禁止|只查|只排查|只分析|不允许|不修)/
+  const repair=/^(?:请)?(?:你)?(?:等(?:你|他|她|成员)?|待)?(?:查到|查明|查清楚?|排查完(?:成)?|查完|定位(?:到)?|找到|确认|弄清|分析完(?:成)?)(?:了)?(?:对应的?|具体的?|这个|该|上述|相关的?)?(?:问题|原因|根因|异常|故障|问题原因|问题的原因)?(?:了)?(?:(?:之|以)?后|就)(?:请|就|你|再|直接|立即|马上|自动|帮我|去)*(?:(?:启动|进入|开启|执行|走|运行|开始)(?:自动)?修复(?:工作流|流程)(?:去修复)?|(?:开始|进行)?修复?(?:该问题|这个问题|它|一下)?|修好(?:它)?)$/u
+  const question=s=>/^(?:顺便|同时|也请|再确认|还有|另外还|查(?:到|完|明).{0,12}后.{0,4}顺便)/.test(s)&&
+    /[？?]|吗$|是否|有没有|受不受|告诉我|影响范围|哪些|多少|什么|怎么|为什么/.test(s)
+  let kind
+  if(stop.test(text)&&/(?:修复|改代码|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|取消刚才的指令)/.test(text))
+    kind=/(?:取消|撤销|不用|停止|无需|不必)/.test(text)?'cancel':'hold'
+  else if(repair.test(compact)&&clauses.slice(1).every(question)&&!sensitive.test(text)&&!stop.test(text))kind='repair'
+  else if(/^(?:排查时|查的时候|排查的时候|补充要求[：:]|重点(?:查|检查|排查|看)|排查重点)/.test(text)&&!sensitive.test(text))kind='note'
+  else if(pin||question(text)||/^(?:追问[：:]|再问一下|这个问题|刚才那个问题|上面那个问题|查到后|查完后|排查完后|查明后|定位后)/.test(text))kind='question'
+  if(kind)return {kind,pin:pin?.[1],question:kind==='question'||kind==='repair'&&clauses.length>1}
+}
+
+export class GroupFollowups{
+  constructor(group){
+    this.group=group
+    this.db=group.db
+    this.claims=new WeakMap()
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_addenda('+
+      'session TEXT NOT NULL,binding TEXT NOT NULL,source TEXT NOT NULL,digest TEXT NOT NULL,kind TEXT NOT NULL,'+
+      'anchor TEXT,choices TEXT NOT NULL,state TEXT NOT NULL,nextRun TEXT,note TEXT,PRIMARY KEY(session,binding,source));'+
+      'CREATE INDEX IF NOT EXISTS group_addenda_anchor ON group_addenda(session,binding,anchor);')
+  }
+  active(sid,binding){
+    return this.db.all("SELECT DISTINCT anchor FROM group_dispatches WHERE session=? AND binding=? AND state IN ('pending','sent')",sid,binding)
+      .map(r=>r.anchor).filter(a=>this.group.workflow.replay.unchanged(sid,a)&&!this.group.control.isWorkStopped(sid,a))
+  }
+  prepare(session,m){
+    if(!session||session.header?.origin||m?.source?.kind!=='user'||!m.id||!m.content?.every(b=>b.type==='text'))return
+    const text=textOf(m)
+    if(!text||text.length>2100||text.includes('\n\n'))return
+    const intent=followIntent(requestOf(m))
+    if(!intent)return
+    const sid=session.id,source='u:'+m.id,r=this.group.room.workspace.route(sid)
+    if(!r?.bindingId||r.kind!=='team'||r.denied||!r.active||r.archived||r.pending)return
+    const binding=r.bindingId
+    const candidates=this.active(sid,binding)
+    if(!candidates.length)return
+    const inputs=humanInputs(session.snapshotEvents())
+    inputs.delete(source)
+    const choices=candidates.filter(a=>inputs.has(a))
+    if(!choices.length)return
+    const previous=[...inputs.keys()].at(-1)
+    const prior=this.db.get('SELECT anchor FROM group_addenda WHERE session=? AND binding=? AND source=?',sid,binding,previous)
+    const matches=intent.pin?choices.filter(a=>hash(a).startsWith(intent.pin)):choices
+    const safeTopic=intent.kind!=='repair'||/查|定位|原因|分析|排除|问题|故障|异常|调查|核实|诊断/.test(textOf(inputs.get(matches[0])||{}))
+    const selected=matches.length===1&&!!(intent.pin||safeTopic&&(matches[0]===previous||matches[0]===prior?.anchor))
+    const anchor=selected?matches[0]:null
+    return {sid,binding,source,choices,anchor,kind:intent.kind,digest:hash(text)}
+  }
+  claim(session,m){
+    const row=this.prepare(session,m)
+    if(row)this.claims.set(session,row)
+    else this.claims.delete(session)
+  }
+  // DSH builds runtime context before publishing the user event. A claim
+  // can guide this turn, but cannot start work until the input is committed.
+  hint(session,source){
+    const row=this.claims.get(session)
+    if(!row||row.source!==source)return ''
+    if(!row.anchor)return '这条追加消息的目标不唯一。请用户在消息下选择原问题，不能猜测、派单或声称已安排。'
+    const action=row.kind==='repair'?'已识别查明后直接修复。交付核实后由调度器接续修复和验证，先说明等待排查，不能声称已启动。':
+      row.kind==='note'?'补充将按实际成员接收状态显示。':labels[row.kind]+'。'
+    return '本条追加属于 '+row.anchor+'。'+action+' 简短回复，不重复新建分工。'
+  }
+  observe(session,m){
+    const row=this.claims.get(session)
+    if(!row||row.source!=='u:'+m?.id||m.source?.kind!=='user'||hash(textOf(m))!==row.digest)return
+    const {sid,binding,anchor,choices,kind,source,digest}=row
+    if(!this.db.sql('INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+      sid,binding,source,digest,kind,anchor,JSON.stringify(choices),anchor?'pending':'choose').changes)return
+    this.attach(session,row,m)
+  }
+  flush(session){
+    const row=this.claims.get(session)
+    if(row)this.observe(session,session.snapshotEvents().findLast(e=>human(e)&&'u:'+e.data.id===row.source)?.data)
+    this.claims.delete(session)
+  }
+  reserved(sid,binding,source){
+    return this.db.get("SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=? AND state IN ('pending','choose','held')",sid,binding,source)
+  }
+  attach(session,{sid,binding,anchor,source,kind,choices},m){
+    const db=this.db
+    if(!anchor){
+      // An ambiguous stop puts candidate continuations on hold rather than
+      // letting an irreversible action win a race with the user's choice.
+      if(['hold','cancel'].includes(kind))for(const a of choices)
+        db.sql("UPDATE group_addenda SET state='held' WHERE session=? AND binding=? AND anchor=? AND kind='repair' AND state='pending'",sid,binding,a)
+      return
+    }
+    if(['repair','cancel','hold'].includes(kind)){
+      db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? AND kind='repair' AND state IN ('pending','held') AND source<>?",
+        kind==='hold'?'held':'cancelled',sid,binding,anchor,source)
+    }
+    if(kind!=='note')return
+    const g=this.group,targets=db.all("SELECT run FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state='pending'",sid,binding,anchor)
+    if(targets.length!==1)return
+    const row=g.control.row(sid,targets[0].run)
+    if(!row||row.status!=='running'||g.control.isStopped(sid,row.run))return
+    const receipt=g.control.receipt(row,db.snapshot(row.team))
+    if(!receipt.actions.includes('supplement'))return
+    try{
+      g.control.intervene({op:'supplement',run:row.run,member:row.member,thread:row.thread,confirmed:true,
+        session:sid,team:row.team,bindingId:binding,version:receipt.version,text:textOf(m)},session,id=>{
+        db.sql('UPDATE group_addenda SET note=? WHERE session=? AND binding=? AND source=?',id,sid,binding,source)
+      })
+    }catch{ /* A finished worker cannot take a note. Keep it in the leader's receipt. */ }
+  }
+  rows(sid,binding,anchor){
+    return this.db.all('SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=?'+
+      (anchor?' AND anchor=?':'')+' ORDER BY rowid',sid,binding,...anchor?[anchor]:[])
+  }
+  valid(row,inputs){
+    const m=inputs.get(row.source)
+    return m&&hash(textOf(m))===row.digest&&this.group.workflow.replay.unchanged(row.session,row.source)&&
+      (!row.anchor||inputs.has(row.anchor)&&this.group.workflow.replay.unchanged(row.session,row.anchor))
+  }
+  current(sid,binding,anchor,events){
+    const inputs=humanInputs(events)
+    return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)).map(r=>{
+      const text=textOf(inputs.get(r.source))
+      return {source:r.source,kind:r.kind,text,question:followIntent(requestOf(inputs.get(r.source)))?.question||undefined}
+    })
+  }
+  // The original request remains immutable. Only genuine additional inputs
+  // from this binding are supplied alongside it, separate from evidence.
+  decorate(payload,sid,binding,events){
+    const items=this.current(sid,binding,payload.anchor,events)
+    if(!items.length)return
+    payload.followups=items
+    const repair=items.findLast(r=>r.kind==='repair')
+    if(repair){
+      const eligible=!sensitive.test(payload.request)&&payload.results.length===1&&
+        payload.results.every(r=>r.status==='done'&&r.actions.includes('relay')&&!r.reviewOf)
+      payload.repair={source:repair.source,eligible}
+    }
+  }
+  repair(from,decisions){
+    if(decisions.length!==1||decisions[0].action!=='accept')return
+    const {sid,anchor,binding,notice,actor}=from
+    const session=this.group.ctx.agents.get(sid)?.session
+    if(!session)return
+    const events=session.snapshotEvents()
+    const row=this.current(sid,binding,anchor,events).findLast(r=>r.kind==='repair')
+    if(!row||notice.source?.repairSource!==row.source)return
+    need(!soloRequest(session,row.source)&&!veto(actor,'team_dispatch',{})&&!veto(actor,'group_mention',{}),stale)
+    return row
+  }
+  started(from,source,run){
+    need(this.db.sql("UPDATE group_addenda SET state='started',nextRun=? WHERE session=? AND binding=? AND source=? AND anchor=? AND state='pending'",
+      run,from.sid,from.binding,source,from.anchor).changes===1,stale)
+  }
+  async act(p){
+    const sid=field(p.session,128),binding=field(p.bindingId,128),source=field(p.source,256)
+    const {session}=await this.group.room.sessions.check(sid,p.team)
+    const r=this.group.current(sid,binding)
+    need(r.team===p.team&&r.bindingId===binding&&p.confirmed===true&&this.group.room.sessions.current(this.group.room.sessions.binding(sid),session),stale)
+    const row=this.rows(sid,binding).find(x=>x.source===source)
+    const inputs=humanInputs(session.snapshotEvents())
+    need(row&&this.valid(row,inputs),stale)
+    if(p.op==='cancel'){
+      need(['pending','held','choose'].includes(row.state)&&!row.note,stale)
+      this.db.sql("UPDATE group_addenda SET state='cancelled' WHERE session=? AND binding=? AND source=?",sid,binding,source)
+    }else{
+      need(p.op==='select'&&row.state==='choose'&&JSON.parse(row.choices).includes(p.anchor)&&inputs.has(p.anchor)&&
+        this.active(sid,binding).includes(p.anchor)&&!this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND anchor=? AND state='sent'",sid,p.anchor),stale)
+      this.db.sql("UPDATE group_addenda SET state='pending',anchor=? WHERE session=? AND binding=? AND source=?",p.anchor,sid,binding,source)
+      this.attach(session,{...row,sid,anchor:p.anchor},inputs.get(source))
+    }
+    return {ok:true}
+  }
+  view(data,events){
+    const {sessionId:sid,bindingId:binding}=data
+    const messages=new Map(data.group.map(m=>[m.key,m]))
+    const inputs=humanInputs(events)
+    for(const p of data.projects)if(p.dispatchState&&p.anchor&&messages.has(p.anchor))
+      messages.get(p.anchor).issueCode=hash(p.anchor).slice(0,10)
+    for(const row of this.rows(sid,binding)){
+      const m=messages.get(row.source)
+      if(!m||!this.valid(row,inputs))continue
+      const note=row.note&&this.db.get('SELECT status FROM group_notes WHERE id=?',row.note)?.status
+      m.followup={anchor:row.anchor,kind:row.kind,label:labels[row.kind],state:row.state,nextRun:row.nextRun,note,
+        question:followIntent(requestOf(inputs.get(row.source)))?.question,
+        choices:row.state==='choose'?JSON.parse(row.choices).filter(a=>messages.has(a)&&!messages.get(a).deleted):undefined}
+    }
+  }
+}
