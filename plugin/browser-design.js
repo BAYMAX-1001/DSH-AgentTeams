@@ -1,108 +1,186 @@
 import {validateTarget,labels} from './browser-journey.js'
+import {redact} from './team-generation.js'
+import {queryTerms} from './project-locator.js'
 
-const safe=s=>String(s).replace(/(?:bearer|password|token|secret|密钥|密码)\s*[:= ]\s*\S+/gi,'[已隐藏]').replace(/[\x00-\x1f<>\x60|[\]]/g,' ').slice(0,180)
-const titles=s=>[...s.text.matchAll(s.test?/(?:it|test|scenario|describe)\s*\(\s*['"]([^'"\r\n]{2,100})|(?:Scenario|场景)[:：]\s*([^\r\n]+)/gi:/^#{1,4}\s+(.{2,100})/gm)].slice(0,8).map(m=>safe(m[1]||m[2]))
+const safe=s=>redact(s).replace(/(?:bearer|password|token|secret|密钥|密码)\s*[:= ]\s*\S+/gi,'[已隐藏]')
+  .replace(/[\x00-\x1f<>\x60|[\]]/g,' ').slice(0,180)
 const unique=v=>[...new Set(v)]
 const cleanPath=s=>s.replace(/\/(?:\{[\w]+\}|:[\w]+|<[\w:]+>|\$\{[\w.]+\})/g,'/:id').replace(/\/+$/,'')
-function routesOf(text,java){
-  const routes=new Map()
-  const add=(method,raw)=>{
+const destructive=/\/(?:deleteAll|bulk|export|reset|send|publish|drop|purge|execute|upload|download|destroy|pay|revoke|clear|sync)(?:\/|$)/i
+
+// Capture contracts while the source is in memory. An excerpt may omit a
+// method, or place unrelated fragments together, so never parse it as code.
+export function designEvidence(source){
+  const java=/\.java$/i.test(source.name)
+  const routes=new Map(),verbs=new Set(),links=new Map(),params={},titles=new Set(),assertions=[]
+  let base='',inClass=false,dispatch=false,detail=false
+  function add(method,raw){
     const path=cleanPath(raw)
-    if(!path||path.length>140||/\/(?:deleteAll|bulk|export|reset|send|publish|drop|purge|execute|upload|download|destroy|pay|revoke|clear|sync)(?:\/|$)/i.test(path))return
+    if(!path||path.length>140||destructive.test(path)||redact(path)!==path)return
     try{validateTarget('http://localhost/',path.replace(/\/:id$/,''))}catch{return}
     if(!routes.has(path))routes.set(path,new Set())
     if(method)routes.get(path).add(method.toUpperCase())
   }
-  // A Spring controller's class mapping is a prefix, not a route of its own.
-  if(java){
-    const base=text.split(/\bclass\s+\w+/,1)[0].match(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]+)"/)?.[1]||''
-    for(const m of text.matchAll(/@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)")?/g)){
-      if(!m[2]&&/^\s*\(\s*[^)]/.test(text.slice(m.index+m[0].length)))continue
-      add(m[1],('/'+base+'/'+(m[2]||'')).replace(/\/+/g,'/'))
+  function visit(text,end=text.length){
+    // The suffix is lookahead for tokens that cross a read boundary.
+    function* matches(re){
+      for(const m of text.matchAll(re)){
+        if(m.index>=end)break
+        yield m
+      }
     }
-    return routes
-  }
-  for(const m of text.matchAll(/(?:\b(?:router|app|api|server|axios|client|http|request)\.|@)(get|put|patch|post|delete)(?:Mapping)?\s*\(\s*['"\x60](\/[^'"?\x60\s]+)(?=['"?\x60])/gi))add(m[1],m[2])
-  for(const m of text.matchAll(/\b(wx\.request|uni\.request|axios|request|http)\s*\(\s*\{([^{}]{1,1200})\}/gi)){
-    const url=m[2].match(/\burl\s*:\s*['"\x60](\/[^'"\x60?\s]+)['"?\x60]/)?.[1]
-    const method=m[2].match(/\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/i)?.[1]
-    if(url)add(method||(!/\bmethod\s*:/.test(m[2])&&m[1].includes('.')?'GET':''),url)
-  }
-  for(const m of text.matchAll(/['"\x60](\/(?:api|v\d+)\/[\w/:{}$.<>-]+)/g))add('',m[1])
-  for(const m of text.matchAll(/fetch\(\s*['"\x60](\/[^'"?\x60\s]+)['"\x60]\s*(?:,\s*\{[^}]{0,160}?method\s*:\s*['"](GET|PUT|PATCH|POST|DELETE)['"])?/gi))add(m[2]||'GET',m[1])
-  const all=[...routes.keys()].filter(k=>!k.endsWith('/:id'))
-  if(all.length===1&&/\b(?:req|request)\.method/.test(text)){
-    for(const [,verb] of text.matchAll(/\.method\s*={2,3}\s*['"](GET|PUT|PATCH|POST|DELETE)['"]/gi)){
-      add(verb,all[0]+(/PUT|PATCH|DELETE/i.test(verb)?'/:id':''))
-      if(verb.toUpperCase()==='GET'&&/findIndex|params\.id/.test(text))add(verb,all[0]+'/:id')
+    if(source.doc||source.test){
+      for(const m of matches(source.test?/(?:it|test|scenario|describe)\s*\(\s*['"]([^'"\r\n]{2,100})|(?:Scenario|场景)[:：]\s*([^\r\n]{1,180})/gi:/^#{1,4}\s+(.{2,100})/gm)){
+        if(titles.size<8)titles.add(safe(m[1]||m[2]))
+      }
+      for(const [,path,tail] of matches(/(\/[\w/-]{1,139}) ([^\r\n]*)/g)){
+        const key=tail.match(/(?:响应包含字段|response contains field)\s*([a-zA-Z_][\w]{0,50})/i)?.[1]
+        const label=tail.match(/(?:页面显示|page contains)\s*["“]([\w\u3400-\u9fff -]{1,40})["”]/i)?.[1]
+        if((key||label)&&redact(path)===path)assertions.push({path,key,text:label&&safe(label)})
+      }
+      return
     }
+    for(const [,path,label] of matches(/<(?:a|router-link|Link)\b[^>]*?\b(?:href|to)=["'](\/[\w/-]*)["'][^>]*>\s*([^<\n]{1,45})\s*</gi)){
+      if(path!=='/'&&redact(path)===path)links.set(path,{path,label:safe(label.trim())})
+    }
+    params.query||=text.match(/(?:[?&]|\.get\(['"]|\bquery\.)(keyword|query|q|search|name|title)(?:=|['"]|\b)/)?.[1]
+    params.number||=text.match(/(?:[?&]|\.get\(['"]|\bquery\.)(pageNumber|pageNum|pageIndex|page)(?:=|['"]|\b)/)?.[1]
+    params.size||=text.match(/\b(?:pageSize|limit|perPage|PAGE_SIZE)\s*[:=]\s*(\d{1,2})\b/i)?.[1]
+    params.slice||=text.match(/\.slice\(\s*start\s*,\s*start\s*\+\s*(\d{1,2})\s*\)/)?.[1]
+    params.name||=/\b(?:body|data|row)\??\.name\b/.test(text)
+    params.title||=/\b(?:body|data|row)\??\.title\b/.test(text)
+    if(java){
+      // A Spring controller's class mapping is a prefix, not a route of its own.
+      if(!inClass){
+        const head=text.split(/\bclass\s+\w+/,1)[0]
+        base||=head.match(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]+)"/)?.[1]||''
+        inClass=head.length<end
+      }
+      for(const m of matches(/@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)")?/g)){
+        if(!m[2]&&/^\s*\(\s*[^)]/.test(text.slice(m.index+m[0].length)))continue
+        add(m[1],('/'+base+'/'+(m[2]||'')).replace(/\/+/g,'/'))
+      }
+      return
+    }
+    for(const m of matches(/(?:\b(?:router|app|api|server|axios|client|http|request)\.|@)(get|put|patch|post|delete)(?:Mapping)?\s*\(\s*['"\x60](\/[^'"?\x60\s]+)(?=['"?\x60])/gi))add(m[1],m[2])
+    for(const m of matches(/\b(wx\.request|uni\.request|axios|request|http)\s*\(\s*\{([^{}]{1,1200})\}/gi)){
+      const url=m[2].match(/\burl\s*:\s*['"\x60](\/[^'"\x60?\s]+)['"?\x60]/)?.[1]
+      const method=m[2].match(/\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/i)?.[1]
+      if(url)add(method||(!/\bmethod\s*:/.test(m[2])&&m[1].includes('.')?'GET':''),url)
+    }
+    for(const m of matches(/['"\x60](\/(?:api|v\d+)\/[\w/:{}$.<>-]+)/g))add('',m[1])
+    for(const m of matches(/fetch\(\s*['"\x60](\/[^'"?\x60\s]+)['"\x60]\s*(?:,\s*\{[^}]{0,160}?method\s*:\s*['"](GET|PUT|PATCH|POST|DELETE)['"])?/gi))add(m[2]||'GET',m[1])
+    dispatch||=/\b(?:req|request)\.method/.test(text)
+    detail||=/findIndex|params\.id/.test(text)
+    for(const [,verb] of matches(/\.method\s*={2,3}\s*['"](GET|PUT|PATCH|POST|DELETE)['"]/gi))verbs.add(verb.toUpperCase())
   }
-  return routes
+  function finish(){
+    if(source.doc||source.test)return {titles:[...titles],assertions}
+    const all=[...routes.keys()].filter(k=>!k.endsWith('/:id'))
+    if(all.length===1&&dispatch)for(const verb of verbs){
+      add(verb,all[0]+(/PUT|PATCH|DELETE/.test(verb)?'/:id':''))
+      if(verb==='GET'&&detail)add(verb,all[0]+'/:id')
+    }
+    return {routes:Array.from(routes,([path,methods])=>[path,[...methods]]),links:[...links.values()],params}
+  }
+  return {visit,finish}
 }
-function infer(sources,r){
-  const text=sources.filter(s=>r.sources.includes(s.name)).map(s=>s.text).join('\n')
-  const key=(re,fallback)=>text.match(re)?.[1]||fallback
-  r.query=key(/(?:[?&]|\.get\(['"]|\bquery\.)(keyword|query|q|search|name|title)(?:=|['"]|\b)/,'q')
-  r.number=key(/(?:[?&]|\.get\(['"]|\bquery\.)(pageNumber|pageNum|pageIndex|page)(?:=|['"]|\b)/,'page')
-  r.size=Number(key(/\b(?:pageSize|limit|perPage|PAGE_SIZE)\s*[:=]\s*(\d{1,2})\b/i,0)||key(/\.slice\(\s*start\s*,\s*start\s*\+\s*(\d{1,2})\s*\)/,0))
-  r.field=/\b(?:body|data|row)\??\.name\b/.test(text)&&!/\b(?:body|data|row)\??\.title\b/.test(text)?'name':'title'
+function evidenceOf(source){
+  if(source.evidence)return source.evidence
+  const parser=designEvidence(source)
+  parser.visit(source.text)
+  return parser.finish()
+}
+function infer(params,r){
+  const first=key=>params.find(p=>p[key])?.[key]
+  r.query=first('query')||'q'
+  r.number=first('number')||'page'
+  r.size=Number(first('size')||first('slice')||0)
+  r.field=first('name')&&!first('title')?'name':'title'
+}
+function addTo(map,key,value){
+  if(!map.has(key))map.set(key,[])
+  map.get(key).push(value)
 }
 // Documents and tests inform case selection. Only production source can introduce endpoints.
 export function buildDesign(sources,plan,requirement){
-  const main=sources.filter(s=>!s.doc&&!s.test)
-  const mini=main.some(s=>s.mini)
-  const miniPages=main.filter(s=>s.mini&&/\.wxml$/i.test(s.name)).map(s=>s.name)
-  const groups=new Map(),links=main.filter(s=>s.ui).flatMap(s=>[...s.text.matchAll(/<(?:a|router-link|Link)\b[^>]*?\b(?:href|to)=["'](\/[\w/-]*)["'][^>]*>\s*([^<\n]{1,45})\s*</gi)]
-    .map(m=>({path:m[1],label:safe(m[2].trim())})).filter(x=>x.path!=='/'))
-  const refs=sources.filter(s=>s.doc||s.test).map(s=>({path:s.name,test:s.test,titles:titles(s)}))
-  for(const source of main){
-    for(const [path,methods] of routesOf(source.text,/\.java$/i.test(source.name))){
+  const main=new Map(),refs=[],specs=new Map(),links=[],bySegment=new Map(),byPath=new Map()
+  const groups=new Map(),miniPages=[],changed=new Set(plan.changed)
+  const terms=new Set(queryTerms(requirement)),goal=requirement.toLowerCase()
+  let mini=false
+  for(const source of sources){
+    const evidence=evidenceOf(source)
+    if(source.doc||source.test){
+      refs.push({path:source.name,test:source.test,titles:evidence.titles})
+      for(const row of evidence.assertions)addTo(specs,row.path,row)
+      continue
+    }
+    main.set(source.name,{source,params:evidence.params})
+    if(source.mini){
+      mini=true
+      if(/\.wxml$/i.test(source.name))miniPages.push(source.name)
+    }
+    if(source.ui)for(const link of evidence.links){
+      links.push(link)
+      for(const k of unique(link.path.toLowerCase().split('/').filter(Boolean)))addTo(bySegment,k,link)
+      addTo(byPath,link.path,link)
+    }
+    for(const [path,methods] of evidence.routes){
       const item=path.endsWith('/:id'),base=path.replace(/\/:id$/,'')
       const root=base.split('/').length>3?base.replace(/\/(list|page|search|query|create|add|detail|edit|update|remove|delete)$/,''):base
       const role=base.slice(root.length+1)
-      const r=groups.get(root)||{root,sources:[],methods:[],ui:false}
+      const r=groups.get(root)||{root,sources:new Set(),methods:new Set(),ui:false}
       r.ui||=source.ui
-      r.sources=unique([...r.sources,source.name])
+      r.sources.add(source.name)
       for(const method of methods){
         if(method==='GET'&&!item&&/^(list|search|page|query)?$/.test(role))r.list=path
         if(method==='GET'&&item)r.detail=path
         if(method==='POST'&&!item&&/^(create|add)?$/.test(role))r.create=path
         if((method==='PUT'||method==='PATCH')&&item){r.edit=path;r.verb=method}
         if(method==='DELETE'&&item)r.delete=path
-        r.methods.push(method+' '+path)
+        r.methods.add(method+' '+path)
       }
-      if(!methods.size&&!item&&/^(list|search|page|query)?$/.test(role))r.candidate=path
       groups.set(root,r)
     }
   }
-  const resources=[]
+  const resources=[],pending=[]
   for(const r of groups.values()){
-    // Bare strings and custom calls are design evidence only. Never
-    // infer GET or grant write access from a path without a known method.
-    if(!r.list)continue
-    r.methods=unique(r.methods).sort()
+    r.sources=[...r.sources]
+    r.methods=[...r.methods].sort()
+    // Bare strings and custom calls can never grant read/write access.
+    if(!r.list){
+      pending.push({root:r.root,methods:r.methods,sources:r.sources})
+      continue
+    }
     const name=r.root.split('/').at(-1).toLowerCase()
-    const direct=links.filter(x=>x.path.toLowerCase().split('/').includes(name))
-    const related=main.filter(s=>r.sources.includes(s.name)&&s.ui)
-    r.entry=(direct.length?direct:links.filter(x=>related.some(s=>s.name.split('/').at(-1).split('.')[0]===x.path.split('/').at(-1)))).slice(0,5)
-    r.navigation=unique(links.filter(x=>r.entry.some(e=>e.path===x.path||e.path.startsWith(x.path+'/'))).sort((a,b)=>a.path.length-b.path.length).map(x=>x.label))
-    const specifications=sources.filter(s=>s.test||s.doc).flatMap(s=>s.text.split('\n')).filter(line=>line.includes(r.list+' '))
-    r.keys=unique(specifications.map(l=>l.match(/(?:响应包含字段|response contains field)\s*([a-zA-Z_][\w]{0,50})/i)?.[1]).filter(Boolean)).slice(0,10)
-    r.texts=unique(specifications.map(l=>l.match(/(?:页面显示|page contains)\s*["“]([\w\u3400-\u9fff -]{1,40})["”]/i)?.[1]).filter(Boolean)).slice(0,6)
-    r.sources=r.sources.slice(0,12)
-    infer(main,r)
-    if(mini&&!r.ui&&!r.entry.length)r.apiOnly=true
+    const related=r.sources.map(path=>main.get(path))
+    const fallback=()=>related.filter(x=>x.source.ui).flatMap(({source})=>{
+      const stem=source.name.split('/').at(-1).split('.')[0]
+      return (bySegment.get(stem.toLowerCase())||[]).filter(x=>x.path.split('/').at(-1)===stem)
+    })
+    r.entry=(bySegment.get(name)||fallback()).slice(0,5)
+    const ancestors=r.entry.flatMap(({path})=>{
+      const parents=[]
+      for(let p=path;p;p=p.slice(0,p.lastIndexOf('/')))parents.push(...byPath.get(p)||[])
+      return parents
+    })
+    r.navigation=unique(ancestors.sort((a,b)=>a.path.length-b.path.length).map(x=>x.label))
+    const assertions=specs.get(r.list)||[]
+    r.keys=unique(assertions.map(x=>x.key).filter(Boolean)).slice(0,10)
+    r.texts=unique(assertions.map(x=>x.text).filter(Boolean)).slice(0,6)
+    infer(related.map(x=>x.params),r)
+    if(!r.ui&&!r.entry.length)r.apiOnly=true
     r.write=!!(r.create&&r.delete)
     r.ops=r.write?plan.steps.filter(k=>!['edit','detail'].includes(k)||r[k]):[]
-    r.changed=r.sources.some(f=>plan.changed.includes(f))
-    r.rank=Number(r.ui)*4+Number(r.changed)*2+Number(r.write)*3+Number(requirement.toLowerCase().includes(name))*5
+    r.changed=related.some(({source})=>changed.has(source.name)||source.affected)
+    r.rank=Number(r.ui)*4+Number(r.changed)*2+Number(r.write)*3+Number(goal.includes(name)||terms.has(name))*8
     resources.push(r)
   }
   resources.sort((a,b)=>b.rank-a.rank||a.root.localeCompare(b.root))
-  const pending=[...groups.values()].filter(r=>!r.list).map(r=>({root:r.root,methods:unique(r.methods),sources:r.sources.slice(0,3)}))
-  const design={miniPages:miniPages.slice(0,100),mini,pending:pending.slice(0,120),version:plan.hash,goal:safe(requirement)||'回归本次交付涉及的页面与接口',resources:resources.slice(0,96),
-    omitted:Math.max(0,resources.length-96),links:links.slice(0,18),
-    tests:refs.filter(x=>x.test).slice(0,24),docs:refs.filter(x=>!x.test).slice(0,16)}
+  // Generation paginates these collections independently. Truncating here
+  // would also omit contracts during revalidation of an approved plan.
+  const design={miniPages,mini,pending,version:plan.hash,goal:safe(requirement)||'回归本次交付涉及的页面与接口',resources,
+    omitted:0,links,tests:refs.filter(x=>x.test),docs:refs.filter(x=>!x.test)}
   design.cases=generateCases(design)
   return design
 }
@@ -120,7 +198,8 @@ export function generateCases(d){
   if(!cases.some(c=>c.layer==='UI')&&(!d.mini||d.resources.length))cases.push({id:'UI-home',layer:'UI',key:'home',label:d.mini?'仅打开 Web 测试入口':'打开项目首页',expected:'页面可用且有可见内容'})
   return cases
 }
-export const contracts=design=>design.resources.map(r=>[r.root,r.list,r.create,r.detail,r.edit,r.verb,r.delete,r.field,r.query,r.number]).map(a=>JSON.stringify(a)).sort()
+export const contracts=design=>design.resources.map(r=>[r.root,r.list,r.create,r.detail,r.edit,r.verb,r.delete,r.field,r.query,r.number,
+  ...(r.apiOnly?['apiOnly']:[])]).map(a=>JSON.stringify(a)).sort()
 export function designMarkdown(plan){
   const d=plan.design
   const show=list=>list.map(safe).join('、')||'未识别'
@@ -131,7 +210,7 @@ export function designMarkdown(plan){
     ' → GET '+r.list+'\n\n'+show(r.methods)+'\n\n'+(r.write?'名称字段 '+r.field+'，查询参数 '+r.query+'，分页参数 '+r.number+'。创建回执绑定本轮 ID，验证结束后清理。':'未确认完整的创建和清理路径，仅进行读取。')+
     '\n\n涉及文件　'+show(r.sources)),...(d.mini?['## 小程序模板（需原生环境验证）',show(d.miniPages)]:[]),
     ...(d.pending?.length?['## 待适配接口',...d.pending.map(r=>'- '+r.root+' · '+show(r.methods))]:[]),'## 项目文档',refs(d.docs),'## 参考的本地用例',refs(d.tests),
-    '## 核对项','根据最终源码和本地资料推断，未执行仓库脚本。'+(plan.limited?'扫描已达到上限。':'')+(d.omitted?'另有 '+d.omitted+' 个资源超出范围。':'')+
+    '## 核对项','根据最终源码和本地资料推断，未执行仓库脚本。'+(plan.limited?'有文件未能完成核验，请检查扫描诊断。':'')+(d.omitted?'另有 '+d.omitted+' 个资源超出范围。':'')+
     (!d.resources.length?'未识别可独立验证的接口，需要补充接口契约。':'')].join('\n\n')+'\n'
 }
 export function casesMarkdown(plan){

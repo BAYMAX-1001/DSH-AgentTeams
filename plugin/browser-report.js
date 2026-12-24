@@ -39,7 +39,7 @@ export async function report(base,run){
     }
   }
   for(const [i,round] of rounds.entries()){
-    const name=(i?'复测 '+i:'首次执行')+' · '+round.tag+' · '+round.items.filter(x=>x.ok).length+'/'+round.items.length+' 步通过'
+    const name=(i?'复测 '+i:'首次执行')+' · '+(round.batchTags?.join('、')||round.tag)+' · '+round.items.filter(x=>x.ok).length+'/'+round.items.length+' 步通过'
     const risk=round.uncertain||round.remaining?.length?'需人工核对测试数据 '+round.tag+' '+(round.remaining||[]).join('、'):''
     md+='\n## '+name+'\n\n'+clean(risk)+'\n'
     html+='<h2>'+esc(name)+'</h2><b class="fail">'+esc(risk)+'</b>'

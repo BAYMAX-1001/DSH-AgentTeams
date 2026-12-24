@@ -3,13 +3,44 @@ import {resolve} from 'node:path'
 import {terms,safeForRecall} from './group-memory.js'
 import {note,veto} from './policy.js'
 import {bindingInfo} from './browser-locations.js'
-import {skipProjectName} from './source-copy.js'
 import {leanContext} from './workspace-efficiency.js'
+import {homeKey} from './workspace-knowledge.js'
+import {cachedProject,projectFileKind} from './project-index.js'
+import {locateProject,projectPath,queryTerms} from './project-locator.js'
 
-const sourceIntent=/代码|仓库|源码|项目|架构|功能|实现|改造|重构|排查|报错|修复|联调|接口|前端|后端|开发|页面|数据库|组件|单测|测试|编译|构建|部署|逻辑|模块|函数|路由|\b(?:git|repo|project|bug|code|api|test|debug|fix|implement|build)\b/i
+const sourceIntent=/代码|仓库|源码|项目(?:结构|文件|目录|索引|模块)|架构|功能|实现|改造|重构|排查|报错|修复|联调|接口|前端|后端|开发|页面|数据库|组件|单测|测试|编译|构建|部署|逻辑|模块|函数|路由|依赖|调用链|表结构|小程序|影响范围|\b(?:git|repo|repository|project|bug|code|api|test|debug|fix|implement|build|sql|dependencies|impact|frontend|backend)\b|\.(?:[cm]?[jt]sx?|vue|svelte|java|py|go|rs|sql|css|cs|kt|php|rb|cpp|wxml)\b/i
 const deliveryIntent=/交付|上一份|上个版本|最新版本|上次的文件|刚才的文件|之前的文件|附件|刚写的|刚生成的|上次生成|继续修改|上次写的/
 const referenceIntent=/知识库|团队记忆|团队约定|项目约定|项目规范|工作区资料|已有资料|历史经验/
 const optOut=/(?:不要|不必|无需|禁止|不用|别)(?:再|去|自动|主动)*(?:查阅|参考|检索|读取|查找|查|看|用|访问|搜索|使用|引用|带入)(?:任何|其他|已有|项目|历史|工作区|团队|的)*(?:资料|文件|知识|交付|记录|记忆|附件)/
+const noSource=/(?:不(?:要|用|许|得|准|必|需要|能)|无需|禁止|别|请勿|暂不|先不)[^，。,.!！\n]{0,10}(?:读|看|查|访问|检索|扫|分析|参考|搜索|索引|碰)[^，。,.!！\n]{0,12}(?:代码|仓库|源码|项目|目录|文件)|(?:do not|don't|never|no)\s+(?:read|inspect|scan|search|access|index|use|look at).{0,18}(?:repo|source|files?|code|project)/i
+export const currentRequest=text=>(text||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0]
+export const projectExcluded=text=>optOut.test(text)||noSource.test(text)
+export const projectIntent=text=>!!text&&sourceIntent.test(text)&&!projectExcluded(text)
+
+// Follow an immutable dispatch edge back to its human input. A delegated
+// instruction, quoted answer or workflow step cannot authorize a new search.
+export function projectRequest(group,r,anchor,events){
+  const {session,team,bindingId}=r
+  const unchanged=key=>group.workflow.replay.unchanged(session,key)
+  if(anchor?.startsWith('u:')){
+    if(!unchanged(anchor))return ''
+    const event=events?.findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&'u:'+e.data.id===anchor)
+    return currentRequest(event?.data.content?.filter(p=>p.type==='text').map(p=>p.text).join('\n'))
+  }
+  if(anchor?.startsWith('w:')){
+    const row=group.db.get("SELECT goal FROM group_workflows WHERE session=? AND team=? AND binding=? AND anchor=? AND state='active'",
+      session,team,bindingId,anchor)
+    return currentRequest(row?.goal)
+  }
+  if(!anchor?.startsWith('r:'))return ''
+  const run=anchor.slice(2)
+  const row=group.db.get("SELECT run,thread,member FROM team_session_runs WHERE session=? AND team=? AND run=? AND kind='mention' AND request LIKE '[\"user\",%'",
+    session,team,run)
+  const input=row&&group.review.input(row)
+  if(!input||!unchanged('m:'+input.seq))return ''
+  const plan=group.db.get('SELECT original FROM group_plans WHERE session=? AND team=? AND binding=? AND root=?',session,team,bindingId,run)
+  return currentRequest(plan?.original||input.text)
+}
 const skip=/^(?:md|txt|docx|xlsx|csv|pdf|png|jpeg|jpg|json|yaml|html|ts|js|py|css|文件|文档|一份|生成|帮忙|基于|根据|这份|上次|最近|上面|分析|查看|读取|相关|本次|交付|参考|修改|开发|实现|代码|仓库|资料|已有|设计)$/
 const keyFor=name=>terms(name+' '+name.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_+-]/g,' '))
 function score(keys,value){
@@ -19,10 +50,14 @@ function score(keys,value){
   return n
 }
 
-// The runtime prompt hook is synchronous. Bound both time and work, list
-// names only, and leave all content access to the host's normal file tools.
-function sourceNames(root,keys){
-  const queue=[''],hits=[],deadline=performance.now()+18
+// A cold prompt must not start an async repository scan. Keep a short-lived,
+// workspace-scoped list of names until a full index becomes available.
+const previews=new WeakMap()
+function preview(db,scope,root){
+  if(!previews.has(db))previews.set(db,new Map())
+  const cache=previews.get(db),key=JSON.stringify([scope,root]),recent=cache.get(key)
+  if(recent?.until>Date.now())return recent
+  const queue=[''],files=[],deadline=performance.now()+18
   let count=0
   for(let i=0;i<queue.length&&i<64&&count<900&&performance.now()<deadline;i++){
     const dir=resolve(root,queue[i])
@@ -33,21 +68,35 @@ function sourceNames(root,keys){
       while(count++<900&&performance.now()<deadline){
         const e=handle.readSync()
         if(!e)break
-        if(e.isSymbolicLink()||skipProjectName(e.name)||!safeForRecall(e.name))continue
+        if(e.isSymbolicLink()||!projectPath(e.name))continue
         const path=queue[i]+e.name
         if(path.length>160)continue
         if(e.isDirectory()){
           if(!/^(?:shared|deliverables|logs?|temp|tmp|backups?)$/i.test(e.name))queue.push(path+'/')
           continue
         }
-        if(!e.isFile()||!/\.([cm]?[jt]sx?|mdx?|vue|svelte|java|py|go|rs|sql|html?|css|cs|kt|php|rb|c|cpp|h|wxml)$/i.test(e.name)||/\.min\./i.test(e.name))continue
-        const rank=score(keys,path)*3+(/^(?:readme\.md|main\.[a-z]+|app\.[a-z]+|index\.[a-z]+)$/i.test(e.name)?1:0)
-        if(rank)hits.push({path,rank})
+        if(!e.isFile())continue
+        const kind=projectFileKind(path)
+        if(kind&&lstatSync(resolve(root,path)).nlink===1)files.push({name:path,kind})
       }
     }catch{/* A moved or unavailable subdirectory cannot block the conversation. */}
     finally{handle?.closeSync()}
   }
-  return hits.sort((a,b)=>b.rank-a.rank||a.path.length-b.path.length).slice(0,4).map(x=>x.path)
+  const result={files,until:Date.now()+5000}
+  if(cache.size>=8)cache.delete(cache.keys().next().value)
+  cache.set(key,result)
+  return result
+}
+
+function sourceNames(db,r,root,text,role,lean){
+  const scope=homeKey(r),keys=queryTerms(text).slice(0,8)
+  let index
+  try{
+    index=cachedProject(root,{db,scope,terms:keys,limit:160,budgetMs:15})
+    if(index&&keys.length&&!index.files.length)index=cachedProject(root,{db,scope,terms:[],limit:100,budgetMs:3})
+  }catch{/* A cache miss cannot prevent the user turn from starting. */}
+  const hints=locateProject(index||preview(db,scope,root),text,{role,limit:lean?4:8,fallback:true})
+  return hints.matches.filter(f=>f.name.length<=200&&(!lean||!text.includes(f.name)))
 }
 
 function deliveries(group,r,actor,keys,text,events){
@@ -82,15 +131,16 @@ function deliveries(group,r,actor,keys,text,events){
   return hits.sort((a,b)=>b.rank-a.rank).slice(0,3).map(({rank,...f})=>f)
 }
 
-export function projectContext(group,r,actor,text,{member=false,review=false,events}={}){
-  if(!text?.trim()||veto(actor,'group_history',{})||optOut.test(text))return ''
-  const keys=new Set([...terms(text,100)].filter(key=>!skip.test(key)))
-  const coding=sourceIntent.test(text)||/\.(?:[cm]?[jt]sx?|vue|svelte|java|py|go|rs|sql|css|cs|kt|php|rb|cpp|wxml)\b/i.test(text)
+export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false}={}){
+  if(!text?.trim()||veto(actor,'group_history',{})||optOut.test(text)||optOut.test(authority))return ''
+  const coding=projectIntent(text)&&projectIntent(authority)
+  const topic=coding||materialsOnly?text+' '+queryTerms(text).join(' '):text
+  const keys=new Set([...terms(topic,100)].filter(key=>!skip.test(key)))
   // Never shorten a mandatory verification or a principal's original input.
   // Each lookup is performed afresh under the member's current grant.
   const lean=member&&!review&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)&&
     !/复核|验证|验收|逐条|全文|完整|审计|review|verify|audit/i.test(text)
-  const notes=group.memory.prompt(r.session,actor.id,text,lean)
+  const notes=group.memory.prompt(r.session,actor.id,topic,lean)
   const links={}
   const guide=[]
   const team=note(group.db,r.team)
@@ -113,13 +163,16 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
     links.deliveries=files
     guide.push('相关交付先按 source 和 index 用 group_read_attachment 读原件；需要旧版用 group_history 查文件名。')
   }else if(deliveryIntent.test(text))guide.push('先用 group_history 按文件名或主题查交付，再核对原件。')
-  if(coding&&actor.policy==='inherit'&&!veto(actor,'read',{})&&!veto(actor,'glob',{})){
+  if(!materialsOnly&&coding&&!veto(actor,'group_project',{})){
     const repo=bindingInfo(group.room,r)
-    if(repo?.path&&!/(?:不(?:要|用)|无需|禁止|别)(?:再|去|自动|主动)*(?:读|看|查|访问|扫描|搜索)(?:取|阅|看|找)?(?:本地|绑定的|项目|代码)*(?:代码|仓库|源码)/.test(text)){
-      const paths=sourceNames(repo.path,keys)
-      const hints=lean?paths.filter(path=>!text.includes(path)):paths
-      if(hints.length)links.paths=hints
-      guide.push('先在生效仓库查找并读取相关实现，核实后再判断。')
+    if(repo?.path){
+      const hints=sourceNames(group.db,r,repo.path,text,member?actor.duty||actor.role:'',lean)
+      if(hints.length){
+        links.paths=hints.map(h=>h.name)
+        links.layers=hints.map(h=>h.layer)
+      }
+      guide.push('paths 和 layers 一一对应，仅为文件名线索。需要更多定位时用 group_project 的 locate，按需用 impact 核对调用方、依赖及关联测试，实际结论须读取原件。')
+      if(!member)guide.push('需要分阶段时按相关模块安排任务，注明写入范围和前置依赖，把受影响的测试列入验收条件。')
     }
   }
   if(!guide.length&&!links.team)return notes

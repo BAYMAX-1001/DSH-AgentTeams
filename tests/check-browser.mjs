@@ -3,6 +3,7 @@ import {resolve,join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {demo} from '../examples/browser-tasks/server.mjs'
+import {createServer} from 'node:http'
 export async function checkBrowser({home,team,api}){
   const {pairs}=await api('workspacePairs')
   const {workspaceId}=pairs.find(r=>r.preset==='agentteams-team-'+team)
@@ -110,5 +111,41 @@ export async function checkBrowser({home,team,api}){
     console.log('Unconfirmed create guarded and reconciled with GET, one POST only')
   }finally{pending.server.close()}
   await call('disable',{version})
+  const traffic=[]
+  const page=createServer((req,res)=>{
+    traffic.push([req.method,req.url])
+    res.writeHead(200,{'content-type':'text/html; charset=utf-8'})
+    res.end('<title>本地测试</title><main>首页可见性测试</main>')
+  })
+  await new Promise(resolve=>page.listen(0,'127.0.0.1',resolve))
+  try{
+    const url='http://127.0.0.1:'+page.address().port+'/'
+    const {revision}=await call('projectIndex')
+    const range=await call('saveModules',{revision,confirmed:true,paths:[]})
+    const job=await call('generate',{url,revision:range.revision})
+    let result
+    for(let i=0;i<60;i++){
+      await delay(300)
+      result=await call('generation',{id:job.id})
+      if(result.error||result.plan)break
+    }
+    assert.equal(result.plan?.ai.mode,'homepage',result.error)
+    const config={...start.config,url,auto:false}
+    const current=await call('status')
+    const saved=await call('save',{config,version:current.version,locationVersion:current.locationVersion,
+      id:job.id,hash:result.plan.hash,confirmed:true})
+    await call('run',{version:saved.version})
+    for(let i=0;i<60;i++){
+      await delay(300)
+      result=await call('status')
+      if(!result.running)break
+    }
+    const {rounds}=JSON.parse((await call('report',{name:'evidence.json',id:result.history[0].id})).text)
+    assert.deepEqual(rounds[0].items.map(x=>[x.key,x.ok]),[['home',true]])
+    assert.ok(traffic.some(([method,path])=>method==='GET'&&path==='/'))
+    assert.ok(traffic.every(([method,path])=>method==='GET'&&['/','/favicon.ico'].includes(path)))
+    await call('disable',{version:result.version})
+    console.log('Homepage-only review opened the actual page without API calls or mutations')
+  }finally{page.close()}
   console.log('DSH Web + isolated Chrome OK',dest)
 }

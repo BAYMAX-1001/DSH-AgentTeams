@@ -10,9 +10,11 @@ import {report,writePlan} from './browser-report.js'
 import {contracts,designMarkdown,casesMarkdown} from './browser-design.js'
 
 import {catalog} from './browser-inputs.js'
+import {describeProject,projectAction,liveModuleRevision} from './browser-modules.js'
 import {Generation,preview,scanApproved} from './browser-generation.js'
-import {readControls,writeControls,review,fingerprint,target as memoryTarget} from './workspace-knowledge.js'
+import {readControls,writeControls,review,fingerprint,homeKey,target as memoryTarget} from './workspace-knowledge.js'
 import {testProfile,guarded,suiteFor,coverage} from './browser-profile.js'
+import {validateTarget} from './browser-journey.js'
 
 const bridge=()=>globalThis[Symbol.for('dsh.browser.acceptance.v1')]
 const driver=(config,...args)=>{
@@ -22,6 +24,31 @@ const driver=(config,...args)=>{
   return bridge().run(config,...args)
 }
 const keyOf=r=>JSON.stringify([r.workspaceId,r.workspace,r.team])
+const executionTag=()=>'AT-'+randomUUID().replaceAll('-','').slice(0,12)
+// Both drivers use a two-digit resource suffix. Each chunk has its own
+// cleanup identity and timeout. Never advance without a clean receipt.
+export async function executeSuite(execute,config,signal,begin,record){
+  const suite=config.suite
+  const width=suite.length>96?16:96
+  if(suite.length>width){
+    for(const r of suite)for(const path of [r.list,r.detail,r.create,r.edit,r.delete])
+      if(path)validateTarget(config.url,path.replace(/\/:id$/,''))
+  }
+  for(let offset=0;;offset+=width){
+    signal.throwIfAborted()
+    const part=suite.slice(offset,offset+width),tag=offset?executionTag():config.tag
+    begin(tag)
+    const scope={...config,tag,suite:part,memory:Object.fromEntries(part.map(r=>[r.root,config.memory?.[r.root]||{}]))}
+    let received=0,failed=false
+    const result=await execute(scope,item=>{
+      received++;failed||=!item.ok
+      record(suite.length>width?{...item,batchTag:tag}:item)
+    },AbortSignal.any([signal,AbortSignal.timeout(120000)]))
+    need(received,'未收到浏览器执行回执')
+    if(offset+width>=suite.length||failed||result.failure||result.uncertain!==false||
+      !Array.isArray(result.remaining)||result.remaining.length)return result
+  }
+}
 const active=(r,key)=>r?.kind==='team'&&r.active&&!r.pending&&!r.denied&&!r.archived&&keyOf(r)===key
 const note=e=>e?.name==='AbortError'?'已停止，请核对本轮测试数据':String(e?.message||'测试中断').slice(0,180)
 const busy=new Set(['running','approval','queued','recovering'])
@@ -94,9 +121,13 @@ export class BrowserChecks{
       this.db.tx(()=>saveLocation(this.room,r,p,old))
       return locations(this.room,r,old)
     }
+    if(['projectIndex','saveModules','classifyModule','locate','impact'].includes(p.op))
+      return projectAction(this.room,r,p)
     if(p.op==='sources'){
-      const {choices,count,limited,scan}=await catalog(this.room,r,p.repo)
-      return {choices,count,limited,mini:scan.plan.design.mini,miniPages:scan.plan.design.miniPages.length}
+      const {choices,count,limited,index,warning}=await catalog(this.room,r,p.repo,{refresh:p.refresh===true})
+      this.room.group.current(r.session,r.bindingId)
+      const miniPages=index.files.filter(f=>/\.wxml$/i.test(f.name)).length
+      return {choices,count,limited,warning,mini:miniPages>0,miniPages,project:describeProject(this.room,r,index)}
     }
     if(['generate','generation','cancelGeneration'].includes(p.op)){
       return this.generations.handle(r,p,old?.baseline)
@@ -112,7 +143,7 @@ export class BrowserChecks{
     }
     if(p.op==='stop')job?.ctrl.abort()
     if(p.op==='scan'){
-      const {plan}=await scanProject(repository(this.room,r),field(p.requirement||'',1200,true),old?.baseline)
+      const {plan}=await scanProject(repository(this.room,r),field(p.requirement||'',1200,true),old?.baseline,{db:this.db,scope:homeKey(r)})
       return {plan,design:designMarkdown(plan),cases:casesMarkdown(plan)}
     }
     if(['run','save','disable','forget'].includes(p.op)){
@@ -139,7 +170,7 @@ export class BrowserChecks{
         const scanRepo=approved?.ai.repo||selection.repo
         const {plan}=await scanApproved(this.room,r,{config,approved,scanRepo},old?.baseline)
         need(locations(this.room,r,old).locationVersion===selection.locationVersion,'项目位置已变化，请重新确认用例')
-        need(!plan.review&&plan.hash===p.hash&&plan.count>0,'代码或需求已变化，请重新扫描并核对用例')
+        need(!plan.review&&plan.hash===p.hash&&(plan.count>0||plan.ai?.mode==='homepage'),'代码或需求已变化，请重新扫描并核对用例')
         const live=this.project(key)
         need(!this.jobs.has(key)&&!live?.barrier&&live?.version===old?.version&&active(this.room.workspace.route(p.session),key),'状态已变化，请刷新')
         suiteFor(plan,config.profile)
@@ -191,6 +222,7 @@ export class BrowserChecks{
       try{
         const scan=await scanApproved(this.room,r,project,project.baseline)
         if(!this.current(key,project)||this.jobs.has(key))continue
+        if(scan.plan.review){this.stable.set(key,{text:'项目范围或接口已变化，请重新生成并确认用例'});continue}
         if(!due&&scan.plan.hash===project.last)continue
         const state=this.stable.get(key)
         if(!due&&scan.plan.hash!==state?.hash){
@@ -246,7 +278,7 @@ export class BrowserChecks{
       for(let i=0;i<=2;i++){
         check()
         run.plan=scan.plan
-        const round={tag:'AT-'+randomUUID().replaceAll('-','').slice(0,12),items:[],hash:scan.plan.hash,developmentRun:target,plan:scan.plan}
+        const round={tag:executionTag(),items:[],hash:scan.plan.hash,developmentRun:target,plan:scan.plan}
         run.rounds.push(round)
         await writePlan(this.db.base,run,i)
         if(scan.plan.review||contracts(scan.plan.design).some(k=>!project.contracts.includes(k))){
@@ -256,22 +288,27 @@ export class BrowserChecks{
         check()
         job.status=i?'第 '+i+' 次复测':'执行中'
         const suite=suiteFor(scan.plan,profile)
+        if(!suite.length&&scan.plan.ai?.mode&&scan.plan.design.cases.some(c=>c.key==='home'))
+          suite.push({root:'/home',list:'/home',home:true,ops:[],entry:[],write:false})
         const writable=suite.some(r=>r.write)
         const hints=Object.fromEntries(suite.map(x=>[x.root,memory[x.root]?.locators||{}]))
-        if(writable){
-          // Write ahead of the first possible side effect. A host crash must
-          // not cause a scheduled second run on the next launch.
-          barrier={tag:round.tag,started:run.started,stage:'准备测试',round:i+1}
-          this.save(key,{...project,paused:true,barrier})
-        }
-        const result=await this.execute({url:config.url,suite,memory:hints,goal:scan.plan.design.goal,mode:config.mode,profile,
-          ids:config.ids,tag:round.tag,team:r.team,session},item=>{
+        const result=await executeSuite(this.execute.bind(this),{url:config.url,suite,memory:hints,goal:scan.plan.design.goal,mode:config.mode,profile,
+          ids:config.ids,tag:round.tag,team:r.team,session},signal,tag=>{
+          check()
+          if(scan.plan.ai?.revision)need(liveModuleRevision(this.room,r,scan.index)===scan.plan.ai.revision,'验收模块已变化，请重新生成')
+          round.tag=tag
+          if(suite.length>96)(round.batchTags??=[]).push(tag)
+          if(writable){
+            barrier={tag,started:run.started,stage:'准备测试',round:i+1}
+            this.save(key,{...project,paused:true,barrier})
+          }
+        },item=>{
           round.items.push(item);job.status='已记录 · '+item.label
           if(barrier&&this.current(key,project)){
             barrier={...barrier,stage:/^[a-z-]{1,40}$/.test(item.key)?item.key:'处理中',received:round.items.length}
             this.save(key,{...project,paused:true,barrier})
           }
-        },AbortSignal.any([signal,AbortSignal.timeout(120000)]))
+        })
         Object.assign(round,result)
         check()
         need(round.items.length,'未收到浏览器执行回执')

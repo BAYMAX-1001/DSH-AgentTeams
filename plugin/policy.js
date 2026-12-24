@@ -161,6 +161,9 @@ export function veto(p,name,args) {
     if(args?.op==='status')return
     return p.policy==='inherit'||p.policy==='custom'&&p.tools?.includes(name)?undefined:'负责人未授权同步代码仓库'
   }
+  // A bound repository may be outside a restricted member's task directory.
+  // Merely allowing the group tool cannot widen a local read/glob grant.
+  if(name==='group_project')return p.policy==='inherit'?undefined:'当前权限不允许检索绑定仓库'
   if(p.policy==='read'&&['team_send','team_inbox','team_reply','group_send','group_inbox','group_reply'].includes(name))return
   if(['group_mention','group_history','group_progress','group_status','group_read_attachment','group_knowledge'].includes(name))return
   if(name==='run_code')return // The DSH PTC dispatcher checks its inner calls individually.
@@ -330,7 +333,7 @@ function toolDenial(ctx,db,link,exec,switching){
   if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
   if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
     reason='自测仅允许直接回复'
-  const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_send','group_inbox','group_reply'].includes(exec.name)
+  const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_send','group_inbox','group_reply'].includes(exec.name)
   if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
     reason='仅本群主会话负责人可以在当前任务回执中验收'
   if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'

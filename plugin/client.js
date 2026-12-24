@@ -1937,6 +1937,15 @@ window.__ModuleLoader__.load({
       .at-qa .at-qa-field{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;cursor:auto}
       .at-qa article{padding:10px;border:1px solid var(--at9-border);border-radius:10px;display:grid;gap:6px}
       .at-qa .at-qa-good{color:var(--at9-sea)}
+      .at-qa .at67-index{grid-template-columns:minmax(0,1fr);gap:9px;overflow-wrap:anywhere}
+      .at67-index .at67-metrics{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--at9-sea);font-size:12px}
+      .at67-index .at67-module{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:start;gap:7px;padding:7px 0}
+      .at67-index .at67-module input[type=checkbox]{margin-top:3px}
+      .at67-index details>summary{cursor:pointer;padding:5px 0}
+      .at67-index .at9-row{flex-wrap:wrap;gap:6px}
+      .at67-index .at9-row button{white-space:normal;text-align:start}
+      .at67-index .at9-row input:not([type=checkbox]){flex:1 1 130px;min-width:0}
+      .at67-index .at67-module small{display:block}
       .at-qa .at53-location{gap:9px;grid-template-columns:minmax(0,1fr)}
       .at-qa .at53-location .at9-row{gap:8px;flex-wrap:wrap}
       .at-qa .at53-location .at52-pick button{width:100%;text-align:start;padding:6px;overflow-wrap:anywhere}
@@ -8870,11 +8879,108 @@ window.__ModuleLoader__.load({
               selected===p.run&&h(TaskView,{key:p.run,sid,data,project:p}))),
             !data.group&&quick.length>5&&btn(all?'收起历史':'全部 '+quick.length+' 项',()=>more(!all),'at9-link')))
       }
+      const moduleTypes67={frontend:'前端',backend:'后端',miniapp:'小程序',mobile:'移动端',database:'数据库',docs:'文档',test:'测试',mixed:'混合项目',library:'共享库',unknown:'其他'}
+      const layerName67={...moduleTypes67,business:'业务逻辑',config:'配置',doc:'文档',code:'源码'}
+      function ProjectIndex({project,invoke,busy,changed,lock,qa=false,onDirty}){
+        const {modules,stats,changes,paths,directories,overrides,diagnostics,revision}=project
+        const [draft,choose]=useState(paths),[folder,enter]=useState(''),[type,mark]=useState('frontend')
+        const [query,edit]=useState(''),[match,locate]=useState(null),[graph,analyze]=useState(null)
+        const [issue,warn]=useState(''),[pending,wait]=useState(''),[notice,tell]=useState('')
+        const [filter,search]=useState(''),[limit,more]=useState(60)
+        const disabled=busy||!!pending,dirty=JSON.stringify(draft)!==JSON.stringify(paths)
+        useEffect(()=>{onDirty?.(dirty);return ()=>onDirty?.(false)},[dirty,onDirty])
+        const run=async(op,params,receive)=>{
+          if(disabled)return
+          wait(op);lock(true);warn('');tell('')
+          try{receive(await invoke(op,{...params,revision,confirmed:true}))}
+          catch(e){warn(e.message)}
+          finally{wait('');lock(false)}
+        }
+        const change=(path,type)=>run('classifyModule',{path,type},v=>{enter('');changed(v);tell('目录类型已更新')})
+        const actions=()=>run('saveModules',{paths:draft},v=>{choose(v.paths);changed(v);tell('验收范围已保存')})
+        const all=modules.filter(m=>!qa||m.kinds.code).map(m=>m.path),chosen=new Set(draft??all)
+        const hits=modules.filter(m=>m.path.toLowerCase().includes(filter.toLowerCase()))
+        const missing=(paths||[]).filter(p=>!all.includes(p))
+        const info=(label,rows)=>rows?.length?h('details',null,h('summary',null,label+' · '+rows.length),
+          box('at52-pick',...rows.map((x,i)=>h('div',{key:i},typeof x==='string'?x:x.name||x.from+' → '+x.to)))):null
+        const inspect=file=>run('impact',{file,query},v=>analyze({...v,file}))
+        const summary=(path)=>path==='.'?'项目根目录':path
+        return h('article',{className:'at67-index','aria-label':'项目索引'},
+          box('at9-row',h('strong',{className:'at9-fill'},'项目索引'),span(project.complete?'at-qa-good':'at9-error',project.complete?'已识别':'部分可用')),
+          box('at67-metrics',...Object.entries({模块:modules.length,源码:stats.kinds.code,文档:stats.kinds.doc,测试:stats.kinds.test,数据库:stats.kinds.database,配置:stats.kinds.config})
+            .map(([label,n])=>h('span',{key:label},label+' '+(n||0)))),
+          box('at9-subtle','已索引 '+stats.files+' 份文件 · 复用 '+stats.reused+' 份 · 新增 '+changes.added+' / 修改 '+changes.modified+' / 删除 '+changes.deleted),
+          stats.ignored>0&&h('details',null,h('summary',null,'已跳过 '+stats.ignored+' 个条目'),
+            box('at9-subtle','依赖、构建产物等 '+stats.skipped.excluded+' 项 · 链接 '+stats.skipped.links+' 项 · 其他格式 '+stats.skipped.unsupported+' 项。跳过目录按一项计。')),
+          project.issues>0&&h('details',null,h('summary',null,'扫描提示 · '+project.issues),
+            box('at52-pick',...diagnostics.map((x,i)=>h('div',{key:i},(x.path||'根目录')+' · '+x.code))),
+            project.issues>diagnostics.length&&box('at9-subtle','仅列出前 '+diagnostics.length+' 条提示')),
+          !!missing.length&&box('at9-error','已保存的模块不存在，请重新保存范围或恢复全部模块。'),
+          h('details',null,h('summary',null,qa?'验收源码 · '+(paths===null?'全部 '+all.length+' 个模块':paths.length+' / '+all.length+' 个模块'):'模块与目录 · '+all.length),
+            box('at26-fields',qa&&box('at9-subtle','勾选本次需要分析的代码。设计文档和原用例在下方单独选择。'),
+              modules.length>12&&h('input',{placeholder:'搜索模块',value:filter,onChange:e=>{search(e.target.value);more(60)}}),
+              box('at52-list',...hits.slice(0,limit).map(m=>h('label',{className:'at67-module',key:m.path},
+                qa&&m.kinds.code?h('input',{type:'checkbox',disabled,checked:chosen.has(m.path),onChange:e=>{
+                  if(e.target.checked)chosen.add(m.path);else chosen.delete(m.path)
+                  choose(all.filter(p=>chosen.has(p)));tell('')
+                }}):span('at-qa-good','·'),
+                h('span',null,summary(m.path),h('small',{className:'at9-subtle'},m.files+' 份文件'+(qa&&!m.kinds.code&&(m.kinds.doc||m.kinds.test)?' · 在下方选择资料':'')+(m.git?' · Git':'')+(overrides.some(o=>o.path===m.path)?' · 手动标注':''))),
+                span('at-qa-good',moduleTypes67[m.type]||m.type))),
+                hits.length>limit&&btn('显示更多模块',()=>more(n=>n+60),'at9-link')),
+              qa&&box('at9-links',btn('全部模块',()=>choose(null),'at9-link',disabled),btn('不选源码',()=>choose([]),'at9-link',disabled),
+                btn('保存范围',actions,'at9-action',disabled||!dirty)),
+              qa&&dirty&&box('at9-subtle','修改仅在保存范围后生效。'))),
+          h('details',null,h('summary',null,'手动标注目录'),
+            box('at26-fields',box('at9-subtle','按项目相对路径指定类型，保存后同一工作区复用。'),
+              ...overrides.map(x=>h('div',{className:'at9-row',key:x.path},span('at9-fill',summary(x.path)+' · '+moduleTypes67[x.type]),btn('还原识别',()=>change(x.path,'auto'),'at9-link',disabled))),
+              h('input',{value:folder,disabled,placeholder:'输入相对路径，如 服务端/src',onChange:e=>enter(e.target.value),'aria-label':'搜索项目目录'}),
+              h('select',{value:folder,disabled,'aria-label':'选择模块目录',onChange:e=>enter(e.target.value)},
+                h('option',{value:''},'选择目录或输入路径筛选'),
+                ...[...new Set(['.',...directories])].filter(p=>p.toLowerCase().includes(folder.toLowerCase())).slice(0,100).map(p=>h('option',{key:p,value:p},summary(p)))),
+              h('select',{value:type,disabled,'aria-label':'模块类型',onChange:e=>mark(e.target.value)},
+                ...Object.entries(moduleTypes67).map(([id,label])=>h('option',{key:id,value:id},label))),
+              btn('保存目录类型',()=>change(folder,type),'at9-action',disabled||!folder))),
+          h('details',null,h('summary',null,'定位文件与分析影响'),
+            box('at26-fields',box('at9-subtle','在本地搜索整个仓库。点文件后读取源码，分析引用关系与相关测试。'),
+              box('at9-row',h('input',{value:query,placeholder:'业务词或文件名',disabled,onChange:e=>{edit(e.target.value);locate(null);analyze(null)}}),
+                btn('定位文件',()=>run('locate',{query},v=>{locate(v);analyze(null)}),'at9-action',disabled||!query.trim())),
+              match&&box('at9-subtle',match.total?'匹配 '+match.total+' 项 · 显示 '+match.matches.length+' 项':'没有匹配文件，请更换关键词'),
+              match&&box('at52-pick',...match.matches.map(x=>h('div',{key:x.name,className:'at9-row'},
+                span('at9-subtle',layerName67[x.layer]||x.layer),['code','database','test'].includes(x.kind)||/\.xml$/i.test(x.name)?
+                  btn(x.name,()=>inspect(x.name),'at9-link',disabled):span('at9-fill',x.name)))),
+              graph&&box('at26-fields',h('strong',null,graph.file),box('at9-subtle','静态分析 · '+graph.coverage.analyzed+' 份文件'+(graph.coverage.partial?' · 部分可用':'')),
+                info('直接依赖',graph.dependencies),info('直接引用方',graph.dependents),info('影响范围',graph.affected),info('相关测试',graph.tests),
+                !graph.affected.length&&!graph.dependencies.length&&!graph.tests.length&&box('at9-subtle','未发现可确认的引用或相关测试。')))),
+          pending&&box('at9-subtle',pending==='impact'?'正在分析文件引用…':'正在更新索引…'),
+          issue&&h('div',{role:'alert',className:'at9-error'},issue),notice&&box('at-qa-good',notice))
+      }
+      function RepositoryIndex({sid,data}){
+        const [project,set]=useState(null),[issue,warn]=useState(''),[busy,lock]=useState(false)
+        const call=(op,p)=>api('browserCheck',{session:sid,bindingId:data.bindingId,team:data.team,op,...p})
+        const seq=useRef(0)
+        useEffect(()=>{
+          const reset=()=>{seq.current++;set(null);warn('');lock(false)}
+          changes.addEventListener('repository56',reset)
+          return ()=>{changes.removeEventListener('repository56',reset);seq.current++}
+        },[])
+        const scan=async refresh=>{
+          const n=++seq.current
+          lock(true);warn('')
+          try{const v=await call('projectIndex',{refresh});if(seq.current===n)set(v)}
+          catch(e){if(seq.current===n)warn(e.message)}
+          finally{if(seq.current===n)lock(false)}
+        }
+        return box('at-qa at26-fields',box('at9-links',btn(project?'更新索引':'查看项目索引',()=>scan(false),'at9-link',busy),
+          project&&btn('重建索引',()=>scan(true),'at9-link',busy)),
+          !project&&busy&&box('at9-subtle','正在识别项目结构…'),issue&&box('at9-error',issue),
+          project&&h(ProjectIndex,{key:project.revision,project,invoke:call,busy,lock,changed:set}))
+      }
       function RepositoryPanel({sid,data}){
         const [open,toggle]=useState(false),[source,show]=useState('')
         return h('section',{className:'at18-board','aria-label':'代码仓库'},
           toolHeading('folder','代码仓库',open,()=>toggle(v=>!v),'',span('at9-subtle',sourceTitle56[source]||'会话与工作区')),
-          open&&h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team},onSource:show}))
+          open&&h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team},onSource:show}),
+          open&&h(RepositoryIndex,{key:sid+data.bindingId,sid,data}))
       }
       function ProjectLocation({info,repo,choose,url,change,adding,add,busy,save}){
         const [path,typePath]=useState(''),[listing,list]=useState(null),[browsing,wait]=useState(false)
@@ -8938,20 +9044,36 @@ window.__ModuleLoader__.load({
           issue&&h('div',{className:'at9-error',role:'alert'},issue),
           different&&box('at9-subtle','已授权验收仍使用 '+(authorized?.name||'原仓库')+' · '+info.config.url+'。切换执行目标需要重新确认用例。'))
       }
-      function CaseSources({repo,adding,call,busy,lock,report,requirement,onPlan,invalidate}){
+      function DocumentList67({rows,group,chosen,toggle,isTest,busy,count}){
+        const [filter,search]=useState(''),[limit,more]=useState(60)
+        if(!rows.length)return null
+        const hits=filter?rows.filter(x=>x.name.toLowerCase().includes(filter.toLowerCase())):rows
+        return h('details',{open:!isTest&&rows.length<=5&&(group==='交付中心'||rows.some(x=>x.suggested))},
+          h('summary',null,group+' · '+rows.filter(x=>chosen.includes(x.id)).length+' / '+rows.length),
+          rows.length>12&&h('input',{placeholder:'搜索文件名',value:filter,onChange:e=>{search(e.target.value);more(60)}}),
+          box('at52-pick',...hits.slice(0,limit).map(x=>h('label',{key:x.id},h('input',{type:'checkbox',checked:chosen.includes(x.id),
+            disabled:busy||!chosen.includes(x.id)&&count>=12,onChange:e=>toggle(x.id,e.target.checked)}),
+            x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':'')+(x.unverified?' · 内容未核实':''))),
+            hits.length>limit&&btn('显示更多文件',()=>more(n=>n+60),'at9-link')))
+      }
+      function CaseSources({repo,adding,call,busy,lock,report,requirement,url,onPlan,invalidate}){
         const [files,setFiles]=useState(null),[reload,refresh]=useState(0)
+        const [dirtyModules,setDirtyModules]=useState(false)
         const [chosen,pick]=useState({design:[],tests:[]}),[uploads,storeFiles]=useState({design:[],tests:[]})
         const [progress,show]=useState(null),active=useRef(null)
         const [diagnostic,diagnose]=useState(null)
-        const current=useRef(0)
+        const current=useRef(0),previous=useRef(null)
         useEffect(()=>{
           let dead=false
           setFiles(null);show(null);diagnose(null)
           call('sources',{repo}).then(v=>{
             if(dead)return
             setFiles(v)
-            pick({design:v.choices.filter(x=>x.suggested).slice(0,12).map(x=>x.id),tests:[]})
-          }).catch(e=>{if(!dead){setFiles({choices:[],count:0});report('识别仓库和资料失败 · '+e.message)}})
+            const available=new Set(v.choices.map(x=>x.id))
+            if(previous.current===repo)pick(old=>({design:old.design.filter(id=>available.has(id)),tests:old.tests.filter(id=>available.has(id))}))
+            else pick({design:v.choices.filter(x=>x.suggested).slice(0,12-uploads.design.length).map(x=>x.id),tests:[]})
+            previous.current=repo
+          }).catch(e=>{if(!dead)setFiles({choices:[],error:e.message||'无法读取项目目录'})})
           return ()=>{dead=true}
         },[repo,reload])
         useEffect(()=>()=>{current.current++},[])
@@ -8975,17 +9097,12 @@ window.__ModuleLoader__.load({
           const rows=files?.choices||[],isTest=kind==='tests'
           const all=rows.slice().sort((a,b)=>Number(b.test===isTest)-Number(a.test===isTest))
           return h('article',{className:'at52-source'},box('at9-row',h('strong',{className:'at9-fill'},title),span('at9-count',count(kind))),
-            !isTest&&files&&!count(kind)&&box('at9-subtle','请从交付中心选择设计文档，也可以上传多份。'),
+            !isTest&&files&&!count(kind)&&box('at9-subtle','可从交付中心、代码仓库选择或上传多份。无设计文档也可生成。'),
             !isTest&&!!chosen.design.some(id=>rows.find(x=>x.id===id)?.suggested)&&box('at-qa-good','已自动识别，请核对所选版本'),
             ...['交付中心','代码仓库'].map(group=>{
               const subset=all.filter(x=>x.group===group)
-              if(!subset.length)return null
-              return h('details',{key:group,open:!isTest&&subset.length<=5&&(group==='交付中心'||subset.some(x=>x.suggested))},
-                h('summary',null,group+' · '+subset.filter(x=>chosen[kind].includes(x.id)).length+' / '+subset.length),
-                box('at52-pick',...subset.map(x=>h('label',{key:x.id},h('input',{type:'checkbox',checked:chosen[kind].includes(x.id),
-                  disabled:busy||!chosen[kind].includes(x.id)&&count(kind)>=12,onChange:e=>{
-                    update();pick({...chosen,[kind]:e.target.checked?[...chosen[kind],x.id]:chosen[kind].filter(id=>id!==x.id)})
-                  }}),x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':'')+(x.unverified?' · 内容未核实':'')))))
+              return h(DocumentList67,{key:group,rows:subset,group,isTest,busy,chosen:chosen[kind],count:count(kind),
+                toggle:(id,value)=>{update();pick({...chosen,[kind]:value?[...chosen[kind],id]:chosen[kind].filter(k=>k!==id)})}})
             }),
             ...uploads[kind].map((f,i)=>box('at9-row',span('at9-fill',f.name),
               btn('移除',()=>{update();storeFiles({...uploads,[kind]:uploads[kind].filter((_,j)=>i!==j)})},'at9-link',busy))),
@@ -9002,7 +9119,7 @@ window.__ModuleLoader__.load({
           try{
             const design=await prepare('design'),tests=await prepare('tests')
             stage='提交生成请求'
-            let result=await call('generate',{repo,requirement,design,tests})
+            let result=await call('generate',{repo,requirement,url,design,tests,revision:files.project.revision})
             while(seq===current.current){
               if(result.error){diagnose(result.diagnostic||{stage:result.message||stage,reason:result.error});show(null);return}
               active.current=result.id
@@ -9022,22 +9139,31 @@ window.__ModuleLoader__.load({
           try{await call('cancelGeneration',{id})}catch(e){report(e.message)}
           finally{show(null);lock(false)}
         }
+        const project=files?.project,paths=project?.paths
+        const selected=project?.modules.filter(m=>!paths||paths.includes(m.path))||[]
+        const code=selected.reduce((n,m)=>n+m.kinds.code,0)
+        const material=count('design')+count('tests')||requirement.trim()
+        const ready=project&&!dirtyModules&&(code||material||url.trim())&&(!paths||paths.length===selected.length)
+        const invoke=(op,p)=>call(op,{...p,repo})
         return h(React.Fragment,null,
-          box('at9-row',span(files&&!files.count?'at9-error at9-fill':'at9-subtle at9-fill',!files?'正在识别交付资料…':files.count?
-            '识别到 '+files.count+' 份源码'+(files.limited?' · 达到扫描上限':''):'未识别到源码，请选择包含项目代码的目录。'),
+          box('at9-row',span(files?.error?'at9-error at9-fill':'at9-subtle at9-fill',!files?'正在识别项目结构和交付资料…':files.error?
+            '识别失败 · '+files.error:files.count?'识别到 '+files.count+' 份源码':'未找到源码，可使用设计资料、需求或首页。'),
             btn('重新识别',()=>{update();refresh(n=>n+1)},'at9-link',busy||!files)),
+          project&&h(ProjectIndex,{key:repo,project,invoke,lock,busy:busy||adding,qa:true,onDirty:setDirtyModules,changed:()=>{update();refresh(n=>n+1)}}),
+          files?.warning&&box('at9-subtle',files.warning),
           files?.mini&&box('at9-subtle','小程序 · '+files.miniPages+' 份模板。原生操作需在小程序环境验证，请填写对应的 Web 测试入口。'),
           render('design','设计文档'),render('tests','原测试用例集（可选）'),
           box('at9-subtle','支持 Markdown、Word (.docx)、Excel (.xlsx)、CSV、JSON、YAML、Feature 和文本。每类最多 12 份。'),
           box('at9-subtle','生成时将所选资料和源码节选发给负责人模型。请核对仓库及资料，移除敏感内容。'),
-          box('at9-links',btn('AI 生成测试用例',generate,'at9-primary',busy||adding||!count('design')||!files?.count),
+          project&&box('at-qa-good',dirtyModules?'请先在「验收源码」保存范围。':code?'按所选模块分析，自动执行范围以用例预览为准。':url.trim()?'首页可见性检查 · 其他场景生成人工用例':material?'仅生成人工用例 · 不启动浏览器':'请补充需求、设计资料或项目首页。'),
+          box('at9-links',btn('AI 生成测试用例',generate,'at9-primary',busy||adding||!ready),
             active.current&&btn('取消生成',cancel,'at9-link')),
           diagnostic&&h('article',{className:'at53-diagnostic at26-fields',role:'alert'},
             h('strong',null,'生成失败 · '+diagnostic.stage),
             diagnostic.batch&&box('at9-subtle',diagnostic.batch,diagnostic.attempt===2?' · 已自动纠错 1 次':''),
             box('at9-error',diagnostic.reason),
             diagnostic.hint&&box('at9-subtle',diagnostic.hint),
-            btn('保留选择并重试',generate,'at9-action',busy||adding||!count('design')||!files?.count)),
+            btn('保留选择并重试',generate,'at9-action',busy||adding||!ready)),
           progress&&box('at26-fields',h('progress',{max:100,value:progress.percent,'aria-label':'用例生成进度'}),
             h('small',{role:'status'},progress.message+' · '+progress.percent+'%')))
       }
@@ -9129,7 +9255,7 @@ window.__ModuleLoader__.load({
         const change=(k,v)=>{
           const next={...form,[k]:v}
           if(k==='repairRun'&&v&&!form.requirement)next.requirement=(dev.find(p=>p.run===v)?.title||'').slice(0,1200)
-          if(next.requirement!==form.requirement)invalidate()
+          if(next.requirement!==form.requirement||next.url!==form.url&&plan?.ai?.mode==='homepage')invalidate()
           edit(next);confirm(false)
         }
         const field=(label,k,placeholder,type='text')=>h('label',{className:'at-qa-field'},label,
@@ -9150,7 +9276,7 @@ window.__ModuleLoader__.load({
         const deferred=c=>profile.access==='read'&&!['open','home','list'].includes(c.key)
         const manual61=new Set(plan?.design?.uncovered||[])
         if(plan?.design?.mini)manual61.add('小程序原生交互')
-        if(plan?.limited)manual61.add('达到扫描上限，部分代码未核实')
+        if(plan?.limited)manual61.add('部分目录或文件未能读取')
         if(plan?.design?.pending?.length)manual61.add('缺少可信列表接口 '+plan.design.pending.length+' 项')
         if(/导出|下载文件|export\b/i.test(plan?.design?.goal||''))manual61.add('导出文件内容与业务记录一致性')
         const deferredCount=plan?.design?.cases.filter(deferred).length||0
@@ -9172,11 +9298,11 @@ window.__ModuleLoader__.load({
               h(ProjectLocation,{info,repo,choose,url:form.url,change,adding,add,busy,save:saveLocation}),
               field('本次需求（可选）','requirement','留空时根据交付版本和已有用例推断'),
               info.hasPlan&&!modified&&!adding&&repo===info.approvedRepo&&btn('查看已授权用例集',()=>perform('approved'),'at9-link',busy),
-              repo!==':git:'&&h(CaseSources,{key:sid+data.bindingId+info.version,repo,adding,call,busy,lock,report,requirement:form.requirement,onPlan:receive,invalidate}),
-              plan?.design&&h('article',null,h('strong',null,(reviewable?'待确认':'已授权')+'用例集 · 自动 '+(plan.design.cases.length-deferredCount)+' 项 · 人工 '+((plan.design.manual?.length||0)+deferredCount)+' 项'),
+              repo!==':git:'&&h(CaseSources,{key:sid+data.bindingId+info.version,repo,adding,call,busy,lock,report,url:form.url,requirement:form.requirement,onPlan:receive,invalidate}),
+              plan?.design&&h('article',null,h('strong',null,(!plan.design.cases.length?'仅供人工核对的':reviewable?'待确认':'已授权')+'用例集 · 自动 '+(plan.design.cases.length-deferredCount)+' 项 · 人工 '+((plan.design.manual?.length||0)+deferredCount)+' 项'),
                 manual61.size>0&&box('at9-subtle','待核对 · '+[...manual61].join('、')),
                 box('at9-subtle',plan.ai?.model+' · 交付版本 '+plan.hash.slice(0,8)),
-                box('at9-subtle',plan.count+' 份文件 · '+plan.design.docs.length+' 份文档 · '+plan.design.tests.length+' 份测试文件'+(plan.limited?' · 达到扫描上限':'')),
+                box('at9-subtle',plan.count+' 份文件 · '+plan.design.docs.length+' 份文档 · '+plan.design.tests.length+' 份测试文件'+(plan.limited?' · 部分可用':'')),
                 plan.design.batches&&box('at9-subtle','已分析 '+plan.design.batches+' 批'+(plan.design.parts>plan.design.batches?' · 分 '+plan.design.parts+' 段':'')+' · 合并 '+plan.design.duplicates+' 条重复用例'),
                 !!plan.design.notes?.length&&h('details',{open:true},h('summary',null,'生成说明 · '+plan.design.notes.length),
                   box('at52-pick',...plan.design.notes.map((msg,i)=>h('p',{key:i},msg)))),
@@ -9385,7 +9511,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.66.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.67.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

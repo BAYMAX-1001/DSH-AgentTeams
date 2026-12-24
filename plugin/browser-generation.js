@@ -2,9 +2,11 @@ import {randomUUID} from 'node:crypto'
 import {need,Notice,field} from './store.js'
 import {buildDesign,contracts,designMarkdown,casesMarkdown,caseFiles} from './browser-design.js'
 import {scanProject} from './browser-project.js'
-import {collect} from './browser-inputs.js'
+import {collect,repositoryDoc} from './browser-inputs.js'
+import {moduleSettings,selectedModules,liveModuleRevision} from './browser-modules.js'
+import {indexProject} from './project-index.js'
 import {repository} from './browser-locations.js'
-import {fingerprint} from './workspace-knowledge.js'
+import {fingerprint,homeKey} from './workspace-knowledge.js'
 import {generateJSON,leader,redact} from './team-generation.js'
 import {modules,interpret,applyBatches} from './browser-scenarios.js'
 import {generatePages} from './browser-pages.js'
@@ -28,7 +30,7 @@ function failure(e,state){
 }
 function excerpts(files,n){
   const size=Math.floor(n/Math.max(1,files.length))
-  return files.map(s=>({path:s.name,excerpt:redact(s.text).slice(0,size),partial:s.text.length>size}))
+  return files.map(s=>({path:s.name,excerpt:redact(s.text).slice(0,size),partial:!!s.partial||s.text.length>size}))
 }
 export function applyCases(plan,reply){
   applyBatches(plan,[interpret(plan.design,reply)])
@@ -43,12 +45,13 @@ async function prepare(room,r,p,baseline,job){
     job.state={id:job.id,percent,message,...extra}
   }
   phase(10,'扫描仓库和交付中心')
-  const {scan,refs,meta,repo,root}=await collect(room,r,p,requirement,baseline,phase)
+  const {scan,refs,meta,repo,root,mode,modules:paths,revision,url}=await collect(room,r,p,requirement,baseline,phase,job.ctrl.signal)
   phase(45,'识别接口、页面和已有用例')
   const {plan,sources}=scan,main=sources.filter(x=>!x.doc&&!x.test)
   const inputs=refs.concat(main)
   plan.steps=operations
   const d=plan.design=buildDesign(inputs,plan,requirement)
+  if(mode==='manual')d.cases=[]
   const originalContracts=contracts(d)
   const batches=modules(d),results=[]
   let splits=0
@@ -57,6 +60,7 @@ async function prepare(room,r,p,baseline,job){
     job.ctrl.signal.throwIfAborted()
     room.group.current(r.session,r.bindingId)
     need(repository(room,r,repo)===root,'代码仓库路径已变更，请重新选择')
+    need(liveModuleRevision(room,r,scan.index)===revision,'验收模块已变化，请重新生成')
     const now=leader(room,r)
     need(now.id===agent.id&&now.provider===agent.provider&&now.model===agent.model,'负责人模型已更改，请重新生成')
   }
@@ -69,19 +73,22 @@ async function prepare(room,r,p,baseline,job){
         const percent=50+Math.floor(44*(index+fraction)/batches.length)
         phase(Math.max(job.state.percent,percent),message,{batch:batch+' · '+part,attempt})
       },
-      request(part,{depth,brief,correction},streaming){
+      async request(part,{depth,brief,correction},streaming){
         const roots=new Set(part.cases.map(c=>c.root))
         const files=new Set([...b.resources.filter(r=>roots.has(r.root)),...part.custom].flatMap(r=>r.sources).concat(part.miniPages))
-        const score=s=>Number(files.has(s.name))*8+Number(s.service||s.ui||s.mini)*2+Number(changed.has(s.name))
+        const score=s=>Number(files.has(s.name))*10000+Number(s.service||s.ui||s.mini)*2+Number(changed.has(s.name))+(s.score||0)
         const factor=brief?0.08:Math.max(0.15,0.6**depth)
-        const source=main.slice().sort((a,b)=>score(b)-score(a)).slice(0,Math.ceil(16*factor))
+        const ranked=main.slice().sort((a,b)=>score(b)-score(a))
+        const source=await Promise.all(ranked.slice(0,Math.ceil(16*factor)).map(async s=>({...s,text:await scan.excerpt(s)})))
+        verify()
         const candidates=part.cases.map(({id,layer,key,root,label,expected})=>({id,layer,key,root,label,expected}))
-        const context={goal:redact(requirement),documents:excerpts(refs,18000*factor),code:excerpts(source,14000*factor),
+        const context={goal:redact(requirement),mode,documents:excerpts(refs,18000*factor),code:excerpts(source,14000*factor),
           modules:b.names,candidates,custom:part.custom,miniPages:part.miniPages}
         const instruction=brief?'\n仅返回一条，标题、操作和预期各一句，合计不超过 60 字。':
           depth?'\n只生成当前分段的精简用例，勿补写其他模块。':''
         const fix=correction?'\n上一次输出未通过校验。'+correction+'。请重新输出完整、简洁的 JSON。':''
-        return generateJSON(room,r,prompt+instruction+fix,context,job.ctrl.signal,streaming)
+        const scope=mode==='manual'?'仅依据资料或需求设计人工场景，放入 manual。':mode==='homepage'?'只有首页可见性可自动检查，其他需求放入 manual。':''
+        return generateJSON(room,r,prompt+scope+instruction+fix,context,job.ctrl.signal,streaming)
       }
     })
     splits+=generated.splits
@@ -100,8 +107,9 @@ async function prepare(room,r,p,baseline,job){
   if(d.mini)d.notes.unshift('已识别小程序，原生页面操作需在小程序环境验证。浏览器只检查可访问的 Web 页面及其同源接口。')
   if(d.omitted)d.notes.push('另有 '+d.omitted+' 个资源超出本次扫描范围，请按子目录分别生成。')
   const sourceHash=plan.hash
-  plan.hash=d.version=fingerprint([root,sourceHash,meta,d.cases,d.manual])
-  plan.ai={model:agent.model,repo,meta,sourceHash,rootHash:fingerprint(root),contracts:originalContracts}
+  plan.hash=d.version=fingerprint([root,revision,sourceHash,meta,d.cases,d.manual,mode,mode==='homepage'?url:''])
+  plan.ai={model:agent.model,repo,meta,sourceHash,rootHash:fingerprint(root),contracts:originalContracts,
+    mode,revision,paths:paths??null,...mode==='homepage'&&{url}}
   job.plan=plan
   job.requirement=requirement
   phase(100,d.drafts?'已整理用例，含待核对草稿':'测试用例集已生成')
@@ -148,11 +156,23 @@ export async function scanApproved(room,r,project,baseline){
   const plan=project.approved
   const root=repository(room,r,plan?.ai.repo||project.scanRepo||r.workspaceId)
   need(!plan||plan.ai.rootHash===fingerprint(root),'代码仓库路径已变更，请重新生成用例')
-  const scan=await scanProject(root,project.config.requirement,baseline)
+  const index=await indexProject(root,{db:room.db,scope:homeKey(r)})
+  const settings=moduleSettings(room,r,index)
+  const ai=plan?.ai
+  const selected=ai?.meta.filter(x=>x.source==='代码仓库')||[]
+  const matches=!ai?.revision||ai.revision===settings.revision
+  const paths=ai?.revision&&matches?selectedModules(index,ai.paths)??index.modules.map(m=>m.path):undefined
+  const scan=await scanProject(root,project.config.requirement,baseline,{index,modules:matches?paths:[],includeNames:selected.map(x=>x.name)})
   if(!plan)return scan
   const fresh=scan.plan
-  const compatible=JSON.stringify(contracts(fresh.design))===JSON.stringify(plan.ai.contracts)&&
-    plan.ai.meta.filter(x=>x.source==='代码仓库').every(x=>fingerprint(scan.sources.find(s=>s.name===x.name)?.text??null)===x.hash)
+  let compatible=matches&&(!ai.url||ai.url===project.config.url)&&
+    JSON.stringify(contracts(fresh.design))===JSON.stringify(plan.ai.contracts)
+  for(const item of selected){
+    if(!compatible)break
+    try{compatible=(await repositoryDoc(index,item.name)).hash===item.hash}
+    catch{compatible=false}
+  }
+  if(fresh.limited&&!plan.limited||ai.revision&&liveModuleRevision(room,r,index)!==ai.revision)compatible=false
   const version=fresh.hash===plan.ai.sourceHash?plan.hash:fingerprint([fresh.hash,plan.hash])
   scan.plan={...plan,changed:fresh.changed,count:fresh.count,hash:version,design:{...plan.design,version},review:!compatible}
   return scan

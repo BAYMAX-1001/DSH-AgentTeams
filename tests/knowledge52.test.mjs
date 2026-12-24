@@ -301,7 +301,7 @@ test('select delivery and multi-upload inputs, model progress, immutable preview
   assert.equal(updated.config.profile.access,'read')
   assert.deepEqual((await call('approved')).plan.design.cases,ready.plan.design.cases)
 })
-test('malformed, oversized, non-text uploads and empty selections cannot silently generate cases',async t=>{
+test('malformed uploads fail; source-only drafts still require a working leader model',async t=>{
   for(const [name,content] of [['a.md',' '],['b.exe','bad'],['c.docx','bad'],['d.xlsx','bad'],['e.md','a'.repeat(2097153)]]){
     assert.throws(()=>extractDocument(name,Buffer.from(content)))
   }
@@ -313,7 +313,7 @@ test('malformed, oversized, non-text uploads and empty selections cannot silentl
     const {id}=await checks.handle({...identity,op:'generate',repo:'work',design})
     await Promise.all([...checks.generations.jobs.values()].map(j=>j.done))
     const result=await checks.handle({...identity,id,op:'generation'})
-    assert.match(result.error,design.length?/模型服务不可用/:/设计文档/)
+    assert.match(result.error,/模型服务不可用/)
     assert.ok(!result.plan)
   }
 })

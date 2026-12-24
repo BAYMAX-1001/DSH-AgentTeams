@@ -48,7 +48,7 @@ export function coverage(plan,profile,items=[]){
   if(d.manual?.length)manual.add('待适配或人工检查 '+d.manual.length+' 项')
   if(d.mini)manual.add('小程序原生交互')
   if(d.omitted)manual.add('未扫描的资源 '+d.omitted+' 个')
-  if(plan.limited)manual.add('达到扫描上限，部分代码未核实')
+  if(plan.limited)manual.add('部分目录或文件未能读取')
   if(d.pending?.length)manual.add('缺少可信列表接口 '+d.pending.length+' 项')
   if(/导出|下载文件|export\b/i.test(plan.requirement||d.goal||''))manual.add('导出文件内容与业务记录一致性')
   if(profile.access==='read'&&d.resources.some(r=>r.write))manual.add('仅授权读取，写入流程未执行')
