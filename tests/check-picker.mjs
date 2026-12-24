@@ -596,6 +596,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const access={session,bindingId:info.bindingId,team:info.team}
       const repo=await api('browserCheck',{...access,op:'saveLocation',locationVersion:'',confirmed:true,path:external})
       assert.deepEqual((await api('workspaceInfo')).workspaces,before)
+      if(process.env.DSH_TEST_BROWSER_PLUGIN){
+        await writeFile(resolve(external,'前端/vite.config.ts'),'export default {server:{port:'+new URL(d.url).port+'}}')
+        await click(button('重新检查'))
+        await until(within+"?.innerText.includes('外部代码仓 local')")
+        await until(button('一键启动测试智能体')+"?.disabled===false")
+        await click(button('一键启动测试智能体'))
+        const card="document.querySelector('section.at74-project')"
+        await until(card+"?.querySelector('input[type=url]')?.value==="+JSON.stringify(d.url))
+        assert.equal(await read(card+".innerText.includes('vite.config.ts')"),true)
+        assert.equal((await api('browserCheck',{...access,op:'status'})).homeUrl,'')
+        await click(button('取消本次准备'))
+        await until("!"+card)
+        console.log('Detected local project and dismissed confirmation without saving')
+      }
       const resources="document.querySelector('section[aria-label=项目资源]')"
       await click(resources+".querySelector('button')")
       await until(resources+".querySelector('summary')!=null")

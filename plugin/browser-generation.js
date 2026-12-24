@@ -18,7 +18,8 @@ const prompt='AT_QA_PLAN_V2\n结合所选设计文档、实现和原用例独立
   '返回 {"cases":[{"id":"照抄本分段候选编号","layer":"照抄 API 或 UI","title":"标题","steps":["操作"],"expected":"预期"}],"manual":[]}。'+
   '仅为本段 candidates 中符合需求的操作生成自动用例。每项必须照抄候选 id 和 layer，不得重新编号、遗漏编号或重复使用 id。'+
   '每个自动用例的步骤和预期只能描述该候选 expected 已能验证的行为。禁止把额外的负例、请求或断言合并进同一编号。'+
-  '仅 API list 可以附加 field（响应顶层字段），仅 UI open 可以附加 visible（页面短文本）。不要填写无关字段。'+
+  '每个 cases 元素默认只写 id、layer、title、steps、expected 这五项。不要把请求参数、筛选字段写入 field。'+
+  '只有候选明确给出 optionalAssertion 且资料明确要求额外断言时，才可添加其中指定的单一字段。否则省略 field 和 visible。'+
   '只有本次需求或所选资料明确要求、候选操作不能验证的内容才放入 manual，格式同 cases 但不填 id。包括小程序原生操作、自定义业务请求和不能自动断言的场景。'+
   'otherSegments 是交给其他分段的操作清单，禁止将它们写入 cases 或 manual。不要重复列出已有自动用例，没有额外人工检查时 manual 必须为空数组。'+
   '资料不足时注明待核对。禁止编造接口、权限、凭据或执行代码。只设计当前分段内的场景。每个场景最多三步，每步不超过 40 字，预期不超过 60 字。'
@@ -96,7 +97,9 @@ async function prepare(room,r,p,baseline,job){
         const ranked=main.slice().sort((a,b)=>score(b)-score(a))
         const source=await Promise.all(ranked.slice(0,Math.ceil(16*factor)).map(async s=>({...s,text:await scan.excerpt(s)})))
         verify()
-        const candidates=part.cases.map(({id,layer,key,root,label,expected})=>({id,layer,key,root,label,expected}))
+        const candidates=part.cases.map(({id,layer,key,root,label,expected})=>({id,layer,key,root,label,expected,
+          ...layer==='API'&&key==='list'&&{optionalAssertion:'field 仅限单个顶层响应字段名'},
+          ...layer==='UI'&&key==='open'&&{optionalAssertion:'visible 仅限业务页面上的可见短文本'}}))
         // Give the model the boundary of this page without exposing bindable
         // IDs from adjacent pages. Only the current candidates may execute.
         const otherSegments=b.cases.filter(c=>!part.cases.includes(c)).map(({layer,key,root,label})=>({layer,key,root,label}))

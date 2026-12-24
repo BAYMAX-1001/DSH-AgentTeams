@@ -1955,6 +1955,12 @@ window.__ModuleLoader__.load({
       .at73-check.note span:first-child{color:inherit;opacity:.6}
       .at73-check.block span{color:var(--at9-warn);opacity:1}
       .at73-draft{width:100%;max-height:42vh;overflow:auto;padding:10px 14px;border:1px solid var(--at9-sea);border-radius:12px;font-size:13px;display:grid;gap:6px;overflow-wrap:anywhere}
+      .at74-project input:not([type=checkbox]){display:block;width:100%;border:1px solid var(--at9-line);border-radius:8px;padding:7px 10px;background:transparent;color:inherit;font:inherit}
+      .at74-project label{display:flex;gap:7px;align-items:baseline;cursor:pointer}
+      .at74-project label input[type=checkbox]{accent-color:var(--at9-sea);flex:none}
+      .at74-project .at74-offers{display:flex;flex-flow:row wrap;gap:6px}
+      .at74-project .at74-offers button{border:1px solid var(--at9-line);padding:5px 9px;border-radius:8px;text-align:left;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+      .at74-project .at74-offers button[aria-pressed=true]{border-color:var(--at9-sea);color:var(--at9-sea)}
       .at73-draft progress{width:100%;accent-color:var(--at9-sea)}
       .at73-draft summary{cursor:pointer;color:var(--at9-sea);font-weight:600;padding:4px 0}
       .at73-draft .at9-row{flex-wrap:wrap}
@@ -6552,6 +6558,7 @@ window.__ModuleLoader__.load({
           picker&&createPortal(picker,anchor.current?.ownerDocument.body||document.body),
           data?.kind==='team'&&data.team===team&&canPost&&allowed&&h(GroupRows,{key:sid,sid,root,data}),
           showBar&&h(TaskBar,{key:JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess}),
+          showBar&&data.qaDiscovery&&h(QaProject,{key:data.qaDiscovery.id,sid,data,id:data.qaDiscovery.id}),
           showBar&&data.qaDraft&&h(QaApproval,{key:data.qaDraft.id,sid,data,id:data.qaDraft.id}),
           canInput&&h(BusyTeamInput,{sid,data,input,useAccess,running:session.running,hasBar:showBar&&projects.some(ongoing43b)}),
           notice&&box('at9-subtle',notice),
@@ -9361,7 +9368,7 @@ window.__ModuleLoader__.load({
           }
           if(!busy)load()
           return ()=>{dead=true;clearTimeout(timer)}
-        },[open,rev,busy,data.qaDraft?.id])
+        },[open,rev,busy,data.qaDraft?.id,data.qaDiscovery?.id])
         const last=useRef(null)
         const act=async(op,params={})=>{
           if(sending.current)return
@@ -9372,7 +9379,7 @@ window.__ModuleLoader__.load({
               if(request.current?.revision!==info.revision)request.current={revision:info.revision,requestId:newMessageId()}
               const result=await call(op,request.current)
               request.current=null
-              tell('已在主会话交给 @'+result.name+(result.action==='prepare'?'，请在主会话查看用例。':'。'))
+              tell(result.action==='choose'?'请在主会话确认测试项目。':'已在主会话交给 @'+result.name+(result.action==='prepare'?'，请在主会话查看用例。':'。'))
             }else{
               await call(op,{version:info.version,...params})
             }
@@ -9381,7 +9388,7 @@ window.__ModuleLoader__.load({
           finally{sending.current=false;lock(false);refreshChecks()}
         }
         const rows=info?.items||[],block=rows.filter(i=>i.level==='block').length
-        const label=block?block+' 项需处理':info?.action==='execute'?'可执行':info?'可启动':'正在检查'
+        const label=info?.choosing?'主会话待确认':block?block+' 项需处理':info?.action==='execute'?'可执行':info?'可启动':'正在检查'
         return h('section',{className:'at18-board at26-fields','aria-label':'浏览器验收'},
           toolHeading('panel','浏览器验收',open,()=>{if(!open){set(null);warn('');tell('')}toggle(!open)},'',span('at9-subtle',open?label:'启动检查')),
           open&&box('at26-fields at-qa',
@@ -9391,8 +9398,9 @@ window.__ModuleLoader__.load({
               h('span',{'aria-label':({ok:'通过',note:'提示',block:'未就绪'})[i.level]},i.level==='ok'?'✓':i.level==='note'?'·':'!'),
               h('b',null,i.name),h('span',null,i.detail)))),
             info?.ready&&box('at9-subtle',info.action==='execute'?'将按当前主会话已确认的范围执行。':
-              info.action==='prepare'?'将把所选仓库、资料和用例节选交给测试成员模型。请在主会话预览确认后执行。':'可以先请测试成员检查缺项，不会访问未确认的网站。'),
-            info?.running?btn('停止验收',()=>act('stop'),'at9-action',busy):
+              info.action==='prepare'?'将把所选仓库、资料和用例节选交给测试成员模型。请在主会话预览确认后执行。':'将先在本机识别项目入口和可用资料，缺项在主会话确认。'),
+            info?.services?.length>0&&!info.running&&btn('停止本次启动的服务 · '+info.services.length,()=>act('stopServices'),'at9-link',busy),
+            info?.choosing?box('at9-subtle','请在主会话确认项目首页和资料。'):info?.running?btn('停止验收',()=>act('stop'),'at9-action',busy):
               btn(busy?'处理中…':'一键启动测试智能体',()=>act('launch'),'at9-primary',busy||!info?.ready||!data.canPost),
             note&&h('div',{role:'status',className:'at-qa-good'},note),
             info?.barrier&&btn('已人工核实无遗留，解除阻塞',()=>{
@@ -9401,6 +9409,52 @@ window.__ModuleLoader__.load({
             info?.version&&!info.foreign&&!info.running&&!info.barrier&&btn('撤销当前验收授权',()=>{
               if(window.confirm('撤销本会话验收授权并停止自动重跑？已交付的报告将保留。'))act('disable')
             },'at9-link',busy)))
+      }
+      function QaProject({sid,data,id}){
+        const [v,set]=useState(null),[url,site]=useState(''),[error,warn]=useState(''),[busy,lock]=useState(false)
+        const [materials,pick]=useState([]),[services,start]=useState([]),[goal,write]=useState('')
+        const call=(op,params)=>api('browserCheck',{...scope72(sid,data),id,op,...params})
+        useEffect(()=>{
+          let dead=false
+          call('discovery').then(next=>{if(!dead){set(next);site(next.sites[0]?.url||'')}}).catch(e=>{if(!dead)warn(e.message)})
+          return ()=>{dead=true}
+        },[id])
+        const submit=async confirmed=>{
+          if(busy)return
+          if(confirmed&&services.length&&!window.confirm('仅对可信项目操作。DSH 将用本机账户运行以下仓库代码，代码可读写文件和访问网络。确认启动？\n\n'+v.services.filter(s=>services.includes(s.id)).map(s=>s.cwd+'\n'+s.command).join('\n\n')))return
+          lock(true);warn('')
+          try{
+            await call(confirmed?'chooseProject':'dismissProject',{url,requirement:goal,materials,services,confirmed,trusted:confirmed&&!!services.length})
+            refresh(sid,true)
+          }catch(e){warn(e.message)}
+          finally{lock(false)}
+        }
+        const choice=(x,row,list,update)=>h('label',{key:x.id},h('input',{type:'checkbox',checked:list.includes(x.id),disabled:busy,
+          onChange:e=>update(e.target.checked?[...list,x.id]:list.filter(id=>id!==x.id))}),row)
+        const d=v?.summary
+        return h('section',{className:'at73-draft at74-project','aria-label':'确认验收项目'},
+          box('at9-row',h('strong',{className:'at9-fill'},'确认验收项目'),btn('取消本次准备',()=>submit(false),'at9-link',busy)),
+          !v&&!error&&span('at9-subtle','正在读取项目…'),
+          v&&h(React.Fragment,null,
+            box('at9-subtle',d.sources+' 份源码 · '+d.changed+' 个变更文件 · '+d.tests+' 份原用例 · '+d.testRepos+' 个用例仓 · '+d.pinned+' 份指定资料'),
+            v.sites.length?box('at74-offers',...v.sites.map((s,i)=>h('button',{type:'button',key:s.url,'aria-pressed':url===s.url,disabled:busy,
+              onClick:()=>{site(s.url);start([])}},i===0?'推荐 · ':'',s.reason,h('br'),s.url))):span('at9-subtle','未识别到首页，请填入实际测试地址。'),
+            h('input',{'aria-label':'测试首页',type:'url',value:url,disabled:busy,placeholder:'测试首页 · 本机地址或 HTTPS',maxLength:500,onChange:e=>{site(e.target.value);start([])}}),
+            v.services.length>0&&h('details',{open:v.services.some(s=>s.canStart&&s.url===url)||undefined},
+              h('summary',null,'本机服务 · '+(services.length?'已选 '+services.length+' 项':'默认复用已启动的服务')),
+              ...v.services.map(s=>s.canStart?choice(s,box('at9-fill',s.command+' · '+s.url,box('at9-subtle',s.cwd)),services,start):
+                h('div',{className:'at9-subtle',key:s.id},s.source+' · '+s.command+' '+s.url)),
+              box('at9-subtle','只勾选需要启动的服务。验收结束、取消草案或满一小时自动停止本次启动的进程。')),
+            h('details',null,h('summary',null,'资料与需求 · '+v.options.length+' 份可选资料'),
+              d.docs.length>0&&box('at9-subtle','仓库参考 · '+d.docs.join('、')),
+              box('at9-subtle',d.specs+' 份接口定义'+(d.skipped?' · '+d.skipped+' 份启动配置未能读取':'')),
+              v.options.length>0&&box('at9-subtle','勾选的交付或知识将加入当前项目资源，后续验收可复用。'),
+              ...v.options.map(x=>choice(x,x.group+' · '+x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':''),materials,pick)),
+              v.ask&&btn('带入最近一条需求',()=>write(v.ask),'at9-link',busy),
+              h('input',{'aria-label':'验收需求',value:goal,disabled:busy,placeholder:'补充本次范围（可选）',maxLength:1200,onChange:e=>write(e.target.value)})),
+            box('at9-subtle','将所选资料和代码节选发送给测试成员模型。确认用例后保存工作区首页。')),
+          error&&h('div',{role:'alert',className:'at9-error'},error),
+          box('at9-row',btn(busy?'处理中…':services.length?'确认启动并生成用例':'确认项目并生成用例',()=>submit(true),'at9-primary',busy||!url.trim()||!v)))
       }
       function QaApproval({sid,data,id}){
         const [state,set]=useState(null),[busy,lock]=useState(false),[error,warn]=useState(''),[rev,reload]=useState(0)
@@ -9596,7 +9650,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.73.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.74.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

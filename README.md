@@ -1,14 +1,14 @@
 # DSH-AgentTeams · 智能体与团队
 
-> **v0.73.0 使用手册**　从[调用链和任务管理](#06-调用链和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
+> **v0.74.0 使用手册**　从[调用链和任务管理](#06-调用链和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
 
 在 DeepSeek Harness（DSH）Web 里选择一个固定团队，就能在原生会话中点名成员、并行分工、核对交付，也能把有依赖关系的工作编排成可审批、可回放、可按版本重跑的多步计划。
 
-**本手册对应 v0.73.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
+**本手册对应 v0.74.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**已发布 v0.72.0（以下安装包不包含本地 v0.73.0 更新）**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.72.0/DSH-AgentTeams-0.72.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.72.0/DSH-AgentTeams-v0.72.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.72.0/DSH-AgentTeams-0.72.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.72.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.72.0)
+**当前发行版 v0.74.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.74.0/DSH-AgentTeams-0.74.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.74.0/DSH-AgentTeams-v0.74.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.74.0/DSH-AgentTeams-0.74.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.74.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.74.0)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 >
@@ -488,7 +488,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 1. 在「我的智能体」使用测试工程师模板创建成员，或为已有成员开启验收能力，加入固定团队。
 2. 确认本机已启用 DSH 浏览器助手。「代码仓库」和「项目资源」沿用会话与工作区设置。指定文档、交付版本、测试用例仓和知识按可见范围使用。
-3. 点击启动后，主会话会点名对应成员。没有合适授权时，在主会话查看生成进度、预览用例、核对目标和数据范围。批准后才执行。无法确认项目位置或网址时，成员先检查缺项。
+3. 点击启动后，插件核对仓库入口、Git 变更与资料。主会话需要确认时，可选择首页或手填地址，补充需求，勾选要加入项目资源的交付和知识。只在信任仓库时确认启动本机 Node 或 Vite 服务。其他命令请在本机核实启动。测试成员生成用例后，在主会话预览、核对数据范围，确认后保存工作区首页并执行。
 4. 已有同一成员的有效授权时，点击即可派发执行。也可以在主会话直接发送「@测试工程师 按当前已批准的用例进行验收，分别汇报 API、页面、失败项和清理结果」。
 5. 在 HTML 或 Markdown 报告里核对接口入参、响应、页面断言、截图和清理结果。核对本轮只修改了自己创建的数据。把待人工核对、未覆盖和失败项分开列出。复测时检查 **工作区知识库** 里保存的操作路径与失败记录。详见[验收指南与可运行示例](docs/browser-acceptance.md)。
 
@@ -505,7 +505,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ## 08 工具索引
 
-下表覆盖 v0.73.0 原生团队群可用的 **16 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
+下表覆盖 v0.74.0 原生团队群可用的 **16 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
 
 | 工具 | 典型调用者 | 输入 | 何时使用 |
 | --- | --- | --- | --- |
@@ -1448,7 +1448,7 @@ node --test tests/*.test.mjs
 
 运行 `node tests/integration.mjs --conversation58 --screenshots` 可在隔离的 DSH Web 中检查图文草稿迁移、连续委派倒序完成、按消息创建团队分支。请按下文配置 DSH 路径。
 
-在 v0.73.0 的 Windows 验证环境中，上述套件共 **715 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
+在 v0.74.0 的 Windows 验证环境中，上述套件共 **721 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
 
 **集成测试** 需要可用的 DSH 安装。默认读取当前目录的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。若安装在其他位置，可用下面的 PowerShell 示例设置当前进程的 `DSH_BIN`，将路径改成实际的 `lib/bin.js`，不要填 `dsh.cmd` 或插件目录。
 
@@ -1489,7 +1489,7 @@ node tests/resume-integration.mjs --deadlines
 
 ### 源码定位
 
-遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.73.0 的源码根目录。
+遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.74.0 的源码根目录。
 
 | 模块 | 主要文件 | 查什么 |
 | --- | --- | --- |
@@ -1518,6 +1518,7 @@ node tests/resume-integration.mjs --deadlines
 
 | 版本阶段 | 阅读旧截图或旧教程时需要知道的变化 |
 | --- | --- |
+| v0.74.0 | 自动识别测试首页和本机服务，主会话推荐资料、确认启动，验收结束释放临时服务 |
 | v0.73.0 | 测试工程师手册、启动检查、一键派发、主会话预览与授权 |
 | v0.72.0 | 依据业务证据退回原开发任务，至多两次自动复测，报告和复盘归档 |
 | v0.71.0 | 验收流程、步骤证据、异常定位与按模块续跑 |

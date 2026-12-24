@@ -90,7 +90,9 @@ export async function collect(room,r,p,requirements,baseline,phase,signal){
     // Use pinned resources first. Extra suggestions are confined to the
     // selected code repository and never add unrelated chat attachments.
     const automatic=p.autoMaterials&&!context.settings.include.some(x=>!!x.test===(kind==='tests'))
-    const matches=automatic?choices.filter(c=>c.group==='代码仓库'&&(kind==='tests'?c.test:c.suggested)):[]
+    const priority=new Map((p.focusFiles||[]).map((id,i)=>[id,i]))
+    const matches=automatic?choices.filter(c=>c.group==='代码仓库'&&(kind==='tests'?c.test:!c.test&&(c.suggested||priority.has(c.id))))
+      .sort((a,b)=>(priority.get(a.id)??Infinity)-(priority.get(b.id)??Infinity)):[]
     if(matches.length>12)warnings.push((kind==='tests'?'原测试用例':'设计文档')+'自动引用前 12 份，可在项目资源中指定优先资料。')
     const rows=p[kind]||matches.slice(0,12).map(({id})=>({id}))
     need(Array.isArray(rows)&&rows.length<=12,'每类最多选取 12 份资料')

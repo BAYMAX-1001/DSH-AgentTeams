@@ -26,7 +26,7 @@ import {BrowserChecks} from './browser-check.js'
 import {workspaceResources} from './workspace-resources.js'
 import {projectReferences} from './project-references.js'
 import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
-import {draftFor,handbook} from './acceptance-launch.js'
+import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
 import {repositoryBinding} from './repository-binding.js'
 import {sessionActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
@@ -164,7 +164,9 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'sessionInfo': {
       const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
       if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
-        const job=draftFor(env.browser,{session:p.session,bindingId:data.bindingId,team:data.team})
+        const scope={session:p.session,bindingId:data.bindingId,team:data.team}
+        const job=draftFor(env.browser,scope),proposal=proposalFor(env.browser,scope)
+        if(proposal)data.qaDiscovery={id:proposal.id}
         if(job)data.qaDraft={id:job.id,percent:job.state.percent,failed:!!job.state.error}
       }
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')

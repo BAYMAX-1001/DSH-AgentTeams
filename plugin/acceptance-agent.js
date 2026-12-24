@@ -2,7 +2,7 @@ import {need,field} from './store.js'
 import {testDesigner,redact} from './team-generation.js'
 import {acceptanceReview} from './workspace-knowledge.js'
 
-import {handbook,draftFor} from './acceptance-launch.js'
+import {handbook,draftFor,proposalFor} from './acceptance-launch.js'
 export const acceptanceGuide=handbook||'验收手册未加载，请修复插件安装后再执行。'
 const scopeOf=r=>JSON.stringify([r.workspaceId,r.workspace,r.team])
 const identity=r=>({session:r.session,bindingId:r.bindingId,team:r.team})
@@ -73,6 +73,12 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const p=browser.project(key)
   const op=args.op
   need(['status','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  const project=proposalFor(browser,r)
+  if(project){
+    need(op==='status','用户尚未确认本次项目和测试范围')
+    return JSON.stringify({approved:false,awaitingProject:true,summary:project.summary,
+      next:'请用户在主会话确认项目首页、资料和启动方式。不要运行项目命令或在等待期间重复查询。'})
+  }
   const draft=draftFor(browser,r)
   if(draft&&draft.launch.config.tester===actor.id&&(op==='status'||op==='run')){
     need(op==='status','本次用例尚未确认')

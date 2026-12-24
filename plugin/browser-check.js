@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {testerAuthorized} from './acceptance-agent.js'
 import {launchAction} from './acceptance-launch.js'
+import {stopServices,serviceKey} from './acceptance-services.js'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -89,6 +90,7 @@ export class BrowserChecks{
     this.room=room;this.db=room.db;this.execute=execute
     this.generations=new Generation(room)
     this.launching=new Set()
+    this.proposals=new Map();this.services=new Map()
     initLocations(this.db)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_controls(path TEXT PRIMARY KEY,home TEXT,url TEXT,mode TEXT,updated INTEGER)')
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_reviews(path TEXT PRIMARY KEY,home TEXT,target TEXT,text TEXT,updated INTEGER)')
@@ -103,6 +105,8 @@ export class BrowserChecks{
   }
   async close(){
     this.generations.close()
+    this.proposals.clear()
+    for(const key of this.services.keys())stopServices(this,key)
     this.closed=true;clearInterval(this.timer)
     for(const job of this.jobs.values())job.ctrl.abort()
     await Promise.allSettled([...this.jobs.values()].map(j=>j.done).concat(this.timerJob||[]))
@@ -116,7 +120,7 @@ export class BrowserChecks{
   async handle(p){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
-    if(['readiness','launch','acceptDraft','dismissDraft'].includes(p.op))return launchAction(this,r,p)
+    if(['readiness','launch','acceptDraft','dismissDraft','discovery','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
     if(foreign&&['approved','forget','disable','run','resume','stop','acknowledge'].includes(p.op))
@@ -296,7 +300,10 @@ export class BrowserChecks{
         run.diagnosis=diagnose(run)
         job.trace.finish()
       }
-    }).finally(()=>this.jobs.delete(key))
+    }).finally(()=>{
+      this.jobs.delete(key)
+      stopServices(this,serviceKey(r))
+    })
     return job.done
   }
   async perform(key,project,r,job,reason,day){
