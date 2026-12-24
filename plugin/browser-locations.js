@@ -8,6 +8,7 @@ import {validateTarget} from './browser-journey.js'
 // Preferences belong to the workspace. Execution authorization remains tied
 // to a separate, reviewed plan and cannot be edited by saving this form.
 export function initLocations(db){
+  db.db.exec("CREATE TABLE IF NOT EXISTS workspace_resources(home TEXT PRIMARY KEY,version TEXT NOT NULL,content TEXT NOT NULL)")
   db.db.exec("CREATE TABLE IF NOT EXISTS session_repositories(home TEXT NOT NULL,session TEXT NOT NULL,repo TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(home,session));"+
     "CREATE TABLE IF NOT EXISTS workspace_git(home TEXT PRIMARY KEY,url TEXT NOT NULL);"+
     "CREATE TABLE IF NOT EXISTS repository_checkouts(home TEXT NOT NULL,url TEXT NOT NULL,repo TEXT NOT NULL,PRIMARY KEY(home,url))")
@@ -102,6 +103,15 @@ function sessionBinding(room,r,repo){
   const session=field(r.session||r.sessionId,128)
   room.db.sql('INSERT OR REPLACE INTO session_repositories VALUES(?,?,?,?)',homeKey(r),session,repo,randomUUID())
 }
+// Register directories without implicitly redirecting a session, changing
+// the default repository or authorizing execution against any site.
+export function registerResourceFolder(room,r,path){
+  const {row}=preference(room,r)
+  const count=row.folders.length
+  const id=pick(room,r,row,{path})
+  if(row.folders.length!==count)persist(room,r,row,row.repo||'',row.url||'')
+  return id
+}
 export function rememberCheckout(room,r,url,path){
   const {row,git,repo}=preference(room,r)
   need(url===git&&repo===REMOTE,'仓库绑定已更改，请重新核对')
@@ -146,6 +156,8 @@ export function saveLocation(room,r,p,project){
     need(!room.db.get("SELECT 1 FROM browser_projects WHERE json_extract(content,'$.approved.ai.repo')=? OR json_extract(content,'$.scanRepo')=?",id,id),
       '该目录仍供已授权的验收使用，请先取消授权或确认其他项目')
     need(!room.db.get('SELECT 1 FROM session_repositories WHERE home=? AND repo=?',homeKey(r),id),'仍有会话绑定此目录，请先解除会话绑定')
+    need(!room.db.get("SELECT 1 FROM workspace_resources w,json_each(w.content,'$.repos') m WHERE w.home=? AND json_extract(m.value,'$.id')=?",homeKey(r),id),
+      '项目资源仍在使用此目录，请先移除仓库绑定')
     row.folders=row.folders.filter(x=>x.id!==id)
     room.db.sql('DELETE FROM repository_checkouts WHERE home=? AND repo=?',homeKey(r),id)
     persist(room,r,row,row.repo===id?'':row.repo||'',row.url)

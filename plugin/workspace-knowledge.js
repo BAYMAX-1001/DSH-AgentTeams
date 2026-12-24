@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto'
+import {redact as redactReview} from './team-generation.js'
 import {mkdirSync,writeFileSync,renameSync,rmSync,existsSync,lstatSync,readFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {need} from './store.js'
@@ -80,6 +81,22 @@ export function review(db,r,c,run,round,idx,previous){
   if(round.uncertain||round.remaining?.length)lines.push('清理结果待核查。')
   const path=local(r)+'/browser/reviews/'+run.id+'-'+(idx+1)+'.md'
   const text=['# 页面验收复盘',run.started+' · '+new URL(c.url).origin+' · 第 '+(idx+1)+' 轮',...lines].join('\n\n')
+  write(db,path,text)
+  db.sql('INSERT OR REPLACE INTO browser_reviews VALUES(?,?,?,?,?)',path,homeKey(r),target(c),text,Date.now())
+}
+export function acceptanceReview(db,r,c,run){
+  const path=local(r)+'/browser/reviews/'+run.id+'-summary.md'
+  const lines=['# 验收复盘',run.started+' · '+new URL(c.url).origin+' · '+run.status,
+    '验收记录 '+run.id+(run.sourceId?' · 续跑自 '+run.sourceId:'')]
+  if(run.selected)lines.push('仅验证选定范围，未重跑的模块请查阅原报告。')
+  for(const [i,round] of run.rounds.entries()){
+    const items=round.items||[],failed=items.filter(a=>!a.ok)
+    lines.push('第 '+(i+1)+' 轮 · '+(items.length-failed.length)+' / '+items.length+' 步通过')
+    for(const item of failed.slice(0,6))lines.push(redactReview([item.layer,item.label||item.key,item.error||'未通过'].join(' · ')).slice(0,240))
+    if(round.uncertain||round.remaining?.length)lines.push('测试数据清理待人工核查。')
+  }
+  if(run.diagnosis?.label)lines.push(run.diagnosis.label+' · '+(run.diagnosis.hint||''))
+  const text=lines.join('\n\n')
   write(db,path,text)
   db.sql('INSERT OR REPLACE INTO browser_reviews VALUES(?,?,?,?,?)',path,homeKey(r),target(c),text,Date.now())
 }

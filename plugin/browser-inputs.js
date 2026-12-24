@@ -1,14 +1,16 @@
+import {createHash} from 'node:crypto'
 import {extractDocument,supported,limit} from './document-text.js'
 export {extractDocument}
-import {field,need} from './store.js'
+import {field,need,Notice} from './store.js'
 import {fingerprint,homeKey} from './workspace-knowledge.js'
 import {repository,locations,homepage} from './browser-locations.js'
 import {indexProject,readProjectText,projectTextChunks} from './project-index.js'
 import {moduleSettings,selectedModules} from './browser-modules.js'
-import {scanProject} from './browser-project.js'
+import {deliveryChoices,fileId,isExcluded,knowledgeChoices,readKnowledge,workspaceResourceRevision} from './workspace-resources.js'
+import {resourceContext,scanResources} from './browser-resource-scan.js'
+import {designEvidence} from './browser-design.js'
 
 const designName=/(设计|需求|规格|原型|架构|接口说明|方案|产品说明|design|requirements?|specification|(?:^|[^a-z])prd\b)/i
-const testName=/(测试|用例|回归|test|cases?|regression|\.feature$)/i
 function relevance(name,body,scan){
   const sample=body.slice(0,12000)
   const terms=sample.match(/验收标准|接口定义|功能设计|交互设计|数据模型|业务流程|页面设计|测试范围|请求参数|返回字段|功能需求|需求分析|用户故事|产品需求|技术方案|API\s+specification|acceptance criteria|(?:GET|POST|PUT|PATCH|DELETE)\s+\/[a-z]/gi)||[]
@@ -24,39 +26,40 @@ async function deliveryText(room,r,file){
   return extractDocument(file.name,Buffer.from(doc.data,'base64'))
 }
 export async function catalog(room,r,repo,{signal,refresh=false}={}){
+  repo??=locations(room,r).repo
   const root=repository(room,r,repo)
   const index=await indexProject(root,{db:room.db,scope:homeKey(r),signal,refresh})
+  const context=await resourceContext(room,r,index,repo,signal)
+  const {settings,resourceSummary,pinned}=context
   let feed=[],warning=''
-  try{feed=await room.group.feed(r.session,r.bindingId)}
+  try{feed=await deliveryChoices(room,r)}
   catch{warning='交付中心暂时不可用，仍可使用本地资料或上传文件。'}
   const choices=[],seen=new Set()
   let inspected=0
-  for(const m of feed.reverse()){
-    if(m.deleted||!(m.kind==='reply'||m.mine||m.key.startsWith('a:')))continue
-    for(const f of m.media||[]){
-      const ordinal=m.fileVersions?.[f.index]
-      if(!ordinal||!supported.test(f.name)||f.bytes>limit)continue
-      const ref={key:m.key,run:m.run,version:m.version,index:f.index,ordinal}
-      const test=testName.test(f.name)
-      const first=!seen.has(f.name)
-      seen.add(f.name)
-      const choice={name:f.name,id:fingerprint(ref),ref,shared:m.kind!=='reply',group:'交付中心',ordinal,test,suggested:false}
-      if(first&&!test&&inspected++<12){
-        try{choice.suggested=relevance(f.name,await deliveryText(room,r,choice))}
-        catch{choice.unverified=true}
-      }
-      choices.push(choice)
+  const fixed=new Set([...settings.include,...pinned].map(x=>x.id))
+  for(const choice of feed){
+    if(!choice.supported||isExcluded(settings,choice)||fixed.has(choice.id))continue
+    const first=!seen.has(choice.name)
+    seen.add(choice.name)
+    choice.suggested=false
+    if(first&&!choice.test&&inspected++<12){
+      try{choice.suggested=relevance(choice.name,await deliveryText(room,r,choice))}
+      catch{choice.unverified=true}
     }
+    choices.push(choice)
   }
   const found=choices.some(c=>c.suggested)
-  for(const s of index.files)if((s.kind==='doc'||s.kind==='test')&&(!s.binary||supported.test(s.name)&&s.size<=limit)){
-    choices.push({name:s.name,id:fingerprint([root,s.name]),group:'代码仓库',test:s.kind==='test',
+  for(const s of context.repos[0].index.files)if((s.kind==='doc'||s.kind==='test')&&(!s.binary||supported.test(s.name)&&s.size<=limit)){
+    const id=fileId(index.root,s.name)
+    if(fixed.has(id))continue
+    choices.push({name:s.name,id,group:'代码仓库',test:s.kind==='test',
       suggested:!found&&s.kind==='doc'&&designName.test(s.name)})
   }
-  return {choices,index,root,warning,count:index.stats.kinds.code||0,limited:!index.complete}
+  return {choices,index,root,warning,count:context.repos[0].index.files.filter(f=>f.kind==='code').length,
+    limited:context.repos.some(x=>!x.index.complete),resourceSummary,context,feed}
 }
-export async function repositoryDoc(index,name,signal){
-  const file=index.files.find(f=>f.name===name&&(f.kind==='doc'||f.kind==='test'))
+export async function repositoryDoc(index,name,signal,asTest=false){
+  const file=index.files.find(f=>f.name===name&&(asTest||f.kind==='doc'||f.kind==='test'))
   need(file,'所选资料已变更，请重新识别')
   // The scanner collects assertions from the entire local text. Keep a
   // small preview here so many selected documents cannot crowd out code.
@@ -74,7 +77,7 @@ export async function repositoryDoc(index,name,signal){
 }
 export async function collect(room,r,p,requirements,baseline,phase,signal){
   const repo=field(p.repo??locations(room,r).repo,128)
-  const {choices,index,root,warning}=await catalog(room,r,repo,{signal})
+  const {choices,index,root,warning,context,feed}=await catalog(room,r,repo,{signal})
   const settings=moduleSettings(room,r,index)
   need(p.revision===undefined||p.revision===settings.revision,'模块设置已变化，请重新识别')
   const modules=selectedModules(index,settings.paths)
@@ -118,8 +121,16 @@ export async function collect(room,r,p,requirements,baseline,phase,signal){
     }
   }
   phase(38,'增量分析所选模块、接口与页面')
+  const resourceInfo=await resourceMaterials(room,r,context,feed,signal)
+  for(const doc of resourceInfo.materials){
+    refs.push(doc.ref)
+    meta.push(doc.meta)
+  }
+  if(resourceInfo.materials.length||context.repos.length>1)warnings.push(context.resourceSummary.text)
+  if(resourceInfo.skipped)warnings.push(resourceInfo.skipped+' 份自动发现的用例为空、不可读或含敏感信息，未发送。')
+  if(resourceInfo.materials.some(x=>x.ref.partial))warnings.push('部分项目资料较长，模型使用节选；请在预览中核对覆盖范围。')
   const includeNames=meta.filter(x=>x.source==='代码仓库').map(x=>x.name)
-  const scan=await scanProject(root,requirements,baseline,{index,signal,modules:modules??index.modules.map(m=>m.path),includeNames})
+  const scan=await scanResources(context,requirements,baseline,{signal,modules:modules??index.modules.map(m=>m.path),includeNames})
   const evidence=new Map(scan.sources.filter(s=>s.doc||s.test).map(s=>[s.name,s.evidence]))
   for(const [i,item] of meta.entries())if(item.source==='代码仓库'&&evidence.has(item.name))
     refs[i].evidence=evidence.get(item.name)
@@ -132,5 +143,78 @@ export async function collect(room,r,p,requirements,baseline,phase,signal){
   for(const [i,ref] of refs.entries())if(ref.doc&&!relevance(meta[i].name,ref.text,scan))
     warnings.push('「'+meta[i].name+'」未找到明确的项目接口或设计特征，请核对关联性。')
   scan.warnings=[...(scan.warnings||[]),...warnings]
-  return {refs,meta,repo,root,scan,mode,modules,revision:settings.revision,url}
+  return {refs,meta,repo,root,scan,mode,modules,revision:settings.revision,url,resourceRevision:context.settings.version,
+    resourceDigest:resourceInfo.digest,checkResources:context.check}
+}
+
+export async function resourceMaterials(room,r,context,feed,signal){
+  const {settings,pinned,locked}=context
+  const materials=[]
+  if(!settings.version)return {materials}
+  const notes=settings.include.some(c=>c.kind==='knowledge')?knowledgeChoices(room,r):[]
+  const deliveries=settings.include.some(c=>c.kind==='delivery')?(feed??await deliveryChoices(room,r)):[]
+  const preview=Math.floor(8*1024*1024/Math.max(1,pinned.length+settings.include.filter(x=>x.kind!=='file').length))
+  let skipped=0
+  const append=(item,source,text,hash=fingerprint(text),partial=false,evidence)=>{
+    need(text?.trim(),'所选项目资料为空，请核对项目资源')
+    const kind=item.test?'tests':'design'
+    const name=item.name
+    const cost=Math.min(preview,text.length,112*1024)
+    const ref={name:source+' / '+name,text:text.slice(0,cost),doc:!item.test,test:!!item.test,auto:!!item.auto,partial:partial||text.length>cost}
+    if(evidence)ref.evidence=evidence
+    else if(text.length>cost){
+      const parser=designEvidence(ref)
+      parser.visit(text)
+      ref.evidence=parser.finish()
+    }
+    materials.push({ref,meta:{kind,name,source,id:item.id,version:item.version,hash}})
+  }
+  for(const item of settings.include){
+    signal?.throwIfAborted()
+    if(item.kind==='knowledge'){
+      const note=notes.find(n=>n.id===item.id&&n.version===item.version)
+      need(note,'所选知识的版本或可见范围已变化，请在项目资源中重新选择')
+      append(note,note.group,readKnowledge(room,r,note))
+    }else if(item.kind==='delivery'){
+      const doc=deliveries.find(d=>d.supported&&d.id===item.id&&d.ordinal===item.ordinal)
+      need(doc,'所选交付版本已变化，请在项目资源中重新选择')
+      append(doc,doc.group+' · 第 '+doc.ordinal+' 版',await deliveryText(room,r,doc))
+    }
+  }
+  for(const item of pinned){
+    signal?.throwIfAborted()
+    try{
+      const doc=await indexedMaterial(item,signal)
+      if(item.auto&&!doc.text.trim()){skipped++;continue}
+      append(item,item.group,doc.text,doc.hash,doc.partial,doc.evidence)
+    }catch(e){
+      signal?.throwIfAborted()
+      if(item.auto&&['ESECRET','EBINARY','EACCES','EPERM','EBUSY'].includes(e?.code)){skipped++;continue}
+      if(e instanceof Notice)throw new Notice('项目资源「'+item.name+'」读取失败，'+e.message)
+      throw e
+    }
+  }
+  need(workspaceResourceRevision(room,r)===settings.version,'项目资源已变化，请重新生成')
+  return {materials,skipped,digest:fingerprint([locked,materials.map(x=>x.meta)])}
+}
+
+// Extract assertions from the whole document, even when only a short
+// excerpt fits the model budget. Never import or run test scripts.
+async function indexedMaterial(item,signal){
+  const file=item.file
+  const parser=designEvidence({name:item.name,test:item.test,doc:!item.test})
+  const hash=createHash('sha256'),limitText=112*1024
+  let text='',tail='',size=0
+  function add(chunk){
+    hash.update(chunk)
+    size+=chunk.length
+    if(text.length<limitText)text+=chunk.slice(0,limitText-text.length)
+    const sample=tail+chunk,cut=Math.max(0,sample.length-512)
+    parser.visit(sample,cut)
+    tail=sample.slice(cut)
+  }
+  if(file.binary)add(await readProjectText(item.index.root,file,{signal,maxBytes:limit}))
+  else for await(const chunk of projectTextChunks(item.index.root,file,{signal}))add(chunk)
+  parser.visit(tail)
+  return {text,hash:hash.digest('hex'),partial:size>text.length,evidence:parser.finish()}
 }

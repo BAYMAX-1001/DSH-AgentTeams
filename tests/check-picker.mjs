@@ -68,6 +68,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(button('标准模式'))
       await wait(380)
     }
+    // A late preset refresh on Windows can close the menu after the first click.
+    if(!await read(options+'.length'))await click(button('团队 · '+first))
     await click(option('团队 · '+second))
     await until(paired(second))
     console.log('Preset → workspace OK',second)
@@ -587,9 +589,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     assert.ok(!before.some(w=>resolve(w.path)===external))
     const d=await demo()
     try{
-      const within="document.querySelector('.at-qa')"
+      const within="document.querySelector('section[aria-label=浏览器验收] .at-qa')"
       await until(within+"?.querySelector('input[type=url]')!=null")
-      await read("(()=>{const el="+within+".querySelector('input[type=url]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(d.url)+");el.dispatchEvent(new Event('input',{bubbles:true}))})()")
+      const resources="document.querySelector('section[aria-label=项目资源]')"
+      await click(resources+".querySelector('button')")
+      await until(resources+".querySelector('summary')!=null")
+      await click(resources+".querySelector('summary')")
+      await read("(()=>{const el="+resources+".querySelector('input[type=url]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(d.url)+");el.dispatchEvent(new Event('input',{bubbles:true}))})()")
+      await until(button('保存项目资源')+"?.disabled===false")
+      await click(button('保存项目资源'))
+      await until(resources+".innerText.includes('已保存到当前工作区')")
+      await click(resources+".querySelector('button')")
+      await click(button('本地'))
+      await until(within+"?.querySelector('input[type=url]')?.value==="+JSON.stringify(d.url))
+      console.log('Workspace resource environment persisted and applied')
       await click(button('＋ 选择其他目录'))
       const fillRepo="document.querySelector('input[aria-label=代码仓库绝对路径]')"
       await until(fillRepo+"!=null")
@@ -627,6 +640,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(button('保存范围'))
       await until(within+".innerText.includes('按所选模块分析')")
       console.log('Module scope saved, homepage-only mode verified and source selection restored')
+      const tester="[..."+within+".querySelectorAll('select')].find(el=>el.closest('label')?.innerText.includes('测试智能体'))"
+      await until(tester+"?.options.length===2")
+      await read("(()=>{const el="+tester+";el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}))})()")
+      await until(within+".innerText.includes('@看图')")
       await read("(()=>{const el="+within+".querySelector('input[type=file]');const d=new DataTransfer();d.items.add(new File(['INVALID-SCENARIO-53 验证任务列表增删改查及分页'],'错误样例.md'));d.items.add(new File(['业务范围'],'业务范围.txt'));el.files=d.files;el.dispatchEvent(new Event('change',{bubbles:true}))})()")
       await until(button('AI 生成测试用例')+'.disabled===false')
       await click(button('AI 生成测试用例'))
@@ -653,11 +670,27 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(button('确认并保存')+'?.disabled===false')
       await click(button('确认并保存'))
       await until(button('立即验收')+"?.disabled===false")
+      await until(button('调整配置与资料')+"!=null")
+      assert.equal(await read(within+".querySelectorAll('input[type=file]').length"),0)
       await click(button('立即验收'))
       await until(within+".innerText.includes('已完成断言与清理')")
       assert.deepEqual(d.rows.map(x=>x.id),['1','2'])
       console.log('DSH user interface scan → confirm → run → report OK')
+      const trace=within+".querySelector('.at72-trace')"
+      await click(trace+".querySelector('.at72-heading')")
+      await until(trace+".querySelectorAll('.at72-flow button').length>=6")
+      await click(trace+".querySelector('.at72-flow button')")
+      await until(trace+".innerText.includes('接口请求与响应')")
+      await click("[..."+trace+".querySelectorAll('.at72-flow button')].find(b=>b.innerText.includes('UI'))")
+      await click(button('查看截图'))
+      await until(trace+".querySelector('img')?.naturalWidth>0")
       await click(toggle)
+      const delivery="document.querySelector('section[aria-label=交付中心]')"
+      await click(delivery+".querySelector('button')")
+      await click(delivery+".querySelector('.at72-library summary')")
+      await until(delivery+".innerText.includes('report.html')")
+      await click(delivery+".querySelector('button')")
+      console.log('Tester member, trace steps, screenshot and delivery verified')
       const knowledge="document.querySelector('section[aria-label=知识库]')"
       await click(knowledge+".querySelector('.at26-knowledge')")
       await until(knowledge+"?.querySelector('input[type=file]')?.disabled===false")

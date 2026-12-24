@@ -117,9 +117,14 @@ test('browser check reworks only the pinned member twice and preserves evidence 
   const task=await f.room.sessionPost(root.session,{text:'@设计 支持查询',requestId:'dev'})
   await f.wait(task.thread)
   writeFileSync(join(f.root,'alpha','page.html'),'<input data-testid="query">')
+  writeFileSync(join(f.root,'alpha','api.js'),"app.get('/api/tasks',list);app.post('/api/tasks',create);app.delete('/api/tasks/:id',remove)")
   const checks=new BrowserChecks(f.room,async(config,emit)=>{
-    emit({key:'search',label:'查询',ok:false,error:'未匹配',requests:[]})
-    return {failure:'search',remaining:[]}
+    const title=config.tag+'-0-api'
+    emit({root:'/api/tasks',layer:'API',key:'api-create',label:'创建',ok:true,
+      requests:[{method:'POST',path:'/api/tasks',status:201,input:{title},output:{id:1,title}}]})
+    emit({root:'/api/tasks',layer:'API',key:'api-search',label:'查询',ok:false,error:'查询未命中本轮数据',
+      requests:[{method:'GET',path:'/api/tasks',status:200,output:{items:[]}}]})
+    return {failure:'api-search',remaining:[],uncertain:false}
   })
   checks.ready=async()=>true
   const call=(op,p)=>checks.handle({session:root.session,team:f.team,bindingId:root.bindingId,op,...p})

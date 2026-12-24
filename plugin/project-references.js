@@ -1,0 +1,179 @@
+import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
+import {join,relative,resolve} from 'node:path'
+import {need,field} from './store.js'
+import {gate,veto} from './policy.js'
+import {fingerprint,homeKey} from './workspace-knowledge.js'
+import {filePathId,resourcesFor} from './workspace-resources.js'
+import {bindingInfo,locations,repository} from './browser-locations.js'
+import {safeForRecall} from './group-memory.js'
+import {projectPath} from './project-locator.js'
+import {checkedProjectText,projectFileKind,regular,version} from './project-index-files.js'
+
+const stale='项目资料或会话已变化，请刷新后重试'
+const clip=(value,n)=>String(value||'').slice(0,n).replace(/[\uD800-\uDBFF]$/,'')
+const scope=r=>fingerprint([homeKey(r),r.bindingId,r.team,r.session])
+const empty={repos:[],include:[],exclude:[]}
+export function initReferences(db){
+  db.db.exec(`CREATE TABLE IF NOT EXISTS project_references(
+    id TEXT PRIMARY KEY,scope TEXT NOT NULL,run TEXT NOT NULL,anchor TEXT NOT NULL,
+    actor TEXT NOT NULL,at INTEGER NOT NULL,read INTEGER NOT NULL,entry TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS project_references_task ON project_references(scope,run,anchor,at);`)
+}
+export function sourceRepos(room,r,selection){
+  const current=bindingInfo(room,r),repos=[]
+  if(current?.path)repos.push({name:'当前代码仓',path:current.path,id:locations(room,r).repo,role:'current'})
+  for(const item of selection.repos){
+    if(!item.path)continue
+    // Removed locations and changed links invalidate a saved selection.
+    try{if(relative(repository(room,r,item.id),item.path))continue}catch{continue}
+    const shared=repos.find(p=>!relative(p.path,item.path))
+    if(shared){shared.alias=item.id;shared.role=item.role;continue}
+    repos.push(item)
+  }
+  // A test folder may sit inside the main repository. Resolve a selection
+  // against its own configured root to enforce it through either route.
+  const rules=new Map()
+  for(const entry of selection.include)if(entry.pathId)rules.set(entry.pathId,entry.version)
+  for(const entry of selection.exclude)if(entry.pathId)rules.set(entry.pathId,false)
+  return repos.map(p=>({...p,rules}))
+}
+function match(entry,kind,key,index){
+  if(entry.kind!==kind)return false
+  if(kind==='knowledge')return entry.id===key
+  if(kind==='delivery')return entry.key===key&&entry.index===index
+  return (entry.repo===key.id||key.alias&&entry.repo===key.alias)&&entry.name===index
+}
+export function allowedSource(selection,kind,key,index,stamp){
+  if(kind==='file'&&key.rules){
+    if(!key.rules.size)return true
+    const rule=key.rules.get(filePathId(key.path,index))
+    return rule===undefined||rule===stamp
+  }
+  if(selection.exclude.some(entry=>match(entry,kind,key,index)))return false
+  const pinned=selection.include.find(entry=>match(entry,kind,key,index))
+  return !pinned||pinned.version===stamp
+}
+
+// A synchronous context callback cannot await an index build. Only read
+// small, already-located text files from a fully authorized active session.
+// Verify the path and descriptor on both sides of the read.
+export function sourceFile(root,name,excerpt=false,allowed){
+  if(!projectPath(name)||!projectFileKind(name))return
+  const path=join(root,name)
+  let fd
+  try{
+    const inspect=()=>{
+      const st=lstatSync(path,{bigint:true})
+      if(regular(st)&&!relative(realpathSync.native(path),path)&&resolve(root)===realpathSync.native(root))return st
+    }
+    const st=inspect()
+    if(!st)return
+    const stamp=version(st)
+    if(allowed&&!allowed(stamp))return
+    if(!excerpt||st.size>65536n||!st.size)return {stamp}
+    fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
+    const unchanged=()=>version(fstatSync(fd,{bigint:true}))===stamp&&version(inspect())===stamp
+    if(!unchanged())return
+    const buffer=Buffer.alloc(Number(st.size))
+    if(readSync(fd,buffer,0,buffer.length,0)!==buffer.length||!unchanged())return
+    try{
+      const text=checkedProjectText(new TextDecoder('utf-8',{fatal:true}).decode(buffer))
+      if(safeForRecall(text))return {stamp,text:clip(text,550)}
+    }catch{/* Sensitive or binary files remain name-only hints. */}
+    return {stamp}
+  }catch{return}
+  finally{if(fd!==undefined)closeSync(fd)}
+}
+export function sourceEntry(repo,name,stamp){
+  const type=projectFileKind(name)
+  const kind=type==='test'||repo.role==='test'?'test':type==='doc'?'document':'code'
+  return {kind,name,repo:repo.id,root:fingerprint(repo.path),source:safeForRecall(repo.name)?repo.name:'项目仓库',stamp}
+}
+export function traceSources(group,r,actor,{run='',anchor=''}={}){
+  const selection=resourcesFor(group.room,r)||empty
+  const allowed=(...args)=>allowedSource(selection,...args)
+  const selected=(...args)=>selection.include.some(row=>match(row,...args))
+  const record=(entry,text)=>{
+    if(!anchor||!entry.name||!safeForRecall(entry.name))return
+    const home=scope(r)
+    // Repeated prompt composition and subsequent tool reads coalesce for
+    // the same source version. A different revision gets a separate row.
+    const id=fingerprint([home,run,anchor,actor.id,entry.kind,entry.key,entry.index,entry.root,entry.name,entry.stamp])
+    const read=typeof text==='string'&&text.length>0
+    let excerpt=''
+    if(read&&safeForRecall(text)){
+      try{excerpt=clip(checkedProjectText(text),1000)}catch{/* Keep metadata only. */}
+    }
+    const value=JSON.stringify({...entry,excerpt})
+    group.db.sql(`INSERT INTO project_references VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET read=1,entry=excluded.entry,at=excluded.at
+      WHERE excluded.read=1 AND (project_references.read=0 OR length(excluded.entry)>length(project_references.entry))`,
+      id,home,run,anchor,actor.id,Date.now(),Number(read),value)
+  }
+  return {selection,allowed,selected,record,
+    knowledge(row,text){
+      record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
+        source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text)
+    },
+    delivery(key,index,name,stamp,text){
+      record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text)
+    }}
+}
+
+function state(group,r,actor,selection,entry,repos,attachments){
+  if(veto(actor,'group_history',{}))return 'unavailable'
+  const {kind,name,key,index,stamp}=entry
+  let current
+  if(kind==='knowledge'){
+    if(veto(actor,'group_knowledge',{}))return 'unavailable'
+    current=group.memory.reference(r,actor.id,key)?.version
+    if(!allowedSource(selection,kind,key,undefined,stamp))return 'unavailable'
+  }else if(kind==='delivery'){
+    if(veto(actor,'group_read_attachment',{})||veto(actor,'read',{})||!allowedSource(selection,kind,key,index,stamp))return 'unavailable'
+    const item=attachments.find(m=>m.key===key&&!m.deleted&&m.media?.some(f=>f.index===index&&f.name===name))
+    current=item?.version
+  }else{
+    if(veto(actor,'group_project',{})||veto(actor,'read',{}))return 'unavailable'
+    const repo=repos.find(p=>p.id===entry.repo&&fingerprint(p.path)===entry.root)
+    if(!repo||!allowedSource(selection,'file',repo,name,stamp))return 'unavailable'
+    current=sourceFile(repo.path,name)?.stamp
+  }
+  return current==null?'unavailable':current===stamp?'current':'changed'
+}
+
+export async function projectReferences(room,p){
+  const sid=field(p.session??p.sid,128),binding=field(p.bindingId,128)
+  const run=field(p.run||'',160,true),anchor=field(p.anchor||'',220,true),id=field(p.id||'',64,true)
+  need(run||anchor,'请选择一个任务或问题')
+  const group=room.group,check=()=>{
+    const r=group.current(sid,binding)
+    need(r.team===p.team,stale)
+    return r
+  }
+  const before=check()
+  await room.sessions.check(sid,p.team)
+  const rows=room.db.all(`SELECT id,actor,anchor,run,entry,read,at FROM project_references WHERE scope=? AND run=?
+    AND (?='' OR anchor=?) AND (?='' OR id=?) ORDER BY read DESC,at DESC,rowid LIMIT 100`,scope(before),run,anchor,anchor,id,id)
+    .map(row=>({...row,entry:JSON.parse(row.entry)}))
+  const attachments=rows.some(row=>row.entry.kind==='delivery')?await group.feed(sid,binding):[]
+  const r=check()
+  need(scope(before)===scope(r),stale)
+  const selection=resourcesFor(room,r),repos=sourceRepos(room,r,selection),snap=room.db.snapshot(r.team)
+  let detail
+  const items=rows.map(row=>{
+    const actor=snap.agents.find(a=>a.id===row.actor)
+    const entry=row.entry
+    const status=!actor?.enabled||gate(room.db,snap,actor)?'unavailable':state(group,r,actor,selection,entry,repos,attachments)
+    const visible=status!=='unavailable'
+    const ordinal=entry.kind==='delivery'&&attachments.find(m=>m.key===entry.key)?.fileVersions?.[entry.index]
+    const version=ordinal?'第 '+ordinal+' 版':typeof entry.stamp==='number'?'v'+entry.stamp:fingerprint(entry.stamp).slice(0,10)
+    const item={id:row.id,kind:entry.kind,read:!!row.read,preview:status==='current'&&!!entry.excerpt,
+      actor:actor?.name||'原成员',run:row.run,anchor:row.anchor,
+      name:visible?entry.name:'资料已不可用',source:visible?entry.source:'',status,at:row.at,
+      version:visible?version:''}
+    if(id===row.id)detail={...item,text:status==='current'&&row.read?entry.excerpt:''}
+    return item
+  })
+  need(!id||detail,stale)
+  return {items,...detail&&{detail}}
+}

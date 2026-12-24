@@ -342,7 +342,9 @@ async function runFlow(driver,config,emit,signal){
           const data=await list()
           check(data!=null&&typeof data==='object'&&data.success!==false,'接口未返回有效 JSON')
           if(r.write)check(isList(data),'列表数据格式不支持')
-          for(const key of r.keys||[])check(Object.hasOwn(record(data)||{},key),'不符合本地用例，缺少响应字段 '+key)
+          // The response envelope and its data payload may both have assertions.
+          for(const key of r.keys||[])check(Object.hasOwn(data,key)||Object.hasOwn(record(data)||{},key),
+            '不符合本地用例，缺少响应字段 '+key)
         })
         if(r.write){
           let id,current=name

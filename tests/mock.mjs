@@ -227,6 +227,15 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
+  if(recent.includes('TESTER72-CONFIRMED')&&model==='vision'&&!generated&&names?.includes('group_acceptance')){
+    const outputs=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).filter(m=>m.role==='tool').map(read)
+    if(!outputs.length)return call('group_acceptance',{op:'status'})
+    const version=outputs[0].match(/"version"\s*:\s*"([\da-f-]{36})"/i)?.[1]
+    console.log('Tester tool replies',outputs.length)
+    if(outputs.length===1&&version)return call('group_acceptance',{op:'cases'})
+    if(outputs.length===2&&version)return call('group_acceptance',{op:'run',version})
+    if(outputs.length===3)return call('group_acceptance',{op:'result'})
+  }
   if(recent.includes('SKILL493-')){
     const tool=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).find(m=>m.role==='tool')
     if(!tool)return call('skill',{name:'official-plugins'})

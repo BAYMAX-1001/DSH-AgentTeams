@@ -20,7 +20,8 @@ function optionalTimeout(value){
   return seconds>0?Math.max(15,Math.round(seconds)):0
 }
 export function settings(p) {
-  return {allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
+  return {...p.acceptance===true&&p.kind==='agent'&&p.policy!=='none'&&{acceptance:true},
+    allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
     timeout:Math.round(Math.max(15,limit(p.timeout || 900,86400))),retries:Math.floor(limit(p.retries??1,3)),
     idleTimeout:optionalTimeout(p.idleTimeout),totalTimeout:optionalTimeout(p.totalTimeout),
     groupSearchLimit:Math.floor(limit(p.groupSearchLimit??defaultSearchLimit,10000)),groupTokenLimit:Math.floor(limit(p.groupTokenLimit)),
@@ -157,6 +158,7 @@ export function veto(p,name,args) {
   if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
+  if(name==='group_acceptance')return p.acceptance===true?undefined:'未授予测试智能体验收能力'
   if(name==='group_repository'){
     if(args?.op==='status')return
     return p.policy==='inherit'||p.policy==='custom'&&p.tools?.includes(name)?undefined:'负责人未授权同步代码仓库'
@@ -333,7 +335,7 @@ function toolDenial(ctx,db,link,exec,switching){
   if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
   if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
     reason='自测仅允许直接回复'
-  const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_send','group_inbox','group_reply'].includes(exec.name)
+  const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_acceptance','group_send','group_inbox','group_reply'].includes(exec.name)
   if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
     reason='仅本群主会话负责人可以在当前任务回执中验收'
   if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'

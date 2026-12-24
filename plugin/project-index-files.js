@@ -13,7 +13,7 @@ const large=()=>issue('EFBIG','文件超过本次读取指定的大小')
 const refuse=/^(?:obj|bin|deriveddata|pods|carthage|__generated__|__snapshots__|bower_components|jspm_packages|web_modules|unpackage|deliverables|logs?|temp|tmp|cache|caches|artifacts|test-results|playwright-report|htmlcov|site-packages|dist-[\w-]+|cmake-build-[\w-]+|third[_-]?party|external|node_modules|typings|__pypackages__|wheels|eggs|packages\.lock\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|composer\.lock|go\.sum|cargo\.lock|poetry\.lock)$/i
 const sensitive=/(?:^|[_.-])(?:credentials?|secrets?|private[-_]?keys?|api[-_]?keys?|access[-_]?tokens?|service[-_]?accounts?|passwords?|passwords?[-_]?file|kubeconfig|keystore|passwd|密钥|密码|凭据)(?:[_.-]|$)|\.(?:crt|cer|asc|gpg|p7b|p8|p12|keychain|mobileprovision|sops)(?:\.|$)/i
 const invalid=/[<>:"/\\|?*\x00-\x1f\x7f]|[. ]$|~\d+(?:\.|$)|^(?:con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(?:$|\.)/i
-export const excluded=name=>!name||invalid.test(name)||skipProjectName(name)||refuse.test(name)||sensitive.test(name)
+export const excluded=name=>!name||invalid.test(name)||skipProjectName(name)||refuse.test(name)||sensitive.test(name)||/^browser-reports$/i.test(name)
 export const binaryDocument=/\.(?:docx?|xlsx?|pptx?|pdf|od[tsp]|vsdx?|xmind|fig)$/i
 const documents=/\.(?:mdx?|markdown|rst|adoc|asciidoc|txt|csv|tsv|rtf|mermaid|mmd|puml|plantuml|drawio|apib|raml|http|rest|har|bpmn|uxf|org)$/i
 const database=/\.(?:sql|plsql|psql|ddl|dml|cql|dbml|prisma|hql|pgsql|mysql|sqlproj)$/i
@@ -136,6 +136,7 @@ function checked(text){
     throw issue('ESECRET','文件可能含有凭据，已跳过')
   return text
 }
+export {checked as checkedProjectText}
 export async function* projectTextChunks(root,file,options={}){
   if(binaryDocument.test(file?.name))throw binary()
   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})

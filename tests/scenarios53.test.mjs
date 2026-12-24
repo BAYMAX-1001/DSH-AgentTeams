@@ -76,6 +76,46 @@ test('deep Spring mappings, mini program calls, custom routes and page templates
   assert.match(result.cases,/小程序查看购物车/)
   assert.ok(d.uncovered.length)
 })
+test('generation identifies neighbouring segments without making their IDs executable',async t=>{
+  const {put,run,model,requests}=setup(t)
+  for(const name of ['server.mjs','index.html','issues.html','work.html'])
+    put(name,readFileSync('examples/browser-portal/'+name,'utf8'))
+  model(input=>({cases:input.candidates.map(c=>({id:c.id,title:c.label,layer:c.layer}))}))
+  const result=await run()
+  assert.equal(result.percent,100,result.error)
+  assert.equal(requests.length,2)
+  for(const [i,current] of requests.entries()){
+    const adjacent=requests[1-i].candidates.map(({layer,key,root,label})=>({layer,key,root,label}))
+    assert.deepEqual(current.otherSegments,adjacent)
+  }
+  assert.equal(result.plan.design.manual.length,0)
+})
+test('complete automated checks stay distinguishable from manual coverage and a lost browser receipt',async t=>{
+  const {put,run,model,checks,call}=setup(t)
+  put('server.js','app.get("/api/orders",list)')
+  model(input=>({cases:input.candidates.map(c=>({id:c.id,title:c.label})),manual:[{title:'核对导入预览'}]}))
+  const {plan,id}=await run()
+  const config={...(await call('status')).config,mode:'paired',auto:false,url:'http://localhost:4179/'}
+  const {version}=await call('save',{config,confirmed:true,hash:plan.hash,id,version:''})
+  const execute=async lost=>{
+    checks.execute=async(_,emit)=>{
+      for(const c of plan.design.cases){
+        emit({root:c.root,layer:c.layer,key:(c.layer==='API'?'api-':'')+c.key,label:'读取列表',ok:true,requests:[]})
+        if(lost)throw Error('OUTCOME_UNKNOWN')
+      }
+      return {failure:'',remaining:[],uncertain:false}
+    }
+    await call('run',{version})
+    await Promise.all([...checks.jobs.values()].map(j=>j.done))
+    return (await call('status')).history[0]
+  }
+  const reviewed=await execute(false)
+  assert.equal(reviewed.status,'覆盖不全')
+  assert.match(reviewed.note,/自动用例 \d+ 项全部通过.*人工检查 1 项/)
+  const lost=await execute(true)
+  assert.equal(lost.status,'未通过')
+  assert.match(lost.note,/最后收到「读取列表」的回执.*请核实本轮测试数据 AT-/)
+})
 test('resource batches keep stable IDs and exact read scope beyond twelve resources',async t=>{
   const {put,run,model,requests}=setup(t)
   put('backend.js',Array.from({length:25},(_,i)=>'app.get("/api/store'+i+'/list",read)').join('\n'))

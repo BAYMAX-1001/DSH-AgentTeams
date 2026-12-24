@@ -214,6 +214,7 @@ export class SessionBridge {
       const branch=lead?sessionId:task?latest.get(route.thread+'/'+a.id):latestProject?.sessionId
       const running=branch&&this.ctx.agents?.get?.(branch)?.status==='running'
       return {id:a.id,revision:a.revision,name:a.name,avatar:this.db.portrait(a.id),model:a.model,provider:a.provider,
+        ...a.acceptance&&a.policy!=='none'&&{acceptance:true},
         enabled:canPost&&a.enabled&&!!liveTeam.agents.find(m=>m.id===a.id)?.enabled,isLeader:lead,duty:a.duty,session:branch||null,
         state:running?'running':busy?.status||'idle',updated:latestProject?.updated||null}
     }):[]

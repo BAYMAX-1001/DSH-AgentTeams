@@ -27,6 +27,8 @@ export async function report(base,run){
       ['数据范围',p.access==='read'?'仅读取':'仅本轮新建数据'],['页面版本',p.pageVersion||'未指定'],
       ['执行前检查',[p.identity&&'角色',p.entry&&'业务入口',p.assertion&&'页面文字'].filter(Boolean).join('、')||'未设置'])
   }
+  if(run.sourceId)summary.push(['恢复自',run.sourceId],['本次重测范围',run.selected.join('、')+'。每个模块会从前置步骤开始，使用新的测试数据。'])
+  if(run.diagnosis)summary.push(['问题分类',run.diagnosis.label],['下一步',run.diagnosis.hint])
   let md='# 浏览器验收 · '+status+'\n\n'+summary.map(([k,v])=>'- **'+k+'**　'+clean(v)).join('\n')+'\n'
   let html='<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;"><title>浏览器验收 · '+esc(status)+'</title><style>body{max-width:940px;margin:auto;padding:4vw;background:#f2f6f7;color:#162d32;font:15px/1.65 system-ui}small,dt{color:#60757b}dl{display:grid;grid-template-columns:96px 1fr}dd{margin:0;overflow-wrap:anywhere}article,header{padding:20px 28px;margin:12px 0;background:white;border:1px solid #dce6e6;border-radius:14px}h1,h3{margin:4px 0 12px}b{color:#087259}.fail{color:#b63229}pre{overflow:auto;padding:12px;background:#f2f7f7}summary{cursor:pointer}img{max-width:100%;margin-top:14px;border:1px solid #e8eeee;border-radius:8px}</style><header><small>AGENTTEAMS　/　'+id+'</small><h1>浏览器验收 · '+esc(status)+'</h1><dl>'+summary.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></header>'
   if(plan.design.manual?.length){
@@ -43,16 +45,30 @@ export async function report(base,run){
     const risk=round.uncertain||round.remaining?.length?'需人工核对测试数据 '+round.tag+' '+(round.remaining||[]).join('、'):''
     md+='\n## '+name+'\n\n'+clean(risk)+'\n'
     html+='<h2>'+esc(name)+'</h2><b class="fail">'+esc(risk)+'</b>'
+    if(round.diagnosis){
+      const detail=round.diagnosis.label+' · '+round.diagnosis.hint
+      md+='\n'+clean(detail)+'\n'
+      html+='<p>'+esc(detail)+'</p>'
+    }
+    if(round.repairRun){
+      md+='\n原开发成员返工任务　'+clean(round.repairRun)+'\n'
+      html+='<p>原开发成员返工任务　'+esc(round.repairRun)+'</p>'
+    }
     const summary=['API','UI'].map(layer=>{
       const list=round.items.filter(x=>x.layer===layer)
       return (layer==='API'?'接口':'页面')+' '+(list.length?list.filter(x=>x.ok).length+'/'+list.length:'未执行')
     })
     if(round.coverage){
       const c=round.coverage
-      const line=['用例覆盖',...c.rows.map(r=>r.layer+' '+r.verified+'/'+r.planned),
+      const line=['自动断言覆盖',...c.rows.map(r=>r.layer+' '+r.verified+'/'+r.planned),
         c.missingGuard?'执行前检查未通过或缺少回执':'',c.manual.length?'待人工核对 · '+c.manual.join('、'):''].filter(Boolean).join(' · ')
       md+='\n'+clean(line)+'\n\n'
       html+='<p>'+esc(line)+'</p>'
+      if(plan.ai){
+        const scope='通过数按自动断言的执行回执统计。请对照用例中的「自动断言」核对范围，场景描述里的额外步骤不计为已验证。'
+        md+='\n'+scope+'\n'
+        html+='<p>'+scope+'</p>'
+      }
     }
     const ops=round.items.flatMap(x=>x.actions||[])
     const info=[round.hash,...summary,'复用 '+ops.filter(x=>x.mode==='replay').length+' 次','重新定位 '+ops.filter(x=>x.mode==='recovered').length+' 次'].join(' · ')

@@ -64,7 +64,8 @@ try {
     const {checkLocal}=await import('./check-local.mjs')
     await checkLocal({api,save,model:process.env.DSH_TEST_MODEL})
   }else{
-  const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model})
+  const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model,
+    ...(process.argv.includes('--picker')||process.argv.includes('--tester72'))&&name==='看图'&&{acceptance:true,policy:'read'}})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
   const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
   const caps=(await api('list')).native
@@ -80,7 +81,10 @@ try {
     console.log(d.status,d.stages.map(s=>[s.name,s.state,s.stats?.tokens,s.stats?.error]),d.messages.filter(m=>m.kind==='notice').map(m=>m.text))
     return d
   }
-  if(process.argv.includes('--portal')){
+  if(process.argv.includes('--tester72')){
+    const {checkTester}=await import('./check-tester72.mjs')
+    await checkTester({home,team,api,a})
+  }else if(process.argv.includes('--portal')){
     const {checkPortal}=await import('./check-portal.mjs')
     await checkPortal({home,team,api})
   }else if(['--picker','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){

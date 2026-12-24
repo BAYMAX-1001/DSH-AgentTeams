@@ -23,6 +23,9 @@ import {generateAgent} from './agent-draft.js'
 import {Attention} from './attention.js'
 import {GroupAutomation} from './group-automation.js'
 import {BrowserChecks} from './browser-check.js'
+import {workspaceResources} from './workspace-resources.js'
+import {projectReferences} from './project-references.js'
+import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
 import {repositoryBinding} from './repository-binding.js'
 import {sessionActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
@@ -68,6 +71,9 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
   switch (p.action) {
     case 'generateAgent': return generateAgent(runtime,p,signal)
     case 'browserCheck': return env.browser.handle(p)
+    case 'workspaceResources': return workspaceResources(env.team,p)
+    case 'projectReferences': return projectReferences(env.team,p)
+    case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
     case 'repositoryBinding': return repositoryBinding(env.team,p)
     case 'sessionActivity': return sessionActivity(env.team,p.sessions)
     case 'projectReview': return projectReview(env.team,p)
@@ -237,11 +243,11 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(params.action==='browserCheck'||params.action==='repositoryBinding'){
+      if(['browserCheck','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
-          params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':'仓库绑定仅向本机 DSH 所有者开放')
+          params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
       if(params.action==='generateAgent'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
@@ -285,6 +291,7 @@ export function apply(ctx) {
   flow.attention=new Attention(flow.windows)
   flow.automation=new GroupAutomation(team)
   const browser=new BrowserChecks(team)
+  installAcceptance(team,browser)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)

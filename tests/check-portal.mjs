@@ -1,4 +1,4 @@
-import {cp,writeFile,mkdir} from 'node:fs/promises'
+import {appendFile,cp,writeFile,mkdir} from 'node:fs/promises'
 import {resolve,join,sep} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import assert from 'node:assert/strict'
@@ -10,11 +10,13 @@ export async function checkPortal({home,team,api}){
   const root=(await api('workspaceInfo')).workspaces.find(w=>w.id===workspaceId).path
   assert.ok(resolve(root).startsWith(resolve(home)+sep))
   await cp(resolve('examples/browser-portal'),root,{recursive:true})
+  await appendFile(join(root,'regression.feature'),'\n    And GET /api/overview 响应包含字段 data\n')
   const call=(op,params)=>api('browserCheck',{op,team,session,bindingId,...params})
   const {plan}=await call('scan',{requirement:''})
   assert.equal(plan.design.tests.length,1)
   assert.equal(plan.design.docs.length,1)
   assert.equal(plan.design.resources.length,2)
+  assert.deepEqual(plan.design.resources.find(x=>x.root==='/api/overview').keys.sort(),['count','data'])
   const d=await demo()
   try{
     const config={...(await call('status')).config,url:d.url,auto:false}
