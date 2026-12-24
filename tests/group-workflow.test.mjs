@@ -75,6 +75,42 @@ function fixture(t){
 
 const node=(id,member='',after=[],rest={})=>({id,member,task:'完成 '+id,after,...rest})
 
+test('parallel assignments retain logical steps through edit, template, restart, append and confirmation',async t=>{
+  const f=fixture(t)
+  const steps=[{id:'A',task:'联合排查',members:[f.a,f.b],duties:['前端','后端']},node('A__2',f.c,['A'])]
+  let draft=await f.draft(steps)
+  assert.deepEqual(f.list()[0].draft.map(t=>t.id),['A','A__3','A__2'])
+  assert.deepEqual(f.list()[0].editTasks[1].after,['A'])
+  draft=await f.command('edit',{...draft,tasks:f.list()[0].editTasks})
+  await f.command('saveTemplate',{...draft,name:'并行检查'})
+  const template=f.w.templates(f.team)[0]
+  assert.deepEqual(template.tasks[0].members,[f.a,f.b])
+  const other=await f.command('use',{session:'other',bindingId:f.room.workspace.route('other').bindingId,goal:'复制',template:template.id})
+  assert.deepEqual(f.w.read(other.id).draft[2].after,['A','A__3'])
+  await f.restart()
+  assert.equal(f.calls.length,0)
+  await f.command('confirm',draft)
+  await f.drain()
+  const later=await f.command('append',{id:draft.id,version:f.list()[0].version,tasks:[node('C',f.c,['A'])]})
+  assert.deepEqual(f.list()[0].draft[0].after,['A','A__3'])
+  await f.command('confirm',later)
+  await f.drain()
+  assert.equal(f.calls.length,4)
+  assert.equal(f.list()[0].state,'done')
+})
+
+test('collaborators must be distinct eligible members within the existing execution budget',async t=>{
+  const f=fixture(t)
+  const a={id:'A',task:'合作',members:[f.a,f.b]}
+  for(const bad of [{members:[f.a,f.a]},{member:f.c},{members:[f.a,'missing']},{duties:['不同步']},{after:['A']}]){
+    await assert.rejects(f.draft([{...a,...bad}]),Notice)
+  }
+  await assert.rejects(f.draft([a,node('C',f.c,['A__2'])]),Notice)
+  await assert.rejects(f.draft(Array.from({length:9},(_,i)=>({...a,id:'G'+i}))),/16/)
+  assert.equal(f.calls.length,0)
+  assert.equal(f.list().length,0)
+})
+
 test('chain continuation pins the selected delivery across restart and launches only the two new steps',async t=>{
   const f=fixture(t)
   f.reply=()=> '排查交付 63 号'

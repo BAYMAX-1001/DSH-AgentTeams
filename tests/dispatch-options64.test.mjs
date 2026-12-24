@@ -14,6 +14,37 @@ const plan={op:'draft',goal:'检查分页',tasks:[
   {id:'A',member:'甲',task:'查明原因'},{id:'B',member:'乙',task:'验证边界',after:['A']}]}
 const policy=f=>f.room.group.leaderPrompt(f.team,'main',f.room.workspace.route('main').bindingId)
 
+test('a collaborative plan waits for both independent deliveries, then passes both to the next step once',async t=>{
+  const f=fixture(t)
+  f.user('joint','并行排查后汇总')
+  const w=await f.call('group_plan',{op:'draft',goal:'排查并汇总',tasks:[
+    {id:'A',task:'定位问题',members:['甲','乙'],duties:['查看页面','查看服务']},
+    {id:'B',task:'汇总交付',member:'甲',after:['A']}]})
+  assert.equal(w.automatic,true)
+  await f.pending(2)
+  const wf=f.room.group.workflow
+  const [a,b]=wf.runs(w.id)
+  assert.notEqual(a.thread,b.thread)
+  assert.equal(wf.step(a.run).stageId,'A')
+  assert.equal(wf.step(b.run).stageId,'A')
+  assert.match(wf.prompt(a.run),/查看页面/)
+  assert.doesNotMatch(wf.prompt(a.run),/查看服务/)
+  assert.match(wf.prompt(b.run),/查看服务/)
+  await f.deliver(a,'甲的独立结论')
+  await wf.wake('main')
+  assert.equal(wf.runs(w.id).length,2)
+  await f.deliver(b,'乙的独立结论')
+  await f.pending(3)
+  const join=wf.runs(w.id)[2]
+  assert.deepEqual(wf.step(join.run).afterRuns,[a.run,b.run])
+  assert.match(wf.prompt(join.run),/甲的独立结论/)
+  assert.match(wf.prompt(join.run),/乙的独立结论/)
+  await f.deliver(join,'汇总完成')
+  await wf.wake('main')
+  assert.equal(wf.runs(w.id).length,3)
+  assert.equal((await info(f)).workflows[0].state,'done')
+})
+
 test('team defaults follow team edits, per-session choices persist and can be reset without cross-session changes',async t=>{
   const f=fixture(t)
   const team=()=>f.db.profiles().find(a=>a.id===f.team)

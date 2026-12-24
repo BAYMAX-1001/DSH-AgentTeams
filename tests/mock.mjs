@@ -8,6 +8,8 @@ const inFlight=new Set(), projectPair=Promise.withResolvers()
 const queueWaiter=Promise.withResolvers()
 const firstWorker41=Promise.withResolvers()
 const lookup62=Promise.withResolvers()
+const parallel65=Promise.withResolvers()
+export const finishParallel65=()=>parallel65.resolve()
 export const finishLookup62=()=>lookup62.resolve()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
@@ -27,6 +29,9 @@ export const mock=http.createServer(async(req,res)=>{
   for await(const chunk of req) chunks.push(chunk)
   const input=JSON.parse(Buffer.concat(chunks).toString() || '{}')
   const model = input.model || 'coder'
+  if(JSON.stringify(input.messages).includes('并行排查导出差异')){
+    await Promise.race([parallel65.promise,new Promise(r=>setTimeout(r,20000).unref())])
+  }
   if(JSON.stringify(input.messages).includes('QUEUE-CANCEL-11'))cancelledDispatched=true
   if(JSON.stringify(input.messages).includes('QUEUE-HOLD-11')){
     waitingProjects++

@@ -23,6 +23,7 @@ function fixture(){
   let open=false
   const route=[],sid='room',anchor='u:first',started=1798000000000
   const f=runInNewContext(part('function GroupFeed(','function NativeGroupActions(')+
+    part('function workflowRelations(','function WorkflowPanel(')+
     part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
       ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
       useRef:()=>({}),useEffect:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,

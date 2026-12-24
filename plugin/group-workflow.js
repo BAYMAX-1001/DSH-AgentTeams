@@ -19,6 +19,68 @@ const fields=(values,max,len)=>{
   return values.map(value=>field(value,len))
 }
 const publicTask=({eligible,replay,...task})=>task
+// Keep one schedulable node per member. Only the logical step ID is accepted
+// as an input dependency, so a join cannot accidentally skip a collaborator.
+function expandSteps(source,prior){
+  const used=new Set([...prior,...source].map(t=>key(t?.id)))
+  const groups=new Map()
+  for(const n of prior){
+    const id=n.stageId||n.id
+    if(!groups.has(id))groups.set(id,[])
+    groups.get(id).push(n.supersededBy||n.id)
+  }
+  const nodes=[]
+  for(const t of source){
+    need(!groups.has(t.id)&&!prior.some(n=>n.id===t.id),'请为每个步骤填写不同的编号')
+    if(t.members===undefined){
+      need(t.duties===undefined,'请先指定协作成员')
+      nodes.push({t})
+      groups.set(t.id,[t.id])
+      continue
+    }
+    need(!t.member&&Array.isArray(t.members)&&t.members.length>=2&&t.members.length<=16,'协作步骤请只用 members 指定 2–16 名成员')
+    const names=t.members.map(name=>field(name,50).replace(/^[@＠]/,'').trim())
+    need(names.every(s=>!/^[@＠]/.test(s)),'请使用完整的成员名')
+    need(names.every(Boolean)&&new Set(names).size===names.length,'同一步请勿重复选择成员')
+    need(t.duties===undefined||Array.isArray(t.duties)&&t.duties.length===names.length,'个人分工数量必须与协作成员一致')
+    const ids=[]
+    for(const [i,member] of names.entries()){
+      let id=t.id
+      for(let k=2;i>0&&used.has(id);k++){
+        const suffix='__'+k
+        id=t.id.slice(0,32-suffix.length)+suffix
+      }
+      used.add(id)
+      ids.push(id)
+      const duty=field(t.duties?.[i]??'',2000,true)
+      nodes.push({t:{...t,id,member},stageId:t.id,duty})
+    }
+    groups.set(t.id,ids)
+  }
+  need(nodes.length+prior.length<=16,'每位协作成员占一项分工，每份计划最多 16 项')
+  return nodes.map(({t,...meta})=>{
+    const parents=fields(t.after??[],15,32).map(key)
+    need(new Set(parents).size===parents.length,'请勿重复填写依赖')
+    const after=parents.flatMap(id=>{
+      need(groups.has(id),'找不到前置步骤 '+id)
+      return groups.get(id)
+    })
+    return {t:{...t,after},meta}
+  })
+}
+// Reverse the expansion for editable drafts and templates, never copying
+// execution receipts, replay inputs or grants into a new proposal.
+function stepSpecs(nodes,prior=[]){
+  const lookup=new Map([...prior,...nodes].map(n=>[n.id,n.stageId||n.id]))
+  return nodes.filter(n=>!n.stageId||n.stageId===n.id).map(n=>{
+    const {id,kind,acceptance,model,tools}=n
+    const after=[...new Set(n.after.map(parent=>lookup.get(parent)||parent))]
+    const step={id,kind,acceptance,model,tools,after}
+    if(!n.stageId)return {...step,task:n.task,member:n.member}
+    const group=nodes.filter(t=>t.stageId===id)
+    return {...step,task:n.task,members:group.map(t=>t.member),duties:group.map(t=>t.duty)}
+  })
+}
 // "先拟一份修复计划" and similar requests are previews even in direct mode.
 function draftRequest(input){
   const text=(input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0]
@@ -36,6 +98,8 @@ const toolProps={
   tasks:{type:'array',minItems:1,maxItems:16,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
     id:{type:'string',description:'本次计划唯一，如 A、B、C'},task:{type:'string'},
     member:{type:'string',description:'固定成员完整姓名，留空由空闲执行成员领取'},
+    members:{type:'array',items:{type:'string'},minItems:2,maxItems:16,description:'同一步多人协作时用成员全名数组代替 member，每人独立交付，下游等待全部通过'},
+    duties:{type:'array',items:{type:'string'},description:'按 members 顺序填写各自的分工，明确写入边界。task 为共同目标'},
     after:{type:'array',items:{type:'string'},description:'依赖的步骤编号，如 ["A","B"]'},
     kind:{type:'string',enum:kinds},acceptance:{type:'array',items:{type:'string'},description:'非 general 任务必填'},
     model:{type:'string',description:'可选，精确匹配的模型名'},tools:{type:'array',items:{type:'string'},description:'可选，所需的工具授权，不会扩大成员权限'}
@@ -151,16 +215,16 @@ export class GroupWorkflow{
   }
   prepare(snap,source,prior,catalog,byName){
     need(Array.isArray(source)&&source.length&&source.length+prior.length<=16,'每份计划最多 16 项，至少增加一项')
-    const tasks=source.map(t=>{
+    const tasks=expandSteps(source,prior).map(({t,meta})=>{
       const id=key(t?.id),task=field(t.task,4000),kind=t.kind??'general'
       const acceptance=fields(t.acceptance??[],12,500)
       need(kinds.includes(kind)&&(kind==='general'||acceptance.length),'开发、修复、验证和评审任务请填写验收条件')
-      const after=fields(t.after??[],15,32).map(key)
+      const after=t.after
       need(new Set(after).size===after.length,'请勿重复填写依赖')
       const who=field(t.member??'',50,true)
       const actor=who&&snap.agents.find(a=>byName?a.name===who.replace(/^[@＠]/,''):a.id===who)
       need(!who||actor?.enabled,'请从本群已启用的固定成员中选择')
-      const node={id,task,kind,acceptance,member:actor?.id||'',after,model:field(t.model??'',240,true),tools:fields(t.tools??[],16,100)}
+      const node={id,task,kind,acceptance,member:actor?.id||'',after,model:field(t.model??'',240,true),tools:fields(t.tools??[],16,100),...meta}
       node.eligible=snap.agents.filter(a=>this.eligible(snap,a,node,catalog)).map(a=>digest(snap,a))
       need(node.eligible.length,unavailable)
       return node
@@ -279,7 +343,7 @@ export class GroupWorkflow{
         need(this.templates(team).length<30,'请先移除不再使用的模板')
         const tasks=[...old.tasks,...old.draft]
         need(!tasks.some(t=>t.repairOf),'请从未经自动返工的草案保存模板')
-        this.db.sql('INSERT INTO group_workflow_templates VALUES(?,?,?,?)',randomUUID(),team,name,JSON.stringify(tasks.map(publicTask)))
+        this.db.sql('INSERT INTO group_workflow_templates VALUES(?,?,?,?)',randomUUID(),team,name,JSON.stringify(stepSpecs(tasks)))
         return {id}
       }
       const w=old||{id,session:sid,team,binding,anchor,version:0,state:'draft',tasks:[],draft:[]}
@@ -301,7 +365,7 @@ export class GroupWorkflow{
         need(!this.group.control?.isWorkStopped?.(sid,anchor),'本次工作已停止')
         if(p.op==='confirm'){
           need(p.confirmed===true&&w.draft.length&&w.leader===digest(snap,leader),stale)
-          const checked=this.prepare(snap,w.draft,w.tasks,catalog,false)
+          const checked=this.prepare(snap,stepSpecs(w.draft,w.tasks),w.tasks,catalog,false)
           need(hash(checked)===hash(w.draft),stale)
           w.tasks.push(...checked)
           w.draft=[]
@@ -356,9 +420,10 @@ export class GroupWorkflow{
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
         if(args.op!=='list')return JSON.stringify({...result,notice:result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})
-        const named=({versions,...t})=>({...t,member:t.member?snap.agents.find(a=>a.id===t.member)?.name||'已移出成员':''})
+        const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
+        const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
         const {mode,autoPlan}=result.policy
-        return JSON.stringify({policy:autoPlan?{autoPlan,mode}:{autoPlan},workflows:result.workflows.map(w=>({...w,tasks:w.tasks.map(named),draft:w.draft.map(named)})),
+        return JSON.stringify({policy:autoPlan?{autoPlan,mode}:{autoPlan},workflows:result.workflows.map(({editTasks,...w})=>({...w,tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)})),
           deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})
       })
   }
@@ -422,6 +487,7 @@ export class GroupWorkflow{
       ...prerequisite(prior.reply,1,canRead)})
     return [(node.automatic?'这是按委派设置自动启动的多步计划。':'这是用户已确认的多步计划。')+'只完成当前步骤，直接提交真实结果，不要自行转派。总目标仅供理解本步范围。',
       '总目标：'+w.goal,'当前步骤：'+step.node+' · '+step.kind,
+      node.stageId&&'多人协作步骤 '+node.stageId+'，各自交付。'+(node.duty?'只执行你的分工：'+node.duty:'独立处理共同要求，避免与其他成员重复写入。'),
       node.replay?.note&&'本次重跑说明：'+node.replay.note,
       this.replay.describeReference(node,rows,canRead),
       step.acceptance.length&&'逐项验收要求：'+JSON.stringify(step.acceptance),
@@ -515,10 +581,11 @@ export class GroupWorkflow{
     need(actor,node.member?'等待指定成员空闲':'等待符合条件的空闲成员领取')
     let task
     const replay=node.replay
-    const text=replay?this.replay.instruction(node,rows.find(r=>r.run===(replay.revise?replay.source:replay.previous))):node.task
+    const text=replay?this.replay.instruction(node,rows.find(r=>r.run===(replay.revise?replay.source:replay.previous))):
+      node.duty?node.duty+'\n共同目标：'+node.task:node.task
     this.room.flow.start({owner:snap.id,target:actor.id,targetName:actor.name,text,approval:this.basis(w)?.approval||replay?.approval},catalog,null,{
       parentSession:w.session,groupTarget:true,defer:true,onBegin:t=>{
-        task={...t,title:node.task.slice(0,60)}
+        task={...t,title:(node.duty||node.task).slice(0,60)}
         const request=['workflow',id,nodeId]
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]))
@@ -618,7 +685,8 @@ export class GroupWorkflow{
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
         updated:w.updated,...basis?{basis}:{},
-        held,tasks,draft:w.draft.map(publicTask)}
+        held,tasks,draft:w.draft.map(publicTask),
+        ...w.draft.some(n=>n.stageId||n.after.some(id=>w.tasks.some(t=>t.stageId&&t.id===id)))?{editTasks:stepSpecs(w.draft,w.tasks)}:{}}
     })
   }
   timeline(sid,items,snap){
