@@ -112,7 +112,7 @@ export function generateCases(d){
     const put=(layer,key,label,expected)=>cases.push({id:layer+'-'+(cases.length+1),layer,root:r.root,key,label,expected})
     put('API','list','GET '+r.list,'成功返回 JSON 并检查业务状态'+(r.keys.length?'，包含字段 '+r.keys.join('、'):''))
     for(const k of r.ops)put('API',k,labels[k],{create:'201 返回新 ID 与原样名称',detail:'详情与创建回执一致',edit:'更新后查询到新值',
-      search:'部分关键字命中，缺失关键字返回空集',page:'跨页结果不重复',delete:'仅删除本轮已确认的记录'}[k])
+      search:'部分关键字命中，缺失关键字返回空集',page:'分页去重、越界空页及已提供的总数一致',delete:'仅删除本轮已确认的记录'}[k])
     if(r.apiOnly)continue
     if(r.ui||r.entry.length||r.write)put('UI','open',['首页',...r.navigation].join(' → '),'出现目标页面并收到 '+r.list+' 响应'+(r.texts.length?'，显示 '+r.texts.join('、'):''))
     for(const k of r.ops)put('UI',k,labels[k],{create:'列表出现本轮新记录',detail:'展示完整名称',edit:'页面显示修改后的值',search:'命中和空结果均正确',page:'第二页的行和页码与响应一致',delete:'页面移除该记录'}[k])

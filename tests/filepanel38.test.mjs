@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8').replaceAll('\r','')
 const components=source.slice(source.indexOf('function DeliveryFiles('),source.indexOf('function GroupFeed('))
+const hostSlot=source.slice(source.indexOf('const hostSlot='),source.indexOf('const cache=new Map()',source.indexOf('const hostSlot=')))
 const registration=source.slice(source.indexOf("ctx.inject(['fileActions']"),source.indexOf('    }\n    return {\n      inject:',source.indexOf("ctx.inject(['fileActions']")))
 const sid='本群',identity={key:'m:7',run:'run',version:2}
 const name='周报 (第1期).MD',body='# 标题\n\n<script>alert(1)</script>\n![链接](https://example.com/path)\n[本地](file:///C:/test)'
@@ -53,7 +54,8 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
   }
   t.after(()=>effects.reverse().forEach(off=>off?.()))
   const h=(type,props,...children)=>({type,props:props||{},children})
-  const {DeliveryFiles}=runInNewContext(components+'\n'+registration+'\n;({DeliveryFiles})',{
+  const {DeliveryFiles}=runInNewContext(hostSlot+'\n'+components+'\n'+registration+'\n;({DeliveryFiles})',{
+    parts:{},
     right:null,ctx,sideId:'team',sideKind:'team',React:{Fragment:'fragment'},h,
     MarkdownText:'markdown',MarkdownDelegateProvider:'md-scope',markdownLabels:{},useStyles(){},
     useRoom:id=>({data:id===sid?room:undefined}),createPortal:node=>node,

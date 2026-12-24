@@ -6,7 +6,7 @@ import {need} from './store.js'
 export const fingerprint=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const homeKey=r=>fingerprint([r.workspaceId||'',r.workspace?resolve(r.workspace):r.team]).slice(0,24)
 const local=r=>'workspaces/'+homeKey(r)
-const target=c=>fingerprint([c.url,c.mode]).slice(0,24)
+export const target=c=>fingerprint([c.url,c.mode,...(c.scopeKey?[c.scopeKey]:[])]).slice(0,24)
 
 // Generated file names only. A symlink in the knowledge hierarchy cannot
 // redirect reads, writes or deletions to another directory.
@@ -55,7 +55,8 @@ export function readControls(db,r,c,legacy={}){
 }
 export function writeControls(db,r,c,memory){
   const path=mapping(r,c)
-  write(db,path,JSON.stringify({workspace:homeKey(r),target:target(c),memory},null,2))
+  write(db,path,JSON.stringify({workspace:homeKey(r),target:target(c),scope:c.scopeKey,
+    role:c.profile?.role,pageVersion:c.profile?.pageVersion,memory},null,2))
   db.sql('INSERT OR REPLACE INTO browser_controls VALUES(?,?,?,?,?)',path,homeKey(r),c.url,c.mode,Date.now())
 }
 export function review(db,r,c,run,round,idx,previous){
@@ -89,14 +90,24 @@ export function browserNotes(db,r){
   for(const row of rows){
     out.push({id:row.path,path:row.path,category:'browser/reviews',title:row.text.split('\n')[2],text:row.text,readonly:true})
   }
-  for(const c of db.all('SELECT url,mode FROM browser_controls WHERE home=? ORDER BY updated DESC LIMIT 40',homeKey(r))){
-    const path=mapping(r,c)
+  for(const c of db.all('SELECT path,url,mode FROM browser_controls WHERE home=? ORDER BY updated DESC LIMIT 40',homeKey(r))){
+    const {path}=c
+    const prefix=local(r)+'/browser/controls/'
+    if(!path.startsWith(prefix)||!/^([0-9a-f]{24})\.json$/.test(path.slice(prefix.length)))continue
     let memory
-    try{memory=readControls(db,r,c)}catch{
+    let label=''
+    try{
+      const stored=JSON.parse(readFileSync(location(db,path),'utf8'))
+      need(mapping(r,{...c,scopeKey:stored.scope})===path&&stored.workspace===homeKey(r)&&
+        stored.target===target({...c,scopeKey:stored.scope}),'控件记录不属于当前项目')
+      memory=stored.memory
+      need(memory&&typeof memory==='object','控件记录损坏')
+      label=[stored.role,stored.pageVersion].filter(Boolean).map(s=>' · '+s).join('')
+    }catch{
       out.push({id:path,path,category:'browser/controls',title:'控件映射读取失败',readonly:true,text:'请检查本项目知识文件。'})
       continue
     }
-    if(Object.keys(memory).length)out.unshift({id:path,path,category:'browser/controls',title:'控件映射 · '+c.url+' · '+c.mode,
+    if(Object.keys(memory).length)out.unshift({id:path,path,category:'browser/controls',title:'控件映射 · '+c.url+' · '+c.mode+label,
       readonly:true,text:JSON.stringify(memory,null,2)})
   }
   return out

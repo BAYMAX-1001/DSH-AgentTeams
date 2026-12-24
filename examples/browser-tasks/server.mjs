@@ -2,7 +2,7 @@
 import {createServer} from 'node:http'
 import {readFile} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
-export async function demo(port=0,{broken=false}={}){
+export async function demo(port=0,{broken=false,lostReceipt=false}={}){
   const api='/api/tasks',rows=[{id:'1',title:'产品评审'},{id:'2',title:'整理会议纪要'}]
   let seq=2
   const server=createServer(async(req,res)=>{
@@ -28,6 +28,7 @@ export async function demo(port=0,{broken=false}={}){
     if(!title||typeof title!=='string'||title.length>80)return json(null,400)
     if(req.method==='POST'&&pathname===api){
       rows.unshift({id:String(++seq),title})
+      if(lostReceipt)return json({accepted:true},202)
       return json(rows[0],201)
     }
     if(req.method==='PUT'&&index!==-1){

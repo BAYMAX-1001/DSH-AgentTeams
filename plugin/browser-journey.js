@@ -75,6 +75,21 @@ function pageOperation({op,value,id,tag,ids,hints,entry,root,goal}){
     el.dispatchEvent(new Event('input',{bubbles:true}))
     el.dispatchEvent(new Event('change',{bubbles:true}))
   }
+  if(op==='identity'){
+    const found=all('[data-testid]').filter(e=>e.dataset.testid===value.marker)
+    return found.length===1&&(found[0].dataset.role||found[0].innerText||'').trim()===value.role
+  }
+  if(op==='path')return location.pathname===value
+  if(op==='entry'){
+    const links=all('a[href]').filter(e=>{
+      const u=new URL(e.href,location.href)
+      return u.origin===location.origin&&!u.search&&!u.hash&&u.pathname===value&&!e.hasAttribute('download')&&
+        !e.hasAttribute('target')&&!/删除|提交|发布|注销|退出|支付|导出|delete|submit|logout|pay|export/i.test(label(e))
+    })
+    if(links.length!==1)return false
+    setTimeout(()=>links[0].click(),10)
+    return {log:[{key:'nav0',mode:'configured',locator:descriptor(links[0])}]}
+  }
   if(op==='nav'){
     const name=root.split('/').at(-1)
     const choices=all('a[href],nav button,[role=menuitem],[aria-expanded=false],summary,[data-testid=menu]').filter(e=>{
@@ -144,7 +159,7 @@ export async function runJourney(driver,config,emit,signal){
     result.failure||=flow.failure
     result.remaining.push(...flow.remaining)
     result.uncertain||=flow.uncertain
-    if(result.remaining.length||result.uncertain)break
+    if(result.remaining.length||result.uncertain||['identity','entry'].includes(flow.failure))break
   }
   return result
 }
@@ -159,7 +174,7 @@ async function runFlow(driver,config,emit,signal){
   const titles=new Map()
   let layer=r?'API':'UI',actions=[]
   const owned=new Set(),seen=new Set(),evidence=[],records=[],pending=new Set()
-  let intent,problem='',failure='',uncertain=false,filtered=''
+  let intent,problem='',failure='',uncertain=false,filtered='',unconfirmedTitle=''
   const send=(name,p={})=>{signal.throwIfAborted();return driver.send(name,p)}
   const handle=async({requestId,request,resourceType,responseStatusCode:status,responseErrorReason})=>{
     const {method,postData}=request,u=new URL(request.url),path=u.pathname
@@ -197,7 +212,7 @@ async function runFlow(driver,config,emit,signal){
     if(method==='POST'&&intent?.sent===requestId){
       const row=record(value),id=idOf(row?.id)
       if(ok&&status===201&&id&&(row?.title??row?.name)===intent.title&&!seen.has(id)&&!owned.has(id))owned.add(id)
-      else{uncertain=true;problem='未收到唯一的 201 创建回执，需手动核实数据'}
+      else{uncertain=true;unconfirmedTitle=intent.title;problem='未收到唯一的 201 创建回执，需手动核实数据'}
     }
     if(method==='DELETE'&&ok&&intent?.sent===requestId)owned.delete(intent.id)
     evidence.push({method,path:config.suite?.some(x=>x.list===path||x.create===path)||path===api?path:path.slice(0,path.lastIndexOf('/'))+'/:id',query:scrub(Object.fromEntries(u.searchParams),tag),
@@ -240,12 +255,14 @@ async function runFlow(driver,config,emit,signal){
       check(!problem,problem)
       item.ok=true
     }catch(e){
-      if(intent?.method==='POST'&&intent.sent&&!records.some(r=>r.method==='POST'))uncertain=true
+      if(intent?.method==='POST'&&intent.sent&&!records.some(r=>r.method==='POST')){
+        uncertain=true;unconfirmedTitle=intent.title
+      }
       item.error=e.message.slice(0,160);failure||=key
     }
     try{
       item.state=await page('state')
-      if(shot||!item.ok){
+      if((shot||!item.ok)&&key!=='identity'){
         await page('mask')
         try{item.image=(await send('Page.captureScreenshot',{format:'jpeg',quality:70,fromSurface:true})).data}
         finally{await page('unmask')}
@@ -275,6 +292,18 @@ async function runFlow(driver,config,emit,signal){
     await wait(()=>title(id,value),'新增记录未出现在列表中')
     return id
   }
+  const enterPage=async()=>{
+    const {entry,expected}=r.checkPage
+    if(entry&&!await page('path',entry)){
+      await wait(()=>page('entry',entry),'没有找到唯一的已配置业务入口')
+      await wait(()=>page('path',entry).catch(()=>false),'未进入已配置的业务页')
+    }
+    if(expected)await wait(()=>page('contains',expected).catch(()=>false),'业务页缺少约定的可见文字')
+  }
+  const identity=async()=>{
+    if(config.profile?.role)await wait(()=>page('identity',{marker:config.profile.marker,role:config.profile.role}),
+      '未确认已登录的测试角色，请检查首页角色标识')
+  }
   try{
     await send('Page.enable')
     await send('Network.enable')
@@ -302,6 +331,12 @@ async function runFlow(driver,config,emit,signal){
       const body=await send('Page.navigate',{url})
       check(!body.errorText,'无法访问项目首页')
       await wait(()=>page('loaded').catch(()=>false),'首页没有可见内容')
+      if(config.profile?.role||r.checkPage){
+        layer='UI'
+        if(config.profile?.role)await step('identity',identity,false,'核对首页登录角色')
+        if(r.checkPage)await step('entry',enterPage,true,'核对业务入口与页面断言')
+        layer='API'
+      }
       try{
         if(!r.home)await apiStep('list','读取接口',async()=>{
           const data=await list()
@@ -333,7 +368,13 @@ async function runFlow(driver,config,emit,signal){
             const size=r.size||Number(record(initial)?.pageSize||record(initial)?.size||0)
             check(size>=1&&size<=30&&Number.isInteger(size),'无法安全推断每页条数或需要超过 30 条记录')
             for(let n=0;n<size;n++)await makeRecord(name+'-p'+n)
-            const first=items(await list(tag)),second=items(await list(tag,2))
+            const pages=[await list(tag),await list(tag,2),await list(tag,3)]
+            const [first,second,empty]=pages.map(items)
+            check(pages.every(isList)&&!empty.length,'分页边界错误，末页之后仍有记录或响应格式不正确')
+            for(const result of pages){
+              const total=record(result)?.total??record(result)?.totalCount
+              if(total!=null)check(Number(total)===size+1,'相同查询条件下的分页总数与本轮记录数不符')
+            }
             const set=new Set([...first,...second].map(x=>idOf(x.id)))
             check(first.length===size&&second.length===1&&set.size===size+1&&[...set].every(x=>owned.has(x)),'分页结果重复、遗漏或包含无关数据')
           })
@@ -359,11 +400,16 @@ async function runFlow(driver,config,emit,signal){
     await step('open',async()=>{
       const visited=[]
       await send('Page.navigate',{url})
+      if(config.profile?.role||r?.checkPage){
+        await wait(()=>page('loaded').catch(()=>false),'首页未就绪')
+        await identity()
+        if(r?.checkPage)await enterPage()
+      }
       let next=Date.now()+400
       await wait(async()=>{
         if(!await page('loaded').catch(()=>false))return false
         if(match('GET')&&(!r||!r.write||(await page('state')).ready))return true
-        if(r&&visited.length<6&&Date.now()>next){
+        if(r&&!r.checkPage?.entry&&visited.length<6&&Date.now()>next){
           const nav=await page('nav',visited).catch(()=>null)
           if(nav)visited.push(nav.signature)
           next=Date.now()+600
@@ -407,7 +453,8 @@ async function runFlow(driver,config,emit,signal){
       check(Number.isInteger(size)&&size>0&&size<=30,'无法安全推断每页条数或需要超过 30 条记录')
       for(let i=0;i<size;i++)await make('p'+i)
       const first=(await page('state')).rows.map(r=>r.id)
-      check(first.length===size,'第一页数量与配置不一致')
+      check(first.length===size&&new Set(first).size===size&&first.every(id=>owned.has(id)),
+        '第一页数量、去重或记录归属与本轮数据不一致')
       await page('next')
       await wait(async()=>{
         const r=match('GET'),s=await page('state')
@@ -441,6 +488,19 @@ async function runFlow(driver,config,emit,signal){
           }
         }
       },false).catch(()=>{})
+      // A read-back can help the user locate an ambiguous submission, but it
+      // cannot prove ownership. Never adopt, resubmit or delete such rows.
+      if(uncertain&&!signal.aborted&&r?.write&&steps.includes('search')&&unconfirmedTitle?.startsWith(tag+'-')){
+        layer='API'
+        await step('api-reconcile',async()=>{
+          const path=api+'?'+new URLSearchParams({[r.query]:unconfirmedTitle,[r.number]:1})
+          const ok=await page('direct',{path,method:'GET'})
+          const data=match('GET')?.value
+          check(ok&&isList(data),'无法只读核对本轮数据')
+          const n=items(data).filter(x=>(x.title??x.name)===unconfirmedTitle).length
+          check(n>0,'首屏未看到本轮记录，仍需人工核对')
+        },false,'只读核对未确认的创建请求 · '+tag).catch(()=>{})
+      }
     }finally{off()}
   }
   return {failure,remaining:[...owned],uncertain}

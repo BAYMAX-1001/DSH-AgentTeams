@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 const begin=source.indexOf('function BusyTeamInput(')
-const end=source.indexOf("ctx.slots.inject('conversation.input.dock'",begin)
+const end=source.indexOf("hostSlot(ctx,'dock'",begin)
 assert.ok(begin>0&&end>begin)
 
 // Drive the dock and button callbacks with a frozen host draft. Only DSH can

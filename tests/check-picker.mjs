@@ -31,7 +31,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:'nearest'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
+      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
       for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
       await wait(370)
     }
@@ -104,10 +104,29 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.ok(child.canPost&&child.team===parent.team&&child.workspaceId===parent.workspaceId&&child.bindingId!==parent.bindingId)
       await click("document.querySelector('button[aria-label=团队面板]')")
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
+      const more="document.querySelector('.at9-side .at26-toggle')"
+      await click("document.querySelector('.at60-mode button')")
+      await until("document.querySelector('.at60-today')!=null")
+      await click("document.querySelector('.at60-mode button:last-child')")
+      await until("!document.querySelector('.at60-today')")
+      const browser="[...document.querySelectorAll('.at9-side .at26-tool')].find(b=>b.innerText.includes('浏览器验收'))"
+      await click(browser)
+      await until("document.querySelector('.at61-profile summary')!=null")
+      await click("document.querySelector('.at61-profile summary')")
+      await until("document.querySelector('.at61-role')?.getClientRects().length>0")
+      await click(browser)
+      console.log('Daily and full view, acceptance environment and role controls OK')
+      await click(more)
+      await click("document.querySelector('.at60-lean')")
+      await until("document.querySelector('.at60-lean')?.checked")
+      assert.equal((await api('sessionInfo',{session:to})).leanContext,true)
+      await click("document.querySelector('.at59-enable')")
+      await click(more)
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者'})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
       const {finishFirst41}=await import('./mock.mjs')
+      for(const model of ['coder','vision'])await api('price',{provider:'lab',model,inRate:1,outRate:1})
       const post=tag=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
         text:'请让报告作者执行 ASK41-'+tag,requestId:'async58-'+tag})
       const waitFor=async text=>{
@@ -123,13 +142,35 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await waitFor('ACK41-A')
         const merged="document.querySelectorAll('[data-at58-anchor]')"
         await until(merged+".length===1")
+        const live=merged+"[0]?.querySelector('.at61-progress')"
+        await until(live+"?.innerText.includes('正在处理')")
+        await until(live+"?.innerText.includes('ACK41-A')")
+        assert.match(await read(live+'.innerText'),/已委派给 报告作者/)
+        assert.equal(await read("getComputedStyle("+live+".querySelector('.at61-target')).fontSize"),'16px')
+        assert.equal(await read(live+".scrollWidth<="+live+".clientWidth+1"),true)
+        assert.match(await read(live+'.innerText'),/展开查看/)
+        assert.doesNotMatch(await read(merged+'[0].innerText'),/WORK41-A/)
+        if(process.argv.includes('--screenshots')){
+          await read(live+".scrollIntoView({block:'center'})")
+          const shot=await send('Page.captureScreenshot',{format:'png'})
+          await writeFile('.sandbox/processing61.png',Buffer.from(shot.data,'base64'))
+        }
+        await click(live)
+        await until(merged+"[0].innerText.includes('WORK41-A')")
+        assert.equal(await read("getComputedStyle("+merged+"[0].querySelector('.at18-order')).fontSize"),'16px')
         await post('B')
         await waitFor('SUMMARY41-B')
         await until(merged+"[1]?.innerText.includes('SUMMARY41-B')")
+        assert.equal(await read(live+".querySelector('button').getAttribute('aria-expanded')"),'true')
+        assert.match(await read(merged+'[0].innerText'),/WORK41-A/)
+        await click(live+".querySelector('button')")
+        await until(live+"?.innerText.includes('展开查看')")
+        console.log('Live delegation notice, preview and per-request expansion OK')
       }finally{finishFirst41()}
       const result=await waitFor('SUMMARY41-A')
       const turns="document.querySelectorAll('[data-at58-anchor]')"
       await until(turns+"[0]?.innerText.includes('SUMMARY41-A')")
+      await until("!document.querySelector('.at61-progress')")
       await until("document.body.innerText.includes('有新结果')")
       assert.equal(await read(turns+'.length'),2)
       await wait(300)
@@ -152,14 +193,61 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await click(toggle)
       }
       assert.equal(await read("document.body.innerText.includes('团队任务回执')"),false)
+      const review=info=>api('projectReview',{op:'read',session:info.sessionId,team:info.team,
+        bindingId:info.bindingId,workspaceId:info.workspaceId,details:true})
+      const direct=await review(parent)
+      assert.deepEqual(direct.rows.map(r=>r.kind),['leader'])
+      assert.equal(direct.rows[0].state,'done')
+      assert.equal(direct.rows[0].fee,null)
+      assert.ok(direct.rows[0].answer.startsWith('a:'))
+      assert.ok((await api('projectReview',{op:'list'})).sessions.some(s=>s.session===to))
+      const report=await review(child)
+      assert.equal(report.rows.length,2)
+      assert.equal(report.preview.orphanCalls,0)
+      for(const row of report.rows){
+        assert.equal(row.state,'done')
+        assert.equal(row.tokens,66)
+        assert.equal(row.elapsedMs,row.workerMs+row.summaryMs)
+        assert.ok(Math.abs(row.fee-66/1000000)<1e-10,'priced main + worker + receipt, got '+row.fee)
+      }
+      assert.doesNotMatch(JSON.stringify(report.preview),/ASK41|WORK41|session-/)
+      assert.equal(report.preview.items.length,2)
+      await until("document.querySelectorAll('[data-at58-anchor] .at59-summary').length===2")
+      const summary=turns+"[0].querySelector('.at59-summary summary')"
+      await click(summary)
+      await until("document.querySelector('.at59-worker')!=null")
+      await click(summary)
       const late="[..."+turns+"[1].querySelectorAll('button')].find(b=>b.innerText==='在新对话中分支')"
       await click(late)
       await until(sid+'!=='+JSON.stringify(to))
       const branch=await api('sessionInfo',{session:await read(sid)})
       assert.ok(branch.canPost&&branch.kind==='team'&&branch.team===child.team&&branch.workspaceId===child.workspaceId)
       assert.equal(branch.projects.length,0)
+      assert.equal((await review(branch)).rows.length,0)
       assert.ok(branch.group.some(m=>m.text==='SUMMARY41-B')&&!branch.group.some(m=>m.text==='SUMMARY41-A'))
       console.log('Reverse completion, dispatch details, exact branch cutoff OK')
+      await click('[...document.querySelectorAll("button,a,[role=button]")].find(e=>e.clientWidth&&e.innerText.trim()==="智能体与团队")')
+      await click(button('用量与审计'))
+      await click("document.querySelector('.at59-open')")
+      const target="document.querySelector('.at59-review select')"
+      await until(target+'?.options.length>1')
+      await read('(()=>{const el='+target+';el.value='+JSON.stringify(to)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
+      await until("document.querySelector('.at59-review')?.innerText.includes('2 项需求')")
+      await click("document.querySelector('.at59-preview')")
+      const json="document.querySelector('.at59-json').textContent"
+      assert.equal(JSON.parse(await read(json)).groups[0].tokens,132)
+      assert.doesNotMatch(await read(json),/ASK41|WORK41|session-|items/)
+      if(process.argv.includes('--screenshots')){
+        await read('document.querySelector(".at59-review").scrollIntoView()')
+        const shot=await send('Page.captureScreenshot',{format:'png'})
+        await writeFile('.sandbox/review59.png',Buffer.from(shot.data,'base64'))
+      }
+      await click("document.querySelector('.at59-review input[type=checkbox]')")
+      assert.equal(await read("document.querySelector('.at59-json')==null"),true)
+      await click("document.querySelector('.at59-preview')")
+      assert.equal(JSON.parse(await read(json)).items.length,2)
+      assert.doesNotMatch(await read(json),/ASK41|WORK41|session-/)
+      console.log('Review totals and anonymous preview OK')
       return
     }
     if(process.argv.includes('--worker-monitor')){

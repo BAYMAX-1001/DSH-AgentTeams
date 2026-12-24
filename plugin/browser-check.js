@@ -11,12 +11,14 @@ import {contracts,designMarkdown,casesMarkdown} from './browser-design.js'
 
 import {catalog} from './browser-inputs.js'
 import {Generation,preview,scanApproved} from './browser-generation.js'
-import {readControls,writeControls,review} from './workspace-knowledge.js'
+import {readControls,writeControls,review,fingerprint,target as memoryTarget} from './workspace-knowledge.js'
+import {testProfile,guarded,suiteFor,coverage} from './browser-profile.js'
 
 const bridge=()=>globalThis[Symbol.for('dsh.browser.acceptance.v1')]
 const driver=(config,...args)=>{
   if(config.mode!=='paired')return isolated(config,...args)
   need(bridge(),'需启用支持验收的浏览器助手并在扩展中授权')
+  need(!guarded(config.profile)||bridge().profileVersion===1,'配对助手不支持执行前角色和页面校验，请切换到隔离模式')
   return bridge().run(config,...args)
 }
 const keyOf=r=>JSON.stringify([r.workspaceId,r.workspace,r.team])
@@ -24,7 +26,7 @@ const active=(r,key)=>r?.kind==='team'&&r.active&&!r.pending&&!r.denied&&!r.arch
 const note=e=>e?.name==='AbortError'?'已停止，请核对本轮测试数据':String(e?.message||'测试中断').slice(0,180)
 const busy=new Set(['running','approval','queued','recovering'])
 const schema={
-  url:'',mode:'isolated',requirement:'',auto:true,daily:'',repairRun:'',ids:{}
+  url:'',mode:'isolated',requirement:'',auto:true,daily:'',repairRun:'',ids:{},profile:testProfile()
 }
 function settings(p){
   const url=homepage(p.url)
@@ -34,7 +36,7 @@ function settings(p){
   need(Object.getPrototypeOf(ids)===Object.prototype&&Object.entries(ids).every(([k,v])=>
     /^(list|title|save|create|row|detail|result|edit|delete|confirm|query|search|next|page)$/.test(k)&&typeof v==='string'&&/^[\w-]{1,48}$/.test(v)),'测试标识映射无效')
   return {url,mode:p.mode,daily:p.daily||'',requirement:field(p.requirement||'',1200,true),auto:p.auto===true,
-    repairRun:field(p.repairRun||'',128,true),ids}
+    repairRun:field(p.repairRun||'',128,true),ids,profile:testProfile(p.profile)}
 }
 function remember(memory,items){
   for(const i of items){
@@ -81,6 +83,13 @@ export class BrowserChecks{
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
     const old=this.project(key),job=this.jobs.get(key)
+    if(p.op==='acknowledge'){
+      need(!job&&old?.barrier&&old.version===p.version&&p.confirmed===true&&old.barrier.tag===p.tag,'请核对最新一轮的测试标识与清理结果')
+      this.save(key,{...old,barrier:null,version:randomUUID(),paused:true})
+      return this.handle({...p,op:'status'})
+    }
+    if(!job&&old?.barrier&&['save','run','disable','forget','saveLocation','removeLocation'].includes(p.op))
+      need(false,'上轮验收缺少清理回执，请先核对本轮数据并确认')
     if(p.op==='saveLocation'||p.op==='removeLocation'){
       this.db.tx(()=>saveLocation(this.room,r,p,old))
       return locations(this.room,r,old)
@@ -94,7 +103,7 @@ export class BrowserChecks{
     }
     if(p.op==='approved'){
       need(old?.approved,'还没有审核过的 AI 用例')
-      return preview(old.approved)
+      return {...preview(old.approved),reuse:true}
     }
     if(p.op==='report'){
       const row=this.db.get('SELECT id FROM browser_checks WHERE scope=? AND id=?',key,field(p.id,50))
@@ -116,18 +125,26 @@ export class BrowserChecks{
       if(p.op==='save'){
         need(p.confirmed===true,'请核对测试目标和写入范围')
         const config=settings(p.config)
+        need(config.mode!=='paired'||!guarded(config.profile)||bridge()?.profileVersion===1,
+          '当前配对助手不支持角色和页面预检，请使用隔离 Chrome 或取消这些检查')
         if(config.repairRun){
           const row=this.room.group.control.row(p.session,config.repairRun)
           need(row&&row.team===r.team&&row.member!==r.leader,'请选择本会话内的原开发任务')
         }
-        const approved=p.id?this.generations.handle(r,p):undefined
+        if(p.reuse)need(!p.id&&old?.approved&&old.approved.hash===p.hash&&old.config.requirement===config.requirement&&
+          old.config.url===config.url&&old.session===p.session,'项目、需求或原会话已变化，请重新生成用例')
+        const approved=p.reuse?old.approved:p.id?this.generations.handle(r,p):undefined
         const selection=locations(this.room,r,old)
+        if(p.reuse)need(selection.repo===approved.ai.repo&&selection.homeUrl===config.url,'请先核对已授权的仓库和首页')
         const scanRepo=approved?.ai.repo||selection.repo
         const {plan}=await scanApproved(this.room,r,{config,approved,scanRepo},old?.baseline)
         need(locations(this.room,r,old).locationVersion===selection.locationVersion,'项目位置已变化，请重新确认用例')
         need(!plan.review&&plan.hash===p.hash&&plan.count>0,'代码或需求已变化，请重新扫描并核对用例')
-        need(!this.jobs.has(key)&&this.project(key)?.version===old?.version&&active(this.room.workspace.route(p.session),key),'状态已变化，请刷新')
-        const reuse=old?.config.url===config.url&&old?.config.mode===config.mode
+        const live=this.project(key)
+        need(!this.jobs.has(key)&&!live?.barrier&&live?.version===old?.version&&active(this.room.workspace.route(p.session),key),'状态已变化，请刷新')
+        suiteFor(plan,config.profile)
+        config.scopeKey=fingerprint([scanRepo,config.profile,config.ids])
+        const reuse=old&&memoryTarget(old.config)===memoryTarget(config)
         this.db.tx(()=>{
           if(approved)saveLocation(this.room,r,{confirmed:true,locationVersion:p.locationVersion??'',repo:approved.ai.repo,url:config.url},old)
           this.save(key,{session:p.session,version:randomUUID(),config,scanRepo,baseline:old?.baseline||{},last:'',day:'',
@@ -149,7 +166,8 @@ export class BrowserChecks{
     const currentMemory=project?readControls(this.db,r,project.config,project.memory||{}):{}
     const learned=Object.values(currentMemory)
     return {...locations(this.room,r,project),hasPlan:!!project?.approved,
-      config:project?.config||schema,version:project?.version||'',running:running?.status,legacy:!!project&&!project.contracts,
+      config:project?{...project.config,profile:testProfile(project.config.profile)}:schema,version:project?.version||'',running:running?.status,legacy:!!project&&!project.contracts,
+      barrier:!running&&project?.barrier||null,pairedProfile:bridge()?.profileVersion===1,
       learned:learned.reduce((n,m)=>n+Object.keys(m.locators).length,0),misses:learned.reduce((n,m)=>n+Object.keys(m.misses).length,0),
       paths:Object.entries(currentMemory).map(([root,m])=>({root,nav:(m.cases.open||[]).map(k=>m.locators[k]?.label||k),misses:Object.values(m.misses).map(x=>x.error)})),
       available:{isolated:!!chromePath(),paired:!!bridge()?.ready?.(r.team)},waiting:this.stable.get(key)?.text,paused:!!project?.paused,
@@ -165,7 +183,7 @@ export class BrowserChecks{
     for(const {scope:key,content} of this.db.all('SELECT * FROM browser_projects')){
       if(this.closed)return
       const project=JSON.parse(content),{config,session}=project
-      if(!project.contracts||project.paused||this.jobs.has(key)||!this.current(key,project))continue
+      if(!project.contracts||project.paused||project.barrier||this.jobs.has(key)||!this.current(key,project))continue
       const due=config.daily&&project.day!==day&&(config.daily===now.toTimeString().slice(0,5)||project.due===day)
       if(!due&&!config.auto)continue
       if(due&&project.due!==day){project.due=day;this.save(key,project)}
@@ -196,6 +214,9 @@ export class BrowserChecks{
     }catch{return false}
   }
   startJob(key,project,r,reason,day=''){
+    const current=this.project(key)
+    need(!current?.barrier&&current?.version===project.version&&!this.jobs.has(key)&&
+      (reason==='手动'||!current.paused),'配置已变化或验收暂停，请检查本轮数据')
     const job={status:'正在生成用例',ctrl:new AbortController()}
     this.jobs.set(key,job);this.stable.delete(key)
     job.done=this.perform(key,project,r,job,reason,day).catch(e=>{
@@ -205,17 +226,20 @@ export class BrowserChecks{
   }
   async perform(key,project,r,job,reason,day){
     const {session,config}=project,signal=job.ctrl.signal
+    const profile=testProfile(config.profile)
     const run={id:randomUUID(),started:new Date().toISOString(),mode:config.mode,url:config.url,reason,rounds:[],note:'',status:'未通过'}
     const check=()=>{signal.throwIfAborted();need(this.current(key,project),'授权或原团队会话已变化，停止验收')}
     let scan=await scanApproved(this.room,r,project,project.baseline)
     check()
     run.plan=scan.plan
+    run.profile={environment:profile.environment,access:profile.access,identity:!!profile.role,
+      entry:!!profile.entry,assertion:!!profile.expected,pageVersion:profile.pageVersion}
     const persist=async()=>{
       await report(this.db.base,run)
       this.db.sql('INSERT OR REPLACE INTO browser_checks VALUES(?,?,?)',run.id,key,JSON.stringify({
         id:run.id,started:run.started,status:run.status,note:run.note,rounds:run.rounds.length,reason,design:true}))
     }
-    let target=config.repairRun
+    let target=config.repairRun,barrier=null
     const memory=readControls(this.db,r,config,project.memory||{})
     const watch=setInterval(()=>{if(!this.current(key,project))job.ctrl.abort()},1500)
     try{
@@ -231,29 +255,48 @@ export class BrowserChecks{
         }
         check()
         job.status=i?'第 '+i+' 次复测':'执行中'
-        const suite=scan.plan.design.resources.map(({sources,methods,...route})=>route)
+        const suite=suiteFor(scan.plan,profile)
+        const writable=suite.some(r=>r.write)
         const hints=Object.fromEntries(suite.map(x=>[x.root,memory[x.root]?.locators||{}]))
-        const result=await this.execute({url:config.url,suite,memory:hints,goal:scan.plan.design.goal,mode:config.mode,
+        if(writable){
+          // Write ahead of the first possible side effect. A host crash must
+          // not cause a scheduled second run on the next launch.
+          barrier={tag:round.tag,started:run.started,stage:'准备测试',round:i+1}
+          this.save(key,{...project,paused:true,barrier})
+        }
+        const result=await this.execute({url:config.url,suite,memory:hints,goal:scan.plan.design.goal,mode:config.mode,profile,
           ids:config.ids,tag:round.tag,team:r.team,session},item=>{
           round.items.push(item);job.status='已记录 · '+item.label
+          if(barrier&&this.current(key,project)){
+            barrier={...barrier,stage:/^[a-z-]{1,40}$/.test(item.key)?item.key:'处理中',received:round.items.length}
+            this.save(key,{...project,paused:true,barrier})
+          }
         },AbortSignal.any([signal,AbortSignal.timeout(120000)]))
         Object.assign(round,result)
         check()
         need(round.items.length,'未收到浏览器执行回执')
+        round.coverage=coverage(scan.plan,profile,round.items)
+        if(writable&&(!Array.isArray(result.remaining)||result.uncertain!==false||result.remaining.length||
+          round.items.some(it=>!it.ok&&['cleanup','api-cleanup'].includes(it.key)))){
+          const verified=round.items.find(it=>it.key==='api-reconcile')
+          round.uncertain=true
+          run.note=(verified?.ok?'只读查询发现同名记录，未自动处置。':verified?'只读查询未能确认结果。':'')+
+            '未确认数据清理，请核查 '+round.tag
+          break
+        }
+        barrier=null
         review(this.db,r,config,run,round,i,memory)
         remember(memory,round.items)
         writeControls(this.db,r,config,memory)
         if(result.uncertain||result.remaining?.length){run.note='请核查本轮未确认记录 '+round.tag;break}
-        if(!result.failure&&scan.plan.ai){
-          const absent=scan.plan.design.cases.filter(c=>!round.items.some(x=>x.layer===c.layer&&
-            (!c.root||x.root===c.root)&&x.key===(c.layer==='API'?'api-':'')+c.key))
-          if(absent.length){
-            run.status='覆盖不全';run.note='缺少实际执行回执 · '+absent.map(c=>c.id).join('、');break
-          }
+        if(round.coverage.missingGuard||['identity','entry'].includes(result.failure)){
+          run.status='环境阻塞'
+          run.note=round.items.find(it=>!it.ok)?.error||'缺少测试角色或业务入口的验证回执'
+          run.review=true;break
         }
-        if(!result.failure&&round.items.every(it=>it.ok)&&scan.plan.design.uncovered.length){
+        if(!result.failure&&round.items.every(it=>it.ok)&&(round.coverage.missing||round.coverage.manual.length)){
           run.status='覆盖不全'
-          run.note='未确认所需接口或控件，尚需核对 '+scan.plan.design.uncovered.join('、')
+          run.note=[round.coverage.missing?'缺少实际执行回执 '+round.coverage.missing+' 项':'',...round.coverage.manual].filter(Boolean).join('、')
           break
         }
         if(!result.failure&&round.items.every(it=>it.ok)){run.status='通过';run.note='已完成断言与清理';break}
@@ -299,7 +342,7 @@ export class BrowserChecks{
       await persist()
       if(this.current(key,project)){
         const paused=run.status!=='通过'&&(run.review||run.rounds.length>=3||run.rounds.some(t=>t.uncertain||t.remaining?.length||t.failure==='cleanup')||signal.aborted)
-        this.save(key,{...project,paused:!!paused,memory,config:{...config,repairRun:target},baseline:run.review?project.baseline:scan.files,last:scan.plan.hash,day:day||project.day})
+        this.save(key,{...project,barrier,paused:!!paused||!!barrier,memory,config:{...config,repairRun:target},baseline:run.review?project.baseline:scan.files,last:scan.plan.hash,day:day||project.day})
       }
     }
   }

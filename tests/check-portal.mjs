@@ -18,7 +18,7 @@ export async function checkPortal({home,team,api}){
   const d=await demo()
   try{
     const config={...(await call('status')).config,url:d.url,auto:false}
-    const {version}=await call('save',{config,hash:plan.hash,version:'',confirmed:true})
+    let {version}=await call('save',{config,hash:plan.hash,version:'',confirmed:true})
     const run=async()=>{
       await call('run',{version})
       for(let i=0;i<100;i++){
@@ -61,6 +61,21 @@ export async function checkPortal({home,team,api}){
     assert.ok(evidence.rounds[0].items.some(i=>i.root==='/api/overview'&&i.layer==='API'&&!i.ok))
     assert.ok(evidence.rounds[0].items.some(i=>i.root==='/api/overview'&&i.layer==='UI'&&i.ok))
     console.log('Changed local assertion caught by API, independent page test passed')
+    d.state.home=html=>html.replace('<nav>','<div data-testid="role">项目管理员</div><nav><a href="/work/issues">我的事项</a>')
+    const fresh=await call('scan',{requirement:''})
+    const profile={environment:'local',role:'项目管理员',marker:'role',resource:'/api/issues',entry:'/work/issues',expected:'事项管理',pageVersion:'2'}
+    const withGuard=await call('save',{config:{...config,profile},hash:fresh.plan.hash,version,confirmed:true})
+    version=withGuard.version
+    assert.equal(withGuard.learned,0)
+    const guarded=(await run()).history[0]
+    const log=JSON.parse((await call('report',{name:'evidence.json',id:guarded.id})).text)
+    const {items,coverage}=log.rounds[0]
+    assert.equal(coverage.missingGuard,false,guarded.note)
+    assert.deepEqual(items.slice(0,2).map(i=>i.key),['identity','entry'])
+    assert.ok(items.some(i=>i.key==='entry'&&i.ok&&i.actions.some(a=>a.mode==='configured')))
+    assert.ok(items.some(i=>i.key==='api-create'&&i.ok))
+    assert.deepEqual(d.rows,[{id:'20',name:'已有事项'}])
+    console.log('Role, entry, assertion and scoped memory OK')
     await writeFile(join(root,'new.js'),"app.get('/api/orders',handler)")
     const review=await run()
     assert.equal(review.paused,true)

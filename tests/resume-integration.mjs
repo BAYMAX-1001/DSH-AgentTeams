@@ -157,6 +157,7 @@ async function respond(req,res){
   if(s.tool==='read'){
     const results=messages.filter(m=>m.role==='tool'&&content(m).includes(evidence))
     assert.equal(results.length,1,'The read result must survive in the original side session')
+    if(s.tag==='CHANGED')writeFileSync(join(dir(s.first),'shared/input.txt'),'changed during interruption')
   }
   if(s.tool==='write')assert.equal(readFileSync(join(dir(s.first),file),'utf8'),'written once')
   if(!s.stalls||s.tag==='EXHAUST'){
@@ -269,6 +270,9 @@ async function run(tag,tool){
     assert.equal(replies[0].text,'RESULT-'+tag)
     assert.ok(s.receipts[0].includes('RESULT-'+tag))
     assert.ok(s.receipts[0].includes(p.run))
+  }else if(tag==='CHANGED'){
+    assert.equal(r.code,'read_changed')
+    assert.equal(r.label,'文件版本待核对')
   }else if(stop)assert.equal(r.state,'stopped')
   else{
     assert.equal(p.status,'blocked')
@@ -295,6 +299,7 @@ try{
     await run('RESTART','read')
     await run('DISCONNECT')
     await run('READ','read')
+    await run('CHANGED','read')
     await run('IDLE')
     await run('EXHAUST')
     await run('WRITE','write')

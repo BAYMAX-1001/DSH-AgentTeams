@@ -29,9 +29,9 @@ export class TeamRoom {
   unbindWorkspace(p){return this.workspace.unbind(p)}
   openWorkspace(p){return this.workspace.open(p)}
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
-  async sessionInfo(session,run){
+  async sessionInfo(session,run,reviewWorkspace){
     const result=await this.sessions.info(session,run)
-    if(!run)await this.group.decorate(result)
+    if(!run)await this.group.decorate(result,reviewWorkspace)
     return result
   }
   sessionPost(session,p){return this.sessions.post(session,p)}

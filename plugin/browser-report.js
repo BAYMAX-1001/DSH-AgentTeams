@@ -21,6 +21,12 @@ export async function report(base,run){
   await mkdir(dir,{recursive:true})
   const {id,plan,mode,url,reason,rounds,started,status,note}=run
   const summary=[['入口',url],['触发',reason],['浏览器',mode==='paired'?'已配对 Chrome':'隔离 Chrome'],['时间',started],['计划',plan.titles.join(' → ')],['变更',plan.changed.join('、')||'手动回归'],['代码指纹',plan.hash],['说明',note]]
+  if(run.profile){
+    const p=run.profile
+    summary.push(['环境',({local:'本地',test:'测试',staging:'预发布'})[p.environment]],
+      ['数据范围',p.access==='read'?'仅读取':'仅本轮新建数据'],['页面版本',p.pageVersion||'未指定'],
+      ['执行前检查',[p.identity&&'角色',p.entry&&'业务入口',p.assertion&&'页面文字'].filter(Boolean).join('、')||'未设置'])
+  }
   let md='# 浏览器验收 · '+status+'\n\n'+summary.map(([k,v])=>'- **'+k+'**　'+clean(v)).join('\n')+'\n'
   let html='<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; img-src data:; style-src &#39;unsafe-inline&#39;"><title>浏览器验收 · '+esc(status)+'</title><style>body{max-width:940px;margin:auto;padding:4vw;background:#f2f6f7;color:#162d32;font:15px/1.65 system-ui}small,dt{color:#60757b}dl{display:grid;grid-template-columns:96px 1fr}dd{margin:0;overflow-wrap:anywhere}article,header{padding:20px 28px;margin:12px 0;background:white;border:1px solid #dce6e6;border-radius:14px}h1,h3{margin:4px 0 12px}b{color:#087259}.fail{color:#b63229}pre{overflow:auto;padding:12px;background:#f2f7f7}summary{cursor:pointer}img{max-width:100%;margin-top:14px;border:1px solid #e8eeee;border-radius:8px}</style><header><small>AGENTTEAMS　/　'+id+'</small><h1>浏览器验收 · '+esc(status)+'</h1><dl>'+summary.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></header>'
   if(plan.design.manual?.length){
@@ -41,6 +47,13 @@ export async function report(base,run){
       const list=round.items.filter(x=>x.layer===layer)
       return (layer==='API'?'接口':'页面')+' '+(list.length?list.filter(x=>x.ok).length+'/'+list.length:'未执行')
     })
+    if(round.coverage){
+      const c=round.coverage
+      const line=['用例覆盖',...c.rows.map(r=>r.layer+' '+r.verified+'/'+r.planned),
+        c.missingGuard?'执行前检查未通过或缺少回执':'',c.manual.length?'待人工核对 · '+c.manual.join('、'):''].filter(Boolean).join(' · ')
+      md+='\n'+clean(line)+'\n\n'
+      html+='<p>'+esc(line)+'</p>'
+    }
     const ops=round.items.flatMap(x=>x.actions||[])
     const info=[round.hash,...summary,'复用 '+ops.filter(x=>x.mode==='replay').length+' 次','重新定位 '+ops.filter(x=>x.mode==='recovered').length+' 次'].join(' · ')
     html+='<p>'+esc(info)+'</p>'

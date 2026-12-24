@@ -15,6 +15,10 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
   const folded=section=>section+'?.getAttribute("aria-expanded")==="false"'
   try{
     await click("document.querySelector('button[aria-label=团队面板]')")
+    const more="document.querySelector('.at9-side .at26-toggle')"
+    await click(more)
+    await click("document.querySelector('.at59-enable')")
+    await click(more)
     await click("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')")
     await click("document.querySelector('[data-composer-card] [contenteditable=true]')")
     await send('Input.insertText',{text:'QUEUE-HOLD-11 等待用户指定资料'})
@@ -82,6 +86,10 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until(badge('failed'))
     assert.equal(await read(chat+'.dataset.logRun'),run)
     assert.equal(await read('document.querySelectorAll(".at18-feed .at55-log").length'),1)
+    await click("document.querySelector('.at18-feed .at59-summary summary')")
+    await until('document.querySelector(".at59-worker .at59-warn")?.innerText.length>0')
+    assert.equal(await read('document.querySelector(".at59-worker .at55-log").dataset.logRun'),run)
+    console.log('Original task and timeout advice linked to the same run OK')
     if(!await read(calls+'?.clientWidth>0'))await click("document.querySelector('button[aria-label=团队面板]')")
     await until(folded(calls)+'&&'+folded(members))
     await click(members)

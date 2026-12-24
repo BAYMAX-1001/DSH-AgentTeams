@@ -100,6 +100,30 @@ test('only confirmed dispatches combine, even with identical prompts, reversed r
   f.change43(sid,d,{mode:'detail'})
   assert.notEqual(f.feed('u:A').type.name,'Delegation58')
 })
+test('delegation banner exposes acknowledgement, progress, approval and summary without hiding a final',()=>{
+  const render=(status,dispatchState,receipt={})=>{
+    const data=room()
+    const p=running(data,1)
+    Object.assign(p,{sender:'lead',status,dispatchState})
+    Object.assign(p.receipt,receipt)
+    data.group=data.group.filter(m=>m.replyTo!=='u:B')
+    const f=fixture(data)
+    const card=f.feed('u:B')
+    return card.type(card.props)
+  }
+  const runningCard=render('running','pending')
+  assert.equal(by(runningCard,'at61-progress')[0].props['data-phase'],'busy')
+  assert.equal(by(runningCard,'at61-target')[0].children[0],'已委派给 作者')
+  assert.equal(by(runningCard,'at61-brief')[0].children[0],'确认 B')
+  assert.equal(by(runningCard,'at61-toggle')[0].props['aria-expanded'],false)
+  const state=(...args)=>by(render(...args),'at61-phase')[0].children[0].children[0]
+  assert.equal(state('approval','pending'),'等待你的审批')
+  assert.equal(state('done','pending'),'等待负责人汇总')
+  assert.equal(state('done','failed'),'负责人汇总未完成')
+  assert.equal(state('cancelled','cancelled'),'已停止')
+  assert.equal(state('running','pending',{paused:true}),'后续分工已暂停')
+  assert.equal(state('recovering','pending'),'正在恢复')
+})
 test('leave direct, unverified, deleted and workflow messages in their own views',()=>{
   for(const patch of [{},{sender:'lead'},{sender:'writer',dispatchState:'done'},{sender:'lead',dispatchState:'done',parent:'other'}]){
     const d=room();Object.assign(d.projects[0],patch)

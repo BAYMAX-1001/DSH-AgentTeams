@@ -56,7 +56,7 @@ function record(events,{reason=timeout,message=input(),tools=[],prefix=false}={}
 function fixture(){
   const events=[],prompts=[],followups=[],sent=[],cancelled=[]
   const f={events,prompts,followups,sent,cancelled,link:{session:'side'},profiles:[worker,task.snap]}
-  const db={get:sql=>sql.startsWith('SELECT session FROM links')?f.link:undefined,profiles:()=>f.profiles}
+  const db={get:sql=>sql.startsWith('SELECT session FROM links')?f.link:undefined,profiles:()=>f.profiles,all:()=>[]}
   const session={id:'side',header:{id:'side',origin:'side',parentSession:'leader',isSeeded:false},
     get seq(){return events.length},snapshotEvents:(start=0)=>events.slice(start)}
   const agent={session,inbox:{nextStep:[],nextTurn:[]},status:'idle',whenIdle:async()=>{},

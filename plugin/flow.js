@@ -370,7 +370,7 @@ export class Flow {
           // Rotate the RPC id, not the stage or its accounting. A crash here
           // leaves an unacknowledged attempt that cannot be replayed.
           db.tx(()=>{
-            info=JSON.stringify({...JSON.parse(info),resume:resume.reason})
+            info=JSON.stringify({...JSON.parse(info),resume:resume.reason,checkpoint:{steps:resume.steps,reads:resume.tools}})
             need(db.sql(`UPDATE stages SET request=?,attempt=?,ts=?,info=?
               WHERE run=? AND slot=? AND request=? AND state='running'`,
               request,attempt,start,info,run,slot,resume.requestId).changes,'原分工已变化')

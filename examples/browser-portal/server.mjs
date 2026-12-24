@@ -37,6 +37,7 @@ export async function demo(port=0){
       const file=pathname==='/'?'index':pathname==='/work'?'work':'issues'
       res.writeHead(200,{'content-type':'text/html;charset=utf-8'})
       const html=await readFile(new URL('./'+file+'.html',import.meta.url),'utf8')
+      if(state.home&&file==='index')return res.end(state.home(html))
       return res.end(state.rename?html.replaceAll('#store','#save-item').replace('id="store">保存','id="save-item">提交'):html)
     }
     const found=routes.find(r=>r.method===req.method&&r.pattern.test(pathname))

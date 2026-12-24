@@ -3,12 +3,17 @@ import {createHash} from 'node:crypto'
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
 const states=new WeakMap()
-const sections=['group','projects','callChains','members','tasks','workflows']
+const sections=['group','projects','callChains','members','tasks','workflows','reviewRows']
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const limit=16000
 export function roomSnapshot(env,data,request){
   if(request.protocol!==1||request.run||data.kind!=='team'||!data.active||!data.canPost||
     data.denied||data.archived||data.pending||!data.sessionId||!data.bindingId||!data.team)return data
+  // Keep optional per-question rows in the same delta protocol as the feed.
+  if(data.review59?.rows){
+    const {review59,...rest}=data
+    data={...rest,reviewRows:review59.rows}
+  }
   const keys=sections.filter(k=>Array.isArray(data[k]))
   const size=keys.reduce((n,k)=>n+data[k].length,0)
   if(!size||size>limit)return data

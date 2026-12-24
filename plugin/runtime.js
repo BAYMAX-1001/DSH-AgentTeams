@@ -1,7 +1,9 @@
 import {Branches} from './branches.js'
 import {projectTools} from './collab.js'
 import { prepare,prepareOutput } from './files.js'
-import { charge, gate } from './policy.js'
+import { charge, gate, fileVeto } from './policy.js'
+import {unchangedReads} from './read-proof.js'
+import {join} from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
 import { need, Notice, routeKey } from './store.js'
@@ -172,6 +174,9 @@ export class DshRuntime {
             typeof agent.followup==='function'&&typeof meta.checkResume==='function',stale)
           const why=gate(this.db,task.snap,a)
           need(!why,why)
+          const root=this.db.base&&join(this.db.base,'workspaces','teams',task.snap.id,task.id)
+          need(unchangedReads(this.db,task.run,root,agent.session.snapshotEvents(),fileVeto),
+            '已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。')
           const check=meta.checkResume()
           need((check===undefined||check===true)&&idle(agent)&&agent.session.seq===start&&
             this.ctx.agents?.get?.(sessionId)===agent&&
@@ -221,7 +226,14 @@ export class DshRuntime {
         const err=new Notice(reasonText||failure)
         if(!reasonText&&idle(agent)&&sessionId===agent.session.id){
           const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut})
-          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT'))err.resume=proof
+          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT')){
+            if(task.groupControl){
+              const root=this.db.base&&join(this.db.base,'workspaces','teams',task.snap.id,task.id)
+              need(unchangedReads(this.db,task.run,root,events,fileVeto),
+                '已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。')
+            }
+            err.resume=proof
+          }
         }
         // DSH closes an unfinished turn as "interrupted" when reopening its event log.
         const replayable=earlier&&code==='interrupted'

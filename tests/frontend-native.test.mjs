@@ -9,7 +9,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve))
 
 // Exercise the public DSH plugin slots with local fixtures only. No DSH service,
 // persistent store, live user sessions, module loader or model is contacted.
-function fixture(t,localStorage){
+function fixture(t,localStorage,unavailable){
   const sid='team-root',remote=[],calls=[],slots=new Map(),disposers=[],opens=[],navigation=[]
   const sessionContext={},input={phase:'plain',draft:'',occurrences:[],draftRev:2}
   const members=[
@@ -96,6 +96,7 @@ function fixture(t,localStorage){
     conversation:{input:{for:()=>({state:{getSnapshot:()=>input}})}},
     remote:{commands:{execute:async(...args)=>{remote.push(args);return {ok:true,value:{result:command.outcome}}}}}
   }
+  if(unavailable)unavailable(ctx)
   app.apply(ctx)
   t.after(()=>disposers.reverse().forEach(fn=>fn()))
   const mount=(component,props={})=>{
@@ -830,6 +831,45 @@ function childView(f,parent,name){
   assert.ok(item,'missing '+name+' in '+parent.scope.text)
   return f.mount(item.type,item.props)
 }
+
+test('one unavailable host action and a broken mention source leave other slots and the team pane usable',t=>{
+  const f=fixture(t,undefined,ctx=>{
+    const register=ctx.slots.register
+    ctx.slots.register=(options,component)=>{
+      if(options.name==='conversation.chat.assistant-actions')throw Error('missing')
+      return register(options,component)
+    }
+    const source=ctx.inputTriggers.registerSource
+    ctx.inputTriggers.registerSource=handler=>{
+      if(handler.name==='agentteams-supplement')throw Error('unavailable')
+      return source(handler)
+    }
+  })
+  assert.ok(!f.slots.has('conversation.chat.assistant-actions:dsh-group-assistant'))
+  assert.ok(f.slots.has('conversation.chat.user-actions:dsh-group-user'))
+  assert.ok(f.slots.has('conversation.input.dock:local-agent-teams'))
+  assert.ok(f.slots.has('sidebar.right.pane.tab:local-agent-teams.session'))
+  assert.ok(f.sourceOfMention)
+})
+
+test('workspaces opt in to review separately without dispatching a command or touching permissions',async t=>{
+  const store=new Map()
+  const f=workspaceFixture(t,'team',{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)})
+  f.feed.group=[]
+  const pane=await f.side()
+  await press(pane,'at26-toggle')
+  const option=childView(f,pane,'ReviewOption59')
+  assert.equal(option.find('at59-enable').props.checked,false)
+  assert.equal(f.calls.some(c=>c.reviewWorkspace),false)
+  for(const checked of [true,false]){
+    option.find('at59-enable').props.onChange({target:{checked}})
+    await flush();option.render()
+    assert.equal(option.find('at59-enable').props.checked,checked)
+    assert.equal(store.has('agentteams.review59.ws1'),checked)
+    assert.equal(f.calls.findLast(c=>c.action==='sessionInfo')?.reviewWorkspace,checked?'ws1':undefined)
+  }
+  assert.equal(f.remote.length,0)
+})
 
 test('workspace picker shows only team chat and confirms a changed team',async t=>{
   const f=workspaceFixture(t),{replies,slot,mount,feed,calls,opens}=f
@@ -1659,7 +1699,7 @@ test('the sidebar separates live activity from health checks and keeps the quest
     callChains:[{key:'u:1',source:'u:1',captain:true,created:1,nodes:[{run:'r',via:'dispatch'}]}],
     workControls:[{anchor:'u:1',allRuns:['r'],released:[],version:2}]})
   const pane=await f.side()
-  assert.equal(pane.find('at26-headline').label,'内容团队团队会话更多')
+  assert.equal(pane.find('at26-headline').label,'内容团队团队会话日常完整更多')
   assert.deepEqual(pane.scope.nodes.filter(n=>n.props.className==='at26-presence').map(n=>n.label),['空闲','执行中'])
   assert.equal(pane.find('at17-member').props.title,'local · 未检测')
   assert.ok(control(pane,'点名 小鱼'))

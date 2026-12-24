@@ -4,6 +4,7 @@ import {terms,safeForRecall} from './group-memory.js'
 import {note,veto} from './policy.js'
 import {bindingInfo} from './browser-locations.js'
 import {skipProjectName} from './source-copy.js'
+import {leanContext} from './workspace-efficiency.js'
 
 const sourceIntent=/代码|仓库|源码|项目|架构|功能|实现|改造|重构|排查|报错|修复|联调|接口|前端|后端|开发|页面|数据库|组件|单测|测试|编译|构建|部署|逻辑|模块|函数|路由|\b(?:git|repo|project|bug|code|api|test|debug|fix|implement|build)\b/i
 const deliveryIntent=/交付|上一份|上个版本|最新版本|上次的文件|刚才的文件|之前的文件|附件|刚写的|刚生成的|上次生成|继续修改|上次写的/
@@ -81,11 +82,15 @@ function deliveries(group,r,actor,keys,text,events){
   return hits.sort((a,b)=>b.rank-a.rank).slice(0,3).map(({rank,...f})=>f)
 }
 
-export function projectContext(group,r,actor,text,{member=false,events}={}){
+export function projectContext(group,r,actor,text,{member=false,review=false,events}={}){
   if(!text?.trim()||veto(actor,'group_history',{})||optOut.test(text))return ''
   const keys=new Set([...terms(text,100)].filter(key=>!skip.test(key)))
   const coding=sourceIntent.test(text)||/\.(?:[cm]?[jt]sx?|vue|svelte|java|py|go|rs|sql|css|cs|kt|php|rb|cpp|wxml)\b/i.test(text)
-  const notes=group.memory.prompt(r.session,actor.id,text)
+  // Never shorten a mandatory verification or a principal's original input.
+  // Each lookup is performed afresh under the member's current grant.
+  const lean=member&&!review&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)&&
+    !/复核|验证|验收|逐条|全文|完整|审计|review|verify|audit/i.test(text)
+  const notes=group.memory.prompt(r.session,actor.id,text,lean)
   const links={}
   const guide=[]
   const team=note(group.db,r.team)
@@ -94,7 +99,8 @@ export function projectContext(group,r,actor,text,{member=false,events}={}){
     const best=lines.sort((a,b)=>b.rank-a.rank)[0]
     if(best&&(best.rank||coding||referenceIntent.test(text))){
       const offset=best.rank?team.indexOf(best.line):0
-      links.team=team.slice(offset,offset+400).replace(/[\uD800-\uDBFF]$/,'')
+      const excerpt=team.slice(offset,offset+400).replace(/[\uD800-\uDBFF]$/,'')
+      if(!lean||!text.includes(excerpt))links.team=excerpt
     }
   }
   const docs=group.memory.documents(r,actor,keys)
@@ -111,7 +117,8 @@ export function projectContext(group,r,actor,text,{member=false,events}={}){
     const repo=bindingInfo(group.room,r)
     if(repo?.path&&!/(?:不(?:要|用)|无需|禁止|别)(?:再|去|自动|主动)*(?:读|看|查|访问|扫描|搜索)(?:取|阅|看|找)?(?:本地|绑定的|项目|代码)*(?:代码|仓库|源码)/.test(text)){
       const paths=sourceNames(repo.path,keys)
-      if(paths.length)links.paths=paths
+      const hints=lean?paths.filter(path=>!text.includes(path)):paths
+      if(hints.length)links.paths=hints
       guide.push('先在生效仓库查找并读取相关实现，核实后再判断。')
     }
   }

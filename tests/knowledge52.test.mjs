@@ -293,6 +293,13 @@ test('select delivery and multi-upload inputs, model progress, immutable preview
   assert.deepEqual(readControls(f.db,{...r,workspaceId:'other'},config),{})
   await call('forget',{version})
   assert.deepEqual(readControls(f.db,r,config),{})
+  const active=await call('status')
+  const reuse={version:active.version,locationVersion:active.locationVersion,confirmed:true,reuse:true,hash:ready.plan.hash,
+    config:{...active.config,profile:{access:'read',pageVersion:'v2'}}}
+  await assert.rejects(call('save',{...reuse,config:{...reuse.config,url:'http://localhost:4182/'}}))
+  const updated=await call('save',reuse)
+  assert.equal(updated.config.profile.access,'read')
+  assert.deepEqual((await call('approved')).plan.design.cases,ready.plan.design.cases)
 })
 test('malformed, oversized, non-text uploads and empty selections cannot silently generate cases',async t=>{
   for(const [name,content] of [['a.md',' '],['b.exe','bad'],['c.docx','bad'],['d.xlsx','bad'],['e.md','a'.repeat(2097153)]]){

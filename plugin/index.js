@@ -4,6 +4,8 @@ import { writeFileSync,renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import {checkPath,uiCheck} from './ui-check.js'
+import {projectReview} from './project-review.js'
+import {setContextMode} from './workspace-efficiency.js'
 import manifest from './package.json' with {type:'json'}
 import { Store, need, Notice, field } from './store.js'
 import { DshRuntime } from './runtime.js'
@@ -68,6 +70,8 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'browserCheck': return env.browser.handle(p)
     case 'repositoryBinding': return repositoryBinding(env.team,p)
     case 'sessionActivity': return sessionActivity(env.team,p.sessions)
+    case 'projectReview': return projectReview(env.team,p)
+    case 'contextMode': return setContextMode(env.team,p)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
     case 'list': {
       // Workspaces have their own session-specific list. Keep private task titles
@@ -149,7 +153,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'identity': return env.team.identity(field(p.session,128))
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
     case 'sessionInfo': {
-      const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined)
+      const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
         data.unread=flow.attention.badge(p.session)
       if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)

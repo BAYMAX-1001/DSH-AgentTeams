@@ -1,4 +1,5 @@
 import {toolEvents} from './task-evidence.js'
+import {readStamp} from './read-proof.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 import {dshMode,resultTurn} from './group-dispatch.js'
 import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
@@ -43,6 +44,8 @@ export function schema(d) {
     CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts INTEGER,thread TEXT,actor TEXT,action TEXT,detail TEXT,uniqueKey TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS prices(provider TEXT,model TEXT,inRate REAL,outRate REAL,budget INTEGER,costLimit REAL,PRIMARY KEY(provider,model));
     CREATE TABLE IF NOT EXISTS meter(session TEXT,seq INTEGER,ts INTEGER,thread TEXT,owner TEXT,agent TEXT,provider TEXT,model TEXT,inTok INTEGER,outTok INTEGER,tokens INTEGER,fee REAL,PRIMARY KEY(session,seq));
+    CREATE TABLE IF NOT EXISTS meter_cache(session TEXT,seq INTEGER,cacheRead INTEGER,cacheWrite INTEGER,PRIMARY KEY(session,seq),
+      FOREIGN KEY(session,seq) REFERENCES meter(session,seq) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS usage_owner ON meter(owner,agent);
     CREATE INDEX IF NOT EXISTS events_thread ON events(thread,id);
     CREATE TABLE IF NOT EXISTS peers(peer TEXT PRIMARY KEY,owner TEXT,thread TEXT,alias TEXT,scope TEXT,updated INTEGER);
@@ -95,6 +98,8 @@ export function charge(db,session,ev,link) {
   const p=db.get('SELECT * FROM prices WHERE provider=? AND model=?',source.provider,source.model)
   const fee=p&&(p.inRate||p.outRate)?(p.inRate*input+p.outRate*output)/1000000:null
   const entry=db.sql('INSERT OR IGNORE INTO meter VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',session,ev.seq,ev.time||Date.now(),link.thread,link.owner,link.agent,source.provider,source.model,input,output,total,fee)
+  if(entry.changes&&Number.isSafeInteger(usage.cacheReadTokens)&&usage.cacheReadTokens>=0)
+    db.sql('INSERT OR IGNORE INTO meter_cache VALUES(?,?,?,?)',session,ev.seq,usage.cacheReadTokens,limit(usage.cacheWriteTokens))
   if(entry.changes&&link.thread&&!link.native)db.sql(`UPDATE work_times SET tokens=coalesce(tokens,0)+?
     WHERE run=(SELECT run FROM threads WHERE id=?) AND agent=? AND ended IS NULL
     AND EXISTS(SELECT 1 FROM stages s WHERE s.run=work_times.run AND s.request=work_times.request AND s.state IN ('running','stopping'))`,total,link.thread,link.agent)
@@ -400,7 +405,12 @@ export function installPolicy(ctx,db,health) {
       const cwd=ctx.workingDirectory.get(exec.agent.session)
       if(typeof target==='string'&&!fileVeto(link.root,cwd,{path:target}))local=relative(link.root,resolve(cwd,target)).split(sep).join('/').slice(0,700)
     }
-    trace.begin(exec,link,reason,local)
+    let probe
+    if(!reason&&link.project?.kind==='team'&&!exec.host&&!exec.parent?.host&&['read','read_image'].includes(exec.name)){
+      const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
+      if(!fileVeto(link.root,cwd,exec.arguments))probe=metadata=>readStamp(link.root,exec.arguments,fileVeto,metadata)
+    }
+    trace.begin(exec,link,reason,local,probe)
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined

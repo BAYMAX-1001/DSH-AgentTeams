@@ -14,6 +14,7 @@ const operations={retry:'重试',reassign:'改派',takeover:'负责人接管',re
 
 // Surface a diagnosis, never the host's raw error, a tool argument or a model trace.
 const failures=[
+  [/^已读文件发生变化或无法核实版本/,'read_changed','文件版本待核对','已暂停续跑。请将原会话的读取记录与当前文件核对，必要时重新委派。'],
   [/^DSH 已取消本轮执行|未完成回复（aborted）/,'aborted','DSH 已取消本轮执行','请核对原会话的停止记录和已执行的操作。'],
   [/^DSH 会话恢复时发现上一轮未完成|未完成回复（interrupted）/,'interrupted','DSH 上一轮执行中断','请核对原会话和文件，确认是否需要继续。'],
   [/^模型响应流空闲超时/,'timeout','模型响应流空闲超时','模型连接长时间没有返回数据，请检查模型服务和网络。'],
@@ -147,7 +148,8 @@ export class GroupControl{
     const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
     const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
-    const stages=db.all(`SELECT s.request,s.attempt,s.state,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
+    const stages=db.all(`SELECT s.request,s.attempt,s.state,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
+      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
       FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
       LEFT JOIN group_deliveries d ON d.run=s.run AND d.request=s.request
       WHERE s.run=? AND s.agent=? ORDER BY s.seq`,run,member)
@@ -162,6 +164,7 @@ export class GroupControl{
     // Older stored replies can predate delivery tracking. Preserve the reply,
     // but never infer an acknowledgement from a step or an assistant message.
     const resumed=stages.find(s=>s.resume)
+    if(resumed?.point)resumed.checkpoint=JSON.parse(resumed.point)
     const resumes=resumed?resumed.attempt-1:0
     const acceptedAt=resumed?db.get('SELECT min(accepted) ts FROM group_deliveries WHERE run=?',run).ts:stages.find(s=>s.accepted!=null)?.accepted
     const accepted=last?.accepted!=null||!!resumed&&acceptedAt!=null
@@ -198,7 +201,7 @@ export class GroupControl{
         AND json_extract(data,'$.run')=? AND json_extract(data,'$.kind')='notice' ORDER BY seq DESC LIMIT 1`,thread,run)?.message
       set('failed','调用失败')
       Object.assign(state,diagnose(reason||''))
-      if(['aborted','interrupted','timeout'].includes(state.code))state.label=state.detail
+      if(['aborted','interrupted','timeout','read_changed'].includes(state.code))state.label=state.detail
     }else set('unconfirmed','待核对','缺少可验证的成员交付。','查看原会话，不要重复提交。')
     if(main)set('replaced','已交给负责人','接管要求已发到主会话，原分支记录保留。')
     else if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
@@ -226,7 +229,7 @@ export class GroupControl{
     const changed=inputs.some(i=>i.mark&&(JSON.parse(i.mark).deleted||JSON.parse(i.mark).edited))
     if(changed||scopeHold?.stopped||scopeHold?.paused)state.actions=state.actions.filter(a=>!['retry','reassign','rework','takeover'].includes(a))
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
-    return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),paused:held,toolCount,supplements,...prev,nextRun:next?.run,
+    return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),checkpoint:resumed?.checkpoint,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
       started:stages[0]?.started,ended:last?.ended,request:last?.request,replySeq:reply?.seq,
       elapsedMs:stages.reduce((sum,s)=>sum+(s.started?Math.max(0,(s.ended??(status==='running'?now:row.updated))-s.started):0),0),
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,

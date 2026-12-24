@@ -5,6 +5,7 @@ import {readAttachments} from './session-bridge.js'
 import {attachCalls} from './call-chain.js'
 import {repositoryHint,repositoryAction} from './repository-binding.js'
 import {projectContext} from './project-context.js'
+import {leanContext} from './workspace-efficiency.js'
 import {GroupPlan} from './group-plan.js'
 import {GroupWorkflow} from './group-workflow.js'
 import {GroupControl} from './group-control.js'
@@ -17,6 +18,7 @@ import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
+import {readReview} from './project-review.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 
 const stale='群聊或成员已变更，请刷新当前团队会话'
@@ -69,6 +71,7 @@ export class GroupChat{
     this.db=room.db
     this.ctx=room.ctx
     this.db.db.exec(`
+      CREATE TABLE IF NOT EXISTS team_context_preferences(home TEXT PRIMARY KEY,lean INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS group_jobs(run TEXT PRIMARY KEY REFERENCES team_session_runs(run),
         session TEXT NOT NULL,anchor TEXT NOT NULL,parent TEXT,sender TEXT NOT NULL,chain TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS group_anchor ON group_jobs(session,anchor);
@@ -203,7 +206,7 @@ export class GroupChat{
   async feed(sid,binding){
     return (await this.readFeed(sid,binding)).group
   }
-  async decorate(data){
+  async decorate(data,reviewWorkspace){
     if(data.kind!=='team'||!data.active||!data.canPost)return data
     const {group,events}=await this.readFeed(data.sessionId,data.bindingId)
     data.mainUsage=mainSessionUsage(events)
@@ -239,6 +242,12 @@ export class GroupChat{
     data.answerMode=this.answer.view(data,leader)
     data.mainContext=this.answer.metrics(data,events)
     data.groupDelegate=!!leader&&!veto(leader,'team_dispatch',{})
+    data.leanContext=leanContext(this.db,data)
+    // Optional owner display only. A malformed old record must never block a reply.
+    if(reviewWorkspace&&reviewWorkspace===data.workspaceId){
+      try{data.review59=readReview(this.db,data,events)}
+      catch{data.review59={unavailable:true}}
+    }
     return data
   }
   async mark(p){
@@ -298,7 +307,8 @@ export class GroupChat{
     const snap=this.db.snapshot(r.team),leader=snap.agents.find(a=>a.id===snap.leader)
     const answer=this.answer.prompt(session.id,r,leader)
     if(veto(leader,'group_history',{}))return answer||''
-    const style=[answer,repositoryHint(this.room,r)].filter(Boolean).join('\n')
+    const style=[answer,repositoryHint(this.room,r),leanContext(this.db,r)&&
+      '简单查询直接回答。保留用户点名和强制复核。其余只派独立交付或需要不同能力的工作，写明目标、边界、验收条件和资料版本，避免重复粘贴原文。'].filter(Boolean).join('\n')
     const events=session.snapshotEvents?.()||[]
     const boundary=events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end')
     const pending=events[boundary]?.type==='turn/start'&&claimed?.turn===events[boundary].data?.turn&&claimed
@@ -347,7 +357,7 @@ export class GroupChat{
     const input=canRead&&this.review.input({thread:task.id,run:task.run,member:a.id})
     const memory=input&&this.workflow.replay.unchanged(job.session,'m:'+input.seq)&&
       projectContext(this,this.current(job.session),a,currentRequest(input.text),{
-        member:true,events:this.ctx.agents?.get?.(job.session)?.session?.snapshotEvents?.()
+        member:true,review:!!(plan||review),events:this.ctx.agents?.get?.(job.session)?.session?.snapshotEvents?.()
       })
     return [
       '直接交付结果、依据和待解决问题。群里自动发回执。文件用反引号标注 deliverables/ 下的相对路径，每件限 6 MB。权限存疑先查 group_permissions，不沿用历史拒绝结论。',

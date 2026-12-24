@@ -1,0 +1,246 @@
+import {randomUUID} from 'node:crypto'
+import {field,need} from './store.js'
+import {hostVersion} from './ui-check.js'
+import {efficiencyHints} from './workspace-efficiency.js'
+import {readRepeats} from './read-proof.js'
+import manifest from './package.json' with {type:'json'}
+
+// Read-only projections. No second ledger, model request or task mutation.
+// Never infer ownership from time proximity, a name, or the prompt's wording.
+const count=n=>Number.isSafeInteger(n)&&n>=0
+const duration=(start,end)=>count(start)&&count(end)&&end>=start?end-start:null
+const active=new Set(['running','queued','recovering','approval'])
+const context=new Set(['runtime-context','time-context','skill-catalog'])
+const sum=items=>items.reduce((a,b)=>a+b,0)
+const states=['approval','paused','attention','stopped','running','summary','summaryFailed','done','unknown']
+const kinds=['leader','dispatch','mention','plan']
+const valid=r=>r?.kind==='team'&&r.active&&!r.denied&&!r.pending&&!r.archived
+const unavailable='原团队会话已变更或不可访问，请刷新会话列表。'
+
+function usage(d){
+  return d?.usage??(Array.isArray(d?.stream)?d.stream.findLast(r=>r?.chunk?.type==='usage')?.chunk.usage:null)
+}
+function breakdown(calls){
+  const out={}
+  for(const k of ['input','output','cacheRead','cacheWrite']){
+    out[k]=calls.length&&calls.every(c=>count(c[k]))?sum(calls.map(c=>c[k])):null
+  }
+  return out
+}
+function sample(d){
+  const u=usage(d)
+  const parts=[u?.inputTokens,u?.outputTokens,u?.cacheReadTokens??0,u?.cacheWriteTokens??0]
+  const tokens=parts.every(count)?sum(parts):u?.totalTokens
+  return count(tokens)?tokens:null
+}
+
+// A settlement replaces an attempt on the same step. A model retry is
+// separately billed. A receipt starts a different span even in the same turn.
+function mainSpans(events,rows,receipts,meter){
+  let row,summary=false,last,unassigned=0
+  for(const e of events){
+    const d=e.data||{}
+    if(e.type==='turn/start'||e.type==='turn/end'){row=null;last=null;continue}
+    if(e.type==='user/message'){
+      const kind=d.source?.kind
+      if(context.has(kind))continue
+      last=null
+      summary=kind==='agentteams-group-result'
+      const key=summary?receipts.get(d.id):kind==='user'?'u:'+d.id:null
+      row=key&&rows.get(key)
+      if(row&&summary)row.summaryEnd=null
+      continue
+    }
+    if(e.type==='llm/retry-started'){
+      if(row)row.retries++
+      last=null
+      continue
+    }
+    if(!['assistant/message','assistant/attempt'].includes(e.type))continue
+    const same=last&&d.turn!=null&&d.step!=null&&last.turn===d.turn&&last.step===d.step
+    if(!same){
+      last={turn:d.turn,step:d.step,summary,tokens:null,fee:null}
+      if(row)row.main.push(last)
+      else unassigned++
+    }
+    const tokens=sample(d),bill=meter.get(e.seq)
+    if(tokens!=null){
+      last.tokens=tokens
+      const u=usage(d)
+      last.output=u.outputTokens
+      last.input=count(u.inputTokens)&&count(last.output)&&tokens>=last.output?tokens-last.output:null
+      last.cacheRead=u.cacheReadTokens
+      last.cacheWrite=u.cacheWriteTokens
+      last.fee=bill?.tokens===tokens?bill.fee:null
+    }
+    if(row&&e.type==='assistant/message'&&!d.interrupted&&d.message?.id&&
+       !d.message.content?.some(b=>b.type==='tool-call')){
+      const m=row.answers.get('a:'+d.message.id)
+      if(m?.originKey===row.key||m?.replyTo===row.key){
+        if(summary)row.summaryEnd=e.time
+        else{row.answer=e.time;row.answerKey=m.key}
+      }
+    }
+  }
+  return unassigned
+}
+
+function finish(r){
+  const {key,start,workers,main}=r
+  const latest=workers.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
+  const approved=p=>p.quality?p.quality.status==='passed':p.execution?.leaderReview?.action==='accept'
+  const failed=p=>p.quality?.status==='failed'||['failed','blocked','interrupted','rejected'].includes(p.status)
+  const approval=latest.some(p=>p.status==='approval')
+  const paused=latest.some(p=>p.receipt?.state==='paused'||p.execution?.leaderReview?.action==='ask')
+  const stopped=latest.some(p=>['cancelled','stopped'].includes(p.status)||p.receipt?.state==='stopped'||p.dispatchState==='cancelled')
+  const waiting=latest.some(p=>['pending','sent'].includes(p.dispatchState))
+  const broken=latest.some(p=>p.dispatchState==='failed')
+  const state=approval?'approval':latest.some(failed)?'attention':stopped?'stopped':
+    paused?'paused':latest.some(p=>active.has(p.status))?'running':broken?'summaryFailed':waiting?'summary':
+    latest.length?latest.every(p=>p.status==='done')?'done':'unknown':r.answer?'done':'unknown'
+  const kind=r.plan?'plan':workers.some(p=>p.dispatchState)?'dispatch':workers.length?'mention':'leader'
+  const done=state==='done'
+  const times=latest.map(p=>p.status==='done'?r.delivered.get(p.run)??p.receipt?.ended:null)
+  const workerEnd=times.length&&times.every(count)?Math.max(...times):null
+  const end=workers.length?kind==='dispatch'?r.summaryEnd:workerEnd:r.answer
+  const first=workers.length?r.firstDelivery:r.answer
+  const calls=[...main,...r.member]
+  const known=calls.filter(s=>count(s.tokens))
+  const partial=calls.length!==known.length||!calls.length||(!main.length&&key.startsWith('u:'))||
+    (kind==='dispatch'&&done&&!main.some(s=>s.summary))
+  const total=items=>items.some(s=>count(s.tokens))?sum(items.map(s=>s.tokens??0)):null
+  // A finished run and a positive acceptance decision are different facts.
+  const verdict=latest.some(p=>p.quality?.status==='failed')?'failed':
+    done&&latest.length&&latest.every(approved)?'passed':'unknown'
+  const recovered=workers.filter(p=>p.execution?.monitor?.level==='recovered').length
+  const alerts=latest.filter(p=>['warning','danger'].includes(p.execution?.monitor?.level)).length
+  const resumes=sum(workers.map(p=>p.receipt?.resumes||0))
+  const retries=r.retries+sum(workers.map(p=>p.execution?.llmRetry?.started||0))
+  return {key,kind,state,start,verdict,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
+    elapsedMs:done?duration(start,end):null,firstMs:duration(start,first),
+    workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
+    mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
+    workerTokens:total(r.member),tokens:total(known),partial,usage:breakdown(calls),
+    fee:!partial&&known.every(s=>Number.isFinite(s.fee)&&s.fee>=0)?sum(known.map(s=>s.fee)):null}
+}
+
+export function deriveReview(data,events,bills=[],links=[]){
+  const cut=events.findLastIndex(e=>e.type==='session/end-seed'&&e.data?.inherited===true)
+  const own=events.slice(cut+1)
+  const userKeys=new Set(own.filter(e=>e.type==='user/message'&&e.data?.source?.kind==='user').map(e=>'u:'+e.data.id))
+  const rows=new Map(),answers=new Map(),delivered=new Map(),threads=new Map(),receipts=new Map()
+  const mainBills=new Map(),workerBills=new Map()
+  for(const b of bills){
+    if(b.session===data.sessionId)mainBills.set(b.seq,b)
+    else{
+      if(!workerBills.has(b.thread))workerBills.set(b.thread,[])
+      workerBills.get(b.thread).push(b)
+    }
+  }
+  for(const {message,anchor} of links)if(message)receipts.set(message,anchor)
+  for(const m of data.group){
+    if(m.deleted)continue
+    if(m.key.startsWith('a:'))answers.set(m.key,m)
+    if(m.kind==='reply'&&m.run)delivered.set(m.run,m.time)
+    const key=m.mine&&userKeys.has(m.key)?m.key:m.mine&&m.kind==='user'&&m.anchor==='r:'+m.run?m.anchor:null
+    if(key&&!rows.has(key))rows.set(key,{key,start:m.time,main:[],workers:[],member:[],retries:0,answers,delivered})
+  }
+  for(const w of data.workflows||[])if(rows.has(w.anchor))rows.get(w.anchor).plan=true
+  for(const p of data.projects)threads.set(p.thread,(threads.get(p.thread)||0)+1)
+  let orphanRuns=0
+  for(const p of data.projects){
+    const r=rows.get(p.anchor||'r:'+p.run)
+    if(!r){orphanRuns++;continue}
+    r.workers.push(p)
+    const time=delivered.get(p.run)
+    if(count(time))r.firstDelivery=Math.min(time,r.firstDelivery??time)
+    const tokens=p.execution?.tokens??p.receipt?.tokens
+    const entries=p.thread&&threads.get(p.thread)===1?workerBills.get(p.thread):null
+    const matched=count(tokens)&&entries?.length&&sum(entries.map(b=>b.tokens))===tokens
+    const priced=matched&&entries.every(b=>Number.isFinite(b.fee))
+    r.member.push({tokens:count(tokens)?tokens:null,fee:priced?sum(entries.map(b=>b.fee)):null,
+      ...breakdown(matched?entries:[])})
+  }
+  const orphanCalls=mainSpans(own,rows,receipts,mainBills)
+  return {rows:[...rows.values()].map(finish),orphanCalls,orphanRuns}
+}
+
+export function readReview(db,data,events){
+  const sid=data.sessionId
+  const bills=db.all(`SELECT session,seq,thread,tokens,fee,inTok AS input,outTok AS output,cacheRead,cacheWrite
+    FROM meter LEFT JOIN meter_cache USING(session,seq) WHERE session=? AND owner=?
+    UNION ALL SELECT session,seq,thread,tokens,fee,inTok,outTok,cacheRead,cacheWrite
+    FROM meter LEFT JOIN meter_cache USING(session,seq) WHERE owner=? AND session<>?
+    AND thread IN (SELECT thread FROM team_session_runs WHERE session=? AND team=?)`,
+    sid,data.team,data.team,sid,sid,data.team)
+  const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=?',sid,data.bindingId)
+  const result=deriveReview(data,events,bills,links)
+  const hints=efficiencyHints(data,readRepeats(db,data))
+  for(const row of result.rows){
+    const h=hints.get(row.key)
+    if(h?.reads||h?.dispatches)row.hints=h
+  }
+  return result
+}
+
+// Explicit export allowlist. No labels, message text, raw timestamps, run,
+// workspace or session identifiers, even when old records have extra fields.
+export function anonymousReview(report,details=false){
+  const rows=report.rows.map(r=>({
+    kind:kinds.includes(r.kind)?r.kind:'unknown',state:states.includes(r.state)?r.state:'unknown',
+    verdict:['passed','failed'].includes(r.verdict)?r.verdict:'unknown',
+    ...Object.fromEntries(['workers','resumes','retries','recovered','alerts','firstMs','workerMs','summaryMs','elapsedMs','mainTokens',
+      'workerTokens','summaryTokens','tokens'].map(k=>[k,count(r[k])?r[k]:null])),
+    partial:r.partial!==false,fee:Number.isFinite(r.fee)&&r.fee>=0?r.fee:null,
+    repeatReads:count(r.hints?.reads)?r.hints.reads:0,repeatDispatches:count(r.hints?.dispatches)?r.hints.dispatches:0
+  }))
+  const groups=[]
+  for(const kind of [...kinds,'unknown']){
+    const items=rows.filter(r=>r.kind===kind)
+    if(!items.length)continue
+    const n=state=>items.filter(r=>r.state===state).length
+    const passed=items.filter(r=>r.verdict==='passed').length
+    const ended=items.filter(r=>['done','stopped','attention','summaryFailed'].includes(r.state))
+    const fees=ended.length&&ended.every(r=>r.fee!=null&&!r.partial)?sum(ended.map(r=>r.fee)):null
+    const durations=items.flatMap(r=>r.elapsedMs==null?[]:[r.elapsedMs]).sort((a,b)=>a-b)
+    const mid=Math.floor(durations.length/2)
+    groups.push({kind,count:items.length,states:Object.fromEntries(states.map(s=>[s,n(s)])),
+      passed,failed:items.filter(r=>r.verdict==='failed').length,
+      finishedSamples:durations.length,medianMs:durations.length?(durations[mid]+durations[(durations.length-1)>>1])/2:null,
+      tokens:items.some(r=>r.tokens!=null)?sum(items.map(r=>r.tokens??0)):null,
+      incomplete:items.filter(r=>r.partial).length,unpriced:items.filter(r=>r.fee==null).length,
+      resumes:sum(items.map(r=>r.resumes)),retries:sum(items.map(r=>r.retries)),
+      recovered:sum(items.map(r=>r.recovered)),alerts:sum(items.map(r=>r.alerts)),
+      repeatReads:sum(items.map(r=>r.repeatReads)),repeatDispatches:sum(items.map(r=>r.repeatDispatches)),
+      costPerPass:passed&&fees!=null&&!report.orphanCalls&&!report.orphanRuns?fees/passed:null})
+  }
+  return {schema:1,plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
+    orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,
+    ...(details?{items:rows.map(r=>({alias:randomUUID(),...r}))}:{})}
+}
+
+export async function projectReview(team,p){
+  if(p.op==='list'){
+    const sessions=[]
+    const routes=team.db.all(`SELECT r.session,r.created FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding
+      WHERE r.kind='team' AND b.active>0 AND r.state='ready' ORDER BY r.created DESC`)
+    for(const {session,created} of routes){
+      const r=team.workspace.route(session)
+      if(valid(r))sessions.push({session,created,team:r.team,bindingId:r.bindingId,workspaceId:r.workspaceId,workspace:r.workspaceName})
+    }
+    return {sessions}
+  }
+  need(p.op==='read','请选择复盘会话')
+  const sid=field(p.session,128)
+  const matches=r=>valid(r)&&r.team===p.team&&r.bindingId===p.bindingId&&r.workspaceId===p.workspaceId
+  need(matches(team.workspace.route(sid)),unavailable)
+  const data=await team.sessionInfo(sid,undefined,p.workspaceId)
+  need(matches(data)&&data.sessionId===sid&&data.canPost&&matches(team.workspace.route(sid)),unavailable)
+  const report=data.review59
+  need(report?.rows,'复盘记录暂时无法读取，请刷新后重试。')
+  const names=new Map()
+  for(const m of data.group)if(m.mine&&!m.deleted&&(m.key.startsWith('u:')||m.kind==='user'))
+    names.set(m.key.startsWith('u:')?m.key:'r:'+m.run,m.text?.slice(0,80))
+  return {rows:report.rows.map(r=>({...r,title:names.get(r.key)||'未命名要求'})).reverse(),
+    preview:anonymousReview(report,p.details===true)}
+}

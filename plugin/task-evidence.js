@@ -8,12 +8,13 @@ export function installEvidence(db){
     slot TEXT NOT NULL,request TEXT NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,
     started INTEGER NOT NULL,ended INTEGER
   );
-  CREATE INDEX IF NOT EXISTS workspace_tool_run ON workspace_tool_events(run,id);`)
+  CREATE INDEX IF NOT EXISTS workspace_tool_run ON workspace_tool_events(run,id);
+  CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);`)
 }
 export function toolEvents(db){
   const active=new WeakMap()
   return {
-    begin(exec,link,reason,path=''){
+    begin(exec,link,reason,path='',probe){
       if(!link.project||!link.thread||!link.agent||!['task','team'].includes(link.project.kind)||link.denied)return
       const row=db.get("SELECT s.run,s.slot,s.request FROM stages s JOIN threads t ON t.run=s.run "+
         "WHERE t.id=? AND s.agent=? AND s.state='running' AND s.request IS NOT NULL AND t.status='running' ORDER BY s.ts DESC LIMIT 1",link.thread,link.agent)
@@ -22,7 +23,7 @@ export function toolEvents(db){
       const {lastInsertRowid}=db.sql('INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended) VALUES(?,?,?,?,?,?,?,?,?)',
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)
       const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
-      if(!reason)active.set(exec,ref)
+      if(!reason)active.set(exec,{...ref,probe,version:probe?.(true)})
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
     end(exec,failed){
@@ -30,6 +31,10 @@ export function toolEvents(db){
       if(!ref)return
       active.delete(exec)
       const at=Date.now(),state=failed?'failed':'done'
+      if(!failed&&ref.version&&ref.version===ref.probe(true)){
+        const stamp=ref.probe(false)
+        if(stamp)db.sql('INSERT OR IGNORE INTO workspace_read_proofs VALUES(?,?)',ref.id,stamp)
+      }
       if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes)
         recordTool(db,ref,state,at)
     }
