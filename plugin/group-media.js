@@ -174,6 +174,24 @@ export class GroupMedia{
         lineage TEXT NOT NULL,PRIMARY KEY(session,item));`)
   }
 
+  // Name-only index for direct uploads in a live root. Exclude transfers
+  // altogether, as they may inherit a withdrawn or inaccessible source.
+  recentUploads(sid,events){
+    const recent=events.slice(-600),native=nativeMedia(recent)
+    if(!native.size)return []
+    const excluded=new Set(this.db.all(`SELECT item FROM group_leader_media WHERE session=?
+      UNION SELECT item FROM group_marks WHERE session=? AND json_extract(data,'$.deleted')=1`,sid,sid).map(row=>row.item))
+    const out=[]
+    for(const e of recent){
+      const source=e.type==='user/message'?'u:'+e.data?.id:e.type==='assistant/message'?'a:'+e.data?.message?.id:null
+      if(!native.has(source)||excluded.has(source))continue
+      native.get(source).forEach((row,idx)=>{
+        if(valid(row))out.push({source,idx,name:row.name,type:row.type,time:e.time})
+      })
+    }
+    return out
+  }
+
   decorate(sid,snap,items,events=[]){
     const native=nativeMedia(events),saved=new Map()
     // A file handed to the main DSH agent is committed as user/message,

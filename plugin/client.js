@@ -1760,7 +1760,14 @@ window.__ModuleLoader__.load({
       .at43c-progress>.at18-tools{margin-inline-start:auto}
       .at43c-ref,.at43c-follow{font-size:12px;white-space:nowrap}
       [data-at43c-focus]{outline:2px solid light-dark(#22836e,#64d8bf);outline-offset:3px;border-radius:8px;background:color-mix(in srgb,#27b294 8%,transparent)}
-      [data-at43c-skip],[data-at43c-process]{display:none!important}
+      [data-at43c-skip],[data-at43c-process],[data-at58-merged]{display:none!important}
+      .at58-turn .at58-state{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;color:var(--at9-dim);font-size:13px}
+      .at58-turn .at58-state strong{color:inherit;font-size:13px}
+      .at58-turn .at58-state[data-alert] strong{color:var(--at9-red,#bf4a2d)}
+      .at58-turn .at58-events{display:flex;flex-direction:column;gap:12px;padding:8px 0 8px 12px;border-inline-start:2px solid var(--at9-border)}
+      .at58-turn .at58-result+.at58-result{margin-top:14px;border-top:1px solid var(--at9-border);padding-top:12px}
+      .at58-turn .at58-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;margin-top:6px}
+      .at58-turn .at58-result .at9-answer{margin-top:10px}
       @media(max-width:700px){.at43c-tools{padding:0}.at43c-tools select{font-size:12px;padding:0 2px;width:6.3em}}
       /* End team conversation */
       .at18-feed{margin-block:18px 4px;padding:0;display:flex;flex-direction:column;gap:12px;text-align:start;align-self:stretch}
@@ -2353,6 +2360,8 @@ window.__ModuleLoader__.load({
       .at26-toolbox>.at18-board:has(>.at26-tool[aria-expanded=true]),.at26-toolbox>details[open]{padding-bottom:12px}
       .at26-toolbox>.at18-board>.at26-fields,.at26-toolbox>.at28-mail>.at9-subtle{padding-inline:6px}
       .at26-toolbox>.at28-mail>.at9-subtle{margin-block:8px}
+      .at19-chain>.at26-toolbox{margin:0 10px 4px;border-top:1px solid var(--at9-border)}
+      .at19-chain .at28-mail>.at26-fields{padding:7px 6px;gap:4px}
       @container at-native (max-width:360px){
         .at10-space .at26-members .at9-person,.at10-space .at26-headline{gap:7px}
         .at26-toolbox .at16-head:has(.at16-badge) small{display:none}
@@ -2556,10 +2565,143 @@ window.__ModuleLoader__.load({
           h('header',null,h('strong',null,'工作区代码仓库'),btn('关闭',()=>show(false))),
           h(RepositoryEditor,{target:{bindingId:binding.id,workspaceId:binding.workspaceId,team:binding.team}})))
     }
+    // Use the resident DSH editor, including quotes and attachment ids.
+    // Keep one in-memory fallback per visible blank, never a global draft.
+    function blankDrafts58(ctx){
+      const sessions=ctx.sessions,conversation=ctx.conversation
+      let current,off,timer,serial=0
+      const conflicts=new Map()
+      const field=id=>{
+        const binding=sessions.binding(id)
+        return binding&&conversation.input.for(binding.ctx)
+      }
+      const editable=s=>s&&(s.phase==='plain'||s.phase==='claimed')
+      const empty=s=>!s.draft&&!s.attachmentIds?.length&&!s.quotes?.length&&!s.occurrences?.length
+      const snapshot=f=>{
+        const state=f?.state.getSnapshot()
+        if(!editable(state)||empty(state))return
+        const doc=f.draftSnapshot||{text:state.draft,references:state.occurrences||[],quotes:state.quotes}
+        return {doc,ids:[...(state.attachmentIds||[])],rev:state.draftRev}
+      }
+      const remember=(id,text)=>{
+        if(text){
+          if(conflicts.size>=8)conflicts.delete(conflicts.keys().next().value)
+          conflicts.set(id,text)
+        }else conflicts.delete(id)
+        fire('draftConflict58',id)
+      }
+      function Conflict({sid}){
+        const [,update]=useState(0)
+        useEffect(()=>{
+          const sync=e=>{if(e.detail===sid)update(n=>n+1)}
+          changes.addEventListener('draftConflict58',sync)
+          return ()=>changes.removeEventListener('draftConflict58',sync)
+        },[sid])
+        const text=conflicts.get(sid)
+        if(!text)return null
+        const insert=()=>{
+          const f=field(sid),s=f?.state.getSnapshot()
+          if(!editable(s))return
+          const end=f.projection.detectText.length
+          if(f.insertText((s.draft?'\n':'')+text,{start:end,end,draftRev:s.draftRev})){
+            remember(sid);f.focus()
+          }
+        }
+        return h('div',{className:'at9 at-native-dock at43c-only',role:'status'},
+          h('span',{className:'at9-ell',title:text},'另有未发送草稿 · '+text.slice(0,42)),
+          btn('追加文字',insert,'at9-link'),btn('忽略',()=>remember(sid),'at9-link'))
+      }
+      const unregister=ctx.slots?.inject('conversation.input.dock',()=>ctx.slots.register({
+        name:'conversation.input.dock',id:'agentteams-draft-recovery',order:-26,inject:sid=>({sid})
+      },Conflict))
+      const install=(to,id,copy,from,origin)=>{
+        const {ids,doc}=copy,state=to?.state.getSnapshot()
+        const fail=()=>{throw Error('未能迁移草稿，内容已留在原会话。')}
+        if(!editable(state))return fail()
+        if(!empty(state)){
+          // Keep both drafts separate. Never silently concatenate two requests.
+          if(state.draft!==doc.text&&doc.text)remember(id,doc.text)
+          if(ids.length)to.notify?.('info','目标已有草稿，附件仍在原工作区。')
+          return
+        }
+        const binding=sessions.binding(id)
+        if(ids.length&&(!from||!binding||!conversation.rebindDraftFiles||!to.addAttachments(ids)))return fail()
+        try{
+          if(ids.length)conversation.rebindDraftFiles(id,ids,binding.session.getSnapshot().subagent===null)
+          // Commands name a recipient or a task in the old room. Transfer
+          // their spelling as text only, never the previous command claim.
+          to.setDraft(doc.references?.length||doc.quotes?.length?{...doc,command:undefined}:doc.text)
+          const applied=to.state.getSnapshot()
+          if(applied.draft!==doc.text||ids.some(key=>!applied.attachmentIds?.includes(key)))fail()
+          to.persistCurrentDraft?.()
+          if(doc.command||doc.references?.length)to.notify?.('info','已保留草稿，请核对新工作区的引用和收件人。')
+        }catch(e){
+          to.setDraft('')
+          for(const key of ids)to.removeAttachment(key)
+          if(ids.length)conversation.rebindDraftFiles(origin,ids,true)
+          throw e
+        }
+        const prior=from?.state.getSnapshot()
+        if(editable(prior)&&prior.draftRev===copy.rev&&prior.draft===doc.text){
+          from.setDraft('')
+          for(const key of ids)from.removeAttachment(key)
+          from.persistCurrentDraft?.()
+        }
+      }
+      function move(origin,id){
+        if(origin===id)return
+        const from=field(origin),copy=snapshot(from)
+        if(!copy)return
+        try{install(field(id),id,copy,from,origin)}
+        catch(e){from.notify?.('error','切换未完成，原草稿已保留。');throw e}
+      }
+      function follow(s){
+        const token=++serial
+        clearTimeout(timer)
+        const old=current
+        off?.();off=null
+        if(!s){
+          const all=Object.values(sessions.list.getSnapshot().byId)
+          if(all.some(x=>x.retainedBy?.mainView&&!x.blank)||old&&!sessions.list.getSnapshot().byId[old.sid]?.blank){
+            if(old)remember(old.sid)
+            current=undefined
+          }else timer=setTimeout(()=>{current=undefined},1500)
+          return
+        }
+        const attach=(tries=0)=>{
+          if(token!==serial)return
+          const f=field(s.sid)
+          if(!f){
+            if(tries<10)timer=setTimeout(()=>attach(tries+1),40)
+            return
+          }
+          const entry=current={...s}
+          const previous=old&&sessions.list.getSnapshot().byId[old.sid]
+          const changed=old&&(old.id!==s.id||old.sid===s.sid&&old.preset!==s.preset)
+          if(changed&&previous?.blank&&!previous.running&&old.copy&&!old.copy.ids.length&&empty(f.state.getSnapshot())){
+            // Host navigation sometimes remounts the blank without invoking
+            // beforeOpen. Restore only a still-unsent and unclaimed draft.
+            try{install(f,s.sid,old.copy)}catch{remember(s.sid,old.copy.doc.text)}
+          }
+          const capture=()=>{
+            if(token!==serial)return
+            const state=f.state.getSnapshot()
+            entry.copy=snapshot(f)
+            if(!editable(state)&&conflicts.has(s.sid))remember(s.sid)
+          }
+          capture()
+          off=f.state.subscribe(capture)
+          f.persistCurrentDraft?.()
+        }
+        attach()
+      }
+      return {move,follow,close(){++serial;clearTimeout(timer);off?.();unregister?.();conflicts.clear();current=undefined}}
+    }
     // A workspace pick opens a different blank. A preset pick changes the
     // projection on the SAME blank. Never drive navigation from old chat logs.
     function linkTeamPicker(ctx){
       const sessions=ctx.sessions.list,spaces=ctx.workspaces.list
+      const drafts=blankDrafts58(ctx)
       const last=new Map()
       let prev,lookup,closed=false,queued=false
       const read=()=>{
@@ -2571,21 +2713,13 @@ window.__ModuleLoader__.load({
         if(w)return {sid:s.id,id:w.workspaceId,preset:s.projectionValues?.agentPreset}
       }
       const same=(a,b)=>a?.sid===b?.sid&&a?.id===b?.id&&a?.preset===b?.preset
-      const moveDraft=(sid,nextId)=>{
-        const field=id=>{const binding=ctx.sessions.binding(id);return binding&&ctx.conversation.input.for(binding.ctx)}
-        const from=field(sid),to=field(nextId)
-        const a=from?.state.getSnapshot(),b=to?.state.getSnapshot()
-        if(!a?.draft||a.phase!=='plain'||a.attachmentIds?.length||a.occurrences?.length||
-          b?.phase!=='plain'||b.draft||b.attachmentIds?.length)return
-        to.setDraft(a.draft)
-        if(to.state.getSnapshot().draft===a.draft)from.setDraft('')
-      }
       async function update(force=false){
         if(closed)return
         const s=read(),before=prev
         if(!force&&same(s,before))return
         prev=s
         lookup?.abort()
+        try{drafts.follow(s)}catch(e){console.warn('[AgentTeams] 草稿同步失败',e)}
         if(!s)return
         const picked=!force&&s.sid===before?.sid&&s.id===before.id
         if(picked&&!s.preset?.startsWith('agentteams-team-'))return
@@ -2598,7 +2732,12 @@ window.__ModuleLoader__.load({
           if(picked){
             const choices=rows.filter(r=>r.preset===s.preset)
             const target=choices.find(r=>r.workspaceId===last.get(s.preset))||choices[0]
-            if(target)await ctx.uiWorkspace.openWorkspace(target.workspaceId,id=>moveDraft(s.sid,id),{agentPreset:s.preset})
+            if(target)await ctx.uiWorkspace.openWorkspace(target.workspaceId,id=>{
+              const now=sessions.getSnapshot().byId[s.sid]
+              if(controller.signal.aborted||closed||!now?.blank||now.running||now.projectionValues?.agentPreset!==s.preset)
+                throw Error('已取消过期的工作区切换')
+              drafts.move(s.sid,id)
+            },{agentPreset:s.preset})
           }else if(here){
             const result=await ctx.remote.agentPresets.select(s.sid,here.preset)
             if(!result.ok)throw Error(result.error?.message||'团队预设不可用')
@@ -2610,7 +2749,7 @@ window.__ModuleLoader__.load({
       const off=sessions.subscribe(sync),stop=spaces.subscribe(sync)
       changes.addEventListener('profiles',reload)
       sync()
-      return ()=>{closed=true;lookup?.abort();off();stop();changes.removeEventListener('profiles',reload)}
+      return ()=>{closed=true;lookup?.abort();off();stop();drafts.close();changes.removeEventListener('profiles',reload)}
     }
     // Keep workspace management reachable inside the plugin, without extra navigation rows.
     function installTeamRoutes(register,enterNative,workspace){
@@ -2923,6 +3062,10 @@ window.__ModuleLoader__.load({
         const binding=ctx.sessions.binding(sid)
         const field=binding&&conversation.input.for(binding.ctx)
         const pending=input.attachmentIds,locked=!['plain','claimed'].includes(input.phase)
+        // An adopted draft can be ready before Lexical mounts the new
+        // contenteditable. Its revision does not change when the root arrives.
+        const [editorRoot,mount]=useState(null)
+        useLayoutEffect(()=>field?.editor?.registerRootListener?.(root=>mount(root)),[field])
         useLayoutEffect(()=>{
           if(!field?.editor?.getRootElement||!field.projection||!field.caretSpan||!field.insertReference||!field.insertText||!pending)return
           const root=field.editor.getRootElement(),card=root?.closest('[data-composer-card]')
@@ -2967,7 +3110,7 @@ window.__ModuleLoader__.load({
             observer.disconnect()
             for(const a of images)if(drafts.get(a.id)===field)drafts.delete(a.id)
           }
-        },[field,pending,input.draftRev,input.phase])
+        },[field,pending,input.draftRev,input.phase,editorRoot])
         useLayoutEffect(()=>{
           const hidden=new Set()
           const hide=el=>{el.setAttribute('data-ati-hidden','');hidden.add(el)}
@@ -3561,6 +3704,8 @@ window.__ModuleLoader__.load({
             const origin=m.replyTo??m.originKey
             const owner=origin==null&&!data.bindingId?user:rounds.get(origin)
             if(!owner)continue
+            if(!owner.answers58)owner.answers58=[]
+            owner.answers58.push(m)
             owner.tail=m.key
             tails.set(m.key,owner)
             if(m.deleted||m.edited||m.replyTo)owner.protected=true
@@ -3596,6 +3741,17 @@ window.__ModuleLoader__.load({
           r.old=old.has(r.anchor)
           r.compact=r.old&&!r.protected&&r.people.size>0
           r.complete=!r.pending&&r.projects.length>0&&!r.prompt.deleted&&owners.get(r.prompt.key)===r
+          // Only explicit server-owned delegations participate. Never match
+          // on text, arrival order, or the last job assigned to a member.
+          const dispatch=r.projects.find(p=>p.kind==='group'&&p.dispatchState&&!p.parent&&p.sender&&p.sender!==p.member&&
+            p.anchor===r.anchor&&runs.get(p.run)===p)
+          if(data.bindingId&&dispatch&&r.anchor.startsWith('u:')&&!r.prompt.deleted&&owners.get(r.anchor)===r&&
+             !r.answers58?.some(m=>m.nativeAttachments)&&!data.workflows?.some(w=>w.anchor===r.anchor)&&
+             (dispatch.sender===data.leader||r.answers58?.some(m=>m.agent===dispatch.sender&&m.formerLeader))){
+            r.dispatch58=dispatch
+            r.answers58=(r.answers58||[]).filter(m=>!m.deleted&&m.text?.trim()&&owners.get(m.key)===r&&
+              (m.agent===dispatch.sender||m.agent===data.leader)&&!m.media?.length)
+          }
         }
         const index={rounds,tails,owners,messages,runs}
         roundCache37.set(data,index)
@@ -4249,16 +4405,90 @@ window.__ModuleLoader__.load({
             ...menu.items.map(item=>h(React.Fragment,{key:item.id},item.separatorBefore&&h('hr'),
               item.children?h(React.Fragment,null,box('at9-subtle',item.label),...item.children.map(choice)):choice(item)))),list.current.ownerDocument.body))
       }
+      function Delegation58({sid,data,round,display,rows}){
+        const {anchor,projects,answers58:answers,dispatch58:dispatch}=round
+        const [copied,note]=useState(null)
+        useEffect(()=>{
+          if(!copied)return
+          const timer=setTimeout(()=>note(null),2200)
+          return ()=>clearTimeout(timer)
+        },[copied])
+        const leader=data.members.find(a=>a.id===dispatch.sender)
+        const actor=answers.find(m=>m.agent===dispatch.sender)
+        const finals=answers.filter(m=>m.replyTo===anchor)
+        const open=display.folds.get(anchor)===false
+        const attention=projects.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.quality?.status==='failed'||
+          p.execution?.monitor?.level==='danger'||!['running','queued','recovering','done'].includes(p.status))
+        const pending=projects.filter(p=>p.status!=='done')
+        const owners=[...new Set(projects.map(p=>p.name||data.members.find(a=>a.id===p.member)?.name).filter(Boolean))]
+        const status=attention.length?'需要处理':pending.length?(pending.length===1?
+          pending[0].receipt?.label||statusName(pending[0].status):'执行中'):projects.some(p=>['pending','sent'].includes(p.dispatchState))?
+          '等待负责人汇总':finals.length?'已完成':'成员已交付'
+        const toggle=()=>{display.folds.set(anchor,open);change43(sid,data,{reveal:null})}
+        const raw=key=>{
+          change43(sid,data,{mode:'detail'})
+          locate43(sid,data,key)
+        }
+        // Use the real DSH action so its permission checks and exact event
+        // cutoff are the same as in the unabridged conversation.
+        const tail=(event,key)=>{
+          const host=event.currentTarget.closest('[data-conversation-content]')
+          return host?.dataset.conversationSession===sid&&[...host.querySelectorAll('[data-chat-flow-kind="turn-tail"]')]
+            .find(el=>el.querySelector('.at18-native')?.dataset.groupMessage===key)
+        }
+        const copy=async(event,m)=>{
+          const valid=()=>currentMessage(sid,data,m)
+          if(!valid())return
+          try{
+            const images=messagePictures(sid,data,m,[],tail(event,m.key))
+            await copyChatParts(chatCopyParts(messageText(m),images),new AbortController().signal,valid)
+            note({key:m.key,text:'已复制'})
+          }catch{note({key:m.key,text:'复制失败，请检查剪贴板权限'})}
+        }
+        const fork=(event,key)=>{
+          const row=tail(event,key)
+          const action=row&&[...row.querySelectorAll('[data-actions-reveal] button')].find(b=>
+            /分支|branch|fork/i.test(b.getAttribute('aria-label')||b.title))
+          if(action&&!action.disabled&&action.getAttribute('aria-disabled')!=='true')action.click()
+          else raw(key)
+        }
+        const render=m=>h('div',{key:m.key,className:'at58-result','data-group-message':m.key},
+          box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
+          h(DeliveryFiles,{sid,data,item:m}),
+          box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
+            h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
+            btn('查看原消息',()=>raw(m.key),'at9-link'),h('time',{title:format(m.time)},tick(m.time))))
+        const deliveries=new Set(finals.flatMap(m=>deliveryEntries(m)||[]).map(f=>f.key))
+        const attachments=data.group.filter(m=>m.anchor===anchor&&m.kind==='reply'&&!m.deleted&&m.media?.length&&!deliveries.has(m.key))
+        return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at58-anchor':anchor,
+          'data-at43c-anchor':anchor,'aria-label':'团队委派与回复'},
+          box('at9-speech at18-line',face(leader||{name:actor?.name||'负责人'},36),
+            box('at9-body',box('at9-byline',h('strong',null,actor?.name||leader?.name||'负责人'),span('at9-role','负责人')),
+              h('div',{className:'at58-state','data-alert':attention.length?'':undefined},
+                span('at9-ell',owners.join('、')),h('strong',null,status),
+                projects.length>1&&span('',(projects.length-pending.length)+' / '+projects.length),
+                h('button',{type:'button',className:'at9-link','aria-expanded':open,onClick:toggle},
+                  (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工'),
+                !attention.length&&pending.length===1&&btn('管理任务',()=>openRun(sid,pending[0]),'at9-link'),
+                open&&display.only!==anchor&&btn('只看此问题',()=>filter43(sid,data,anchor),'at9-link')),
+              attention.map(p=>h('button',{type:'button',className:'at9-link',key:p.run,onClick:()=>openRun(sid,p)},
+                (p.name||'成员')+' · '+(p.status==='approval'?'处理审批':p.dispatchState==='failed'?'汇总失败，查看交付':
+                  p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
+              open&&box('at58-events',...answers.filter(m=>!m.replyTo).map(render),...rows),
+              ...finals.map(render),
+              !open&&attachments.map(m=>h(DeliveryFiles,{sid,data,item:m,key:m.key})))))
+      }
       function GroupFeed({sid,data,anchor,direct,question}){
         const display=useDisplay43(sid,data)
         const index=display&&teamRounds37(data),round=index?.rounds.get(anchor)
-        const folded=collapsed43(round,display),detail=display?.mode==='detail'
+        const detail=display?.mode==='detail',merged=!detail&&round?.dispatch58
+        const folded=!merged&&collapsed43(round,display)
         const items=data.group.filter(m=>m.anchor===anchor)
         const projects=data.projects.filter(p=>p.anchor===anchor||!p.anchor&&p.run===direct)
         const workflow=data.workflows?.find(w=>w.anchor===anchor&&anchor.startsWith('u:'))
         if(!items.length&&!workflow)return null
         const rows=[]
-        if(round&&!round.prompt.deleted){
+        if(round&&!round.prompt.deleted&&!merged){
           const toggle=()=>{
             display.folds.set(anchor,!folded)
             change43(sid,data,{reveal:null})
@@ -4335,7 +4565,7 @@ window.__ModuleLoader__.load({
             rows.push(say(m.key,dest,box('at37-receipt','收到委派，正在执行。',running&&inspect(p)),
               h(React.Fragment,null,latest&&box('at9-subtle at37-progress',latest),running&&trace(p)),null,m.time,'at37-accepted'))
           }else if(m.kind==='progress'){
-            if(detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
+            if(merged||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
               rows.push(h('div',{key:m.key,className:'at18-progress at43c-progress','data-group-message':m.key},
                 span('at9-subtle',who.name+' · '+tick(m.time)),span('at37-progress',m.text),menu(m)))
           }else if(m.kind==='intervention'){
@@ -4370,6 +4600,7 @@ window.__ModuleLoader__.load({
             }else status(p)
           }
         }
+        if(merged)return h(Delegation58,{sid,data,round,display,rows})
         return h(TeamRound37,{sid,data,anchor,direct},h('div',{className:'at9 at9-message at18-feed notranslate',
           'aria-label':'群内协作','data-at43c-anchor':round?.anchor},...rows))
       }
@@ -5282,9 +5513,36 @@ window.__ModuleLoader__.load({
         }
         return hidden
       }
+      function mergedRows58(rows,index){
+        const hidden=new Set(),mounted=new Set(),turns=new Map()
+        for(const row of rows){
+          const {chatTurn:turn,chatFlowKind:kind}=row.dataset
+          const native=row.querySelector('.at18-native[data-group-message]')?.dataset.groupMessage
+          const anchor=row.querySelector('[data-at58-anchor]')?.dataset.at58Anchor
+          if(anchor&&anchor===native)mounted.add(anchor)
+          if(!turn)continue
+          if(!turns.has(turn))turns.set(turn,{group:[],sources:[]})
+          const t=turns.get(turn)
+          if(kind==='turn-tail'){
+            if(t.tail)t.unsafe=true
+            t.tail=native
+          }
+          if(kind==='user')t.sources.push(native)
+          if(kind==='turn-trigger')t.sources.push(row.querySelector('.at41-reply')?.dataset.at43cAnchor)
+          if(['steering','turn-error','turn-max-tokens','approval','command'].includes(kind))t.unsafe=true
+          if(['assistant-step','turn-process','turn-tail','turn-trigger'].includes(kind))t.group.push(row)
+        }
+        for(const {group,sources,tail,unsafe} of turns.values()){
+          const round=index.tails.get(tail)
+          if(unsafe||!round?.dispatch58||!mounted.has(round.anchor)||!round.answers58.some(m=>m.key===tail)||
+            sources.some(k=>k!==round.anchor))continue
+          for(const el of group)hidden.add(el)
+        }
+        return hidden
+      }
       function watchFilter43(host,sid,data,only,mode,chat){
         const selector='[data-chat-flow-kind]',index=teamRounds37(data)
-        let marked=new Set(),process=new Set()
+        let marked=new Set(),process=new Set(),merged=new Set()
         const mark=(prev,next,attr)=>{
           for(const el of prev)if(!next.has(el))el.removeAttribute(attr)
           for(const el of next)if(!prev.has(el))el.setAttribute(attr,'')
@@ -5294,6 +5552,7 @@ window.__ModuleLoader__.load({
           const rows=host.dataset.conversationSession!==sid?[]:Array.from(host.querySelectorAll(selector))
             .filter(row=>row.closest('[data-conversation-content]')===host)
           if(only)marked=mark(marked,excluded43(rows,index,only),'data-at43c-skip')
+          if(mode!=='detail')merged=mark(merged,mergedRows58(rows,index),'data-at58-merged')
           if(mode!=='detail')process=mark(process,process43(rows,index,chat?.getSnapshot()?.nodes),'data-at43c-process')
         }
         const relevant=el=>el.nodeType===1&&(el.matches(selector+', [data-group-message], [data-at43c-anchor]')||
@@ -5308,6 +5567,7 @@ window.__ModuleLoader__.load({
           observer.disconnect()
           mark(marked,new Set(),'data-at43c-skip')
           mark(process,new Set(),'data-at43c-process')
+          mark(merged,new Set(),'data-at58-merged')
         }
       }
       function AnswerMode55({sid,data}){
@@ -5368,6 +5628,26 @@ window.__ModuleLoader__.load({
                 if(view.mode!==mode)change43(sid,data,{mode,reveal:null})
               }},label))))
       }
+      function LateResults58({sid,data,index}){
+        const previous=useRef(null),[alerts,set]=useState([])
+        useEffect(()=>{
+          const current=new Map(),latest=[...index.rounds.keys()].at(-1),added=[]
+          for(const r of index.rounds.values()){
+            if(!r.dispatch58)continue
+            current.set(r.anchor,r.summary)
+            if(r.anchor!==latest&&r.summary&&previous.current?.has(r.anchor)&&previous.current.get(r.anchor)!==r.summary)
+              added.push(r.anchor)
+          }
+          previous.current=current
+          if(added.length||alerts.some(k=>!current.has(k)))set(old=>[...new Set([...old,...added])].filter(k=>current.has(k)))
+        },[index])
+        const key=alerts[0],r=index.rounds.get(key)
+        if(!r)return null
+        const dismiss=()=>set(old=>old.filter(k=>k!==key))
+        return h('div',{className:'at9 at43c-only',role:'status'},
+          span('at9-ell','有新结果'+(alerts.length>1?'（'+alerts.length+' 条）':'')+' · '+roundExcerpt37(r.prompt.text)),
+          btn('查看',()=>{dismiss();locate43(sid,data,key)},'at9-link'),btn('忽略',dismiss,'at9-link'))
+      }
       function GroupRows({sid,root,data}){
         const [targets,render]=useState([])
         const {header}=useSeats(sid),view=useDisplay43(sid,data)
@@ -5399,6 +5679,7 @@ window.__ModuleLoader__.load({
               h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
+          view&&view.mode!=='detail'&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
           view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
           only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
             btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
@@ -5907,12 +6188,11 @@ window.__ModuleLoader__.load({
                 box('at9-subtle',p.compact.reason)),
           notice&&h('div',{className:'at9-subtle',role:'status'},notice))
       }
-      function GroupOverview({sid,data,select}){
-        const [open,toggle]=useState(false),[history,showHistory]=useState(false),[offset,page]=useState(0)
+      function GroupOverview({sid,data,select,close}){
+        const [history,showHistory]=useState(false),[offset,page]=useState(0)
         const [rows,setRows]=useState(null),[version,reload]=useState(0),[issue,report]=useState('')
         const [busy,wait]=useState(false),lock=useRef(false)
         useEffect(()=>{
-          if(!open)return
           let disposed=false,timer
           const read=async()=>{
             try{
@@ -5924,7 +6204,7 @@ window.__ModuleLoader__.load({
           }
           read()
           return ()=>{disposed=true;clearTimeout(timer)}
-        },[open,sid,data.bindingId,data.team,offset,history,version])
+        },[sid,data.bindingId,data.team,offset,history,version])
         const change=(i,old=history)=>{page(i);showHistory(old);setRows(null);report('');reload(v=>v+1)}
         const jump=async row=>{
           if(lock.current)return
@@ -5933,15 +6213,15 @@ window.__ModuleLoader__.load({
             const {session,team,bindingId,run,thread}=row
             const value=await api('groupLocate',{session,team,bindingId,run,thread})
             if(value.sessionId!==session||value.thread!==thread||value.run!==run)throw Error('原任务已变化，请刷新。')
-            if(session===sid){select(run);toggle(false)}
+            if(session===sid){select(run);close()}
             else await navigate(session,{run,thread})
           }catch(e){report(e.message)}
           finally{lock.current=false;wait(false)}
         }
-        return h('section',{className:'at18-board at26-fields','aria-label':'跨群运行总览'},
-          toolHeading('grid','跨群运行总览',open,()=>{toggle(!open);setRows(null);report('')},'at35-open'),
-          open&&box('at26-fields',
-            box('at9-subtle','仅所有者可见。点一项回到原群查看调用链。'),
+        return h('section',{className:'at18-board at26-fields','aria-label':'全部团队任务'},
+          toolHeading('grid','全部团队任务',true,close,'at35-close'),
+          box('at26-fields',
+            box('at9-subtle','仅所有者可见。查看各团队会话的分工，点击任务回到原会话。'),
             box('at9-links',btn('进行中',()=>change(0,false),history?'at9-link':'at9-action',busy),
               btn('历史回看',()=>change(0,true),'at35-history '+(history?'at9-action':'at9-link'),busy),
               btn('刷新',()=>change(offset),'at9-link',busy)),
@@ -6713,7 +6993,7 @@ window.__ModuleLoader__.load({
                   (!draft.title.trim()||!draft.text.trim()||draft.text.length>2000||draft.scope==='member'&&!draft.member)))):
               batch?box('at26-fields',
                 h('strong',null,'导入至「'+data.workspaceName+'」'),
-                box('at9-subtle','确认后保存原文件和可检索正文。文档默认仅当前工作区可见，不自动带入对话。'),
+                box('at9-subtle','确认后保存原文件和可检索正文，默认仅当前工作区可见。匹配时向成员提示文件名，正文按需查询。'),
                 ...batch.items.map((f,i)=>h('details',{key:i,className:'at45-note',open:i===0},
                   h('summary',null,f.name+' · '+bytes(f.bytes)),box('at9-plain',f.text+(f.length>320?'…':'')))),
                 box('at9-links',btn('取消',()=>{preview(null);report('')},'at9-link',pending),
@@ -6739,7 +7019,7 @@ window.__ModuleLoader__.load({
                   ...choices.map(n=>h('div',{key:n.source.run,className:'at45-choice'},
                     h('strong',null,n.source.accepted?'负责人已验收':'点名任务已交付'),box('at9-plain',n.text),reference(n.source),
                     btn('核对并编辑',()=>start({...fresh(),...n,scope:'group'}),'at9-action at45-use',pending)))),
-                box('at9-subtle','笔记按相关性引用。控件映射和复盘由验收自动记录，仅本工作区使用。'),
+                box('at9-subtle','负责人和成员接单时自动匹配相关笔记和文档。文档按需查阅，验收记录仅本工作区使用。'),
                 list.length>0&&h('input',{'aria-label':'筛选知识',placeholder:'搜索标题或内容',maxLength:100,value:query,onChange:e=>search(e.target.value)}),
                 list.length>0&&!filtered.length&&box('at9-subtle','没有匹配的知识。'),
                 ...Object.keys(folders).flatMap(k=>{
@@ -6748,7 +7028,7 @@ window.__ModuleLoader__.load({
                   return [h('h4',{key:k,style:{margin:'6px 0 0'}},folders[k]+' · '+notes.length),...notes.map(n=>{
                   const expired=n.unavailable||n.source&&!original(n.source)
                   return h('details',{key:n.id+':'+n.version,className:'at45-note'},
-                    h('summary',null,(expired?'来源已失效':(n.paused?'已停用 · ':n.manualOnly?'仅供检索 · ':'')+n.title)+(n.category?.startsWith('browser/')?'':' · '+audience(n))),
+                    h('summary',null,(expired?'来源已失效':(n.paused?'已停用 · ':n.category==='uploads'?'按需查阅 · ':n.manualOnly?'仅供检索 · ':'')+n.title)+(n.category?.startsWith('browser/')?'':' · '+audience(n))),
                     n.path&&box('at9-subtle',n.path),
                     !expired&&n.category==='uploads'&&btn('下载原文件',()=>load({op:'downloadFile',id:n.id,version:n.version}),'at9-link',pending),
                     !expired&&n.category!=='uploads'&&n.manualOnly&&box('at9-subtle','可能包含敏感信息或操作要求，未自动带入回复。请核对后编辑或停用。'),
@@ -7249,15 +7529,14 @@ window.__ModuleLoader__.load({
         return h('button',{type:'button',className:'at9-link at9-row at26-tool '+cls,'aria-expanded':expanded,onClick},
           glyph(icon),h('strong',{className:'at9-fill'},title),meta,glyph(expanded?'down':'chev','at26-caret'))
       }
-      function GroupMailbox({sid,data}){
-        if(!data.groupMail?.length)return null
+      function GroupMailbox({sid,data,letters}){
         const find=run=>data.projects.find(p=>p.run===run)
         const member=(name,run)=>find(run)?btn(name,()=>viewRun(sid,find(run)),'at9-link'):name
         return h('details',{className:'at18-board at28-mail'},
-          h('summary',{className:'at26-tool'},glyph('chat'),h('strong',{className:'at9-fill'},'成员往来'),
-            span('at9-count',data.groupMail.length),glyph('chev','at26-caret')),
-          box('at9-subtle','最近 80 条。普通消息不唤醒空闲成员。求助可触发一次文字答疑。'),
-          ...data.groupMail.map(m=>h('div',{key:m.mailId,className:'at26-fields',style:{overflowWrap:'anywhere'}},
+          h('summary',{className:'at26-tool'},glyph('chat'),h('strong',{className:'at9-fill'},'本次协作记录'),
+            span('at9-count',letters.length),glyph('chev','at26-caret')),
+          box('at9-subtle','成员在本次任务中传递的资料、求助和答复。'),
+          ...letters.map(m=>h('div',{key:m.mailId,className:'at26-fields',style:{overflowWrap:'anywhere'}},
             box('at9-row',member(m.from,m.srcRun),'→',member(m.to,m.dstRun),span('at9-small',m.label)),
             box('at9-plain',(m.intent==='support'?'求助 · ':'消息 · ')+m.text),
             m.answer&&box('at9-plain','答复 · '+m.answer))))
@@ -7380,6 +7659,9 @@ window.__ModuleLoader__.load({
               ...rows.map(n=>memberRow(n,depth)))
           }
           const source=origin&&!origin.mine&&origin.agent?people.get(origin.agent):null
+          const runs=new Set(c.nodes.map(n=>n.run))
+          const letters=expanded&&(data.groupMail||[]).filter(m=>runs.has(m.srcRun)||runs.has(m.dstRun)||
+            (!m.srcRun&&!m.dstRun&&m.anchor===c.key))
           return h('section',{className:'at19-chain'+(busy||approval?' live':''),key:c.key},
             h('button',{type:'button',className:'at19-root','aria-expanded':expanded,onClick:toggle,title:label},
               origin?.automation?h(Icon,{size:26}):source?face(source,26):h('img',{src:portraits.me,alt:'',width:26,height:26,style:{borderRadius:7}}),
@@ -7388,6 +7670,7 @@ window.__ModuleLoader__.load({
                 span('at19-status '+tone,summary),glyph(expanded?'down':'chev')),
               span('at19-message',label))),
             expanded&&branch('root',1),
+            expanded&&letters.length>0&&box('at26-toolbox',h(GroupMailbox,{sid,data,letters})),
             expanded&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
               h(WorkControls,{key:w.anchor,sid,data,anchor:w.anchor})),
             chosen&&data.canPost&&box('at19-info',
@@ -7422,13 +7705,15 @@ window.__ModuleLoader__.load({
         const [busy,setBusy]=useState(false),[issue,report]=useState(''),[selected,select]=useState(options?.run)
         const [showArchive,expand]=useState(false),[all,more]=useState(false)
         const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
+        const [overview,showOverview]=useState(false)
         const toolsButton=useRef(null),listTitle=useRef(null)
         const lock=useRef(false),mounted=useRef(true)
         useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
         useEffect(()=>{
           showExtras(false)
+          showOverview(false)
           if(options?.run)select(options.run)
-        },[nav,options?.run])
+        },[nav,options?.run,sid,data.bindingId])
         useEffect(()=>{if(scroll.current&&(!data.group||options?.message))scroll.current.scrollTop=0},[data.group?null:selected,options?.message])
         useEffect(()=>{
           if(!options?.list)return
@@ -7537,22 +7822,22 @@ window.__ModuleLoader__.load({
             extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
               groupTools&&h(ReadingMode,{sid,data}),
               groupTools&&h(AnswerMode55,{key:sid,sid,data}),
+              groupTools&&extra('grid','全部团队任务',()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0},'at35-open'),
               extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy),
               window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
               !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
               !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'))),
           h('div',{className:'at9-scroll',ref:scroll},
+            overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
             board,
             data.group&&roster,
-            (canManage||groupTools||data.group&&data.groupMail?.length>0)&&box('at26-toolbox',
+            (canManage||groupTools)&&box('at26-toolbox',
               groupTools&&h(WorkflowPanel,{key:sid+'-workflows',sid,data,focus:options?.workflow,nav}),
               groupTools&&data.workspaceId&&h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data}),
               groupTools&&data.workspaceId&&h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data}),
-              data.group&&h(GroupMailbox,{sid,data}),
               groupTools&&h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data}),
               groupTools&&h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),
               groupTools&&h(Usage49,{key:'usage-'+sid+data.bindingId,data}),
-              groupTools&&h(GroupOverview,{key:sid+data.bindingId,sid,data,select}),
               canManage&&h(AttentionCenter,{key:sid,native:true,
                 workerAlerts:data.group?(data.projects||[]).filter(p=>p.execution?.task!==null&&
                   ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
@@ -8047,7 +8332,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.56.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
+        const state={version:'0.58.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

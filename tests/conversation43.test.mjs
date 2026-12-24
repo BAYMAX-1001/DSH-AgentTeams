@@ -55,11 +55,11 @@ function fixture(data){
   }
   const noop=()=>{}
   const f=runInNewContext(part('const messageText=m=>','function DeliveryFiles(')+
-    part('function GroupFeed(','function NativeGroupActions(')+part('function GroupReceipt(','function GroupRows(')+
-    ';({teamRounds37,scope43,display43,change43,branch43,GroupMenu,GroupFeed,filter43,locate43,excluded43,process43,collapsed43})',{
+    part('function Delegation58(','function NativeGroupActions(')+part('function GroupReceipt(','function GroupRows(')+
+    ';({teamRounds37,scope43,display43,change43,branch43,GroupMenu,GroupFeed,filter43,locate43,excluded43,process43,collapsed43,mergedRows58})',{
       streams,localStorage:{getItem:k=>local.get(k),setItem:(k,v)=>local.set(k,v)},fire:noop,refresh:noop,
       h,box,span:box,btn,React:{Fragment:'fragment'},face:noop,format:noop,dutyOf:noop,tick:noop,statusName:s=>s,runBars:noop,
-      useState:state,useRef:v=>state(v,true),onLayout:noop,useEffect:noop,MarkdownText:null,DeliveryFiles:'files',
+      useState:state,useRef:v=>state(v,true),onLayout:noop,useEffect:noop,MarkdownText:null,DeliveryFiles:'files',deliveryEntries:m=>m.deliveries,
       newMessageId:()=>'nonce',mentionCommand:'agentteams-mention',mayPost:d=>d.canPost,latest:()=>streams.get(sid).view.data,
       createPortal:x=>x,document:{body:{}},ctx:{sessions:{binding:()=>({})},remote:{commands:{execute:async(id,cmd)=>{
         commands.push({id,...JSON.parse(cmd.slice(cmd.indexOf(' ')+1))})
@@ -79,6 +79,39 @@ function fixture(data){
   }
   return {...f,streams,commands,calls,menu,feed:anchor=>f.GroupFeed({sid,data,anchor,direct:anchor.startsWith('r:')?anchor.slice(2):undefined})}
 }
+
+test('only confirmed dispatches combine, even with identical prompts, reversed receipts and partial chat windows',()=>{
+  const d=room()
+  for(const p of d.projects)Object.assign(p,{sender:'lead',dispatchState:'done'})
+  const f=fixture(d),index=f.teamRounds37(d)
+  assert.equal(index.rounds.get('r:C').dispatch58,undefined)
+  const row=(kind,turn,key,anchor)=>({dataset:{chatFlowKind:kind,chatTurn:turn},
+    querySelector:s=>s.startsWith('.at18-')?key&&{dataset:{groupMessage:key}}:anchor&&{dataset:{at58Anchor:anchor,at43cAnchor:anchor}}})
+  const a=row('user','1','u:A','u:A'),b=row('user','2','u:B','u:B')
+  const trigger=row('turn-trigger','3',null,'u:A'),step=row('assistant-step','3'),tail=row('turn-tail','3','a:first')
+  assert.equal(f.mergedRows58([b,trigger,step,tail],index).size,0)
+  assert.deepEqual([...f.mergedRows58([a,b,trigger,step,tail],index)],[trigger,step,tail])
+  for(const risky of [row('steering','3'),row('approval','3'),row('turn-error','3'),row('user','3','u:B')])
+    assert.equal(f.mergedRows58([a,b,trigger,step,risky,tail],index).size,0)
+  const card=f.feed('u:A')
+  assert.equal(card.type.name,'Delegation58')
+  const rendered=card.type(card.props)
+  assert.deepEqual(by(rendered,'at9-plain').map(n=>n.children[0]),['总结 A'])
+  f.change43(sid,d,{mode:'detail'})
+  assert.notEqual(f.feed('u:A').type.name,'Delegation58')
+})
+test('leave direct, unverified, deleted and workflow messages in their own views',()=>{
+  for(const patch of [{},{sender:'lead'},{sender:'writer',dispatchState:'done'},{sender:'lead',dispatchState:'done',parent:'other'}]){
+    const d=room();Object.assign(d.projects[0],patch)
+    assert.equal(fixture(d).teamRounds37(d).rounds.get('u:A').dispatch58,undefined)
+  }
+  for(const workflow of [true,false]){
+    const d=room();Object.assign(d.projects[0],{sender:'lead',dispatchState:'done'})
+    if(workflow)d.workflows=[{anchor:'u:A',state:'done'}]
+    else d.group[0].deleted=true
+    assert.equal(fixture(d).teamRounds37(d).rounds.get('u:A').dispatch58,undefined)
+  }
+})
 
 test('menu shows all six reactions directly, highlights the current choice and toggles it by key',async()=>{
   const d=room(),f=fixture(d),item=d.group[1]

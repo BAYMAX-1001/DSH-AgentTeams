@@ -17,6 +17,9 @@ const unsafe='不支持链接、特殊文件或不安全路径'
 const stale='预览已过期，请重新查看差异后确认'
 const hash=data=>createHash('sha256').update(data).digest('hex')
 const key=path=>path.normalize('NFC').toLowerCase()
+export function skipProjectName(name){
+  return name.startsWith('.')||excluded.test(name)||sensitive.test(name)||/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/u.test(name)
+}
 const inside=(parent,child)=>{
   const p=relative(parent,child)
   return !isAbsolute(p)&&p!=='..'&&!p.startsWith('..'+sep)

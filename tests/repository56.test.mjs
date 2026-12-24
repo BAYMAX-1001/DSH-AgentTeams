@@ -97,6 +97,30 @@ test('leader and member inherit only their own chat repository, no model-supplie
   await f.end('已接单')
 })
 
+test('project context ranks nested code paths without loading contents, hidden paths or another chat repository',async t=>{
+  const {f,save}=setup(t)
+  const a=folder(f,'active'),b=folder(f,'fallback')
+  for(const dir of ['src','node_modules','.git','secrets']){
+    mkdirSync(join(a,dir))
+    writeFileSync(join(a,dir,'refundController.ts'),'private-body')
+  }
+  writeFileSync(join(a,'index.js'),'private-body')
+  writeFileSync(join(b,'refundOther.ts'),'other')
+  await save('workspace',{git,path:b})
+  await save('session',{path:a})
+  const prompt=()=>f.room.group.leaderContext(f.ctx.agents.get('main').session)
+  f.user('msg','分析 refund 接口代码')
+  assert.match(prompt(),/paths":\["src\/refundController.ts"/)
+  assert.doesNotMatch(prompt(),/private-body|node_modules|\.git\/|secrets|refundOther/)
+  await f.send([item('检查 refund 的代码')])
+  await f.pending(1)
+  assert.match(f.calls[0].prompt,/src\/refundController.ts/)
+  f.calls[0].output.resolve('已核对')
+  await f.end('已接单')
+  f.user('skip','不用查仓库，分析 refund 方案')
+  assert.doesNotMatch(prompt(),/refundController/)
+})
+
 test('sync tool requires a current direct request, honors DSH permission, revalidates after approval',async t=>{
   const {f,save}=setup(t)
   const a=folder(f,'local')

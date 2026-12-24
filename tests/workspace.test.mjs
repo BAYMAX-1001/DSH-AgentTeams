@@ -432,6 +432,42 @@ test('a replacement leader continues the group, without taking over independent 
   assert.equal((await f.wait(answer.thread)).status,'done')
 })
 
+test('manual team fork gets a new root in its original workspace without inheriting live tasks or accepting side sessions',async t=>{
+  const f=fixture(t),base=await f.bind(),w=f.registry.get('alpha'),ws=f.room.workspace
+  const create=async(id,patch={},valid=true)=>{
+    const events=[{seq:0,type:'turn/start'},{seq:1,type:'turn/end'},{seq:2,type:'session/end-seed',data:{inherited:valid}}]
+    const session={id,header:{id,agentPreset:teamPresetId(f.team),cwd:w.path,isSeeded:true,...patch},
+      inheritedEventCount:2,snapshotEvents:(a,b)=>events.slice(a,b)}
+    f.live.set(id,{status:'idle',session})
+    ws.usePreset(session,f.team)
+    await w.attachSession(id)
+    return session
+  }
+  const child=await create('child')
+  const route=ws.route(child)
+  assert.equal(route.team,f.team)
+  assert.equal(route.workspaceId,'alpha')
+  assert.ok(!route.denied&&route.presetRoot)
+  assert.notEqual(route.bindingId,ws.route(base.session).bindingId)
+  ws.usePreset(child,f.team)
+  assert.equal(ws.route(child).bindingId,route.bindingId)
+  assert.equal((await f.room.sessionInfo(child.id)).canPost,true)
+  const job=await f.room.sessionPost(child.id,{target:f.member,text:'独立分工'})
+  assert.equal((await f.wait(job.thread)).status,'done')
+  assert.equal(f.db.get('SELECT count(*) n FROM team_session_runs WHERE session=?',base.session).n,0)
+  for(const [id,scope] of [['legacy-branch','native-team'],['personal-branch','native']]){
+    f.db.sql('INSERT INTO bindings SELECT ?,?,owner,agent,thread,root,signature FROM bindings WHERE session=?',id,scope,child.id)
+    const session=await create(id)
+    assert.equal(ws.route(session),null)
+    ws.usePreset(session,f.team)
+    assert.equal(!!ws.route(session)?.presetRoot,scope==='native-team')
+  }
+  for(const [id,patch] of Object.entries({side:{origin:'side'},agent:{origin:'subagent'},rewind:{origin:'rewind'},
+    parent:{parentSession:base.session},wrong:{agentPreset:teamPresetId(f.other)},fake:{}})){
+    assert.equal(ws.route(await create(id,patch,id!=='fake')),null)
+  }
+})
+
 test('profile edits, replacing and deleting the previous leader keep both preset and workspace roots writable',async t=>{
   const f=fixture(t),{session}=await f.bind()
   const extra='extra',w=f.registry.get('alpha')

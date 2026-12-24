@@ -500,16 +500,24 @@ test('the knowledge panel previews source-bound conclusions and confirms edits a
   assert.ok(view.find('at45-delete')&&!view.find('at45-toggle'))
 })
 
-test('the native mailbox displays directed messages, delivery receipts and replies outside the public feed',async t=>{
+test('the call chain shows only its own messages, delivery receipts and replies outside the public feed',async t=>{
   const f=workspaceFixture(t)
   f.feed.group=[]
-  f.feed.groupMail=[{mailId:'m1',from:'甲',to:'乙',label:'已排队',intent:'message',text:'更新资料'},
-    {mailId:'m2',from:'乙',to:'丙',label:'已回应',intent:'support',text:'单位呢',answer:'万元'}]
+  f.feed.projects=[{run:'a',member:'writer',status:'done',name:'甲',kind:'mention',created:100}]
+  f.feed.callChains=[{key:'r:a',created:100,nodes:[{run:'a',via:'mention'}]}]
+  f.feed.groupMail=[{mailId:'m1',srcRun:'a',from:'甲',to:'乙',label:'已排队',intent:'message',text:'更新资料'},
+    {mailId:'m2',anchor:'r:a',from:'乙',to:'丙',label:'已回应',intent:'support',text:'单位呢',answer:'万元'},
+    {mailId:'m3',dstRun:'other',text:'另一个请求'}]
   const pane=await f.side()
-  const mail=childView(f,pane,'GroupMailbox')
+  assert.ok(!pane.scope.nodes.some(n=>n.type?.name==='GroupMailbox'))
+  const tree=childView(f,pane,'CallTree'),mail=childView(f,tree,'GroupMailbox')
   assert.equal(mail.find('at26-tool').type,'summary')
   assert.equal(mail.find('at9-count').label,'2')
-  assert.match(mail.scope.text,/成员往来.*甲→乙已排队.*更新资料.*乙→丙已回应.*单位呢.*万元/)
+  assert.match(mail.scope.text,/本次协作记录.*甲→乙已排队.*更新资料.*乙→丙已回应.*单位呢.*万元/)
+  assert.doesNotMatch(mail.scope.text,/另一个请求/)
+  f.feed.groupMail=[]
+  tree.render()
+  assert.ok(!tree.scope.nodes.some(n=>n.type?.name==='GroupMailbox'))
   assert.equal(f.feed.group.length,0)
 })
 
@@ -635,14 +643,17 @@ test('call tree is a compact summary and opens only the actual member session on
   assert.equal(f.opens.at(-1),'branch')
   assert.ok(!calls.some(c=>c.action==='detail'))
   const detail=childView(f,tree,'ExecutionDetails')
-  const view=childView(f,pane,'GroupOverview')
+  assert.ok(!pane.find('at35-open')&&!pane.scope.nodes.some(n=>n.type?.name==='GroupOverview'))
   assert.ok(!calls.some(c=>c.action==='groupOverview'))
   await press(detail,'at35-compact')
   assert.ok(!calls.some(c=>c.action==='groupCompact'))
   await press(detail,'at35-confirm')
   assert.deepEqual(calls.find(c=>c.action==='groupCompact'),{action:'groupCompact',session:f.sid,team:'a',bindingId:'bind1',
     branch:'branch',thread:'p',run:'r',version:'v1',seq:8,confirmed:true})
-  await press(view,'at35-open')
+  await press(pane,'at26-toggle')
+  assert.equal(pane.find('at35-open').label,'全部团队任务')
+  await press(pane,'at35-open')
+  const view=childView(f,pane,'GroupOverview')
   await flush();view.render()
   await press(view,'at35-history')
   await flush();view.render()

@@ -407,7 +407,8 @@ export function apply(ctx) {
     // DSH can reopen an existing session before background recovery starts.
     void presets.start()
     for(const agent of ctx.agents.list?.()||[]){
-      if(db.get("SELECT 1 FROM bindings WHERE session=? AND scope IN ('ws-team','native-team')",agent.session.id))
+      if(agent.session.header?.isSeeded&&agent.session.header.agentPreset?.startsWith(TEAM_PRESET_PREFIX)||
+        db.get("SELECT 1 FROM bindings WHERE session=? AND scope IN ('ws-team','native-team')",agent.session.id))
         configure({agent,source:'resume'})
     }
     const timer=setTimeout(()=>{

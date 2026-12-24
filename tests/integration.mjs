@@ -83,7 +83,7 @@ try {
   if(process.argv.includes('--portal')){
     const {checkPortal}=await import('./check-portal.mjs')
     await checkPortal({home,team,api})
-  }else if(['--picker','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories'].some(flag=>process.argv.includes(flag))){
+  }else if(['--picker','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){
     const {checkPicker}=await import('./check-picker.mjs')
     await checkPicker({api,save,lead,a,team,host,cookie,home})
   }else if(process.argv.includes('--browser')){

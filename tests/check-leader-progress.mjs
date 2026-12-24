@@ -35,6 +35,17 @@ export async function checkLeaderProgress({send,read,click,until,button}){
   }finally{letProjectsFinish()}
   await until(row+'==null')
   await click("document.querySelector('button[aria-label=团队面板]')")
+  await until("document.querySelector('.at26-toggle')!=null")
+  assert.equal(await read("document.querySelector('.at35-open,.at35-close,.at28-mail')===null"),true)
+  await click("document.querySelector('.at26-toggle')")
+  await click("document.querySelector('.at35-open')")
+  await until("document.querySelector('.at35-history')!=null")
+  await click("document.querySelector('.at35-history')")
+  await until("document.querySelector('section[aria-label=全部团队任务]')?.innerText.includes('历史回看')")
+  await screenshot('team-overview57')
+  await click("document.querySelector('.at35-close')")
+  await until("document.querySelector('.at35-history')==null")
+  console.log('Team-wide tasks hidden by default. More → overview → history → close OK')
   await click("document.querySelector('.at26-toggle')")
   const choices="document.querySelector('.at55-answers [aria-label=负责人回答模式]')"
   const selected=choices+"?.querySelector('button[aria-pressed=true]')?.innerText"

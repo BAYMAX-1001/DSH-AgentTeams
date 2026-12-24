@@ -5,6 +5,16 @@ import {signature} from './policy.js'
 
 const same=(left,right)=>!!left&&!!right&&isAbsolute(left)&&isAbsolute(right)&&relative(left,right)===''
 
+// A DSH manual fork has its own identity and an inherited event boundary.
+// Side, rewind and subagent sessions must never acquire a workspace root.
+export function teamFork(session,team){
+  const h=session?.header,cut=session?.inheritedEventCount
+  if(!team||!h?.isSeeded||h.origin||h.parentSession||h.agentPreset!==teamPresetId(team)||
+     !Number.isSafeInteger(cut)||cut<1||!session.snapshotEvents)return false
+  const marker=session.snapshotEvents(cut,cut+1)[0]
+  return marker?.type==='session/end-seed'&&marker.seq===cut&&marker.data?.inherited===true
+}
+
 // The team owns a main conversation. Refresh its two identity records in
 // the same transaction as the roster. Never retarget workers or project
 // snapshots, nor repair a mismatched workspace, owner or branch association.
@@ -94,7 +104,8 @@ export function workspaceRoute(ctx,db,sessionOrId){
   const live=ctx.sessions?.get?.(id)||ctx.agents?.get?.(id)?.session
   const session=typeof sessionOrId==='string'?live:sessionOrId
   const header=session?.header||live?.header
-  if(header&&(header.id!==id||header.origin||header.parentSession||header.isSeeded||!same(header.cwd,r.root)||
+  if(header&&(header.id!==id||header.origin||header.parentSession||
+    header.isSeeded&&(!presetRoot||header.agentPreset!==preset||live&&!teamFork(live,r.team))||!same(header.cwd,r.root)||
     (!presetRoot||!live)&&(session?.observedPreset??header.agentPreset)!==preset))return fail(denied)
   try{
     if(live&&(ctx.agentPresets?.presetForSession?ctx.agentPresets.presetForSession(live):live.header?.agentPreset)!==preset)return fail(denied)

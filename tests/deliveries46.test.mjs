@@ -51,6 +51,31 @@ async function publish(f,actor,contents){
   return (await feed(f)).find(m=>m.kind==='reply'&&m.run===job.run)
 }
 
+test('project context points to the latest available originals in this conversation and refreshes after withdrawal',async t=>{
+  const f=setup(t),g=f.room.group
+  const prompt=()=>g.leaderContext(f.ctx.agents.get('main').session)
+  f.user('upload','发票核对',[await f.attach('发票说明.txt','公司材料')])
+  f.log('user/message',{id:'private',source:{kind:'runtime-context'},content:[await f.attach('发票隐藏.txt','内部消息')]})
+  await f.end()
+  const first=await publish(f,f.a,{[name]:'研究初稿'})
+  const second=await publish(f,f.b,{[name]:'报告终稿'})
+  f.user('ask','核对本月简报和发票')
+  assert.ok(prompt().includes(JSON.stringify({name,source:second.key,index:0})),prompt())
+  assert.match(prompt(),/发票说明\.txt.*u:upload/)
+  assert.doesNotMatch(prompt(),/研究初稿|报告终稿|发票隐藏|公司材料/)
+  const read=await f.call('group_read_attachment',{source:second.key,index:0})
+  assert.match(read.text,/报告终稿/)
+  const elsewhere={id:'other',snapshotEvents:()=>[{type:'user/message',data:{source:{kind:'user'},id:'q',content:[{type:'text',text:'核对本月简报和发票'}]}}]}
+  assert.doesNotMatch(g.leaderContext(elsewhere),/本月简报\.md|发票说明/)
+  await mark(f,second,'delete')
+  await mark(f,(await feed(f)).find(m=>m.key==='u:upload'),'delete')
+  assert.ok(prompt().includes(JSON.stringify({name,source:first.key,index:0})),prompt())
+  assert.doesNotMatch(prompt(),/发票说明/)
+  await f.end()
+  f.user('chatter','你好')
+  assert.doesNotMatch(prompt(),/本月简报|项目资料/)
+})
+
 test('the center groups original editions across uploads, author changes and restarts, leaving revoked numbers unused',async t=>{
   const f=setup(t)
   f.user('one','起始资料',[await f.attach(name,'上传原稿')])

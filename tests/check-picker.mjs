@@ -1,7 +1,7 @@
 import {withChrome} from '../plugin/browser-chrome.js'
 import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import {cp} from 'node:fs/promises'
+import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {demo} from '../examples/browser-tasks/server.mjs'
 export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
@@ -43,21 +43,125 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     const first=await read(ws+".innerText")
     const second=first==='工作组'?'界面测试组':'工作组'
+    const edit58="document.querySelector('[data-composer-card] [contenteditable=true]')"
+    if(process.argv.includes('--conversation58')){
+      await click(edit58)
+      await send('Input.insertText',{text:'切换后仍保留的一句需求'})
+      await read(`(()=>{
+        const data=new DataTransfer(),canvas=document.createElement('canvas')
+        canvas.width=4;canvas.height=3
+        data.items.add(new File([Uint8Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0))],'draft.png',{type:'image/png'}))
+        return document.activeElement.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))
+      })()`)
+      await until("document.querySelector('.ati-draft img')!=null")
+    }
     await until(button('团队 · '+first)+'!=null')
     await click(button('团队 · '+first))
     await wait(380)
     const options="[...document.querySelectorAll('[role=menuitem],[role=option],[role=menuitemradio],button')].filter(e=>e.clientWidth&&e.closest('[role=menu],[role=listbox],[role=dialog]'))"
     const option=text=>options+".find(e=>e.innerText.split('\\n')[0]==="+JSON.stringify(text)+")"
     const paired=name=>ws+"?.innerText==="+JSON.stringify(name)+"&&"+button('团队 · '+name)+"!=null"
+    if(process.argv.includes('--conversation58')){
+      await click(option('标准模式'))
+      await until(button('标准模式')+'!=null')
+      assert.match(await read(edit58+'.innerText'),/切换后仍保留的一句需求/)
+      await click(button('标准模式'))
+      await wait(380)
+    }
     await click(option('团队 · '+second))
     await until(paired(second))
     console.log('Preset → workspace OK',second)
+    if(process.argv.includes('--conversation58')){
+      await until("document.querySelector('.ati-draft img')!=null")
+      assert.match(await read(edit58+'.innerText'),/切换后仍保留的一句需求/)
+    }
     await click(ws)
     await click(option(first))
     await until(paired(first))
     await wait(800)
     assert.ok(await read(paired(first)))
     console.log('Workspace → preset OK',first)
+    if(process.argv.includes('--conversation58')){
+      await until("document.querySelectorAll('.ati-draft img').length===1")
+      await click("document.querySelector('.ati-draft .ati-remove')")
+      await until("document.querySelector('.ati-draft')==null")
+      assert.equal((await read(edit58+'.innerText')).trim(),'切换后仍保留的一句需求')
+      console.log('Image and text preserved through both workspace and preset changes OK')
+      const sid='document.querySelector("[data-conversation-session]").dataset.conversationSession'
+      const from=await read(sid)
+      await click(edit58)
+      await send('Input.insertText',{text:' 请确认收到'})
+      for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+      await until("document.querySelector('.at18-native[data-group-message^=\"a:\"]')!=null")
+      const fork="[...document.querySelectorAll('[data-actions-reveal] button')].find(b=>b.clientWidth&&!b.disabled&&/分支/.test(b.getAttribute('aria-label')||b.title))"
+      await wait(600)
+      await click(fork)
+      await until(sid+'!=='+JSON.stringify(from))
+      const to=await read(sid)
+      const parent=await api('sessionInfo',{session:from}),child=await api('sessionInfo',{session:to})
+      console.log('Fork',child.kind,child.canPost,child.team===parent.team,child.workspaceId===parent.workspaceId)
+      assert.equal(child.kind,'team')
+      assert.ok(child.canPost&&child.team===parent.team&&child.workspaceId===parent.workspaceId&&child.bindingId!==parent.bindingId)
+      await click("document.querySelector('button[aria-label=团队面板]')")
+      await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
+      const profiles=(await api('list')).profiles
+      await save({...profiles.find(p=>p.id===a),name:'报告作者'})
+      await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      const {finishFirst41}=await import('./mock.mjs')
+      const post=tag=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
+        text:'请让报告作者执行 ASK41-'+tag,requestId:'async58-'+tag})
+      const waitFor=async text=>{
+        for(let i=0;i<100;i++){
+          const result=await api('sessionInfo',{session:to})
+          if(result.group.some(m=>m.key.startsWith('a:')&&m.text?.includes(text)))return result
+          await wait(120)
+        }
+        throw Error('Not answered '+text+' '+JSON.stringify((await api('sessionInfo',{session:to})).group.map(m=>m.text?.slice(0,60))))
+      }
+      try{
+        await post('A')
+        await waitFor('ACK41-A')
+        const merged="document.querySelectorAll('[data-at58-anchor]')"
+        await until(merged+".length===1")
+        await post('B')
+        await waitFor('SUMMARY41-B')
+        await until(merged+"[1]?.innerText.includes('SUMMARY41-B')")
+      }finally{finishFirst41()}
+      const result=await waitFor('SUMMARY41-A')
+      const turns="document.querySelectorAll('[data-at58-anchor]')"
+      await until(turns+"[0]?.innerText.includes('SUMMARY41-A')")
+      await until("document.body.innerText.includes('有新结果')")
+      assert.equal(await read(turns+'.length'),2)
+      await wait(300)
+      if(process.argv.includes('--screenshots')){
+        const shot=await send('Page.captureScreenshot',{format:'png'})
+        await mkdir('.sandbox',{recursive:true})
+        await writeFile('.sandbox/merged58.png',Buffer.from(shot.data,'base64'))
+      }
+      for(const [n,tag] of ['A','B'].entries()){
+        const block=turns+'['+n+']'
+        const answer='SUMMARY41-'+tag
+        const origin=result.group.find(m=>m.text?.includes(answer)).replyTo
+        assert.equal(await read(block+'.dataset.at58Anchor'),origin)
+        assert.equal(await read('document.body.innerText.split("'+answer+'").length'),2)
+        assert.doesNotMatch(await read(block+'.innerText'),/ACK41|WORK41|收到委派/)
+        const toggle=block+".querySelector('button[aria-expanded]')"
+        await click(toggle)
+        await until(block+'.innerText.includes("WORK41-'+tag+'")')
+        assert.match(await read(block+'.innerText'),new RegExp('ACK41-'+tag))
+        await click(toggle)
+      }
+      assert.equal(await read("document.body.innerText.includes('团队任务回执')"),false)
+      const late="[..."+turns+"[1].querySelectorAll('button')].find(b=>b.innerText==='在新对话中分支')"
+      await click(late)
+      await until(sid+'!=='+JSON.stringify(to))
+      const branch=await api('sessionInfo',{session:await read(sid)})
+      assert.ok(branch.canPost&&branch.kind==='team'&&branch.team===child.team&&branch.workspaceId===child.workspaceId)
+      assert.equal(branch.projects.length,0)
+      assert.ok(branch.group.some(m=>m.text==='SUMMARY41-B')&&!branch.group.some(m=>m.text==='SUMMARY41-A'))
+      console.log('Reverse completion, dispatch details, exact branch cutoff OK')
+      return
+    }
     if(process.argv.includes('--worker-monitor')){
       const {checkWorkerMonitor}=await import('./check-worker-monitor.mjs')
       return checkWorkerMonitor({send,read,click,until,api,save,a})

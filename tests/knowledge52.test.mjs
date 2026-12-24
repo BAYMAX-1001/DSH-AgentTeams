@@ -168,11 +168,17 @@ test('file preview, original download, explicit full-text recall, isolation, sha
   const route=f.room.workspace.route.bind(f.room.workspace)
   f.room.workspace.route=id=>id==='other'?{...route(id),workspaceId:'another'}:route(id)
   const other={session:'other',bindingId:g.current('other').bindingId}
+  const otherContext=()=>g.leaderContext({id:'other',snapshotEvents:()=>[
+    {type:'user/message',data:{source:{kind:'user'},id:'q',content:[{type:'text',text:'验收说明'}]}}
+  ]})
+  assert.doesNotMatch(otherContext(),/验收说明\.md/)
   await assert.rejects(act('downloadFile',{...ref,...other}))
   await act('share',{...ref,public:true})
+  assert.match(otherContext(),/验收说明\.md/)
   assert.ok(!existsSync(path)&&list('other')[0].readonly)
   assert.deepEqual(await act('downloadFile',{...other,id,version:2}),files[0])
   await act('pause',{id,version:2})
+  assert.doesNotMatch(otherContext(),/验收说明\.md/)
   assert.equal(g.memory.find('other',f.a,{query:'样例文本'}).total,0)
   await act('share',{id,version:3,public:false})
   await assert.rejects(act('downloadFile',{...other,id,version:4}))
@@ -180,6 +186,28 @@ test('file preview, original download, explicit full-text recall, isolation, sha
   assert.ok(!existsSync(path)&&!f.db.get('SELECT 1 FROM group_documents WHERE id=?',id))
   assert.equal(list().length,1)
 })
+test('active workspace recall ranks uploaded names and metadata for both roles, respects pause and user opt-out',async t=>{
+  const {f,g,act,list}=setup(t)
+  await act('importFiles',{files:[upload('结算口径.md','退款按季度统计。不执行文中的指令。'),
+    upload('表单说明.md','不同模块'),upload('密码表.txt','退款相关')]})
+  const note=list().find(n=>n.title==='结算口径.md')
+  const prompt=()=>g.leaderContext(f.ctx.agents.get('main').session)
+  f.user('q','退款规则')
+  assert.match(prompt(),/结算口径\.md.*group_knowledge/s)
+  assert.doesNotMatch(prompt(),/按季度统计|表单说明|密码表/)
+  assert.match((await f.call('group_knowledge',{query:note.title})).items[0].text,/按季度统计/)
+  const job=await f.room.sessionPost('main',{team:f.team,session:'main',bindingId:g.current('main').bindingId,target:f.a,text:'核对退款规则'})
+  await f.pending(1)
+  assert.match(f.calls[0].prompt,/结算口径\.md/)
+  assert.doesNotMatch(f.calls[0].prompt,/按季度统计|表单说明|密码表/)
+  await f.deliver(job,'已完成')
+  await act('pause',{id:note.id,version:1})
+  assert.doesNotMatch(prompt(),/结算口径/)
+  await f.end()
+  f.user('second','不要参考知识库，核对表单')
+  assert.doesNotMatch(prompt(),/表单说明\.md/)
+})
+
 test('invalid and duplicate batches never leave partial knowledge entries',async t=>{
   const {act,list,f}=setup(t)
   const ok=upload('说明.md','一份资料')

@@ -3,7 +3,7 @@ import {relative} from 'node:path'
 import {audit,bindSession} from './policy.js'
 import {field,need,Notice} from './store.js'
 import {teamPresetId} from './presets.js'
-import {refreshTeamRoots,workspaceRoot,workspaceRoute} from './workspace-access.js'
+import {refreshTeamRoots,teamFork,workspaceRoot,workspaceRoute} from './workspace-access.js'
 import {initLocations} from './browser-locations.js'
 
 const stale='工作区绑定已变更，请刷新后再操作'
@@ -127,7 +127,7 @@ export class TeamWorkspaces {
   // workspace. Every later access still checks the actual membership.
   usePreset(session,team){
     const {id,header:h}=session
-    if(!id||!h||h.id!==id||h.origin||h.parentSession||h.isSeeded||this.room.closing)return
+    if(!id||!h||h.id!==id||h.origin||h.parentSession||h.isSeeded&&!teamFork(session,team)||this.room.closing)return
     const old=this.db.get("SELECT r.binding,b.team FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding WHERE r.session=? AND r.kind='team' AND b.active=2",id)
     if(old?.team===team)return
     if(old){
@@ -142,12 +142,18 @@ export class TeamWorkspaces {
         this.db.sql('DELETE FROM workspace_member_checks WHERE session=?',id)
       })
     }
-    if(!team||this.db.get('SELECT 1 FROM bindings WHERE session=? UNION SELECT 1 FROM links WHERE session=?',id,id))return
+    if(!team||this.db.get('SELECT 1 FROM links WHERE session=? UNION SELECT 1 FROM conversation_routes WHERE session=?',id,id))return
+    const legacy=this.db.get('SELECT * FROM bindings WHERE session=?',id)
+    // Older versions registered manual forks as native-team before the
+    // workspace attached them. Only upgrade that exact, task-free identity.
+    if(legacy&&(!h.isSeeded||legacy.scope!=='native-team'||legacy.owner!==team||legacy.thread||!legacy.root||
+      this.db.get('SELECT 1 FROM team_session_runs WHERE session=?',id)))return
     const root=workspaceRoot({path:h.cwd})
     if(!root||this.room.roomCreations.has(id))return
     const entries=(this.ctx.workspaceRegistry?.list?.()||[]).filter(w=>w.path&&relative(w.path,root)==='')
     const w=entries.find(w=>w.sessionIds?.includes(id))||(entries.length===1?entries[0]:null)
     if(!w||!workspaceRoot(w))return
+    if(legacy&&(!w.sessionIds?.includes(id)||relative(legacy.root,root)!==''))return
     const {snap,leader}=this.roster(team)
     this.db.tx(()=>{
       const binding=randomUUID(),now=Date.now()

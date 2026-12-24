@@ -79,7 +79,7 @@ function conclusion(text){
 // Short Chinese word pairs also work without a locale-specific tokenizer.
 // Match Latin identifiers as words so 'ui' does not retrieve 'build'.
 const common=new Set('请帮 帮我 需要 一下 关于 这个 我们 可以 继续 核对 项目 任务 工作 确认 更新 结果 怎么 如何 请问 完成 检查 之前 目前 相关 内容 处理 要求 现在 重新 the with this for and from please'.split(' '))
-function terms(text,limit=Infinity){
+export function terms(text,limit=Infinity){
   const out=new Set()
   for(const [word] of normalize(text).matchAll(/\p{Script=Han}{2,}|[a-z0-9][a-z0-9_+-]+/gu)){
     if(/^[a-z0-9]/.test(word)){if(!common.has(word))out.add(word)}
@@ -339,6 +339,21 @@ export class GroupMemory{
     need(Number.isSafeInteger(offset)&&offset>=0,'请提供有效的查询位置')
     const hits=this.accessible(sid,memberId,needle).filter(n=>normalize(n.title+' '+n.text).includes(needle))
     return {total:hits.length,items:hits.slice(offset,offset+3),next:offset+3<hits.length?offset+3:undefined}
+  }
+  // Imported originals remain search-only. Rank their existing previews locally,
+  // and expose just safe names and lookup terms, never the document itself.
+  documents(root,actor,keys){
+    if(!keys.size||veto(actor,'group_knowledge',{}))return []
+    const rows=this.db.all('SELECT title,body'+from+
+      " AND m.scope='team' AND h.category='uploads' AND coalesce(s.paused,0)=0 ORDER BY updated DESC LIMIT 120",...access(root))
+    return rows.flatMap(({title,body})=>{
+      if(!safeForRecall(title))return []
+      const name=terms(title),preview=terms(body)
+      const matches=[...keys].filter(k=>name.has(k)||preview.has(k))
+      if(!matches.length)return []
+      const score=matches.reduce((n,k)=>n+(name.has(k)?4:1),0)
+      return [{title,query:clip(title,100),score}]
+    }).sort((a,b)=>b.score-a.score).slice(0,2).map(({title,query})=>({title,query}))
   }
   prompt(sid,memberId,query){
     const rows=relevant(this.accessible(sid,memberId),query)
