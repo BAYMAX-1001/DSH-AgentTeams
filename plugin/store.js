@@ -164,7 +164,10 @@ export class Store {
         const lead=rows.find(a=>a.id===p.leader)
         need(lead?.enabled,'请选择已启用的成员担任负责人')
         if(old?.leader!==lead.id)route(lead,models)
-        data = {leader:p.leader,role:field(p.role ?? '', 3000, true)}
+        const dispatchMode=p.dispatchMode??old?.dispatchMode??'direct'
+        const autoPlan=p.autoPlan??old?.autoPlan??true
+        need(['direct','confirm'].includes(dispatchMode)&&typeof autoPlan==='boolean','请选择有效的委派方式')
+        data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan}
       }
       data = {...data,...settings(p)}
       if(p.memory!==undefined) {
@@ -212,7 +215,8 @@ export class Store {
     const limits={timeout:p.timeout,idleTimeout:p.idleTimeout,totalTimeout:p.totalTimeout,retries:p.retries}
     if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], ...limits}
     const agents = p.members.map(m => ({...all.find(a => a.id === m.id), duty:m.duty}))
-    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval, ...limits}
+    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval,
+      dispatchMode:p.dispatchMode??'direct',autoPlan:p.autoPlan!==false,...limits}
   }
   list() {
     return this.all('SELECT id, owner, title, updated, status FROM threads ORDER BY updated DESC')

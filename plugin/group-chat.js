@@ -241,7 +241,8 @@ export class GroupChat{
     attachCalls(this.db,data,runs)
     this.monitor.decorate(data)
     this.followups.view(data,events)
-    const leader=this.db.snapshot(data.team).agents.find(a=>a.id===data.leader)
+    const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
+    data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
     data.answerMode=this.answer.view(data,leader)
     data.mainContext=this.answer.metrics(data,events)
     data.groupDelegate=!!leader&&!veto(leader,'team_dispatch',{})
@@ -386,15 +387,21 @@ export class GroupChat{
     const source=snap.agents.find(m=>m.id===g.sender)
     need(source?.enabled&&!veto(source,source.id===snap.leader?'team_dispatch':'group_mention',{}),blocked)
   }
-  leaderPrompt(team){
+  leaderPrompt(team,sid,binding){
     const snap=this.db.snapshot(team)
     const leader=snap.agents.find(a=>a.id===snap.leader)
+    const policy=this.workflow.policy(sid,binding,snap)
+    const planning=policy.autoPlan?
+      '简单问题直接回答，独立工作直接分派。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
+      '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤，多个目标先问清。已有计划用原 id 和 version 编辑或追加。用户只要方案或要求先确认时传 draftOnly=true。'+
+      (policy.mode==='confirm'?'草案须由用户在调用链确认。':'新计划默认按依赖自动执行。')+
+      '依据实际回执简述进度，草案引导用户在调用链确认，不重复委派。':
+      '本会话关闭了自动多步计划。即使任务复杂也不要创建、追加或修改计划，需要分工时用 group_mention 将完整需求和验收条件一次交给合适成员。'
     return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
       '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
-      '主动判断分工方式。简单问题直接回答，独立工作直接分派。用户要求按阶段推进、先排查再修复并验证、多人交付后汇总或步骤有依赖时，主动用 group_plan 起草，不要求用户先填表。'+
-      '先 list 核对已有计划、模板和近期交付。用户明确指定某项已结束分工时，用唯一匹配的 deliveries.run 作为 fromRun，草案只写后续步骤，多个可能目标先问清。已有计划用原 id 和 version 编辑草案或追加步骤。'+
-      '自行拟定成员、前置依赖和可核验条件，简述步骤并引导用户到团队面板的调用链确认。确认前不得另行派发。已登记的查明后直接修复按接续指令处理，不重复建计划。'+
+      planning+(snap.approval?'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
+      '已登记的查明后直接修复按接续指令处理，不重复建计划。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
       '已核实的附件会自动展示可点击入口，交付时写明文件名即可，不要拼接本地路径或虚构链接。不要调用 team_dispatch 或原生子智能体工具。名单及分工如下。\n'+
       JSON.stringify(snap.agents.filter(a=>a.enabled).map(a=>({name:a.name,role:a.duty||a.role,model:a.model,vision:a.vision})))

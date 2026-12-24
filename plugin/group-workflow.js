@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto'
-import {audit,gate,signature,veto} from './policy.js'
+import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
 import {GroupReplay} from './group-replay.js'
@@ -19,12 +19,19 @@ const fields=(values,max,len)=>{
   return values.map(value=>field(value,len))
 }
 const publicTask=({eligible,replay,...task})=>task
+// "先拟一份修复计划" and similar requests are previews even in direct mode.
+function draftRequest(input){
+  const text=(input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0]
+  return /先给我看|仅起草|(?:拟定?|起草|制定|只(?:要|做|出|写|生成|给我)?)(?:一份|一个)?[^。！？\n]{0,12}(?:计划|方案|草案)\s*[。！？! ]*$/.test(text)||
+    /(?:暂不|先不|不要|别|禁止|无需|先别|不能)(?:立即|直接|自动|开始|实际)?(?:执行|启动|开工|动手)|等我确认|确认后再|先确认|draft only|do not (?:run|execute)/i.test(text)
+}
 const decode=row=>row&&({...row,tasks:JSON.parse(row.tasks),draft:JSON.parse(row.draft),autoRepair:!!row.autoRepair})
 const toolProps={
   op:{type:'string',enum:['list','draft','edit','append','use']},
   id:{type:'string',description:'编辑或追加时必须使用 list 返回的本群计划 id'},
   version:{type:'integer',description:'编辑或追加时必须提供当前版本'},
   goal:{type:'string'},template:{type:'string'},autoRepair:{type:'boolean'},
+  draftOnly:{type:'boolean',description:'仅起草，不启动。用户要求先看计划、暂不执行时必须为 true。'},
   fromRun:{type:'string',description:'仅在用户明确要求沿用某项已交付的分工时，从 list.deliveries 选择唯一对应的 run。仅新草案可用。'},
   tasks:{type:'array',minItems:1,maxItems:16,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
     id:{type:'string',description:'本次计划唯一，如 A、B、C'},task:{type:'string'},
@@ -42,7 +49,9 @@ export class GroupWorkflow{
     this.group=group
     this.room=group.room
     this.db=group.db
-    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_workflows('+
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_dispatch_options('+
+      'session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL,autoPlan INTEGER NOT NULL,revision INTEGER NOT NULL);'+
+      'CREATE TABLE IF NOT EXISTS group_workflows('+
       'id TEXT PRIMARY KEY,session TEXT NOT NULL,team TEXT NOT NULL,binding TEXT NOT NULL,anchor TEXT NOT NULL,'+
       'goal TEXT NOT NULL,state TEXT NOT NULL,version INTEGER NOT NULL,tasks TEXT NOT NULL,draft TEXT NOT NULL,'+
       'leader TEXT NOT NULL,autoRepair INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(session,anchor));'+
@@ -58,6 +67,50 @@ export class GroupWorkflow{
     this.replay=new GroupReplay(this)
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
+  policy(sid,binding,snap){
+    const row=sid&&binding&&this.db.get('SELECT mode,autoPlan,revision FROM group_dispatch_options WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
+    const local=!!row&&row.mode!=='inherit'
+    return {local,mode:local?row.mode:snap.dispatchMode||'direct',autoPlan:local?!!row.autoPlan:snap.autoPlan!==false,
+      version:[snap.revision,row?.revision||0].join('.')}
+  }
+  setPolicy(sid,binding,snap,p){
+    const prior=this.policy(sid,binding,snap)
+    need(p.version===prior.version,'委派设置已有变化，请刷新后重新选择')
+    need(['direct','confirm','inherit'].includes(p.mode)&&(p.mode==='inherit'||typeof p.autoPlan==='boolean'),'请选择有效的委派设置')
+    this.db.sql('INSERT INTO group_dispatch_options VALUES(?,?,?,?,?,1) ON CONFLICT(session) DO UPDATE SET '+
+      'binding=excluded.binding,team=excluded.team,mode=excluded.mode,autoPlan=excluded.autoPlan,revision=revision+1',
+      sid,binding,snap.id,p.mode,Number(p.autoPlan===true))
+    audit(this.db,'','用户','修改会话委派设置',sid+' '+p.mode)
+    return this.policy(sid,binding,snap)
+  }
+  // A direct assignment replaces only a never-started draft on this human turn.
+  // Discard and reserve in the same transaction so a double click cannot start both paths.
+  skip(p,session,catalog){
+    const {session:sid,bindingId:binding,team}=p
+    const w=this.read(field(p.id,50)),snap=this.db.snapshot(team)
+    need(w?.session===sid&&w.binding===binding&&w.team===team&&w.version===p.version&&p.confirmed===true&&
+      w.state==='draft'&&w.draft.length&&!w.tasks.length&&w.anchor.startsWith('u:')&&!this.basis(w),stale)
+    need(this.room.sessions.current(this.room.sessions.binding(sid),session)&&!this.hold(w),stale)
+    this.verify(w)
+    const actor=snap.agents.find(a=>a.id===snap.leader),member=snap.agents.find(a=>a.id===p.member)
+    const anchor=w.anchor
+    need(session.snapshotEvents().some(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&'u:'+e.data.id===anchor)&&
+      !soloRequest(session,anchor)&&!this.group.followups.reserved(sid,binding,anchor),stale)
+    need(member?.enabled&&member.id!==actor.id&&member.revision===p.memberRevision&&
+      w.draft.every(t=>this.eligible(snap,member,{...t,member:member.id},catalog)),'该成员无法独立执行全部要求，请核对模型、权限或成员配置')
+    const text=field(p.text,16000)
+    const request=JSON.stringify(['group',anchor,'',actor.id,'skip-'+w.id,0])
+    const [receipt]=this.group.dispatch.transaction({sid,binding,anchor,snap,actor},catalog,reserve=>{
+      this.group.control.assertDispatch(sid,anchor,null)
+      need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor),'原问题已有分工，请核对调用链')
+      w.state='discarded'
+      w.draft=[]
+      this.save(w)
+      audit(this.db,'','用户','本次跳过计划',w.id+' '+member.id)
+      return reserve([{member,text,request,parts:{},hash:hash([text,false]),spec:{acceptance:[]}}])
+    })
+    return receipt
+  }
   runs(id){
     return this.db.all("SELECT r.run,r.node,r.current,s.member,s.thread,s.session,t.status FROM group_workflow_runs r "+
       "JOIN group_workflows w ON r.workflow=w.id JOIN team_session_runs s ON r.run=s.run AND s.team=w.team AND s.session=w.session "+
@@ -180,18 +233,22 @@ export class GroupWorkflow{
     const sid=field(p.session,128),team=field(p.team,50),binding=field(p.bindingId,128)
     const root=await this.room.workspace.checkSource(sid)
     need(root?.kind==='team'&&root.team===team&&root.bindingId===binding,stale)
-    const catalog=['draft','edit','append','use','confirm','rerun'].includes(p.op)?await this.room.runtime.catalog():null
+    const catalog=['draft','edit','append','use','confirm','rerun','skip'].includes(p.op)?await this.room.runtime.catalog():null
     const {session}=await this.room.sessions.check(sid,team)
+    if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog)
     const result=this.db.tx(()=>{
       const r=this.group.current(sid,binding),snap=this.db.snapshot(team)
       need(r.team===team&&this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
       const leader=snap.agents.find(a=>a.id===snap.leader)
+      if(!source&&p.op==='settings')return this.setPolicy(sid,binding,snap,p)
+      const policy=this.policy(sid,binding,snap)
+      const now=source?.check()
       if(source){
-        const now=source.check()
-        need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&
+        need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&now.direct&&!now.notice&&
           !veto(leader,'group_plan',{})&&['list','draft','edit','append','use'].includes(p.op),denied)
+        need(p.op==='list'||policy.autoPlan,'本会话已关闭自动多步计划，请直接用 group_mention 把完整任务交给一位成员')
       }
-      if(p.op==='list')return {workflows:this.list(sid,team),templates:this.templates(team),
+      if(p.op==='list')return {workflows:this.list(sid,team),templates:this.templates(team),policy,
         deliveries:source&&!veto(leader,'group_history',{})?this.deliveries(sid,team,binding):[]}
       if(!source&&p.op==='basis'){
         const ref=this.delivery(sid,team,binding,p.run)
@@ -262,12 +319,23 @@ export class GroupWorkflow{
         }
         this.limit(w)
       }
+      // Only a new proposal from the current user turn is eligible. Never
+      // release a saved draft through an edit or a change of preference.
+      const automatic=!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
+        (p.draftOnly==null||p.draftOnly===false)&&!draftRequest(now.userText)
+      if(automatic){
+        need(!this.group.followups.reserved(sid,binding,now.anchor)&&this.replay.unchanged(sid,now.anchor),stale)
+        need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,now.anchor),'本次请求已有分工，请勿重复派发')
+        w.tasks=w.draft.map(t=>({...t,automatic:true}))
+        w.draft=[]
+        w.state='active'
+      }
       this.save(w)
       if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
-      return {id,version:w.version,state:w.state}
+      return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{}}
     })
-    if(['confirm','discard','resumePending','rerun'].includes(p.op)&&result.state==='active')await this.wake(sid)
+    if((result.automatic||['confirm','discard','resumePending','rerun'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
   limit(w){
@@ -282,14 +350,15 @@ export class GroupWorkflow{
       w.leader,Number(w.autoRepair),Date.now())
   }
   install(add,agent){
-    add('group_plan','只处理复杂目标。list 查看本群草案、当前编号版本和本团队模板。draft 提交草案，edit 用完整待确认步骤替换原草案，append 仅追加新步骤，use 以模板和新目标起草。只生成待确认草案，不能替用户确认。',toolProps,['op'],
+    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
-        if(args.op!=='list')return JSON.stringify({...result,notice:'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})
+        if(args.op!=='list')return JSON.stringify({...result,notice:result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})
         const named=({versions,...t})=>({...t,member:t.member?snap.agents.find(a=>a.id===t.member)?.name||'已移出成员':''})
-        return JSON.stringify({workflows:result.workflows.map(w=>({...w,tasks:w.tasks.map(named),draft:w.draft.map(named)})),
+        const {mode,autoPlan}=result.policy
+        return JSON.stringify({policy:autoPlan?{autoPlan,mode}:{autoPlan},workflows:result.workflows.map(w=>({...w,tasks:w.tasks.map(named),draft:w.draft.map(named)})),
           deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})
       })
   }
@@ -351,7 +420,7 @@ export class GroupWorkflow{
     const prior=!node.after.length&&this.basis(w)
     if(prior)answers.unshift({from:prior.reply.name,source:'m:'+prior.reply.seq,role:'已完成的原分工，沿用交付，无需重跑',
       ...prerequisite(prior.reply,1,canRead)})
-    return ['这是用户已确认的多步计划。只完成当前步骤，直接提交真实结果，不要自行转派。总目标仅供理解本步范围。',
+    return [(node.automatic?'这是按委派设置自动启动的多步计划。':'这是用户已确认的多步计划。')+'只完成当前步骤，直接提交真实结果，不要自行转派。总目标仅供理解本步范围。',
       '总目标：'+w.goal,'当前步骤：'+step.node+' · '+step.kind,
       node.replay?.note&&'本次重跑说明：'+node.replay.note,
       this.replay.describeReference(node,rows,canRead),

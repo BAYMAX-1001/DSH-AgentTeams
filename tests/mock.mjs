@@ -150,6 +150,15 @@ export const mock=http.createServer(async(req,res)=>{
     ]}]:undefined
     reply41='PLAN63 草案已拟好'
   }
+  const ask64=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('AUTO64 核对两个入口'))
+  if(ask64>=0&&model==='coder'){
+    const n=input.messages.slice(ask64+1).filter(m=>m.role==='tool').length
+    invoke62=n===0?['group_plan',{op:'list'}]:n===1?['group_plan',{op:'draft',goal:'核对两个入口',tasks:[
+      {id:'A',member:'报告作者',task:'核对设置入口'},
+      {id:'B',member:'报告作者',task:'核对计划入口',after:['A']}
+    ]}]:undefined
+    reply41='AUTO64 已安排'
+  }
   const req44=input.messages.findLastIndex(m=>m.role==='user'&&/ASK44-REVIEW|TASK44-(?:VERIFY|WRITE)/.test(read(m)))
   let reply44,invoke44
   if(req44>=0){

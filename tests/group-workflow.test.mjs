@@ -221,6 +221,7 @@ test('pool never steals named work, honours model filters, waits for an idle mem
 
 test('leader tool binds to a real user turn, editable by version only, templates share definitions without runs or results',async t=>{
   const f=fixture(t),agent=f.agents.get('main'),tools=new Map()
+  await f.command('settings',{mode:'confirm',autoPlan:true,version:(await f.command('list')).policy.version})
   agent.session.snapshotEvents=()=>[{type:'user/message',time:1,data:{source:{kind:'user'},id:'input',content:[{type:'text',text:'安排一下'}]}}]
   agent.ctx={tools:{register:d=>{tools.set(d.name,d);return ()=>tools.delete(d.name)}}}
   const off=f.room.group.install(agent)

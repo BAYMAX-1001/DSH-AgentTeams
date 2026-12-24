@@ -1512,7 +1512,13 @@ window.__ModuleLoader__.load({
               check('启用智能体',a.enabled,enabled=>{setHandoffs([]);change({enabled})},confirm),
               led.length>0&&a.enabled&&!confirm&&hint('停用或删除时，需为每个负责的团队指定接任者。'),
               affected.length>0&&hint('所在团队：'+affected.map(p=>p.name).join('、'))),
-          team?check('分工执行前和最终交付前由我审批',a.approval,approval=>change({approval})):grants(a),
+          team?box('at-stack',
+            check('自动多步计划',a.autoPlan!==false,autoPlan=>change({autoPlan})),
+            a.autoPlan!==false&&field('计划委派方式',opts([['direct','直接委派'],['confirm','委派前确认']],a.dispatchMode||'direct',
+              dispatchMode=>change({dispatchMode}),'计划委派方式')),
+            hint('团队会话默认沿用这里的设置，可在调用链单独切换。普通分工照常直接委派。'),
+            check('分工执行前和最终交付前由我审批',a.approval,approval=>change({approval})),
+            a.approval&&hint('团队审批始终生效，直接委派也需要审批。')):grants(a),
           section(team?'团队长期记忆':'个人长期记忆',input(a.memory,memory=>change({memory}),team?'该团队所有新任务可用，适合存放团队规范':'个人独立对话共用，不自动带入团队',12000,true)),
           section('预算、超时与重试',box('at-split',
             number('累计 Token 上限',a.budget,budget=>change({budget})),
@@ -1912,7 +1918,7 @@ window.__ModuleLoader__.load({
       .at18-progress{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;color:var(--at9-dim);font-size:12.5px;padding-inline-start:47px;line-height:1.6}
       .at18-check{font-weight:600;color:var(--at9-sea)}
       .at18-tools,.at18-native{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
-      [data-conversation-content] [data-clock]:has(.at18-native[data-group-message]){opacity:1!important;visibility:visible;flex-wrap:wrap}
+      [data-conversation-content] [data-clock]:has(.at18-native[data-group-message]){opacity:1!important;visibility:visible;flex-wrap:wrap;height:auto;row-gap:4px}
       .at18-tools .at18-more{font-size:12px;letter-spacing:1px;line-height:22px;min-width:28px;display:inline-grid;place-items:center;color:var(--at9-dim);background:transparent}
       .at18-tools .at18-more:hover,.at18-tools .at18-more[aria-expanded=true]{background:var(--at9-wash);color:inherit}
       .at18-tools .at18-badge{font-size:12px}
@@ -2132,6 +2138,23 @@ window.__ModuleLoader__.load({
       .at19-tree{--rail:color-mix(in srgb,var(--at9-sea) 18%,var(--at9-border));--branch:28px;border-top:none;margin-top:0;padding:12px 0 0;min-width:0}
       .at19-tree svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;flex:none}
       .at19-tree .at19-chains:not([hidden]){padding-top:6px}
+      .at19-tree .at64-policy{margin:0 2px 8px;min-width:0;font-size:13px}
+      .at19-tree .at64-policy>summary{display:flex;align-items:center;gap:6px;flex-wrap:wrap;cursor:pointer;
+        padding:7px 9px;background:var(--at9-wash);border-radius:9px;list-style:none}
+      .at19-tree .at64-policy>summary>strong{font-size:13px;color:var(--at9-sea)}
+      .at19-tree .at64-policy>summary>svg{margin-inline-start:auto}
+      .at19-tree .at64-policy[open]>summary>svg{transform:rotate(90deg)}
+      .at64-policy .at26-fields{padding:9px 8px 5px;gap:9px}
+      .at64-policy .at9-row{flex-wrap:wrap;gap:6px}
+      .at64-policy .at64-options{display:flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--at9-wash);border-radius:9px}
+      .at9 .at64-policy .at64-options button{font-size:13px;padding:4px 9px;color:inherit;border-radius:7px}
+      .at64-policy .at64-options button[aria-pressed=true]{color:var(--at9-sea);background:var(--at9-pale);font-weight:650}
+      .at64-policy .at26-fields label{align-items:center}
+      .at64-policy input[type=checkbox]{appearance:none;border:0;padding:3px;width:35px;height:21px;border-radius:14px;
+        background:light-dark(#8b959c,#737b81);cursor:pointer;display:flex;align-items:center}
+      .at64-policy input[type=checkbox]::before{content:'';display:block;width:15px;height:15px;border-radius:50%;background:light-dark(#fff,#20262a)}
+      .at64-policy input[type=checkbox]:checked{background:var(--at9-sea);justify-content:flex-end}
+      @media(forced-colors:active){.at64-policy input[type=checkbox]{appearance:auto}.at64-policy input[type=checkbox]::before{display:none}}
       .at19-tree .at19-chain{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden}
       .at19-chain+.at19-chain{margin-top:10px}
       .at19-tree .at63-plan{min-width:0;gap:7px;padding:10px 12px;overflow-wrap:anywhere}
@@ -3838,7 +3861,7 @@ window.__ModuleLoader__.load({
             line('reply','引用追问',()=>select(branch?.op==='supplement'?'supplement':'reply')),
             branch?.op==='follow'&&line('follow','继续这项分工',()=>select('follow')),
             parent&&!parent.prompt.deleted&&parent.prompt.key!==item.key&&line('origin','定位原问题',()=>{close();locate43(sid,data,parent.prompt.key)}),
-            parent&&!parent.prompt.deleted&&line('filter','只看此问题',()=>{close();filter43(sid,data,parent.anchor)}),
+            parent&&!parent.prompt.deleted&&line('filter','筛选此问题及回复',()=>{close();filter43(sid,data,parent.anchor)}),
             line('relay','@ 成员接力',()=>select('relay')),
             data.canPost&&line('remember','保存到知识库',()=>{close();openPanel(sid,{remember:item.key})}),
             data.canPost&&/^[ua]:/.test(item.key)&&line('summarize','总结到知识库',()=>{close();openPanel(sid,{remember:item.key,summarize:true})}),
@@ -4779,14 +4802,12 @@ window.__ModuleLoader__.load({
                 h('button',{type:'button',className:'at61-toggle','aria-expanded':open,onClick:toggle,
                   'aria-label':(open?'收起过程':'展开查看')+' · '+target},
                   h('span',{className:'at61-action'},open?'收起过程':'展开查看')),
-                !attention.length&&pending.length===1&&btn('管理任务',()=>openRun(sid,pending[0]),'at9-link'),
-                open&&display.only!==anchor&&btn('只看此问题',()=>filter43(sid,data,anchor),'at9-link')):
+                !attention.length&&pending.length===1&&btn('管理任务',()=>openRun(sid,pending[0]),'at9-link')):
               h('div',{className:'at58-state'},
                 span('at61-target',target),h('strong',null,status),
                 projects.length>1&&span('',(projects.length-pending.length)+' / '+projects.length),
                 h('button',{type:'button',className:'at9-link','aria-expanded':open,onClick:toggle},
-                  (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工'),
-                open&&display.only!==anchor&&btn('只看此问题',()=>filter43(sid,data,anchor),'at9-link')),
+                  (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工')),
               ...leadNotes.map(render),
               box('at62-actions',
                 round.prompt.issueCode&&pending.length>0&&h(Append62,{sid,item:round.prompt}),
@@ -4813,15 +4834,14 @@ window.__ModuleLoader__.load({
         if(!items.length&&!workflow)return null
         const rows=[]
         if(!merged&&data.reviewRows&&projects.length)rows.push(h(ExecutionSummary59,{key:'summary59',sid,data,anchor,projects}))
-        if(round&&!round.prompt.deleted&&!merged){
+        if(round?.complete&&!round.prompt.deleted&&!merged){
           const toggle=()=>{
             display.folds.set(anchor,!folded)
             change43(sid,data,{reveal:null})
           }
           rows.push(h('div',{key:'round',className:'at43c-round'},
-            round.complete&&h('button',{type:'button',className:'at9-link at43c-fold','aria-expanded':!folded,
-              onClick:toggle},(folded?'展开':'收起')+'协作过程 · '+round.projects.length+' 项分工'),
-            display.only!==anchor&&btn('只看此问题',()=>filter43(sid,data,anchor),'at9-link at43c-filter')))
+            h('button',{type:'button',className:'at9-link at43c-fold','aria-expanded':!folded,
+              onClick:toggle},(folded?'展开':'收起')+'协作过程 · '+round.projects.length+' 项分工')))
         }
         if(workflow)rows.push(h('button',{key:'workflow',type:'button',className:'at9-link',
           onClick:()=>openPanel(sid,{workflow:workflow.id})},(workflow.draft.length?'查看并确认计划':'查看任务依赖')+' · '+workflow.goal.slice(0,56)))
@@ -5735,7 +5755,7 @@ window.__ModuleLoader__.load({
         }
         return h('div',{className:'at9 at9-row at41-reply','data-at43c-anchor':anchor},span('at9-subtle','团队进展'),
           prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'),
-          prompt&&scope43(sid,data)&&btn('只看本题',()=>filter43(sid,data,anchor),'at9-link'))
+          prompt&&scope43(sid,data)&&btn('查看本题全部消息',()=>filter43(sid,data,anchor),'at9-link'))
       }
       function filter43(sid,data,anchor){
         const view=display43(sid,data)
@@ -7797,6 +7817,31 @@ window.__ModuleLoader__.load({
           finally{lock.current=false;wait(false)}
         }
         const action=(op,plan=w)=>({op,id:plan?.id,version:plan?.version})
+        const executors=people.filter(m=>m.id!==data.leader)
+        const canSkip=w&&!w.tasks.length&&!w.basis&&w.anchor.startsWith('u:')&&executors.length>0
+        const skipPreview=()=>{
+          const member=executors.find(m=>m.id===w.draft[0].member)||executors[0]
+          const text=[w.goal,...w.draft.map(t=>[t.id+' · '+t.task,t.after.length?'前置步骤 '+t.after.join('、'):'',
+            ...t.acceptance.map(a=>'验收要求 · '+a)].filter(Boolean).join('\n'))].join('\n\n')
+          confirm({...action('skip'),member:member.id,memberRevision:member.revision,text})
+        }
+        const skipping=ask?.op==='skip'
+        const skipForm=()=>{
+          const current=executors.find(m=>m.id===ask.member)
+          const stale=w.version!==ask.version||!current||current.revision!==ask.memberRevision||!data.groupDelegate
+          return box('at26-fields at9-approval',h('strong',null,'本次跳过计划'),
+            box('at9-subtle','整项交给一位成员。确认后移除这份草案，会话设置保持不变。'),
+            h('select',{'aria-label':'本次执行成员',value:ask.member,disabled:pending,onChange:e=>{
+              const m=executors.find(a=>a.id===e.target.value)
+              if(m)confirm({...ask,member:m.id,memberRevision:m.revision})
+            }},...executors.map(m=>h('option',{key:m.id,value:m.id},m.name))),
+            area('本次完整要求',ask.text,text=>confirm({...ask,text}),16000,5),
+            stale&&box('at9-error','计划或成员已变化，请返回后重新选择。'),
+            ask.text.length>16000&&box('at9-error','合并后的要求超过 16000 字，请精简后再委派。'),
+            data.approval&&box('at9-subtle','仍需团队审批。'),
+            box('at9-links',btn('确认委派',()=>act(ask),'at9-primary',pending||stale||!ask.text.trim()||ask.text.length>16000),
+              claim('返回计划',()=>confirm(null),true)))
+        }
         const tasks=w?[...w.tasks,...w.draft]:[]
         const relations=workflowRelations(tasks,node)
         const pick=id=>highlight(id===node?null:id)
@@ -8006,10 +8051,11 @@ window.__ModuleLoader__.load({
           w.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,anchor:w.anchor}),
           started&&h('div',{className:'at9-subtle',role:'status'},started),
           ...w.tasks.map(t=>compact(t,false)),
-          w.draft.length>0&&box('at26-fields',h('strong',null,w.tasks.length?'待确认的追加步骤':'待确认的分工'),
+          skipping?skipForm():w.draft.length>0&&box('at26-fields',h('strong',null,w.tasks.length?'待确认的追加步骤':'待确认的分工'),
             ...w.draft.map(t=>compact(t,true)),
             box('at9-links',btn(w.tasks.length?'确认追加':w.basis?'确认后续 '+w.draft.length+' 步':'确认并启动',()=>act(action('confirm')),'at9-primary',pending||!data.groupDelegate||!!w.basis?.error),
-              claim('调整分工',()=>start('edit')),claim('丢弃草案',()=>confirm(action('discard')),true))),
+              claim('调整分工',()=>start('edit')),canSkip&&claim('本次跳过计划',skipPreview,true,!data.groupDelegate),
+              claim('丢弃草案',()=>confirm(action('discard')),true))),
           outcomes.length>0&&h('details',{className:'at63-graph'},h('summary',null,'查看最终交付 · '+outcomes.length+' 项'),
             ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
               box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),
@@ -8045,7 +8091,7 @@ window.__ModuleLoader__.load({
                 ...templates.map(t=>h('div',{key:t.id,className:'at9-links'},claim(t.name,()=>start('draft',t),true),
                   claim('移除',()=>confirm({op:'removeTemplate',template:t.id}),true)))),
               selectedPlan,
-              ask&&box('at9-approval',ask.op==='saveTemplate'?box('at26-fields',
+              ask&&!skipping&&box('at9-approval',ask.op==='saveTemplate'?box('at26-fields',
                 input('模板名称',name,rename,60),box('at9-subtle','分工、成员、验收和依赖将在该团队各会话共享。请移除敏感内容。不会共享目标、回执或执行记录。')):
                 ask.op==='removeTemplate'?'确认移除这份团队模板？':'确认丢弃待确认的草案？已启动的工作会保留。',
                 box('at9-links',btn('确认',()=>act({...ask,name}),'at9-primary',pending||ask.op==='saveTemplate'&&!name.trim()),
@@ -8116,6 +8162,40 @@ window.__ModuleLoader__.load({
         const priority=c=>c.workflow?.draft?.length?2:c.workflow&&!c.nodes.length?1:0
         return data.workflows?.length?chains.sort((a,b)=>priority(b)-priority(a)||
           (priority(a)?b.workflow.updated-a.workflow.updated:0)):chains
+      }
+      function DispatchOptions({sid,data}){
+        const policy=data.dispatchPolicy
+        const [pending,wait]=useState(false),[issue,report]=useState('')
+        const lock=useRef(false)
+        const change=async(mode,autoPlan)=>{
+          if(lock.current)return
+          lock.current=true;wait(true);report('')
+          try{
+            await api('groupWorkflow',{op:'settings',session:sid,team:data.team,bindingId:data.bindingId,
+              version:policy.version,mode,autoPlan})
+          }catch(e){report(e.message||'委派设置保存失败，请重试。')}
+          finally{
+            try{await refresh(sid,true)}catch{report('无法核对委派设置，请刷新。')}
+            lock.current=false;wait(false)
+          }
+        }
+        const option=(value,label)=>h('button',{type:'button',className:'at9-link',disabled:pending,
+          'aria-pressed':policy.mode===value,onClick:()=>{if(policy.mode!==value)change(value,policy.autoPlan)}},label)
+        return h('details',{className:'at64-policy'},
+          h('summary',{'aria-label':'委派设置'},h('strong',null,'自动多步计划'),
+            span('',!policy.autoPlan?'已关闭':policy.mode==='confirm'?'委派前确认':'直接委派'),span('at9-subtle',pending?'保存中…':policy.local?'本会话':'跟随团队'),
+            data.approval&&span('at9-role','需团队审批'),glyph('chev')),
+          box('at26-fields',
+            h('label',{className:'at9-row'},span('at9-fill','自动多步计划'),
+              h('input',{type:'checkbox',role:'switch','aria-label':'自动多步计划',checked:policy.autoPlan,disabled:pending,
+                onChange:e=>change(policy.mode,e.target.checked)})),
+            policy.autoPlan&&box('at9-row',span('at9-fill','计划委派方式'),h('div',{className:'at64-options',role:'group','aria-label':'计划委派方式'},
+              option('direct','直接委派'),option('confirm','委派前确认'))),
+            box('at9-subtle',policy.autoPlan?policy.mode==='confirm'?'多步计划等你确认后启动，普通分工直接委派。':
+              '有依赖的任务可自动按计划执行。简单任务直接委派。':'负责人按普通任务委派。仍可手动新建计划。',
+              '仅影响本会话后续委派。',data.approval?'团队的分工与交付审批始终生效。':''),
+            policy.local&&btn('恢复团队默认',()=>change('inherit'),'at9-link',pending),
+            issue&&h('div',{className:'at9-error',role:'alert'},issue)))
       }
       function CallTree({sid,data,selected,select,nav,open,toggleSection,focus}){
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
@@ -8297,8 +8377,9 @@ window.__ModuleLoader__.load({
             earlier>0&&btn(history?'收起历史':'历史记录 · '+earlier,()=>showHistory(!history),'at9-link at19-history'),notice),
           // Keep in-progress intervention drafts mounted when the whole tree folds.
           h('div',{className:'at19-chains',hidden:!open},
+            data.canPost&&data.dispatchPolicy&&h(DispatchOptions,{key:'policy',sid,data}),
             data.canPost&&data.groupDelegate&&h(WorkflowPanel,{key:'creator',sid,data,onSaved}),
-            !chains.length&&box('at9-empty','可以直接说「先排查，再修复并验证」。负责人拟好计划后，在这里确认。'),
+            !chains.length&&box('at9-empty',data.dispatchPolicy?.autoPlan===false?'委派后可在这里跟进成员进度。':'可以直接说「先排查，再修复并验证」。在这里查看分工和进度。'),
             openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain)))
       }
       const shortcuts60={calls:'调用链',members:'固定成员',repo:'代码仓库',browser:'浏览器验收',files:'交付中心',notes:'知识库',usage:'成员用量'}
@@ -9060,7 +9141,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.63.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.64.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
