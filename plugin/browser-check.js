@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {testerAuthorized} from './acceptance-agent.js'
+import {launchAction} from './acceptance-launch.js'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -87,6 +88,7 @@ export class BrowserChecks{
   constructor(room,execute=driver){
     this.room=room;this.db=room.db;this.execute=execute
     this.generations=new Generation(room)
+    this.launching=new Set()
     initLocations(this.db)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_controls(path TEXT PRIMARY KEY,home TEXT,url TEXT,mode TEXT,updated INTEGER)')
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_reviews(path TEXT PRIMARY KEY,home TEXT,target TEXT,text TEXT,updated INTEGER)')
@@ -114,6 +116,7 @@ export class BrowserChecks{
   async handle(p){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
+    if(['readiness','launch','acceptDraft','dismissDraft'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
     if(foreign&&['approved','forget','disable','run','resume','stop','acknowledge'].includes(p.op))

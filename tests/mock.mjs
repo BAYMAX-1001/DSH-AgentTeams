@@ -227,7 +227,7 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
-  if(recent.includes('TESTER72-CONFIRMED')&&model==='vision'&&!generated&&names?.includes('group_acceptance')){
+  if((recent.includes('TESTER72-CONFIRMED')||recent.includes('执行当前主会话已确认的验收'))&&model==='vision'&&!generated&&names?.includes('group_acceptance')){
     const outputs=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).filter(m=>m.role==='tool').map(read)
     if(!outputs.length)return call('group_acceptance',{op:'status'})
     const version=outputs[0].match(/"version"\s*:\s*"([\da-f-]{36})"/i)?.[1]

@@ -87,7 +87,12 @@ export async function collect(room,r,p,requirements,baseline,phase,signal){
   const refs=[],meta=[]
   let total=0
   for(const kind of ['design','tests']){
-    const rows=p[kind]||[]
+    // Use pinned resources first. Extra suggestions are confined to the
+    // selected code repository and never add unrelated chat attachments.
+    const automatic=p.autoMaterials&&!context.settings.include.some(x=>!!x.test===(kind==='tests'))
+    const matches=automatic?choices.filter(c=>c.group==='代码仓库'&&(kind==='tests'?c.test:c.suggested)):[]
+    if(matches.length>12)warnings.push((kind==='tests'?'原测试用例':'设计文档')+'自动引用前 12 份，可在项目资源中指定优先资料。')
+    const rows=p[kind]||matches.slice(0,12).map(({id})=>({id}))
     need(Array.isArray(rows)&&rows.length<=12,'每类最多选取 12 份资料')
     for(const [ordinal,row] of rows.entries()){
       const label=(kind==='design'?'设计文档':'原测试用例')+'第 '+(ordinal+1)+' 份'

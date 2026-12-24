@@ -55,6 +55,8 @@ async function api(action,p={}){
 }
 try {
   execFileSync(process.execPath,[cli,'plugin','--profile','web','add','./plugin','--offline','--ignore-scripts'],{env,windowsHide:true})
+  if(process.env.DSH_TEST_BROWSER_PLUGIN&&process.argv.includes('--picker'))
+    execFileSync(process.execPath,[cli,'plugin','--profile','web','add',resolve(process.env.DSH_TEST_BROWSER_PLUGIN),'--offline','--ignore-scripts'],{env,windowsHide:true})
   await boot()
   const save=async profile=>(await api('save',{profile})).id
   if(local&&process.argv.includes('--agent-draft')){

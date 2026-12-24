@@ -2,7 +2,8 @@ import {need,field} from './store.js'
 import {testDesigner,redact} from './team-generation.js'
 import {acceptanceReview} from './workspace-knowledge.js'
 
-export const acceptanceGuide='收到明确验收任务时先用 group_acceptance 的 status 和 cases 核对授权用例与范围。仅在本轮要求执行且范围匹配时用 run，使用 status 返回的 version。若仍在执行可用 wait 等待回执。只报告实际断言、人工项和失败步骤，禁止凭场景描述判断通过。不得自行更换环境、调用外部接口、重放写入或替用户确认。'
+import {handbook,draftFor} from './acceptance-launch.js'
+export const acceptanceGuide=handbook||'验收手册未加载，请修复插件安装后再执行。'
 const scopeOf=r=>JSON.stringify([r.workspaceId,r.workspace,r.team])
 const identity=r=>({session:r.session,bindingId:r.bindingId,team:r.team})
 const clean=v=>redact(v||'').slice(0,220)
@@ -18,7 +19,8 @@ export function installAcceptance(room,browser){
   room.publishAcceptance=async(r,run,project)=>{
     const last=run.rounds.at(-1)
     const entry={id:run.id,status:run.status,note:clean(run.note),started:run.started,rounds:run.rounds.length,
-      version:run.plan?.hash,mode:run.mode,tester:project.config.tester,coverage:last?.coverage,diagnosis:run.diagnosis?.label}
+      version:run.plan?.hash,mode:run.mode,tester:project.config.tester,coverage:last?.coverage,diagnosis:run.diagnosis?.label,
+      cleanup:last?.uncertain||last?.remaining?.length?'需人工核对':last?.uncertain===false&&last.remaining?.length===0?'已核实无遗留':'未核实'}
     room.db.sql('INSERT OR REPLACE INTO qa_deliveries VALUES(?,?,?,?,?,?)',run.id,scopeOf(r),r.session,r.bindingId,Date.now(),JSON.stringify(entry))
     acceptanceReview(room.db,r,project.config,run)
   }
@@ -71,9 +73,19 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const p=browser.project(key)
   const op=args.op
   need(['status','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  const draft=draftFor(browser,r)
+  if(draft&&draft.launch.config.tester===actor.id&&(op==='status'||op==='run')){
+    need(op==='status','本次用例尚未确认')
+    return JSON.stringify({approved:false,preparing:true,percent:draft.state.percent,
+      automatic:draft.plan?.design.cases.length,manual:draft.plan?.design.manual?.length,
+      next:draft.state.error?'生成未完成，请在主会话查看原因':'请在主会话预览并确认用例，准备阶段不执行。'})
+  }
   if(!p?.approved||p.session!==sid||p.config.tester!==actor.id||!testerAuthorized(room,r,p)){
     need(op==='status','请用户在本会话选定测试智能体，生成并确认用例')
-    return JSON.stringify({approved:false,next:'请用户在团队面板的浏览器验收中选择本成员，核对项目资料、环境及用例并确认保存。'})
+    const status=await browser.handle({...who,op:'status'})
+    check()
+    return JSON.stringify({approved:false,hasHomepage:!!status.homeUrl,needsCleanup:!!status.barrier,
+      next:'请核对项目资源中的环境与仓库，从团队面板的浏览器验收一键启动，在主会话预览并确认。'})
   }
   const {version,approved:plan,config}=p
   const status=async()=>{
@@ -93,9 +105,11 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   if(op==='cases'){
     const offset=Number.isSafeInteger(args.offset)&&args.offset>=0?args.offset:0
     const list=plan.design.cases
-    return JSON.stringify({version,hash:plan.hash,manual:plan.design.manual?.length||0,total:list.length,
+    const manual=plan.design.manual||[]
+    return JSON.stringify({version,hash:plan.hash,manual:manual.length,total:list.length,
+      manualCases:manual.slice(offset,offset+24).map(c=>({label:clean(c.title),reason:clean(c.reason),expected:clean(c.expected)})),
       cases:list.slice(offset,offset+24).map(c=>({id:c.id,layer:c.layer,root:c.root,label:clean(c.label),assertion:clean(c.expected)})),
-      next:offset+24<list.length?offset+24:undefined})
+      next:offset+24<Math.max(list.length,manual.length)?offset+24:undefined})
   }
   if(op==='run'){
     need(args.version===version,'用例授权已变化，请先核对当前版本')
@@ -139,10 +153,17 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
     result.last=describe(trace)
     const receipt=db.get('SELECT content FROM qa_deliveries WHERE id=? AND scope=? AND session=? AND binding=?',id,key,sid,binding)
     if(receipt){
-      result.coverage=JSON.parse(receipt.content).coverage?.rows
+      const evidence=JSON.parse(receipt.content)
+      result.coverage=evidence.coverage?.rows
+      result.unverified=evidence.coverage?.manual?.map(clean)
+      result.missing=evidence.coverage?.missing
+      result.cleanup=evidence.cleanup||'未核实'
       result.delivery='当前会话 → 交付中心 → 验收报告'
-    }else result.delivery='当前会话 → 浏览器验收 → 验收流程'
+    }else result.delivery='当前会话 → 调用链 → 验收流程'
     result.failures=trace.steps.filter(s=>!s.ok).slice(-8).map(s=>({round:s.round,layer:s.layer,step:clean(s.label),reason:clean(s.error)}))
+    result.rounds=trace.rounds
+    result.steps=trace.steps.length
+    result.screenshots=trace.steps.filter(s=>s.screenshot).length
   }
   return JSON.stringify(result)
 }

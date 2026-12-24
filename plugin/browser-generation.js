@@ -167,7 +167,9 @@ export class Generation{
       need(job.plan.design.cases.length,'本次只有待适配用例，请下载后人工验证，不能启动自动执行')
       return job.plan
     }
-    return {...job.state,...job.plan&&preview(job.plan)}
+    return {...job.state,...job.plan&&preview(job.plan),...job.launch&&{proposal:{
+      name:job.launch.name,url:job.launch.config.url,mode:job.launch.config.mode,replace:job.launch.replace,
+      access:job.launch.config.profile.access||'owned'}}}
   }
 }
 // Reuse the exact reviewed case set on compatible builds. A registry

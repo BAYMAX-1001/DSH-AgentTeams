@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-teams-local",
-  "version": "0.72.0",
+  "version": "0.73.0",
   "description": "独立智能体与固定团队，复用 DSH 模型和会话。",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
-  "files": ["*.js", "locale", "icon.svg", "cordis.patch.yml", "README.md", "CHANNEL_ADAPTER.md"],
+  "files": ["*.js", "locale", "icon.svg", "cordis.patch.yml", "README.md", "CHANNEL_ADAPTER.md", "TEST_ENGINEER.md"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

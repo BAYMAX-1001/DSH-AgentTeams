@@ -1,7 +1,7 @@
 // Run with node from the unpacked package. Read-only, no imports from
 // the installed plugin, no DSH process, no network and no credentials.
 import {createHash} from 'node:crypto'
-import {readFileSync,readdirSync,realpathSync} from 'node:fs'
+import {existsSync,readFileSync,readdirSync,realpathSync} from 'node:fs'
 import {join,resolve,relative} from 'node:path'
 import {homedir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -37,6 +37,7 @@ function check(){
   if(same)console.log('当前目录就是加载目录。若需对照原始文件，请在另一份全新解压的 Web 包内运行检查。')
   else{
     const files=readdirSync(source).filter(f=>/\.(js|json|yml|svg)$/.test(f))
+    if(existsSync(join(source,'TEST_ENGINEER.md')))files.push('TEST_ENGINEER.md')
     for(const f of readdirSync(join(source,'locale')))if(f.endsWith('.json'))files.push(join('locale',f))
     for(const file of files){
       const a=read(join(source,file)),b=read(join(installed,file))

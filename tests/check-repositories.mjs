@@ -31,12 +31,11 @@ export async function checkRepositories({home,click,read,until,send,button,api,f
   await click(section+".querySelector('button')")
   await until(has(directory))
   await click("[...document.querySelectorAll('button')].find(e=>e.innerText.includes('浏览器验收'))")
-  await until("document.body.innerText.includes('识别到 2 份源码')")
-  await until("document.querySelector('.at53-location select')?.selectedOptions[0].innerText.includes('本地 仓库A')")
+  await until("document.querySelector('.at73-checks')?.innerText.includes('本地 仓库A')")
   await set('select','')
   await click(button('保存绑定'))
   await until(has('当前生效 · 工作区 Git'))
-  await until("document.body.innerText.includes('请先展开「代码仓库」拉取源码')")
+  await until("document.querySelector('.at73-checks')?.innerText.includes('请先同步代码')")
   assert.equal(await read("document.body.innerText.includes('AI 生成测试用例')"),false)
   // The picker starts on a team preset. The manager lists explicitly bound workspaces.
   const team=(await api('teamDirectory')).teams.find(t=>t.name===first).id

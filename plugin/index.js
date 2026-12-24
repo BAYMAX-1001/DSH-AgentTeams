@@ -26,6 +26,7 @@ import {BrowserChecks} from './browser-check.js'
 import {workspaceResources} from './workspace-resources.js'
 import {projectReferences} from './project-references.js'
 import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
+import {draftFor,handbook} from './acceptance-launch.js'
 import {repositoryBinding} from './repository-binding.js'
 import {sessionActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
@@ -70,6 +71,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
   }
   switch (p.action) {
     case 'generateAgent': return generateAgent(runtime,p,signal)
+    case 'acceptanceHandbook': return {text:handbook}
     case 'browserCheck': return env.browser.handle(p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
@@ -161,6 +163,10 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
     case 'sessionInfo': {
       const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
+      if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
+        const job=draftFor(env.browser,{session:p.session,bindingId:data.bindingId,team:data.team})
+        if(job)data.qaDraft={id:job.id,percent:job.state.percent,failed:!!job.state.error}
+      }
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
         data.unread=flow.attention.badge(p.session)
       if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
