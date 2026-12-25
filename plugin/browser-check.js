@@ -105,6 +105,7 @@ export class BrowserChecks{
   }
   async close(){
     this.generations.close()
+    for(const v of this.proposals.values())v.controller?.abort()
     this.proposals.clear()
     for(const key of this.services.keys())stopServices(this,key)
     this.closed=true;clearInterval(this.timer)
@@ -120,7 +121,7 @@ export class BrowserChecks{
   async handle(p){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
-    if(['readiness','launch','acceptDraft','dismissDraft','discovery','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
+    if(['readiness','launch','acceptDraft','dismissDraft','discovery','refreshProject','designDraft','designState','materialText','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
     if(foreign&&['approved','forget','disable','run','resume','stop','acknowledge'].includes(p.op))
@@ -245,6 +246,8 @@ export class BrowserChecks{
       if(this.closed)return
       const project=JSON.parse(content),{config,session}=project
       if(!project.contracts||project.paused||project.barrier||this.jobs.has(key)||!this.current(key,project))continue
+      const manualKey=JSON.stringify([project.session,project.bindingId])
+      if(this.proposals.get(manualKey)?.expires>Date.now()||this.generations.jobs.get(manualKey)?.launch||this.launching.has(manualKey))continue
       if(interruptedRun(this.db,key,project)){
         this.stable.set(key,{text:'上次验收中断，请核对步骤回执并手动恢复'})
         continue

@@ -122,14 +122,14 @@ export class GroupChat{
   timeline(sid,snap,events=[]){
     const items=[],leader=snap.agents.find(a=>a.id===snap.leader)
     const former=this.db.all('SELECT agent,name,through FROM group_leader_history WHERE session=? ORDER BY through,rowid',sid)
-    let turnStart,index=0
+    let turnStart,turnSeq,index=0
     const replies=this.dispatch.replies(sid,events)
     // Only carry a human prompt forward within the same host turn. A new
     // inbox item can be a receipt, an internal prompt or a real interruption.
     let humanKey
     for(const e of events){
-      if(e.type==='turn/start')turnStart=e.time
-      if(e.type==='turn/end')turnStart=undefined
+      if(e.type==='turn/start'){turnStart=e.time;turnSeq=e.seq}
+      if(e.type==='turn/end'){turnStart=undefined;turnSeq=undefined}
       const key=nativeKey(e)
       if(e.type==='turn/start'||e.type==='turn/end'||e.type==='user/message'&&!injectedContext.has(e.data?.source?.kind))humanKey=undefined
       if(!key)continue
@@ -141,7 +141,11 @@ export class GroupChat{
       const originKey=!mine&&(replies.get(key)?.replyTo||humanKey)
       while(index<former.length&&former[index].through<(turnStart??e.time))index++
       const author=former[index]
+      // DSH loads a historic turn by its session sequence. Worker message
+      // numbers are scoped to another journal and must never be used here.
+      const hostSeq=turnSeq??e.seq
       items.push({key,time:e.time,mine,name:mine?'我':author?.name??leader.name,agent:mine?undefined:author?.agent??leader.id,text,
+        ...(Number.isSafeInteger(hostSeq)&&hostSeq>=0?{hostSeq}:{}),
         ...(!mine&&msg.content.some(b=>b.type==='image'||b.type==='file')?{nativeAttachments:true}:{}),
         ...(!mine&&author?{formerLeader:true}:{}),
         ...(originKey?{originKey}:{}),...replies.get(key)})
@@ -207,8 +211,10 @@ export class GroupChat{
     const r=this.current(sid,binding),snap=this.db.snapshot(r.team)
     return {group:this.timeline(sid,snap,events),events}
   }
-  async feed(sid,binding){
-    return (await this.readFeed(sid,binding)).group
+  async feed(sid,binding,withFollowups=false){
+    const {group,events}=await this.readFeed(sid,binding)
+    if(withFollowups)this.followups.view({group,sessionId:sid,bindingId:binding,projects:[]},events)
+    return group
   }
   async decorate(data,reviewWorkspace){
     if(data.kind!=='team'||!data.active||!data.canPost)return data
@@ -618,8 +624,8 @@ export class GroupChat{
         skill:{type:'string',maxLength:200,description:'tool 为 skill 时填写 DSH 技能名'}
       },[],args=>JSON.stringify(permissionView(this.ctx,this.db,agent,args)))
       if(ctx?ctx.task.snap.agents.some(a=>a.id===run?.member&&a.acceptance):access(this.ctx,this.db,agent.session)?.a?.acceptance)
-        add('group_acceptance','按用户已确认的本会话用例验收。先查 status 和 cases，run 需使用当前 version。同一分工只执行一次，wait 等待进度，result 获取报告摘要。',{
-          op:{type:'string',enum:['status','cases','run','wait','result']},
+        add('group_acceptance','先查 status。新需求或资料未确认时用 ask 在主会话询问并等待选择。仅用户明确执行已确认用例时查 cases，run 使用当前 version。同一分工只执行一次，wait 等待进度，result 获取报告摘要。',{
+          op:{type:'string',enum:['status','ask','cases','run','wait','result']},
           version:{type:'string',maxLength:64},offset:{type:'integer',minimum:0}
         },['op'],(args,exec,signal,scope)=>acceptanceAction(this,agent,ctx,args,signal,scope))
       add('group_project','仅查用户绑定的仓库。locate 按业务词定位代码、用例、文档和本群资料。read 读已定位的文本原件，impact 分析静态依赖和受影响测试。不得指定目录或拉取。',{

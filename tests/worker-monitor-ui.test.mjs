@@ -29,7 +29,7 @@ function fixture(){
     part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
       ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
       useRef:()=>({}),useEffect:noop,onLayout:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
-      portraits:{},GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
+      portraits:{},SelfAvatar:noop,GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
       runBars:noop,MarkdownText:null,scope43:()=>true,locate43:(sid,data,key)=>route.push([sid,key]),
       viewRun:(sid,p)=>route.push([sid,p.sessionId]),openRun:(sid,p)=>route.push([sid,p.run]),
       ctx:{uiWorkspace:{openSession:s=>route.push([sid,s])}}
@@ -118,6 +118,7 @@ test('recovered run gets one log on the final receipt, while legacy runs have no
 test('call tree exposes log and question navigation outside the original-session button',async()=>{
   const {tree,route,log,group}=fixture()
   const card=tree()
+  assert.ok(all(card).some(n=>n.type===noop&&n.props.place==='chain'))
   assert.equal(logs(card).length,2)
   const graph=all(card).find(n=>n.type?.name==='WorkflowGraph')
   assert.ok(!by(card,'at37-original'))

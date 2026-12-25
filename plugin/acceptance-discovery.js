@@ -6,9 +6,11 @@ import {indexProject,readProjectText} from './project-index.js'
 import {resourceContext} from './browser-resource-scan.js'
 import {moduleSettings,selectedModules} from './browser-modules.js'
 import {repository} from './browser-locations.js'
-import {deliveryChoices,knowledgeChoices,isExcluded,fileId} from './workspace-resources.js'
+import {materialOptions} from './acceptance-materials.js'
+import {deliveryChoices,knowledgeChoices,fileId} from './workspace-resources.js'
 import {fingerprint,homeKey} from './workspace-knowledge.js'
 import {gitRun} from './repository-git.js'
+import {questions,suggestScope} from './acceptance-scope.js'
 import {safeForRecall} from './group-memory.js'
 
 const localUrl=port=>'http://127.0.0.1:'+port+'/'
@@ -118,7 +120,7 @@ async function scanRepo(item,enabled,result){
   // Rechecking before launch also catches changed entrypoints and config files.
   result.locks.push(fingerprint([index.root,files.map(f=>[f.name,f.version]).sort(([a],[b])=>a<b?-1:a>b?1:0)]))
 }
-export async function discoverProject(room,r,state,{refresh=false}={}){
+export async function discoverProject(room,r,state,{refresh=false,anchor}={}){
   const index=await indexProject(repository(room,r,state.repo),{db:room.db,scope:homeKey(r),refresh})
   const context=await resourceContext(room,r,index,state.repo)
   const {settings}=context
@@ -141,18 +143,27 @@ export async function discoverProject(room,r,state,{refresh=false}={}){
   }catch{}
   const words=terms(ask+' '+result.changed.join(' '))
   const score=x=>words.filter(t=>x.name.toLowerCase().includes(t)).length+(x.changed?5:0)
-  const extras=[]
-  try{extras.push(...(await deliveryChoices(room,r)).filter(x=>x.supported&&!['开发交付','验收报告'].includes(x.category)))}catch{}
-  try{extras.push(...knowledgeChoices(room,r).filter(x=>score(x)>0))}catch{}
-  const seen=new Set(settings.include.map(x=>x.name))
-  const options=extras.filter(x=>{
-    if(seen.has(x.name)||isExcluded(settings,x)||settings.include.some(i=>x.kind===i.kind&&x.id===i.id))return false
-    seen.add(x.name);return true
-  }).sort((a,b)=>score(b)-score(a)).slice(0,12)
+  let feed=[],notes=[]
+  const warnings=[]
+  const scope=await questions(room,r).catch(()=>{
+    warnings.push('主会话问题暂时不可用，请填写本次需求。')
+    return {list:[],byMessage:new Map()}
+  })
+  try{feed=await deliveryChoices(room,r)}catch{warnings.push('无法读取交付中心，请检查会话或改用上传。')}
+  try{notes=knowledgeChoices(room,r)}catch{warnings.push('无法读取知识库，请重新检查。')}
   const ranked=result.docs.sort((a,b)=>score(b)-score(a))
   const docs=ranked.filter(f=>score(f)||f.test||/设计|需求|接口|design|requirements?|specification|prd\b/i.test(f.name))
   const {sources,changed,services,skipped,specs}=result
-  return {sites,services,options,ask,rank:[...docs.filter(x=>x.test).slice(0,12),...docs.filter(x=>!x.test).slice(0,12)].map(x=>x.id),digest:fingerprint(result.locks),
+  const preferred=new Set(docs.map(x=>x.id))
+  const options=[...materialOptions(room,r,context,feed,notes).values()]
+  const owners=new Map(feed.map(x=>[x.id,scope.byMessage.get(x.key)]))
+  for(const row of options){
+    row.question=owners.get(row.id)
+    row.suggested=preferred.has(row.id)||score(row)>0
+  }
+  const recommended=suggestScope(scope.list,options,changed,anchor)
+  options.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Number(b.suggested)-Number(a.suggested)||score(b)-score(a))
+  return {sites,services,options,ask,warnings,recommended,questions:scope.list.map(({id,title,time,version,messages})=>({id,title,time,version,count:messages.length})),digest:fingerprint(result.locks),
     summary:{sources,changed:changed.length,skipped,specs:specs.length,docs:docs.filter(x=>!x.test).slice(0,5).map(x=>x.name),
       tests:ranked.filter(f=>f.test).length,testRepos:settings.repos.filter(x=>x.role==='test').length,pinned:settings.include.length}}
 }

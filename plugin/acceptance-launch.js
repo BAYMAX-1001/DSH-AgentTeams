@@ -1,11 +1,14 @@
 import {readFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
+import {scopeFor,leaderDesign} from './acceptance-scope.js'
+import {collect} from './browser-inputs.js'
 import {discoverProject} from './acceptance-discovery.js'
 import {loopback,siteReady,startServices,stopServices} from './acceptance-services.js'
 import {need,field,route} from './store.js'
 import {gate} from './policy.js'
 import {directory,repository,REMOTE,homepage} from './browser-locations.js'
-import {resourcesFor,workspaceResources} from './workspace-resources.js'
+import {supported,limit} from './document-text.js'
+import {resourcesFor} from './workspace-resources.js'
 import {fingerprint} from './workspace-knowledge.js'
 
 export const handbook=(()=>{
@@ -16,7 +19,6 @@ const pending=r=>JSON.stringify([r.session,r.bindingId])
 const instructions={
   execute:'请按《测试工程师验收手册》执行当前主会话已确认的验收。先核对授权和用例，实际运行后分别汇报接口、页面、人工项、失败证据和清理结果。',
   prepare:'请按《测试工程师验收手册》核对本次项目资料、接口和页面的测试范围。系统正在准备用例，只做准备，在主会话等待我确认，不要执行。',
-  inspect:'请按《测试工程师验收手册》检查项目验收条件，说明缺少的资料、建议测试范围和下一步。仅做准备，不要执行。'
 }
 export function draftFor(browser,r){
   const job=browser.generations.jobs.get(pending(r))
@@ -24,7 +26,7 @@ export function draftFor(browser,r){
 }
 export function proposalFor(browser,r){
   const key=pending(r),v=browser.proposals?.get(key)
-  if(v&&v.expires<Date.now()){browser.proposals.delete(key);return}
+  if(v&&v.expires<Date.now()){v.controller?.abort();browser.proposals.delete(key);return}
   if(v?.team===r.team)return v
 }
 function checks(browser,r,state,models){
@@ -85,7 +87,7 @@ function checks(browser,r,state,models){
 
 // Only the local owner endpoint can send a task, start generation or accept a
 // proposal. No tool argument can supply a URL, member, approval or file path.
-export async function launchAction(browser,r,p){
+export async function launchAction(browser,r,p,asking){
   const {room}=browser,key=pending(r)
   const who={session:r.session,bindingId:r.bindingId,team:r.team}
   const current=()=>room.group.current(r.session,r.bindingId)
@@ -98,16 +100,18 @@ export async function launchAction(browser,r,p){
     stopServices(browser,key)
     return {stopped:true}
   }
-  if(p.op==='discovery'||p.op==='dismissProject'){
+  if(['discovery','dismissProject','designState'].includes(p.op)){
     need(proposal&&proposal.id===p.id,'确认卡已过期，请重新启动检查')
+    if(p.op==='designState')return proposal.design||{}
     if(p.op==='dismissProject'){
       need(!browser.launching.has(key),'正在处理，请稍候')
+      proposal.controller?.abort()
       browser.proposals.delete(key)
       return {dismissed:true}
     }
-    const {sites,summary,services,options,ask}=proposal
-    return {sites,summary,ask,services:services.map(({id,url,cwd,command,args,source,reason})=>({id,url,cwd,command,source,reason,canStart:!!(args.length&&url)})),
-      options:options.map(({id,group,name,ordinal})=>({id,group,name,ordinal}))}
+    const {sites,summary,services,options,ask,warnings,repo,repos,name,prior,requirement}=proposal
+    return {sites,summary,ask,warnings,repo,repos,name,prior,requirement,mode:proposal.mode,access:proposal.access,questions:proposal.questions||[],recommended:proposal.recommended,design:proposal.design,services:services.map(({id,url,cwd,command,args,source,reason})=>({id,url,cwd,command,source,reason,canStart:!!(args.length&&url)})),
+      options:options.map(({id,group,name,ordinal,test,pinned,suggested,question})=>({id,group,name,ordinal,test,pinned,suggested,question}))}
   }
   if(p.op==='dismissDraft'){
     const draft=draftFor(browser,r)
@@ -137,83 +141,146 @@ export async function launchAction(browser,r,p){
       const task=await post(target,'execute',p.id)
       return {run:task.run,name:target.name,action:'execute'}
     }
-    const choosing=p.op==='chooseProject'
-    if(choosing&&!ready)need(false,items.find(i=>i.level==='block')?.detail||'请重新检查项目')
-    need(ready&&(choosing?proposal&&proposal.id===p.id&&proposal.revision===revision:!proposal&&revision===p.revision),'启动条件已变化，请重新检查')
-    const request=choosing?proposal.id:field(p.requestId,90)
+    const choosing=['chooseProject','designDraft','materialText'].includes(p.op),refreshing=p.op==='refreshProject'
+    if((choosing||refreshing)&&!ready)need(false,items.find(i=>i.level==='block')?.detail||'请重新检查项目')
+    if(asking){
+      asking.check()
+      need(ready&&target.id===asking.id,items.find(i=>i.level==='block')?.detail||'请从团队面板启动当前指定的测试成员')
+    }
+    need(ready&&(choosing||refreshing?proposal&&proposal.id===p.id&&(refreshing||proposal.revision===revision):!proposal&&(asking||revision===p.revision)),
+      '启动条件已变化，请重新检查')
+    const request=proposal?.id||randomUUID()
     const verify=async()=>{
       const latest=await status()
       const live=checks(browser,current(),latest,models)
       need(live.ready&&live.revision===revision&&!browser.closed,'项目或成员状态已变化，请重新检查')
     }
-    let focusFiles
-    if(local){
-      const resources=resourcesFor(room,r)
-      if(choosing){
-        need(p.confirmed===true,'请先确认本次项目')
-        const url=homepage(p.url)
-        const chosen=p.services??[],ids=p.materials??[]
-        need(Array.isArray(chosen)&&Array.isArray(ids)&&new Set(chosen).size===chosen.length&&new Set(ids).size===ids.length,'请核对服务和资料选择')
-        const selected=proposal.options.filter(x=>ids.includes(x.id))
-        need(selected.length===ids.length,'项目资料已变化，请重新识别')
-        const requirement=field(p.requirement||'',1200,true)
-        if(chosen.length){
-          need(p.trusted===true,'请确认信任仓库并允许启动所选服务')
-          const fresh=await discoverProject(room,r,state,{refresh:true})
-          const services=fresh.services.filter(s=>chosen.includes(s.id))
-          need(services.length===chosen.length&&proposal.digest===fresh.digest&&services.every(s=>proposal.services.some(t=>s.id===t.id)),'服务入口或代码已变化，请取消后重新识别')
-          await verify()
-          await startServices(browser,r,services,url,()=>{
-            const live=current()
-            need(proposalFor(browser,r)===proposal&&checks(browser,live,state,models).revision===revision,'成员或资料发生变化，请重新确认项目')
-          })
-          started=true
-        }else need(await siteReady(url),'本机首页未就绪，请核对地址、勾选可启动的服务或手动启动后重试')
-        await verify()
-        if(selected.length){
-          const saved=await workspaceResources(room,{...who,op:'save',...resources,locationVersion:state.locationVersion,
-            confirmed:true,include:[...resources.include,...selected]})
-          const live=await status()
-          const now=checks(browser,current(),live,models)
-          need(now.ready&&now.target.id===target.id&&now.target.revision===target.revision&&live.repo===state.repo&&
-            live.locationVersion===state.locationVersion&&live.version===state.version&&resourcesFor(room,r).version===saved.version,'项目已变化，请重新检查')
-          state=live;revision=now.revision
-        }
-        const environment=resources.environments.find(x=>x.url===url)?.id||(loopback(url)?'local':'test')
-        const same=url===config.url
-        config={...config,url,requirement,ids:same?config.ids:{},profile:{...same&&config.profile,access:config.profile.access,environment}}
-        action='prepare'
-        focusFiles=proposal.rank
-        browser.proposals.delete(key)
-      }else{
-        const ambiguous=state.homeUrl
-          ?resources.environments.length>0&&!resources.environments.some(e=>e.url===state.homeUrl)&&action!=='execute'
-          :resources.environments.length>1
-        const offline=!ambiguous&&config.url&&loopback(config.url)&&!await siteReady(config.url)
-        if(offline||action!=='execute'){
-          const discovery=await discoverProject(room,r,state)
-          await verify()
-          if(!config.url||offline||ambiguous||discovery.options.length){
-            const id=randomUUID()
-            for(const [k,v] of browser.proposals)if(v.expires<Date.now())browser.proposals.delete(k)
-            browser.proposals.set(key,{...discovery,id,revision,team:r.team,expires:Date.now()+1800000})
-            if(discovery.sites.length||action!=='inspect')return {action:'choose',name:target.name,id}
-          }
-          focusFiles=discovery.rank
-        }else await verify()
+    const resources=resourcesFor(room,r)
+    if(!choosing){
+      // A saved homepage and an old authorization are suggestions, never an
+      // answer to what the owner wants to test on this new manual request.
+      const discovery=local?await discoverProject(room,r,state,{refresh:refreshing,anchor:asking?.anchor}):{
+        sites:config.url?[{url:config.url,reason:'工作区首页'}]:[],services:[],options:[],warnings:['请先绑定可读取的本地代码仓库。']}
+      let prior
+      if(local&&action==='execute'){
+        const {plan}=await browser.handle({...who,op:'approved'})
+        prior={hash:plan.hash,url:config.url,requirement:config.requirement,count:plan.design.cases.length,
+          access:config.profile.access,mode:config.mode,materials:plan.ai.meta.map(({kind,name,source})=>({kind,name,source}))}
       }
+      await verify()
+      asking?.check()
+      const id=randomUUID()
+      for(const [k,v] of browser.proposals)if(v.expires<Date.now()){v.controller?.abort();browser.proposals.delete(k)}
+      proposal?.controller?.abort()
+      browser.proposals.set(key,{...discovery,id,revision,team:r.team,expires:Date.now()+1800000,name:target.name,
+        repo:local?state.repos.find(x=>x.id===state.repo):null,repos:resources.repos.map(({name,role})=>({name,role})),
+        requested:!!asking,prior,mode:config.mode,access:config.profile.access,requirement:prior?.requirement||''})
+      return {action:'choose',name:target.name,id}
     }
+    need(p.confirmed===true&&local,'请先确认本次项目与代码仓库')
+    let inputs
+    need(!proposal.design?.busy,'正在生成设计文档，请稍候')
+    const autoExecute=p.reviewCases===false
+    if(autoExecute)need(p.authorizeExecution===true&&!state.foreign,'请明确授权本轮自动执行，跨会话更换授权须人工审核用例')
+    if(p.reuse===true){
+      need(action==='execute'&&proposal.prior?.hash===p.hash&&p.hash&&await siteReady(config.url),'原用例或服务已变化，请重新核对项目')
+      await verify()
+    }else{
+      const url=homepage(p.url)
+      const chosen=p.services??[],ids=p.materials??[],tests=p.testIds,uploads=p.uploads??[]
+      need(Array.isArray(chosen)&&Array.isArray(ids)&&new Set(chosen).size===chosen.length&&new Set(ids).size===ids.length,'请核对服务和资料选择')
+      const wanted=new Set(ids)
+      const selected=proposal.options.filter(x=>wanted.has(x.id))
+      need(selected.length===ids.length,'项目资料已变化，请重新识别')
+      need(tests===undefined||Array.isArray(tests)&&tests.every(id=>wanted.has(id)),'请核对原用例选择')
+      need(Array.isArray(uploads)&&uploads.length<=24,'每类最多上传 12 份资料')
+      const testIds=tests&&new Set(tests)
+      inputs={design:[],tests:[],selection:selected.map(({id,kind,version,repo,test})=>
+        ({id,kind,version,repo,test:testIds?testIds.has(id):!!test}))}
+      for(const doc of uploads){
+        need(doc&&['design','tests'].includes(doc.kind)&&inputs[doc.kind].length<12,'每类最多上传 12 份资料')
+        const name=field(doc.name,160)
+        need(!/[\\/\x00-\x1f]/.test(name)&&supported.test(name)&&typeof doc.data==='string'&&doc.data&&
+          Buffer.byteLength(doc.data,'base64')<=limit,'请上传支持的非空文档，单份不超过 2 MB')
+        inputs[doc.kind].push({name,data:doc.data})
+      }
+      inputs.topics=await scopeFor(room,r,proposal,p.questions||[])
+      const requirement=field(p.requirement||inputs.topics.map(q=>q.title).join('；').slice(0,1200),1200,true)
+      const gather=signal=>collect(room,r,{...inputs,url,repo:state.repo},requirement,{},()=>{},signal)
+      if(p.op==='materialText'){
+        need(ids.length===1&&!uploads.length,'请先选择一份资料')
+        const {refs}=await gather(new AbortController().signal)
+        need(refs.length===1&&!refs[0].partial,'该文档较长，请编辑原件后上传修订版')
+        await verify()
+        return {text:refs[0].text}
+      }
+      if(p.op==='designDraft'){
+        need(inputs.topics.length||requirement||!proposal.questions?.length,'请指定关联问题或填写本次验收范围')
+        const ctrl=proposal.controller=new AbortController()
+        proposal.design={busy:true}
+        const writeDraft=async()=>{
+          const source=await gather(ctrl.signal)
+          const text=await leaderDesign(room,r,source,requirement,inputs.topics,ctrl.signal)
+          await verify()
+          await scopeFor(room,r,proposal,p.questions||[])
+          proposal.design={text}
+        }
+        writeDraft().catch(e=>{proposal.design={error:e.message||'生成设计文档失败，请重试'}})
+        return {busy:true}
+      }
+      inputs.brief=field(p.brief||'',100000,true)
+      inputs.writeDesign=p.reviewDocuments===false&&!inputs.brief&&(p.requestDesign===true||
+        !inputs.design.length&&!inputs.selection.some(x=>!x.test))
+      if(inputs.writeDesign)need(inputs.topics.length||requirement||!proposal.questions?.length,'请选择要整理的问题，或填写本次验收范围')
+      if(chosen.length){
+        need(p.trusted===true,'请确认信任仓库并允许启动所选服务')
+        const fresh=await discoverProject(room,r,state,{refresh:true})
+        const services=fresh.services.filter(s=>chosen.includes(s.id))
+        need(services.length===chosen.length&&proposal.digest===fresh.digest&&services.every(s=>proposal.services.some(t=>s.id===t.id)),'服务入口或代码已变化，请取消后重新识别')
+        await verify()
+        await startServices(browser,r,services,url,()=>{
+          const live=current()
+          need(proposalFor(browser,r)===proposal&&checks(browser,live,state,models).revision===revision,'成员或资料发生变化，请重新确认项目')
+        })
+        started=true
+      }else need(await siteReady(url),'本机首页未就绪，请核对地址、勾选可启动的服务或手动启动后重试')
+      await verify()
+      const environment=resources.environments.find(x=>x.url===url)?.id||(loopback(url)?'local':'test')
+      const same=url===config.url
+      config={...config,url,requirement,ids:same?config.ids:{},profile:{...same&&config.profile,access:config.profile.access,environment}}
+      action='prepare'
+    }
+    need(proposalFor(browser,r)===proposal,'本次资料确认已过期，请重新启动')
     current()
-    const task=await post(target,action,request)
+    browser.proposals.delete(key)
+    const task=autoExecute&&action==='prepare'?{}:await post(target,action,request).catch(e=>{
+      if(!browser.closed&&!browser.proposals.has(key))browser.proposals.set(key,proposal)
+      throw e
+    })
     if(action==='prepare'){
       current()
       const live=await status()
       need(checks(browser,current(),live,models).revision===revision,'资料已变化，已通知成员核对范围，请重新启动')
       const result=await browser.handle({...who,op:'generate',repo:state.repo,url:config.url,tester:target.id,
-        requirement:config.requirement,autoMaterials:true,focusFiles})
+        requirement:config.requirement,...inputs})
       const job=browser.generations.jobs.get(key)
       need(job?.id===result.id,'生成任务已变化')
-      job.launch={team:r.team,revision,config,name:target.name,run:task.run,replace:state.foreign}
+      job.launch={team:r.team,revision,config,autoExecute,name:target.name,run:task.run,replace:state.foreign,
+        materials:[...proposal.options.filter(x=>p.materials?.includes(x.id)).map(x=>x.name),...(p.uploads||[]).map(x=>x.name)]}
+      if(autoExecute){
+        job.dispatched=job.done.then(async()=>{
+          if(!job.plan||browser.closed||draftFor(browser,r)!==job)return
+          try{
+            need(!job.plan.limited&&!job.plan.design.drafts&&job.plan.design.cases.length,
+              '用例需要人工核对，本次未自动执行')
+            await scopeFor(room,r,proposal,p.questions||[])
+            await launchAction(browser,r,{op:'acceptDraft',id:job.id,hash:job.plan.hash,confirmed:true})
+          }catch(e){
+            job.launch.autoExecute=false
+            job.launch.autoError=e.message||'无法自动执行，请核对用例'
+          }
+        })
+      }
       if(started){
         const lease=browser.services.get(key)
         job.done.then(()=>{if(job.state.error&&lease===browser.services.get(key))stopServices(browser,key)})

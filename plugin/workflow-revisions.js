@@ -8,6 +8,44 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const changed='计划、成员或执行进度已变化，请刷新后重新生成'
 const publicTask=({eligible,replay,...t})=>t
 
+// A revision changes the plan. A round instead starts when an approved phase
+// which has already run gets new work or one of its attempts is replaced.
+// A later claim of an existing slot (parallel or dependency-blocked) stays
+// in the same round. Run keys remain bound to their first execution.
+function indexRounds(entries){
+  const latest=new Map(),attempts=new Map()
+  for(const entry of entries){
+    latest.set(entry.phase,entry)
+    for(const slot of entry.slots)if(slot.run)attempts.set(slot.run,slot.round)
+  }
+  const advance=(version,created,nodes)=>{
+    const groups=new Map()
+    for(const t of nodes){
+      if(t.pending)continue
+      const id=phase(t)
+      if(!groups.has(id))groups.set(id,[])
+      groups.get(id).push(t)
+    }
+    for(const [id,tasks] of groups){
+      let entry=latest.get(id)
+      const prior=new Map(entry?.slots.map(s=>[s.id,s.run]))
+      const started=entry?.slots.some(s=>s.run&&s.round===entry.round)
+      const changed=tasks.some(t=>!prior.has(t.id)||prior.get(t.id)&&prior.get(t.id)!==t.run)
+      if(!entry||started&&changed){
+        entry={phase:id,round:(entry?.round||0)+1,created}
+        entries.push(entry)
+        latest.set(id,entry)
+      }
+      entry.version=version
+      entry.slots=tasks.map(({id,run})=>{
+        if(run&&!attempts.has(run))attempts.set(run,entry.round)
+        return {id,run,round:attempts.get(run)||entry.round}
+      })
+    }
+  }
+  return {entries,advance,attempts,number:t=>latest.get(phase(t))?.round||0}
+}
+
 // External consumers wait for every terminal action of the upstream phase.
 // Internal edges still refer to individual actions, including parallel groups.
 export function joinPhases(entries,prior){
@@ -71,7 +109,9 @@ export class WorkflowRevisions{
     this.specs=specs
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_workflow_frames('+
       'workflow TEXT NOT NULL REFERENCES group_workflows(id),version INTEGER NOT NULL,created INTEGER NOT NULL,'+
-      'nodes TEXT NOT NULL,PRIMARY KEY(workflow,version))')
+      'nodes TEXT NOT NULL,PRIMARY KEY(workflow,version));'+
+      'CREATE TABLE IF NOT EXISTS group_workflow_rounds(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
+      'version INTEGER NOT NULL,entries TEXT NOT NULL)')
   }
   // Save only the public graph and run keys. Delivery text, evidence, event data,
   // grants and model context are never copied into the archive.
@@ -87,19 +127,49 @@ export class WorkflowRevisions{
     const nodes=this.nodes(w,this.flow.runs(w.id))
     this.db.sql('INSERT OR IGNORE INTO group_workflow_frames VALUES(?,?,?,?)',w.id,w.version,Date.now(),JSON.stringify(nodes))
   }
+  // The compact index contains only phase/node/run keys, numbers and dates.
+  // Recover pre-upgrade plans from immutable snapshots, never by comparing
+  // message contents, member names or timestamps. Reads do not mutate storage.
+  rounds(w,rows,save=false){
+    const prior=this.db.get('SELECT version,entries FROM group_workflow_rounds WHERE workflow=?',w.id)
+    const index=indexRounds(prior?JSON.parse(prior.entries):[])
+    if((prior?.version||0)<w.version-1){
+      for(const frame of this.db.all('SELECT * FROM group_workflow_frames WHERE workflow=? AND version>? AND version<? ORDER BY version',
+        w.id,prior?.version||0,w.version)){
+        index.advance(frame.version,frame.created,JSON.parse(frame.nodes))
+      }
+    }
+    index.advance(w.version,w.updated,this.nodes(w,rows))
+    if(save)this.db.sql('INSERT INTO group_workflow_rounds VALUES(?,?,?) ON CONFLICT(workflow) DO UPDATE SET '+
+      'version=excluded.version,entries=excluded.entries',w.id,w.version,JSON.stringify(index.entries))
+    return index
+  }
   history(w,id){
     id=field(id,32)
     const rows=this.flow.runs(w.id),lookup=new Map(rows.map(r=>[r.run,r]))
     // Unrelated changes elsewhere in the plan don't create additional
     // copies of this step. A new run always creates a distinct record.
     const fingerprint=nodes=>hash(nodes.map(({status,...rest})=>rest))
-    const graphs=[],seen=new Set([fingerprint(this.nodes(w,rows).filter(t=>phase(t)===id))])
-    for(const row of this.db.all('SELECT * FROM group_workflow_frames WHERE workflow=? ORDER BY version DESC',w.id)){
-      const tasks=JSON.parse(row.nodes).filter(t=>phase(t)===id)
-      if(!tasks.length)continue
-      const key=fingerprint(tasks)
-      if(seen.has(key))continue
-      seen.add(key)
+    const index=this.rounds(w,rows),allCurrent=this.nodes(w,rows),current=allCurrent.filter(t=>phase(t)===id)
+    const records=index.entries.filter(e=>e.phase===id)
+    const end=new Map(records.map(entry=>[entry.version,entry]))
+    const rounds=[],graphs=[],seen=new Set([fingerprint(current)])
+    const archive=(version,tasks,graph)=>{
+      const entry=end.get(version)
+      if(!entry)return
+      const saved=tasks.filter(t=>!t.pending).map(t=>({...t,phaseRound:entry.round,
+        round:t.run?index.attempts.get(t.run):entry.round}))
+      // Preserve original phase names for external inputs, including parallel
+      // members in the same phase. Do not import another phase's live state.
+      const needs=new Set(saved.flatMap(t=>t.after))
+      const inputs=graph.filter(t=>!t.pending&&phase(t)!==id&&needs.has(t.id))
+        .map(t=>({id:t.id,phase:phase(t),title:t.phaseTitle||t.task}))
+      if(saved.length)rounds.push({round:entry.round,version,created:entry.created,tasks:saved,inputs})
+    }
+    // Reused inputs can recur in many graphs. Resolve each execution once and
+    // never read attachment contents just to check whether a reply is present.
+    const resolved=new Map()
+    const resolve=tasks=>{
       for(const t of tasks){
         const r=lookup.get(t.run)
         if(!t.run)continue
@@ -107,15 +177,30 @@ export class WorkflowRevisions{
           delete t.run
           t.status='history'
         }else{
-          t.thread=r.thread
-          t.status=r.status
-          t.quality=this.flow.group.quality?.result(r.run)
-          if(r.status==='done'&&!this.flow.replay.version(r,0).available)t.reason='交付已移除'
+          if(!resolved.has(r.run)){
+            const info={thread:r.thread,status:r.status,quality:this.flow.group.quality?.result(r.run)}
+            const answer=r.status==='done'&&this.flow.group.plan.answer(r)
+            if(r.status==='done'&&(!answer?.text?.trim()||answer.deleted))info.reason='交付已移除'
+            resolved.set(r.run,info)
+          }
+          Object.assign(t,resolved.get(r.run))
         }
       }
-      graphs.push({version:row.version,created:row.created,tasks})
     }
-    return {id:w.id,version:w.version,phase:id,graphs}
+    resolve(current)
+    archive(w.version,current,allCurrent)
+    for(const row of this.db.all('SELECT * FROM group_workflow_frames WHERE workflow=? ORDER BY version DESC',w.id)){
+      const graph=JSON.parse(row.nodes),tasks=graph.filter(t=>phase(t)===id)
+      if(!tasks.length)continue
+      const key=fingerprint(tasks)
+      const duplicate=seen.has(key)
+      if(duplicate&&!end.has(row.version))continue
+      seen.add(key)
+      resolve(tasks)
+      archive(row.version,tasks,graph)
+      if(!duplicate)graphs.push({version:row.version,created:row.created,tasks})
+    }
+    return {id:w.id,version:w.version,phase:id,graphs,rounds}
   }
   context(w){
     const snap=this.flow.verify(w)

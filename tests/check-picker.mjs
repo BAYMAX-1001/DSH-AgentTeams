@@ -22,7 +22,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     const until=async s=>{
       for(let i=0;i<80;i++){if(await read(s))return;await wait(100)}
-      console.log(await read("document.body.innerText.slice(-500)"))
+      console.log(await read("document.querySelector('.at74-project [role=alert]')?.innerText||document.body.innerText.slice(-500)"))
       throw Error('Not visible '+s)
     }
     const ws="document.querySelector('button[aria-label=选择工作区]')"
@@ -308,6 +308,42 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const memberDetail=trace63+"?.querySelector('[data-diagram=dispatch] .at65-detail')"
       await until(memberNode+"?.dataset.callState==='done'")
       assert.equal(await read(memberNode+".dataset.callRun"),direct63.run)
+      const selfButton=trace63+".querySelector('.at-self-chain')"
+      const selfDialog="document.querySelector('dialog.at-self-dialog[open]')"
+      const avatarButton=label=>"[...("+selfDialog+"?.querySelectorAll('button')||[])].find(e=>e.innerText==="+JSON.stringify(label)+")"
+      const selfSrc=selfButton+".querySelector('img')?.src"
+      const myDefault=await read(selfSrc)
+      const originalProfiles=(await api('list')).profiles.map(p=>[p.id,p.avatar])
+      await click(selfButton)
+      await until(selfDialog+'!=null')
+      await click(selfDialog+".querySelector('.self-options button')")
+      await click(avatarButton('取消'))
+      assert.equal(await read(selfSrc),myDefault)
+      assert.equal(await read(trace63+".querySelector('.at19-root').getAttribute('aria-expanded')"),'true')
+      await click(selfButton)
+      const uploadMe=async bad=>read(`(async()=>{
+        const dialog=document.querySelector('.at-self-dialog[open]'),image=dialog.querySelector('.self-sample img')
+        const canvas=document.createElement('canvas')
+        canvas.width=240;canvas.height=160
+        const g=canvas.getContext('2d')
+        const source=document.querySelector('.self-options img')
+        await source.decode();g.drawImage(source,40,0,160,160)
+        const transfer=new DataTransfer(),file=dialog.querySelector('input[type=file]')
+        transfer.items.add(${bad?"new File(['invalid'],'broken.png',{type:'image/png'})":"new File([await new Promise(ok=>canvas.toBlob(ok,'image/png'))],'avatar.png',{type:'image/png'})"})
+        file.files=transfer.files;file.dispatchEvent(new Event('change',{bubbles:true}))
+      })()`)
+      await uploadMe(true)
+      await until(selfDialog+"?.querySelector('[role=alert]')!=null")
+      assert.equal(await read(selfSrc),myDefault)
+      await uploadMe(false)
+      await until(selfDialog+"?.querySelector('.self-sample img')?.naturalWidth===160")
+      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/flow75-avatar.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      await click(avatarButton('保存头像'))
+      await until(selfSrc+"?.startsWith('data:image/jpeg;base64,')")
+      const myPhoto=await read(selfSrc)
+      assert.ok(await read("[...document.querySelectorAll('.at-self-chain img')].every(e=>e.src==="+selfSrc+")"))
+      assert.deepEqual((await api('list')).profiles.map(p=>[p.id,p.avatar]),originalProfiles)
+      console.log('My avatar: cancel, invalid file, preview, save, chain synchronization and unchanged team profiles OK')
       assert.ok(await read("!"+trace63+".querySelector('.at19-call,.at65-detail,.at19-info,.at55-log')"))
       await click(memberNode)
       await until(memberDetail+"?.querySelector('.at55-toggle')!=null")
@@ -324,11 +360,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       }
       const ordinary=trace63+".querySelector('.at65-ordinary')"
       await read(ordinary+".style.width='284px'")
-      await until(memberNode+".offsetTop>140")
+      await until(memberNode+".parentElement.offsetTop>140")
       assert.ok(await read(ordinary+".scrollWidth<="+ordinary+".clientWidth+1"))
       assert.ok(await read(memberDetail+".scrollWidth<="+memberDetail+".clientWidth+1"))
       await read(ordinary+".style.removeProperty('width')")
-      await until(memberNode+".offsetTop<140")
+      await until(memberNode+".parentElement.offsetTop<140")
       await click(memberDetail+".querySelector('.at55-toggle')")
       await until(memberDetail+"?.querySelector('.at55-history')!=null")
       await click(memberNode)
@@ -356,6 +392,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(await read(trace63+".querySelectorAll('[data-diagram=plan] [data-workflow-pick]').length"),2)
       assert.ok(await read("!"+trace63+".querySelector('[data-diagram=step]')"))
       await click(trace63+".querySelector('[data-diagram=plan] [data-workflow-pick=Fix]')")
+      await click(trace63+".querySelector('[data-round-open]')")
       assert.equal(await read(trace63+".querySelectorAll('[data-diagram=step] [data-workflow-pick]').length"),1)
       await click(cmd63('调整分工'))
       await click(cmd63('保存草案'))
@@ -369,12 +406,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const after63=await api('sessionInfo',{session:branch.sessionId})
       assert.equal(after63.projects.length,5)
       assert.equal(after63.callChains.find(c=>c.key===after63.workflows[0].anchor).nodes.length,3)
+      assert.equal(await read(trace63+".querySelectorAll('[data-diagram]').length"),1)
+      await click(cmd63('查看原始委派'))
       assert.equal(await read(trace63+".querySelectorAll('[data-call-run]').length"),1)
+      assert.equal(await read(trace63+".querySelectorAll('[data-diagram]').length"),1)
+      await click(cmd63('返回分步计划'))
       assert.ok(await read(trace63+".scrollWidth<="+trace63+".clientWidth+1"))
       await until("document.querySelector('.at62-notice')?.innerText.includes('计划已完成')")
+      await click(trace63+".querySelector('[data-flow-plan]')")
       await click(trace63+".querySelector('[data-diagram=plan] [data-workflow-pick=Verify]')")
+      await click(trace63+".querySelector('[data-round-open]')")
       await until(trace63+".querySelector('[data-stage=Verify] [data-diagram=step]')!=null")
+      await click(trace63+".querySelector('[data-diagram=step] [data-workflow-pick=Verify]')")
       assert.ok(await read(trace63+".querySelector('[data-workflow-node=Verify] .at37-original')!=null"))
+      await click(trace63+".querySelector('[data-flow-plan]')")
       await click(trace63+".querySelector('[data-diagram=plan] .at50-open')")
       await until("document.querySelector('dialog.at50-dialog[open] .at50-player')!=null")
       await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
@@ -428,6 +473,25 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.deepEqual(automatic.tasks[1].after,['A'])
       assert.equal(live64.projects.length,8)
       console.log('Direct planning runs both dependent steps without an extra prompt OK')
+      // A real prompt-backed plan must navigate to the actual transcript row,
+      // even when the original answer was collapsed. No preview substitute.
+      const autoRoot="document.querySelector('[data-plan-id=\""+automatic.id+"\"]')"
+      const autoPick=autoRoot+"?.querySelector('[data-diagram=step] [data-workflow-pick=B]')"
+      const lastReply=live64.group.find(m=>m.kind==='reply'&&m.run===automatic.tasks[1].run)
+      assert.ok(lastReply&&automatic.anchor.startsWith('u:'))
+      await until(autoPick+'!=null')
+      await click(autoPick)
+      assert.ok(!await read("document.querySelector('.at75-back')!=null"))
+      const menuChoice=name=>"[...document.querySelectorAll('.at75-choice')].find(b=>b.innerText.trim()==="+JSON.stringify(name)+")"
+      await click(autoPick+".parentElement.querySelector('.at75-more')")
+      await click(menuChoice('定位主会话'))
+      await click(menuChoice('定位交付结果'))
+      const nativeMsg="[...document.querySelectorAll('[data-conversation-content] [data-group-message]')].find(e=>e.dataset.groupMessage==="+JSON.stringify(lastReply.key)+"&&e.clientHeight>0&&!e.closest('.at75-back'))"
+      await until(nativeMsg+"?.hasAttribute('data-at43c-focus')")
+      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/flow75-original.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      await click("document.querySelector('.at75-return')")
+      await until("!document.querySelector('.at75-return')")
+      console.log('Jump to original chat bubble and restore reading position OK')
       const coop=await api('groupWorkflow',{op:'draft',session:branch.sessionId,bindingId:branch.bindingId,team:branch.team,
         goal:'订单导出 · 排查与回归',tasks:[
           {id:'A',task:'核对导出范围',member:a},
@@ -443,10 +507,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(await read(joint+".querySelectorAll('.at65-assign input:checked').length"),2)
       await click(action65('保存草案'))
       await until(inside('[data-diagram=plan]')+'!=null')
-      if(!await read(inside('[data-stage=B]')+'!=null'))await click(inside('[data-diagram=plan] [data-workflow-pick=B]'))
+      assert.equal(await read(joint+".querySelectorAll('[data-diagram=plan] [data-from]').length"),2)
+      await click(inside('[data-diagram=plan] [data-workflow-pick=B]'))
+      await click(inside('[data-round-open]'))
       await until(inside('[data-stage=B]')+'!=null')
       assert.equal(await read(joint+".querySelectorAll('[data-diagram=step] [data-workflow-pick]').length"),2)
-      assert.equal(await read(joint+".querySelectorAll('[data-diagram=plan] [data-from]').length"),2)
+      assert.equal(await read(joint+".querySelectorAll('[data-diagram]').length"),1)
       const wiresOk="el=>el.clientWidth===el.parentElement.clientWidth&&el.clientHeight===el.parentElement.clientHeight&&el.clientWidth>100&&[...el.querySelectorAll('.at50-trace')].every(g=>g.firstChild.getTotalLength()>10&&getComputedStyle(g.firstChild).stroke!=='none')"
       assert.equal(await read("[..."+joint+".querySelectorAll('svg.at50-wires')].every("+wiresOk+")"),true)
       assert.ok(await read(joint+".scrollWidth<="+joint+".clientWidth+1"))
@@ -455,6 +521,16 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const {finishParallel65}=await import('./mock.mjs')
       try{
         await until(joint+"?.querySelectorAll('[data-diagram=step] button[data-tone=running]').length===2")
+        const runningNode=inside('[data-diagram=step] [data-workflow-pick=B__2]')
+        await click(runningNode+".parentElement.querySelector('.at75-more')")
+        await click(menuChoice('追加指令'))
+        const form75=joint+".closest('.at19-chain').querySelector('.at19-info .at26-controls')"
+        await until(form75+"?.querySelector('textarea[aria-label=补充要求]')!=null")
+        assert.ok(await read(form75+".querySelector('.at26-apply').disabled"))
+        await click("[..."+form75+".querySelectorAll('button')].find(e=>e.innerText==='取消')")
+        await click(joint+".closest('.at19-chain').querySelector('[aria-label=关闭分工操作]')")
+        await until(joint+"?.querySelectorAll('[data-diagram=step] button[data-tone=running]').length===2")
+        await click(inside('[data-flow-plan]'))
         assert.equal(await read(joint+".querySelectorAll('[data-diagram=plan] [data-current=true]').length"),1)
         await click(inside('[data-diagram=plan] .at50-open'))
         await until("document.querySelector('dialog.at50-dialog [data-workflow-pick=C][data-tone=wait]')!=null")
@@ -464,7 +540,6 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
       }finally{finishParallel65()}
       await until(joint+"?.querySelectorAll('[data-diagram=plan] button[data-tone=done]').length===3")
-      if(await read(inside('[data-stage=B]')+'!=null'))await click(inside('[data-diagram=plan] [data-workflow-pick=B]'))
       await click(inside('[data-diagram=plan] .at50-open'))
       await until("document.querySelector('dialog.at50-dialog[open]')!=null")
       assert.ok(await read("("+wiresOk+")(document.querySelector('dialog.at50-dialog .at50-wires'))"))
@@ -489,21 +564,25 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(inside('.at66-proposal textarea'))
       await send('Input.insertText',{text:'汇总时增加双人复核并列出差异'})
       await click(action65('根据建议生成预览'))
+      await click(inside('.at66-proposal [data-diagram=plan] [data-workflow-pick=C]'))
       await until(inside('.at66-proposal [data-diagram=step]')+'!=null')
       assert.equal(await read(joint+".querySelectorAll('.at66-proposal [data-diagram=step] [data-workflow-pick]').length"),4)
       assert.equal((await api('sessionInfo',{session:branch.sessionId})).workflows.find(w=>w.id===coop.id).tasks.length,4)
       await click(action65('确认调整并执行'))
-      await until(joint+"?.querySelectorAll('[data-diagram=plan] button[data-tone=done]').length===3&&!"+inside('.at66-proposal [data-diagram=step]'))
+      await until('!'+inside('.at66-proposal [data-diagram=step]'))
+      if(await read(inside('[data-flow-plan]')+'!=null'))await click(inside('[data-flow-plan]'))
+      await until(joint+"?.querySelectorAll('[data-diagram=plan] button[data-tone=done]').length===3")
       await click(inside('[data-diagram=plan] [data-workflow-pick=C]'))
-      const versions=inside('select[aria-label=切换协作图版本]')
-      await until(versions+'?.options.length>=2')
+      await until(joint+"?.querySelectorAll('[data-round-open]').length===2")
+      await click(inside('[data-round-open="2"]'))
       await until(inside('[data-diagram=step] [data-workflow-pick=C3][data-tone=done]')+'!=null')
       await click(inside('[data-diagram=step] .at50-open'))
       await until("document.querySelector('dialog.at50-dialog[open]')!=null")
       await wait(300)
       await photo('revised66')
       await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
-      await read("(()=>{const el="+versions+";el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}))})()")
+      await click(inside('[data-flow-history]'))
+      await click(inside('[data-round-open="1"]'))
       await until(joint+"?.querySelectorAll('[data-diagram=step] [data-workflow-pick]').length===1")
       assert.ok(await read(joint+".innerText.includes('历史协作图')"))
       await click(inside('[data-diagram=step] [data-workflow-pick=C]'))
@@ -512,6 +591,73 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(final66.tasks.length,7)
       assert.deepEqual(final66.tasks.slice(0,4).map(t=>t.run),final65.tasks.map(t=>t.run))
       console.log('Suggested plan preview, confirmed revision, joint verification and historical session OK')
+      const priorRun=final65.tasks.find(t=>t.id==='C').run
+      const completed=await api('sessionInfo',{session:branch.sessionId})
+      const reply=completed.group.find(m=>m.kind==='reply'&&m.run===priorRun)
+      assert.ok(reply,'The old run must retain its original reply')
+      const oldNode=inside('[data-stage=C][data-archived] [data-workflow-pick=C]')
+      const place=async (expr,offset=0.5)=>read("(()=>{const el="+expr+";el.scrollIntoView({block:'center',behavior:'instant'});const b=el.getBoundingClientRect();return {x:b.x+b.width*"+offset+",y:b.y+b.height/2}})()")
+      const contextClick=async expr=>{
+        const at=await place(expr)
+        for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...at,button:'right',clickCount:1})
+        await until("document.querySelector('.at75-popup[aria-label=节点操作]')!=null")
+      }
+      await until(oldNode+"?.getAttribute('aria-pressed')==='true'")
+      await contextClick(oldNode)
+      assert.ok(!await read("document.querySelector('.at75-back')!=null"))
+      assert.ok(!await read(menuChoice('追加指令')+'||'+menuChoice('停止执行')))
+      await click(menuChoice('查看执行日志'))
+      await until("document.querySelector('.at75-record [data-log-run]')?.dataset.logRun==="+JSON.stringify(priorRun))
+      await click("document.querySelector('.at75-record button')")
+      await click(oldNode+".parentElement.querySelector('.at75-more')")
+      await click(menuChoice('定位主会话'))
+      await until(menuChoice('定位交付结果')+'!=null')
+      assert.ok(await read("[...document.querySelectorAll('.at75-popup')].every(e=>{const b=e.getBoundingClientRect();return b.left>=0&&b.right<=innerWidth&&b.top>=0&&b.bottom<=innerHeight})"))
+      await photo('flow75-menu')
+      await click(menuChoice('定位交付结果'))
+      const message="[...document.querySelectorAll('[data-group-message]')].find(el=>el.dataset.groupMessage==="+JSON.stringify(reply.key)+"&&el.clientHeight>0)"
+      await until(message+"?.hasAttribute('data-at43c-focus')")
+      await photo('flow75-jump')
+      assert.ok(await read(message+".clientWidth>260&&"+message+".scrollWidth<="+message+".clientWidth+2"))
+      await click(inside('[data-flow-live]'))
+      await until(inside('[data-stage=C][data-round="2"]')+'!=null')
+      await click("document.querySelector('.at19-tree .at26-fold')")
+      await click(message+".querySelector('.at18-more')")
+      await click("document.querySelector('.at18-chain')")
+      await photo('flow75-from-message')
+      await click("document.querySelector('.at75-flow .at18-route0')")
+      await until(oldNode+"?.getAttribute('aria-pressed')==='true'")
+      assert.equal(await read(joint+".querySelectorAll('[data-diagram]').length"),1)
+      await photo('flow75-history')
+      if(await read("!!document.querySelector('.at75-return')"))await click("document.querySelector('.at75-return')")
+      await click(inside('[data-flow-live]'))
+      await until(inside('[data-stage=C][data-round="2"]')+'!=null')
+      const latestNode=inside('[data-diagram=step] [data-workflow-pick=C3]')
+      await click(latestNode)
+      assert.ok(!await read("document.querySelector('.at75-back')!=null"))
+      const zoomSpot=await place(latestNode)
+      await send('Input.dispatchMouseEvent',{type:'mouseWheel',...zoomSpot,deltaX:0,deltaY:-100})
+      await until(inside('[aria-label=还原缩放]')+'!=null')
+      const surface=inside('[data-diagram=step] .at50-surface')
+      const dragPoint=await read("(()=>{const el="+surface+";el.scrollTop=0;const b=el.getBoundingClientRect();return {x:b.left+4,y:b.top+120}})()")
+      await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...dragPoint})
+      await send('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:dragPoint.x,y:dragPoint.y-70})
+      await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,x:dragPoint.x,y:dragPoint.y-70})
+      await until(surface+'.scrollTop>0')
+      assert.equal(await read(latestNode+".getAttribute('aria-pressed')"),'true')
+      for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...dragPoint})
+      await until(latestNode+".getAttribute('aria-pressed')==='false'")
+      await click(inside('[aria-label=还原缩放]'))
+      await click(inside('[data-diagram=step] .at50-open'))
+      await until(inside('dialog[open]')+'!=null')
+      await contextClick(latestNode)
+      assert.ok(await read(inside("dialog[open] .at75-popup")+'!=null'))
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+      await until(inside('dialog[open]')+'!=null&&!'+inside('.at75-popup'))
+      await click(inside('dialog[open] [aria-label=关闭调用链]'))
+      assert.equal((await api('sessionInfo',{session:branch.sessionId})).projects.length,completed.projects.length)
+      console.log('Node context menu, logs, exact historical jump and back, message link, zoom and fullscreen OK')
       await click('[...document.querySelectorAll("button,a,[role=button]")].find(e=>e.clientWidth&&e.innerText.trim()==="智能体与团队")')
       await click("[...document.querySelectorAll('.at-nav button')].find(e=>e.innerText.includes('我的团队'))")
       await click(button('＋ 新建团队'))
@@ -546,6 +692,18 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(JSON.parse(await read(json)).items.length,2)
       assert.doesNotMatch(await read(json),/ASK41|WORK41|session-/)
       console.log('Review totals and anonymous preview OK')
+      const selfHome="document.querySelector('.at-nav .at-self-home')"
+      const openDirectory="[...document.querySelectorAll('button,a,[role=button]')].find(e=>e.clientWidth&&e.innerText.trim()==='智能体与团队')"
+      await send('Page.reload',{ignoreCache:true})
+      await wait(1100)
+      if(!await read(selfHome+'!=null'))await click(openDirectory)
+      await until(selfHome+"?.querySelector('img')?.src.startsWith('data:image/jpeg;base64,')")
+      assert.equal(await read(selfHome+".querySelector('img').src"),myPhoto)
+      await click(selfHome)
+      await click(avatarButton('恢复默认'))
+      await click(avatarButton('保存头像'))
+      assert.equal(await read(selfHome+".querySelector('img').src"),myDefault)
+      console.log('Avatar reload, editor from manager, reset to default OK')
       return
     }
     if(process.argv.includes('--worker-monitor')){
@@ -562,6 +720,67 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     await click("document.querySelector('button[aria-label=团队面板]')")
     await until("document.body.innerText.includes('浏览器验收')")
+    if(process.argv.includes('--delivery-search')){
+      const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
+      const {bindingId,team}=await api('sessionInfo',{session})
+      const job=await api('sessionPost',{session,bindingId,team,target:a,text:'SEARCH-BUNDLE',requestId:'delivery-search-bundle'})
+      for(let n=0;n<60;n++){
+        const info=await api('sessionInfo',{session})
+        if(info.group.some(m=>m.run===job.run&&m.media?.length===2))break
+        await wait(200)
+      }
+      const view=await api('sessionInfo',{session})
+      const attachments=view.group.find(m=>m.run===job.run&&m.kind==='reply')?.media
+      assert.equal(attachments?.length,2)
+      await click("document.querySelector('.at9-side .at26-toggle')")
+      await click("document.querySelector('.at9-side .at26-refresh')")
+      await click("document.querySelector('.at46-toggle')")
+      const input="document.querySelector('.at46-center input[type=search]')"
+      const names="Array.from(document.querySelectorAll('.at46-name'),b=>b.title)"
+      await until(names+'.length===2')
+      await click(input)
+      const find=async(text,expected)=>{
+        await read(input+'.select()')
+        await send('Input.insertText',{text})
+        await wait(250)
+        assert.equal(await read(input+'.value'),text)
+        assert.deepEqual(await read(names+'.sort()'),expected,text)
+      }
+      await find('门店',['门店简报.md'])
+      const status="document.querySelector('.at46-center [role=status]').innerText"
+      assert.match(await read(status),/文件名匹配.*1 个文件/)
+      if(process.argv.includes('--screenshots')){
+        const clip=await read("(()=>{const el=document.querySelector('.at46-center');el.scrollIntoView({block:'center',behavior:'instant'});const {x,y,width,height}=el.getBoundingClientRect();return {x,y,width,height,scale:1.5}})()")
+        await writeFile('.sandbox/delivery-search.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+      }
+      await find('销量.CSV',['销量.csv'])
+      const category=label=>"[...document.querySelectorAll('.at46-filters button')].find(e=>e.innerText==="+JSON.stringify(label)+")"
+      for(const [label,count] of [['我上传的',0],['多版本',0],['团队交付',1],['全部',1]]){
+        await click(category(label))
+        assert.equal(await read(names+'.length'),count)
+      }
+      await click(input)
+      await find(' 报 ＭＤ ',['门店简报.md'])
+      await find('不存在',[])
+      assert.match(await read(status),/没有匹配/)
+      await find('看图',['销量.csv','门店简报.md'])
+      assert.match(await read(status),/成员匹配/)
+      await find('本期材料',['销量.csv','门店简报.md'])
+      assert.match(await read(status),/原消息匹配/)
+      await read("(()=>{const e=document.querySelector('.at46-search select');e.value='file';e.dispatchEvent(new Event('change',{bubbles:true}))})()")
+      await until(names+'.length===0')
+      await click(button('清除筛选'))
+      assert.equal(await read(input+'.value'),'')
+      assert.equal(await read(names+'.length'),2)
+      await click(input)
+      await find('简报',['门店简报.md'])
+      await click("document.querySelector('.at46-toggle')")
+      await click("document.querySelector('.at46-toggle')")
+      assert.equal(await read(input+'.value'),'简报')
+      assert.deepEqual(await read(names),['门店简报.md'])
+      console.log('Delivery search in Chrome OK')
+      return
+    }
     if(process.argv.includes('--repositories')){
       const {checkRepositories}=await import('./check-repositories.mjs')
       return checkRepositories({home,click,read,until,send,button,api,first})
@@ -628,10 +847,22 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await writeFile('.sandbox/preflight73.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
         }
         await click(start)
+        await until(button('下一步 · 审核前置文档')+"?.disabled===false")
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/qa-scope.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        await click(button('下一步 · 审核前置文档'))
+        await until("document.querySelector('.at75-list')?.innerText.includes('项目说明.md')")
+        await click("document.querySelector('.at75-list input[type=checkbox]')")
+        await click(button('修订'))
+        await until("document.querySelector('[aria-label=修订内容]')?.value.includes('测试项目')")
+        await click(button('使用修订稿'))
+        await until("document.querySelector('.at74-project')?.innerText.includes('项目说明-修订.md')")
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/qa-materials.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        await click(button('确认项目并生成用例'))
         await until(button('确认并交给测试成员执行')+"?.disabled===false")
         assert.equal((await api('browserCheck',{...access,op:'status'})).version,'')
         await click("document.querySelector('.at73-draft summary')")
         await until("document.querySelectorAll('.at73-draft .at52-case').length>1")
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/qa-cases.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
         await click(button('确认并交给测试成员执行'))
         await until("!document.querySelector('.at73-draft')")
         for(let i=0;i<70;i++){
@@ -655,6 +886,28 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await until(trace+".querySelector('img')?.naturalWidth>0")
         await click(delivery+".querySelector('button')")
         console.log('One click → main conversation → review → member → browser evidence and cleanup OK')
+        const previous=(await api('acceptanceLibrary',access)).items[0].id
+        await until(start+"?.disabled===false")
+        await click(start)
+        await until("document.querySelector('.at74-project')?.textContent.includes('复跑上次批准')")
+        assert.equal((await api('acceptanceLibrary',access)).items.length,1)
+        await click("document.querySelectorAll('.at75-route [role=switch]')[0]")
+        await click("document.querySelectorAll('.at75-route [role=switch]')[1]")
+        await click(button('授权本次自动执行'))
+        for(let i=0;i<85;i++){
+          if((await api('acceptanceLibrary',access)).items[0]?.id!==previous)break
+          await wait(320)
+        }
+        const latest=(await api('acceptanceLibrary',access)).items[0]
+        assert.notEqual(latest.id,previous,await read("document.querySelector('.at74-project [role=alert],.at73-draft')?.innerText"))
+        assert.equal(latest.status,'通过')
+        for(const name of ['cases.md','design.md','report.md','report.html','evidence.json']){
+          const {text}=await api('browserCheck',{...access,op:'report',id:latest.id,name})
+          assert.ok(text.length>20)
+          if(name==='design.md')assert.match(text,/任务列表设计/)
+        }
+        assert.deepEqual(d.rows.map(x=>x.id),['1','2'])
+        console.log('Automatic design → generated cases → isolated browser → five delivered documents OK')
       }else{
         assert.equal(await read(start+'.disabled'),true)
         assert.ok(await read(within+".innerText.includes('请在 DSH 启用')"))

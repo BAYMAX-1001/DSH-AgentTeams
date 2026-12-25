@@ -2,11 +2,13 @@ import {need,field} from './store.js'
 import {testDesigner,redact} from './team-generation.js'
 import {acceptanceReview} from './workspace-knowledge.js'
 
-import {handbook,draftFor,proposalFor} from './acceptance-launch.js'
+import {handbook,draftFor,proposalFor,launchAction} from './acceptance-launch.js'
 export const acceptanceGuide=handbook||'验收手册未加载，请修复插件安装后再执行。'
 const scopeOf=r=>JSON.stringify([r.workspaceId,r.workspace,r.team])
 const identity=r=>({session:r.session,bindingId:r.bindingId,team:r.team})
 const clean=v=>redact(v||'').slice(0,220)
+const basis=(config,names=[])=>({requirement:clean(config.requirement),materialCount:names.length,
+  materials:names.slice(0,24).map(clean)})
 export function installAcceptance(room,browser){
   room.browser=browser
   room.db.db.exec(`CREATE TABLE IF NOT EXISTS qa_assignments(
@@ -72,17 +74,22 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const r=check(),key=scopeOf(r),who=identity(r)
   const p=browser.project(key)
   const op=args.op
-  need(['status','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  need(['status','ask','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  if(op==='ask'&&!proposalFor(browser,r)){
+    need(!draftFor(browser,r),'请先处理主会话的验收草案')
+    await launchAction(browser,r,{op:'launch'},{id:actor.id,anchor,check})
+    check()
+  }
   const project=proposalFor(browser,r)
   if(project){
-    need(op==='status','用户尚未确认本次项目和测试范围')
+    need(op==='status'||op==='ask','用户尚未确认本次项目和测试范围')
     return JSON.stringify({approved:false,awaitingProject:true,summary:project.summary,
-      next:'请用户在主会话确认项目首页、资料和启动方式。不要运行项目命令或在等待期间重复查询。'})
+      next:'请主动询问本次测试范围、代码仓库和首页、设计文档及原测试用例。请用户在主会话点「选择验收资料」勾选或上传，无资料也可明确跳过。等待确认，不要执行。'})
   }
   const draft=draftFor(browser,r)
   if(draft&&draft.launch.config.tester===actor.id&&(op==='status'||op==='run')){
     need(op==='status','本次用例尚未确认')
-    return JSON.stringify({approved:false,preparing:true,percent:draft.state.percent,
+    return JSON.stringify({approved:false,preparing:true,...basis(draft.launch.config,draft.launch.materials),percent:draft.state.percent,
       automatic:draft.plan?.design.cases.length,manual:draft.plan?.design.manual?.length,
       next:draft.state.error?'生成未完成，请在主会话查看原因':'请在主会话预览并确认用例，准备阶段不执行。'})
   }
@@ -91,7 +98,7 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
     const status=await browser.handle({...who,op:'status'})
     check()
     return JSON.stringify({approved:false,hasHomepage:!!status.homeUrl,needsCleanup:!!status.barrier,
-      next:'请核对项目资源中的环境与仓库，从团队面板的浏览器验收一键启动，在主会话预览并确认。'})
+      next:'新验收请先调用 ask，主动询问范围和资料，引导用户在主会话选择或上传。'})
   }
   const {version,approved:plan,config}=p
   const status=async()=>{
@@ -149,7 +156,7 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   // Never present another assignment's success as this task's result.
   const latest=id&&st.history.find(x=>x.id===id)
   const ownProgress=id&&st.progress?.id===id
-  const result={approved:true,version,hash:plan.hash,browser:config.mode,environment:config.profile.environment,access:config.profile.access,
+  const result={approved:true,...basis(config,plan.ai?.meta?.map(m=>m.name)),version,hash:plan.hash,browser:config.mode,environment:config.profile.environment,access:config.profile.access,
     automatic:plan.design.cases.length,manual:plan.design.manual?.length||0,paused:!!st.paused,needsCleanup:!!st.barrier,
     running:ownProgress?st.running:undefined,occupied:!!st.running&&!ownProgress,assignment:id||undefined,
     progress:ownProgress?describe(st.progress):null,last:describe(latest)}

@@ -66,7 +66,12 @@ test('one click posts to the original chat and prepares an isolated session draf
   await setEnvironment(url)
   const v=await call('readiness')
   assert.equal(v.action,'prepare')
-  const first=await launch(v)
+  const card=await launch(v)
+  assert.equal(card.action,'choose')
+  assert.equal(f.calls.length,0)
+  assert.equal(draftFor(service,r),undefined)
+  const selected=(await call('discovery',card)).options.find(x=>x.name==='design.md')
+  const first=await call('chooseProject',{id:card.id,url,confirmed:true,materials:[selected.id]})
   await f.pending(1)
   assert.equal(f.calls[0].member.id,f.a)
   assert.equal(f.calls[0].task.parentSession,'main')
@@ -99,7 +104,8 @@ test('one click posts to the original chat and prepares an isolated session draf
 test('a changed project cannot inherit approval and only its originating session can dismiss a draft',async t=>{
   const {call,r,launch,setEnvironment,service,url}=await setup(t)
   await setEnvironment(url)
-  await launch()
+  const {id}=await launch()
+  await call('chooseProject',{id,confirmed:true,url})
   const job=draftFor(service,r)
   await job.done
   assert.ok(job.plan,job.state.error)
@@ -110,7 +116,7 @@ test('a changed project cannot inherit approval and only its originating session
   assert.equal((await call('status')).version,'')
 })
 
-test('an approved launch skips preparation, preserves the read boundary and suppresses repeated clicks',async t=>{
+test('approved reruns require an explicit choice, preserve the read boundary and suppress repeated clicks',async t=>{
   const {f,r,call,launch,service,url}=await setup(t)
   const prior=await call('status')
   const {id}=await call('generate',{tester:f.a,repo:r.workspaceId})
@@ -123,6 +129,13 @@ test('an approved launch skips preparation, preserves the read boundary and supp
   assert.ok(v.ready)
   const both=await Promise.allSettled([launch(v),launch(v)])
   assert.equal(both.filter(x=>x.status==='fulfilled').length,1)
+  const card=both.find(x=>x.status==='fulfilled').value
+  assert.equal(card.action,'choose')
+  const saved=(await call('discovery',{id:card.id})).prior
+  assert.equal(saved.hash,plan.hash)
+  assert.equal(f.calls.length,0)
+  await assert.rejects(call('chooseProject',{id:card.id,confirmed:true,reuse:true,hash:'old'}),/原用例/)
+  await call('chooseProject',{id:card.id,confirmed:true,reuse:true,hash:saved.hash})
   await f.pending(1)
   assert.equal((await call('status')).config.profile.access,'read')
   assert.equal((await call('readiness')).ready,false)
@@ -131,7 +144,7 @@ test('an approved launch skips preparation, preserves the read boundary and supp
   assert.match(JSON.stringify(f.calls[0].prompt),/执行当前主会话已确认的验收/)
 })
 
-test('the member can inspect a project with no site but cannot start generation or receive another member’s mandate',async t=>{
+test('missing site still opens the scoped picker before dispatching a task',async t=>{
   const {f,call,service,r,launch,update}=await setup(t)
   const state=await call('readiness')
   update(f.b,{acceptance:true,policy:'read'})
@@ -139,9 +152,10 @@ test('the member can inspect a project with no site but cannot start generation 
   await assert.rejects(launch(state),/条件已变化/)
   const next=await call('readiness')
   assert.equal(next.target.id,f.b)
-  assert.equal((await launch(next)).action,'inspect')
-  await f.pending(1)
-  assert.equal(f.calls[0].member.id,f.b)
+  const card=await launch(next)
+  assert.equal(card.action,'choose')
+  assert.equal((await call('discovery',{id:card.id})).sites.length,0)
+  assert.equal(f.calls.length,0)
   assert.equal(draftFor(service,r),undefined)
   assert.equal((await call('status')).version,'')
 })
@@ -252,7 +266,7 @@ test('an already occupied port is left alone and cannot be stopped as a managed 
   await assert.rejects(call('stopServices'))
   assert.equal(await siteReady(url),true)
 })
-test('project suggestions reuse the current chat, isolate knowledge and save only explicitly selected versions',async t=>{
+test('manual choices include older delivery versions, isolate knowledge and never edit workspace defaults',async t=>{
   const {call,r,launch,service,url,room,f,setEnvironment}=await setup(t)
   await setEnvironment(url)
   for(const [id,home] of [['订单知识',homeKey(r)],['订单机密','other']]){
@@ -265,15 +279,118 @@ test('project suggestions reuse the current chat, isolate knowledge and save onl
   const {id}=await launch()
   const card=await call('discovery',{id})
   assert.equal(card.ask,'验收订单查询')
-  assert.deepEqual(card.options.map(x=>x.name).sort(),['订单知识','订单设计.md'])
-  assert.equal(card.options.find(x=>x.ordinal).ordinal,2)
+  assert.ok(card.options.some(x=>x.name==='订单知识'))
+  assert.ok(!card.options.some(x=>x.name==='订单机密'))
+  assert.deepEqual(card.options.filter(x=>x.ordinal).map(x=>x.ordinal),[2,1])
   const resources=()=>workspaceResources(room,{session:r.session,team:r.team,bindingId:r.bindingId,op:'status'})
   assert.equal((await resources()).include.length,0)
   await call('chooseProject',{id,confirmed:true,url,materials:['订单知识']})
   const job=draftFor(service,r)
   await job.done
   assert.ok(job.plan,job.state.error)
-  assert.deepEqual((await resources()).include.map(x=>x.id),['订单知识'])
+  assert.deepEqual((await resources()).include,[])
   assert.ok(job.plan.ai.meta.some(x=>x.id==='订单知识'))
   assert.ok(!job.plan.ai.meta.some(x=>x.name==='订单设计.md'))
+})
+
+test('manual choices replace pinned defaults, search beyond 12, upload both roles and detect changed files before approval',async t=>{
+  const {call,r,launch,service,url,room,f}=await setup(t)
+  for(let i=0;i<30;i++)writeFileSync(join(f.path,'manual'+i+'.md'),'GET /api/orders')
+  const who={session:r.session,team:r.team,bindingId:r.bindingId}
+  const file=(await workspaceResources(room,{...who,op:'files',repo:r.workspaceId})).files.find(f=>f.name==='design.md')
+  await workspaceResources(room,{...who,op:'save',version:'',locationVersion:'',confirmed:true,
+    environments:[{id:'local',url}],include:[file],exclude:[],repos:[]})
+  const {id}=await launch()
+  const card=await call('discovery',{id})
+  assert.equal(card.options.find(x=>x.name==='design.md').pinned,true)
+  assert.ok(card.options.length>29)
+  const item=card.options.at(-1)
+  const data=Buffer.from('需求设计 测试用例 GET /api/orders').toString('base64')
+  const uploads=[{kind:'design',name:'订单.md',data},{kind:'tests',name:'历史用例.csv',data}]
+  await call('chooseProject',{id,confirmed:true,url,materials:[item.id],testIds:[item.id],uploads})
+  const job=draftFor(service,r)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  assert.deepEqual(job.plan.ai.meta.map(x=>[x.name,x.kind]),[['订单.md','design'],['历史用例.csv','tests'],[item.name,'tests']])
+  assert.equal((await workspaceResources(room,{...who,op:'status'})).include[0].name,'design.md')
+  writeFileSync(join(f.path,item.name),'CHANGED')
+  await assert.rejects(call('acceptDraft',{id:job.id,confirmed:true,hash:job.plan.hash}),/变化/)
+})
+
+test('choosing a question never silently switches to a newer unrelated message or stale version',async t=>{
+  const {call,launch,room,url,f}=await setup(t)
+  const rows=[{key:'u:orders',mine:true,text:'订单导出数量'},{key:'u:profile',mine:true,text:'个人信息设置'}]
+  room.group.feed=async()=>rows
+  const {id}=await launch()
+  const card=await call('discovery',{id})
+  assert.deepEqual(card.questions.map(q=>q.id),['u:profile','u:orders'])
+  rows.push({key:'a:orders',replyTo:'u:orders',text:'按新增的支付条件导出'})
+  await assert.rejects(call('chooseProject',{id,url,confirmed:true,questions:['u:orders']}),/新内容/)
+  assert.equal(f.calls.length,0)
+  const updated=await call('refreshProject',{id})
+  const newest=await call('discovery',{id:updated.id})
+  assert.equal(newest.questions.find(x=>x.id==='u:orders').count,2)
+  await assert.rejects(call('discovery',{id}),/过期/)
+})
+
+for(const reviewDocuments of [true,false])for(const reviewCases of [true,false])
+test('new request with document review '+reviewDocuments+' and case review '+reviewCases+' only uses its own issue',async t=>{
+  const {call,r,launch,service,url,room,f,setEnvironment}=await setup(t)
+  await setEnvironment(url)
+  room.group.feed=async()=>[
+    {key:'u:1',mine:true,text:'订单导出功能'},
+    {key:'u:2',mine:true,text:'无关的工时统计'},
+    {key:'u:3',mine:true,text:'追加跨页导出',followup:{anchor:'u:1'}},
+    {key:'a:2',originKey:'u:2',text:'不相关的其他工时数据'},
+    {key:'a:1',replyTo:'u:1',text:'订单导出本次按筛选条件'},
+    {key:'m:2',anchor:'u:1',kind:'reply',text:'成员已交付跨页实现'},
+    {key:'a:3',originKey:'u:3',text:'追加结果已交付'},
+    {key:'u:4',mine:true,text:'已删除的内容',deleted:true}
+  ]
+  const outputs=[],generate=f.ctx.llm.stream
+  f.ctx.llm.stream=async function*(input){
+    const text=input.messages[0].content[0].text
+    outputs.push(text)
+    if(!text.startsWith('AT_QA_DESIGN_V1'))return yield*generate(input)
+    yield {type:'text-delta',text:'# 订单设计\n核对订单导出及跨页'}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }
+  const {id}=await launch()
+  const card=await call('discovery',{id})
+  assert.equal(card.questions.length,2)
+  assert.equal(card.recommended,'')
+  assert.equal(outputs.length,0)
+  const params={id,confirmed:true,url,reviewDocuments,reviewCases,questions:['u:1'],authorizeExecution:!reviewCases}
+  await assert.rejects(call('chooseProject',{...params,questions:['u:4']}),/所选问题/)
+  if(!reviewCases)await assert.rejects(call('chooseProject',{...params,authorizeExecution:false}),/授权/)
+  if(reviewDocuments){
+    await call('designDraft',params)
+    for(let n=0;n<100&&(await call('designState',{id})).busy;n++)await delay(15)
+    const result=await call('designState',{id})
+    assert.match(result.text,/订单设计/)
+    params.brief=result.text+'\n人工修订的条件'
+    assert.equal(draftFor(service,r),undefined)
+    assert.equal(f.calls.length,0)
+  }
+  await call('chooseProject',params)
+  const job=draftFor(service,r)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  assert.ok(outputs[0].includes('追加结果已交付'))
+  assert.ok(outputs[0].includes('成员已交付跨页实现'))
+  assert.doesNotMatch(outputs.join(' '),/工时|已删除的内容/)
+  assert.match(outputs[1],reviewDocuments?/人工修订的条件/:/核对订单导出及跨页/)
+  if(reviewCases){
+    const state=await call('generation',{id:job.id})
+    assert.match(state.design,/核对订单导出及跨页/)
+    assert.match(state.cases,/本次验收用例/)
+    assert.equal((await call('status')).version,'')
+    assert.equal(job.dispatched,undefined)
+  }else{
+    await job.dispatched
+    assert.equal(job.launch.autoError,undefined)
+    assert.ok((await call('status')).version)
+    await f.pending(1)
+    assert.match(JSON.stringify(f.calls[0].prompt),/执行当前主会话已确认的验收/)
+  }
 })

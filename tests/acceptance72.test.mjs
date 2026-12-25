@@ -65,6 +65,23 @@ async function setup(t){
   return {f,room,r,identity,generate,approve,worker,update,executions,call,models}
 }
 
+test('a tester can request project materials in chat but cannot supply a target or grant approval',async t=>{
+  const key=Symbol.for('dsh.browser.acceptance.v1'),before=globalThis[key]
+  globalThis[key]={ready:()=>true,run(){assert.fail('no execution')}}
+  t.after(()=>{if(before)globalThis[key]=before;else delete globalThis[key]})
+  const {worker,room,r,call,executions}=await setup(t)
+  const {ask}=await worker()
+  assert.equal((await ask('ask',{url:'https://example.invalid/',confirmed:true})).awaitingProject,true)
+  const proposal=room.browser.proposals.get(JSON.stringify([r.session,r.bindingId]))
+  assert.equal(proposal.requested,true)
+  assert.equal(proposal.sites.length,0)
+  assert.equal((await ask('ask')).awaitingProject,true)
+  await assert.rejects(ask('run'),/尚未确认/)
+  await call('dismissProject',{id:proposal.id})
+  assert.equal((await ask('status')).approved,false)
+  assert.deepEqual(executions,[])
+})
+
 test('a designated tester uses its own model and can run exactly once under the approved plan, with linked evidence',async t=>{
   const {f,room,r,identity,generate,approve,worker,executions,models}=await setup(t)
   const generation=await generate()

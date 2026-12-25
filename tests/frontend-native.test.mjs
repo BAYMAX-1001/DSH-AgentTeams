@@ -361,12 +361,31 @@ function planFixture42(t){
   const preview=(includeSource=false)=>({id:'plan',version:4,run:'C1',source:describe('C',0),includeSource,
     affected:(includeSource?['C','D','E']:['D','E']).map(id=>describe(id)),
     preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
-  const mount=async()=>{
+  const mount=async(options={})=>{
     const tree=childView(f,await f.side(),'CallTree')
     const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
     assert.ok(panel,'workflow should be inside the chain')
-    const v=f.mount(panel.type,panel.props)
-    assert.ok(!v.find('at65-stage'))
+    const props={...panel.props,...options}
+    const v=f.mount(panel.type,props)
+    v.props=props
+    v.clickAttr=(attr,value='')=>{
+      const button=v.scope.nodes.find(n=>n.props[attr]===value)
+      assert.ok(button,attr+' = '+value)
+      button.props.onClick();v.render()
+    }
+    v.overview=()=>{
+      if(v.find('at65-stage'))v.clickAttr('data-flow-plan')
+      assert.equal(v.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
+      assert.ok(!v.find('at65-stage'))
+    }
+    v.openPhase=(id,round=1)=>{
+      v.overview()
+      childView(f,v,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']===id).props.onClick()
+      v.render();v.clickAttr('data-round-open',round)
+      assert.equal(v.find('at65-stage').props['data-stage'],id)
+      assert.equal(v.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
+    }
+    assert.equal(!!v.find('at65-stage'),!!w.tasks.length,'open on the current round when a plan has started')
     return v
   }
   return {...f,w,preview,mountPanel:mount}
@@ -380,25 +399,158 @@ test('the total and individual step graphs select the right run even when two me
   Object.assign(c,{after:[a.id,b.id]})
   f.w.tasks=[a,b,c]
   const panel=await f.mountPanel()
-  const focus=id=>{childView(f,panel,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']===id).props.onClick();panel.render()}
   const sub=()=>{
     const el=panel.scope.nodes.find(n=>n.type?.name==='WorkflowGraph'&&n.props.mode==='step')
     return f.mount(el.type,el.props)
   }
+  panel.overview()
   assert.equal(childView(f,panel,'WorkflowGraph').scope.nodes.filter(n=>n.props['data-workflow-pick']).length,2)
-  focus(a.id)
+  panel.openPhase(a.id)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-workflow-pick']).length,2)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-to']===':out').length,2)
   sub().scope.nodes.find(n=>n.props['data-workflow-pick']===b.id).props.onClick();panel.render()
   panel.find('at37-original').props.onClick()
   assert.equal(f.opens.at(-1),b.run+'-original')
-  focus(c.id)
+  panel.openPhase(c.id)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-workflow-pick']).length,1)
   assert.equal(panel.find('at65-stage').props['data-stage'],c.id)
 })
 
+test('a draft previews a selected phase without counting a round or executing assignments',async t=>{
+  const f=planFixture42(t)
+  f.w.draft=f.w.tasks.splice(0).map(t=>({...t,status:'queued',run:null,versions:[]}))
+  const panel=await f.mountPanel()
+  panel.openPhase('C',0)
+  assert.match(panel.scope.text,/分工预览/)
+  assert.equal(panel.find('at65-stage').props['data-round'],0)
+  assert.ok(panel.scope.text.includes('确认并启动'))
+  panel.overview()
+  assert.match(panel.scope.text,/尚未开始/)
+  assert.ok(!f.calls.some(c=>c.action==='groupWorkflow'))
+  panel.openPhase('B',0)
+  f.replies.groupWorkflow=()=>{
+    f.w.tasks=f.w.draft.splice(0)
+    f.w.version++
+    Object.assign(f.w.tasks.find(t=>t.id==='C'),{status:'running',run:'C3',round:1,phaseRound:1})
+    return f.w
+  }
+  await panel.scope.nodes.find(n=>n.label==='确认并启动'&&n.type==='button').props.onClick()
+  await flush();panel.render()
+  assert.equal(panel.find('at65-stage').props['data-stage'],'C','follow execution instead of the draft selection')
+  assert.equal(panel.find('at65-stage').props['data-round'],1)
+  assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>c.op),['confirm'])
+})
+
+test('chat jumps can return to an unsaved draft and its revision preview without posting a change',async t=>{
+  const f=planFixture42(t),panel=await f.mountPanel()
+  const click=async label=>{
+    const button=panel.scope.nodes.find(n=>n.type==='button'&&n.label===label)
+    assert.ok(button&&!button.props.disabled,label)
+    await button.props.onClick();await flush();panel.render()
+  }
+  const jump=nonce=>{
+    panel.props.focusFlow={workflow:f.w.id,view:'node',run:'C2',phase:'C',node:'C',nonce}
+    panel.render();panel.render()
+    assert.equal(panel.find('at65-stage').props['data-stage'],'C')
+    assert.equal(panel.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
+  }
+  await click('追加步骤')
+  fill(panel,'T1 要求','保留未保存的文字')
+  jump(21)
+  await click('返回草案编辑')
+  assert.equal(control(panel,'T1 要求').props.value,'保留未保存的文字')
+  await click('取消')
+  const feedback='输入调整建议，例如先分别检查前后端，再汇合复核'
+  fill(panel,feedback,'增加复核')
+  f.replies.groupWorkflow=p=>({id:f.w.id,version:f.w.version,token:'preview',locked:f.w.tasks.map(t=>t.id),
+    goal:f.w.goal,draft:[{id:'N',member:'writer',task:'增加复核',tools:[],acceptance:[],after:['E']}]})
+  await click('根据建议生成预览')
+  assert.equal(panel.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
+  jump(22)
+  await click('返回调整预览')
+  assert.equal(control(panel,feedback).props.value,'增加复核')
+  assert.ok(panel.find('at66-proposal').label.includes('确认调整并执行'))
+  assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>c.op),['suggest'])
+})
+
+test('one round per canvas, folded history and a pinned historical node survive a newer execution',async t=>{
+  const f=planFixture42(t),task=f.w.tasks.find(t=>t.id==='C')
+  Object.assign(task,{round:2,phaseRound:2,status:'running'})
+  for(const v of task.versions)v.round=v.ordinal
+  const prior={...task,task:'核验旧筛选条件',run:'C1',round:1,phaseRound:1,thread:'C1-thread',status:'done'}
+  const records=[{round:1,version:2,created:1000,tasks:[prior]}]
+  f.replies.groupWorkflow=p=>({id:p.id,phase:p.phase,version:p.version,rounds:records})
+  const panel=await f.mountPanel(),canvas=()=>childView(f,panel,'WorkflowGraph')
+  const visible=()=>panel.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph')
+  const stage=()=>panel.find('at65-stage')?.props
+  assert.equal(stage()['data-stage'],'C')
+  assert.equal(stage()['data-round'],2)
+  assert.equal(visible().length,1)
+  await flush();panel.render()
+  assert.doesNotMatch(panel.scope.text,/核验旧筛选条件/)
+  panel.clickAttr('data-flow-history')
+  assert.match(panel.scope.text,/核验旧筛选条件/)
+  panel.clickAttr('data-round-open',1)
+  assert.equal(stage()['data-archived'],true)
+  assert.equal(visible().length,1)
+  assert.equal(visible()[0].props.flowContext.past,true)
+  canvas().scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick();panel.render()
+  panel.find('at37-original').props.onClick()
+  assert.equal(f.opens.at(-1),'C1-original')
+  records.unshift({round:2,version:4,created:2000,tasks:[{...task,status:'done'}]})
+  task.versions.push({run:'C3',round:3,ordinal:3,status:'running',current:true})
+  Object.assign(task,{run:'C3',thread:'C3-thread',round:3,phaseRound:3})
+  f.w.version++
+  panel.render();await flush();panel.render()
+  assert.equal(stage()['data-round'],1)
+  assert.match(panel.scope.text,/当前 · C 第 3 轮/)
+  assert.equal(visible()[0].props.tasks.find(t=>t.id==='C').run,'C1')
+  panel.clickAttr('data-flow-live')
+  assert.equal(stage()['data-round'],3)
+  panel.overview()
+  assert.match(panel.scope.text,/共 3 轮/)
+  assert.deepEqual(panel.scope.nodes.filter(n=>n.props['data-round-open']).map(n=>n.props['data-round-open']),[3,2,1])
+  panel.clickAttr('data-round-open',2)
+  assert.equal(visible()[0].props.tasks.find(t=>t.id==='C').run,'C2')
+  assert.ok(f.calls.filter(c=>c.action==='groupWorkflow').every(c=>c.op==='history'))
+})
+
+test('chat navigation resolves the original run and never silently replaces a missing old execution',async t=>{
+  const f=planFixture42(t),task=f.w.tasks.find(t=>t.id==='C')
+  Object.assign(task,{round:2,phaseRound:2})
+  for(const v of task.versions)v.round=v.ordinal
+  const prior={...task,run:'C1',thread:'C1-thread',round:1,phaseRound:1}
+  f.replies.groupWorkflow=p=>({id:p.id,phase:p.phase,version:p.version,rounds:[{round:1,version:2,tasks:[prior]}]})
+  const focus={workflow:f.w.id,view:'node',phase:'C',node:'C',run:'C1',round:1,nonce:11}
+  const panel=await f.mountPanel({focusFlow:focus})
+  const graph=()=>panel.scope.nodes.find(n=>n.type?.name==='WorkflowGraph')?.props
+  panel.render();await flush();panel.render()
+  assert.equal(graph().relations.get('C').side,'selected')
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C1')
+  panel.props.inactive=true;panel.render()
+  assert.equal(graph(),undefined)
+  panel.props.inactive=false;panel.render()
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C1')
+  panel.props.selectedRun='C2';panel.render();panel.render()
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C2','the old jump may not override management selection')
+  panel.props.focusFlow={...focus,view:'step',nonce:12}
+  panel.render();panel.render()
+  assert.equal(graph().relations.size,0)
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C1')
+  panel.props.focusFlow={...focus,run:'unknown',nonce:13}
+  panel.render();panel.render()
+  assert.equal(graph(),undefined)
+  assert.match(panel.scope.text,/未能核对/)
+  panel.props.focusFlow={view:'plan',workflow:f.w.id,nonce:14}
+  panel.render();panel.render()
+  assert.equal(graph().plan.id,f.w.id)
+  assert.equal(panel.find('at65-stage'),undefined)
+  assert.ok(f.calls.filter(c=>c.action==='groupWorkflow').every(c=>c.op==='history'))
+})
+
 test('workflow DAG follows direct and indirect edges in both directions without marking siblings or co-inputs',async t=>{
   const f=planFixture42(t),panel=await f.mountPanel()
+  panel.overview()
   const diagram=()=>childView(f,panel,'WorkflowGraph')
   const step=(view,id)=>view.scope.nodes.find(n=>n.props['data-workflow-pick']===id)
   const card=id=>panel.scope.nodes.find(n=>n.props['data-workflow-node']===id)
@@ -406,23 +558,25 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   const graph=diagram()
   for(const [id,relation,distance] of [['A','upstream',2],['B','upstream',1],['C','selected',0],
     ['D','downstream',1],['E','downstream',2],['X','other'],['Y','other']]){
-    assert.equal(!!card(id),id==='C')
-    for(const element of id==='C'?[card(id),step(graph,id)]:[step(graph,id)]){
-      assert.equal(element.props['data-relation'],relation)
-      assert.equal(element.props['data-distance'],distance)
-    }
+    assert.equal(card(id),undefined,'overview has a round picker instead of a second graph')
+    assert.equal(step(graph,id).props['data-relation'],relation)
+    assert.equal(step(graph,id).props['data-distance'],distance)
   }
   const edges=graph.scope.nodes.filter(n=>n.props['data-from'])
   assert.equal(edges.find(n=>n.props['data-from']==='Y').props['data-relation'],'other')
   assert.equal(edges.find(n=>n.props['data-to']==='X').props['data-relation'],'other')
   assert.equal(edges.find(n=>n.props['data-to']==='E').props['data-relation'],'downstream')
+  panel.clickAttr('data-round-open',1)
+  step(diagram(),'C').props.onClick();panel.render()
+  assert.equal(card('C').props['data-relation'],'selected')
   panel.find('at37-original').props.onClick()
   assert.equal(f.opens.at(-1),'C2-original')
-  step(graph,'A').props.onClick();panel.render()
+  panel.overview()
+  step(diagram(),'A').props.onClick();panel.render()
   assert.equal(step(diagram(),'X').props['data-relation'],'downstream')
   assert.equal(step(diagram(),'Y').props['data-relation'],'other')
-  assert.equal(card('A').props['data-relation'],'selected')
-  step(diagram(),'A').props.onClick();panel.render()
+  assert.equal(step(diagram(),'A').props['data-relation'],'selected')
+  panel.scope.nodes.find(n=>n.type?.name==='WorkflowGraph').props.pick(null);panel.render()
   assert.equal(step(diagram(),'X').props['data-relation'],undefined)
 })
 
@@ -431,6 +585,7 @@ test('plan map lays out a fork and two joins left to right and keeps the direct 
   const shape=[['A',[]],['B',['A']],['C',['A']],['D',['B']],['E',['C']],['F',['C']],['G',['E','F']],['H',['D','G']]]
   f.w.tasks=shape.map(([id,after])=>({...f.w.tasks[0],id,after,task:'任务 '+id,run:null,status:'queued'}))
   const panel=await f.mountPanel()
+  panel.overview()
   const graph=()=>childView(f,panel,'WorkflowGraph')
   const compact=graph()
   const edges=view=>view.scope.nodes.filter(n=>n.props['data-from'])
@@ -440,8 +595,9 @@ test('plan map lays out a fork and two joins left to right and keeps the direct 
   const v=graph()
   v.find('at50-open').props.onClick();v.render()
   assert.equal(edges(v).length,9)
+  const placement=id=>v.scope.nodes.find(n=>n.props.className==='at75-anchor'&&n.children.includes(step(v,id))).props.style
   for(const {props:p} of edges(v)){
-    const from=step(v,p['data-from']).props.style,to=step(v,p['data-to']).props.style
+    const from=placement(p['data-from']),to=placement(p['data-to'])
     assert.ok(from.left+from.width<to.left)
   }
   for(const id of ['G','H']){
@@ -462,7 +618,10 @@ test('workflow graph reports draft, approval, validation and missing-delivery st
   const [e,x,d,b,c]=f.w.tasks
   e.status='approval';x.quality={status:'failed'};d.reason='缺少可用的公开交付';b.supersededBy='review';c.status='running'
   f.w.draft=[{...e,id:'review',run:undefined,after:['E']}]
-  const panel=await f.mountPanel(),v=childView(f,panel,'WorkflowGraph')
+  const panel=await f.mountPanel()
+  assert.equal(panel.find('at65-stage').props['data-stage'],'C')
+  panel.overview()
+  const v=childView(f,panel,'WorkflowGraph')
   const tone=id=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id).props['data-tone']
   assert.deepEqual(['E','X','D','B','C','A','review'].map(tone),['hold','error','error','review','running','done','draft'])
   v.find('at50-open').props.onClick();v.render()
@@ -478,7 +637,9 @@ test('scrubbing the workflow graph only uses current matched receipt times and n
   receipt('C2',3000,4000)
   receipt('Y2',100,200)
   f.feed.projects.find(p=>p.run==='Y2').workflow='another'
-  const panel=await f.mountPanel(),v=childView(f,panel,'WorkflowGraph')
+  const panel=await f.mountPanel()
+  panel.overview()
+  const v=childView(f,panel,'WorkflowGraph')
   const current=f.calls.length
   const control=label=>v.scope.nodes.find(n=>n.props['aria-label']===label)
   const tone=id=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id).props['data-tone']
@@ -507,10 +668,12 @@ test('old delivery preview exposes files, keeps the exact old run and binds one 
   const events=()=>f.calls.filter(p=>p.action==='groupWorkflow'&&p.op!=='history')
   f.replies.groupWorkflow=p=>p.op==='previewRerun'?f.preview(p.includeSource):{id:'plan',version:5,state:'active'}
   const view=await f.mountPanel()
+  view.openPhase('E')
   childView(f,view,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='E').props.onClick();view.render()
   assert.match(view.find('at42-source').label,/基于 C · 第 1 版/)
   view.find('at42-source').props.onClick()
   assert.equal(f.navigation.at(-1)[1].params.run,'C1')
+  view.openPhase('C')
   childView(f,view,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick();view.render()
   const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')
   const buttons=old.children.find(c=>c?.props?.className==='at9-links').children
@@ -543,6 +706,7 @@ test('blocked previews, server failures, withdrawn files and stale revisions nev
   let result={...f.preview(),token:undefined,affected:[],blocked:'没有已执行的下游'}
   f.replies.groupWorkflow=()=>{if(result instanceof Error)throw result;return result}
   const view=await f.mountPanel()
+  view.openPhase('C')
   childView(f,view,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick();view.render()
   const choose=async()=>{
     const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')

@@ -100,6 +100,7 @@ export const mock=http.createServer(async(req,res)=>{
   const append=prompt.includes('APPEND-16')&&prompt.includes('核对交付依据')&&!appendSent
   if(append)appendSent=true
   const markdown=model==='vision'&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('FILE-38'))
+  const bundle=model==='vision'&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('SEARCH-BUNDLE'))
   // Use the latest request or result only. Earlier requests remain in the
   // leader's history and must never be dispatched or summarized again.
   const marker=model==='vision'?/WORK41-[AB]/:/【团队任务回执】|ASK41-[AB]/
@@ -189,7 +190,7 @@ export const mock=http.createServer(async(req,res)=>{
       if(!called)invoke44=['group_mention',{tasks:[{member:'报告作者',task:'TASK44-WRITE 提交原始数值'}]}]
     }
   }
-  const generated=recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
+  const generated=recent.includes('AT_QA_DESIGN_V1')?'# 任务列表设计\n按名称查询并核对分页。':recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
   const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
   const summary=revision?JSON.stringify({summary:'补充双人核对并收拢',tasks:[
     {id:'C1',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对订单数',member:revision.members[0]},
@@ -208,6 +209,7 @@ export const mock=http.createServer(async(req,res)=>{
   const scenario=generated&&recent.includes('INVALID-SCENARIO-53')?++scenarioFailures:0
   const cut=scenario===3
   const text = (cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+    bundle?'本期材料已完成，见 `deliverables/门店简报.md` 和 `deliverables/销量.csv`。':
     agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
@@ -245,6 +247,11 @@ export const mock=http.createServer(async(req,res)=>{
   if(invoke62)return call(...invoke62)
   if(invoke44)return call(...invoke44)
   if(!reply44&&ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
+  if(bundle){
+    const n=input.messages.filter(m=>m.role==='tool').length
+    if(!n)return call('write',{file_path:'deliverables/门店简报.md',content:'# 门店简报'})
+    if(n===1)return call('write',{file_path:'deliverables/销量.csv',content:'商品,数量\n书,2'})
+  }
   if(markdown&&!reply41&&!input.messages.some(m=>m.role==='tool'))
     return call('write',{file_path:'deliverables/报告 38.md',content:'# 交付报告\n\n**完成**'})
   if(prompt.includes('COPY-13')&&prompt.includes('这是隔离代码任务')){

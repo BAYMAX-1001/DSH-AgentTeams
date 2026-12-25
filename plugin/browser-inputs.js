@@ -8,6 +8,7 @@ import {indexProject,readProjectText,projectTextChunks} from './project-index.js
 import {moduleSettings,selectedModules} from './browser-modules.js'
 import {deliveryChoices,fileId,isExcluded,knowledgeChoices,readKnowledge,workspaceResourceRevision} from './workspace-resources.js'
 import {resourceContext,scanResources} from './browser-resource-scan.js'
+import {selectedContext} from './acceptance-materials.js'
 import {designEvidence} from './browser-design.js'
 
 const designName=/(设计|需求|规格|原型|架构|接口说明|方案|产品说明|design|requirements?|specification|(?:^|[^a-z])prd\b)/i
@@ -25,7 +26,7 @@ async function deliveryText(room,r,file){
   need(doc.name===file.name,'交付文件已变更')
   return extractDocument(file.name,Buffer.from(doc.data,'base64'))
 }
-export async function catalog(room,r,repo,{signal,refresh=false}={}){
+export async function catalog(room,r,repo,{signal,refresh=false,explicit=false}={}){
   repo??=locations(room,r).repo
   const root=repository(room,r,repo)
   const index=await indexProject(root,{db:room.db,scope:homeKey(r),signal,refresh})
@@ -42,7 +43,7 @@ export async function catalog(room,r,repo,{signal,refresh=false}={}){
     const first=!seen.has(choice.name)
     seen.add(choice.name)
     choice.suggested=false
-    if(first&&!choice.test&&inspected++<12){
+    if(!explicit&&first&&!choice.test&&inspected++<12){
       try{choice.suggested=relevance(choice.name,await deliveryText(room,r,choice))}
       catch{choice.unverified=true}
     }
@@ -77,7 +78,8 @@ export async function repositoryDoc(index,name,signal,asTest=false){
 }
 export async function collect(room,r,p,requirements,baseline,phase,signal){
   const repo=field(p.repo??locations(room,r).repo,128)
-  const {choices,index,root,warning,context,feed}=await catalog(room,r,repo,{signal})
+  const {choices,index,root,warning,context:available,feed}=await catalog(room,r,repo,{signal,explicit:p.selection!==undefined})
+  const context=await selectedContext(room,r,available,p.selection,feed)
   const settings=moduleSettings(room,r,index)
   need(p.revision===undefined||p.revision===settings.revision,'模块设置已变化，请重新识别')
   const modules=selectedModules(index,settings.paths)
@@ -157,7 +159,7 @@ export async function collect(room,r,p,requirements,baseline,phase,signal){
 export async function resourceMaterials(room,r,context,feed,signal){
   const {settings,pinned,locked}=context
   const materials=[]
-  if(!settings.version)return {materials}
+  if(!settings.version&&!context.explicit)return {materials}
   const notes=settings.include.some(c=>c.kind==='knowledge')?knowledgeChoices(room,r):[]
   const deliveries=settings.include.some(c=>c.kind==='delivery')?(feed??await deliveryChoices(room,r)):[]
   const preview=Math.floor(8*1024*1024/Math.max(1,pinned.length+settings.include.filter(x=>x.kind!=='file').length))
@@ -181,11 +183,11 @@ export async function resourceMaterials(room,r,context,feed,signal){
     if(item.kind==='knowledge'){
       const note=notes.find(n=>n.id===item.id&&n.version===item.version)
       need(note,'所选知识的版本或可见范围已变化，请在项目资源中重新选择')
-      append(note,note.group,readKnowledge(room,r,note))
+      append({...note,test:item.test},note.group,readKnowledge(room,r,note))
     }else if(item.kind==='delivery'){
       const doc=deliveries.find(d=>d.supported&&d.id===item.id&&d.ordinal===item.ordinal)
       need(doc,'所选交付版本已变化，请在项目资源中重新选择')
-      append(doc,doc.group+' · 第 '+doc.ordinal+' 版',await deliveryText(room,r,doc))
+      append({...doc,test:item.test},doc.group+' · 第 '+doc.ordinal+' 版',await deliveryText(room,r,doc))
     }
   }
   for(const item of pinned){

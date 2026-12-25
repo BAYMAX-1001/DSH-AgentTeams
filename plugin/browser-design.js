@@ -205,6 +205,8 @@ export function designMarkdown(plan){
   const show=list=>list.map(safe).join('、')||'未识别'
   const refs=list=>list.map(x=>'- '+safe(x.path)+'　'+show(x.titles)).join('\n')||'本次未发现'
   return ['# 交付设计说明','版本指纹　'+d.version,d.goal,
+    ...(d.questions?.length?['## 本轮关联问题',...d.questions.map(x=>'- '+safe(x))]:[]),
+    ...(d.brief?['## 本轮设计文档',d.brief]:[]),
     '## 本次实现','变更文件　'+show(plan.changed),'前端　'+show(plan.front),'后端　'+show(plan.back),
     '## 页面与数据流',...d.resources.map(r=>'### '+r.root+'\n\n'+(!r.apiOnly&&(r.ui||r.entry.length||r.write)?['首页',...r.navigation].join(' → '):'接口独立检查')+
     ' → GET '+r.list+'\n\n'+show(r.methods)+'\n\n'+(r.write?'名称字段 '+r.field+'，查询参数 '+r.query+'，分页参数 '+r.number+'。创建回执绑定本轮 ID，验证结束后清理。':'未确认完整的创建和清理路径，仅进行读取。')+

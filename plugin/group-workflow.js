@@ -423,11 +423,13 @@ export class GroupWorkflow{
   }
   save(w){
     if(w.version)this.revisions.capture(this.read(w.id))
+    w.updated=Date.now()
     this.db.sql('INSERT INTO group_workflows VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '+
       'goal=excluded.goal,state=excluded.state,version=excluded.version,tasks=excluded.tasks,draft=excluded.draft,'+
       'leader=excluded.leader,autoRepair=excluded.autoRepair,updated=excluded.updated',
       w.id,w.session,w.team,w.binding,w.anchor,w.goal,w.state,++w.version,JSON.stringify(w.tasks),JSON.stringify(w.draft),
-      w.leader,Number(w.autoRepair),Date.now())
+      w.leader,Number(w.autoRepair),w.updated)
+    this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
     add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
@@ -620,6 +622,7 @@ export class GroupWorkflow{
     need(this.db.sql("UPDATE threads SET status='running',updated=?,pid=? WHERE id=? AND run=? AND status='queued'",
       Date.now(),process.pid,task.id,task.run).changes,stale)
     this.db.sql('DELETE FROM group_workflow_wait WHERE workflow=? AND node=?',id,nodeId)
+    this.revisions.rounds(w,this.runs(id),true)
     audit(this.db,task.id,'调度器',node.member?'按计划派发':'领取待办',node.id+' · '+actor.name)
     return {task,input}
   }
@@ -684,6 +687,7 @@ export class GroupWorkflow{
     return this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",
       sid,team).map(decode).map(w=>{
       const history=this.runs(w.id)
+      const rounds=this.revisions.rounds(w,history)
       const rows=history.filter(r=>r.current)
       const waiting=this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
       const held=this.hold(w)
@@ -693,9 +697,10 @@ export class GroupWorkflow{
         const answer=row?.status==='done'&&this.group.plan.answer(row)
         const reason=row?row.status==='done'&&(!answer?.text?.trim()||answer.deleted)?'缺少可用的公开交付':''
           :held||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
-        const versions=history.filter(r=>r.node===node.id).map((r,i)=>this.replay.version(r,i+1))
+        const phaseRound=rounds.number(node)
+        const versions=history.filter(r=>r.node===node.id).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
-          versions,
+          versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
           status:row?.status||'queued',quality,reason}
       })
       const stale=w.state==='done'&&tasks.some(t=>t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')
@@ -706,7 +711,7 @@ export class GroupWorkflow{
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
         updated:w.updated,...basis?{basis}:{},
-        held,tasks,draft:w.draft.map(publicTask),
+        held,tasks,draft:w.draft.map(t=>({...publicTask(t),phaseRound:rounds.number(t),round:0})),
         ...w.draft.some(n=>n.stageId||n.after.some(id=>w.tasks.some(t=>t.stageId&&t.id===id)))?{editTasks:stepSpecs(w.draft,w.tasks)}:{}}
     })
   }

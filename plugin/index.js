@@ -166,7 +166,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
         const scope={session:p.session,bindingId:data.bindingId,team:data.team}
         const job=draftFor(env.browser,scope),proposal=proposalFor(env.browser,scope)
-        if(proposal)data.qaDiscovery={id:proposal.id}
+        if(proposal)data.qaDiscovery={id:proposal.id,requested:proposal.requested,name:proposal.name}
         if(job)data.qaDraft={id:job.id,percent:job.state.percent,failed:!!job.state.error}
       }
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')

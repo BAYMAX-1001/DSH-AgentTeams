@@ -12,7 +12,7 @@ const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)))
 const functions=slice('function scope43(','function display43(')+
   slice('function DeliveryFiles(','function GroupFeed(')
-const helpers=runInNewContext(functions+';({edition46,deliveryGroups46,matchDelivery})')
+const helpers=runInNewContext(functions+';({edition46,deliveryGroups46,filterDeliveries46,matchDelivery})')
 const name='本月简报.md'
 const body=data=>Buffer.from(data,'base64').toString()
 const route=(f,session='main')=>({team:f.team,session,bindingId:f.room.workspace.route(session).bindingId})
@@ -91,7 +91,7 @@ test('the center groups original editions across uploads, author changes and res
   assert.equal(body((await api(f,'groupFile',request(f,third))).data),'乙修订稿')
   await assert.rejects(api(f,'groupFile',request(f,first)),Notice)
   await assert.rejects(api(f,'groupSharedFile',request(f,second,i)),Notice)
-  const groups=(...args)=>new Map(helpers.deliveryGroups46(group,...args))
+  const groups=(...args)=>new Map(helpers.filterDeliveries46(helpers.deliveryGroups46(group),...args).groups)
   assert.equal(groups().size,2)
   assert.equal(groups('','mine').get(name).length,1)
   assert.equal(groups('','team').get(name).length,2)
@@ -116,6 +116,31 @@ test('the center groups original editions across uploads, author changes and res
   assert.equal(body((await api(f,'groupFile',request(f,saved,i))).data),'甲写的稿')
   assert.equal(restored.find(m=>m.key===third.key).fileVersions[0],3)
   await assert.rejects(api(f,'groupSharedFile',request(f,first)),Notice)
+})
+
+test('delivery search prefers filenames over references to sibling files and keeps edition filters separate',()=>{
+  const first={kind:'reply',key:'a',name:'报告组',text:'交付 汇总报告.md 和 销量.csv',version:1,
+    media:[{index:0,name:'汇总报告.md'},{index:1,name:'销量.csv'}],fileVersions:[1,1]}
+  const second={...first,key:'b',kind:'user',mine:true,name:'我',text:'上传校订稿',media:[first.media[0]],fileVersions:[2]}
+  const all=helpers.deliveryGroups46([first,second,{...first,key:'c',deleted:true,text:'已撤销'}])
+  const find=(...args)=>new Map(helpers.filterDeliveries46(all,...args).groups)
+  const files=(...args)=>[...find(...args).keys()].sort()
+  const both=['汇总报告.md','销量.csv']
+  assert.deepEqual(files('报告'),['汇总报告.md'])
+  assert.deepEqual(files('销量.CSV'),['销量.csv'])
+  assert.deepEqual(files('　ｍＤ   汇总 '),['汇总报告.md'])
+  assert.deepEqual(files('报告组'),both)
+  assert.deepEqual(files('报告','all','author'),both)
+  assert.deepEqual(files('报告','all','message'),both)
+  assert.deepEqual(files('报告组','all','file'),[])
+  assert.deepEqual(files('交付','mine'),[])
+  assert.deepEqual(files('校订稿','team'),[])
+  assert.deepEqual(files('销量','many'),[])
+  assert.deepEqual(files('已撤销'),[])
+  assert.deepEqual(files('  '),both)
+  assert.equal(find('报告组','many').get('汇总报告.md')[0].f.ordinal,1)
+  assert.equal(find('校订稿','many').get('汇总报告.md')[0].f.ordinal,2)
+  assert.equal(find('报告').get('汇总报告.md').length,2)
 })
 
 test('only admitted root attachments are readable, with a second binding and revocation check after streaming',async t=>{

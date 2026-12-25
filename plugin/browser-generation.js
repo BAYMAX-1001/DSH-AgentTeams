@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {need,Notice,field} from './store.js'
 import {buildDesign,contracts,designMarkdown,casesMarkdown,caseFiles} from './browser-design.js'
 import {scanProject} from './browser-project.js'
+import {selectedContext} from './acceptance-materials.js'
+import {leaderDesign} from './acceptance-scope.js'
 import {collect,repositoryDoc,resourceMaterials} from './browser-inputs.js'
 import {resourceContext,scanResources} from './browser-resource-scan.js'
 import {deliveryChoices,workspaceResourceRevision} from './workspace-resources.js'
@@ -63,9 +65,20 @@ async function prepare(room,r,p,baseline,job){
   const {scan,refs,meta,repo,root,mode,modules:paths,revision,url,resourceRevision,resourceDigest,checkResources}=await collect(room,r,p,requirement,baseline,phase,job.ctrl.signal)
   phase(45,'识别接口、页面和已有用例')
   const {plan,sources}=scan,main=sources.filter(x=>!x.doc&&!x.test)
+  if(p.writeDesign){
+    phase(44,'负责人正在整理所选问题的最新设计')
+    p.brief=await leaderDesign(room,r,{refs,scan,checkResources},requirement,p.topics||[],job.ctrl.signal)
+  }
+  if(p.brief){
+    const text=redact(field(p.brief,100000))
+    refs.unshift({name:'本轮设计.md',text,doc:true})
+    meta.unshift({kind:'design',name:'本轮设计.md',source:p.writeDesign?'负责人':'本次确认',hash:fingerprint(text)})
+  }
   const inputs=refs.concat(main)
   plan.steps=operations
   const d=plan.design=buildDesign(inputs,plan,requirement)
+  if(p.brief)d.brief=refs[0].text
+  if(p.topics?.length)d.questions=p.topics.map(q=>redact(q.title))
   if(mode==='manual')d.cases=[]
   const originalContracts=contracts(d)
   const batches=modules(d),results=[]
@@ -132,7 +145,7 @@ async function prepare(room,r,p,baseline,job){
   plan.hash=d.version=fingerprint([root,revision,sourceHash,meta,d.cases,d.manual,mode,mode==='homepage'?url:''])
   plan.ai={model:agent.model,...p.tester&&{tester:agent.id,testerRevision:agent.revision},repo,meta,sourceHash,rootHash:fingerprint(root),contracts:originalContracts,
     mode,revision,paths:paths??null,...mode==='homepage'&&{url},
-    ...resourceRevision&&{resourceRevision,resourceDigest,repos:scan.snapshots}}
+    ...(resourceRevision||p.selection!==undefined)&&{resourceRevision,resourceDigest,repos:scan.snapshots,selection:p.selection}}
   job.plan=plan
   job.requirement=requirement
   phase(100,d.drafts?'已整理用例，含待核对草稿':'测试用例集已生成')
@@ -170,8 +183,8 @@ export class Generation{
       need(job.plan.design.cases.length,'本次只有待适配用例，请下载后人工验证，不能启动自动执行')
       return job.plan
     }
-    return {...job.state,...job.plan&&preview(job.plan),...job.launch&&{proposal:{
-      name:job.launch.name,url:job.launch.config.url,mode:job.launch.config.mode,replace:job.launch.replace,
+    return {...job.state,...job.plan&&preview(job.plan),...job.launch?.autoError&&{autoError:job.launch.autoError},...job.launch&&{proposal:{
+      automatic:!!job.launch.autoExecute,name:job.launch.name,url:job.launch.config.url,mode:job.launch.config.mode,replace:job.launch.replace,
       access:job.launch.config.profile.access||'owned'}}}
   }
 }
@@ -212,9 +225,9 @@ export async function scanApproved(room,r,project,baseline){
     return scan
   }
   let scan
-  if(ai.resourceRevision){
+  if(ai.resourceRevision||ai.selection){
     try{
-      const context=await resourceContext(room,r,index,ai.repo)
+      const context=await selectedContext(room,r,await resourceContext(room,r,index,ai.repo),ai.selection)
       const {digest}=await resourceMaterials(room,r,context)
       if(digest!==ai.resourceDigest)return review()
       scan=await scanResources(context,project.config.requirement,baseline,options)
@@ -230,7 +243,7 @@ export async function scanApproved(room,r,project,baseline){
   const fresh=scan.plan
   let compatible=matches&&(!ai.url||ai.url===project.config.url)&&
     JSON.stringify(contracts(fresh.design))===JSON.stringify(plan.ai.contracts)
-  for(const item of selected){
+  for(const item of ai.selection?[]:selected){
     if(!compatible)break
     try{compatible=(await repositoryDoc(index,item.name)).hash===item.hash}
     catch{compatible=false}

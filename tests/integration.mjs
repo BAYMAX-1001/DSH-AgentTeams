@@ -67,6 +67,7 @@ try {
     await checkLocal({api,save,model:process.env.DSH_TEST_MODEL})
   }else{
   const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model,
+    ...process.argv.includes('--delivery-search')&&name==='看图'&&{policy:'custom',tools:['read','write']},
     ...(process.argv.includes('--picker')||process.argv.includes('--tester72'))&&name==='看图'&&{acceptance:true,policy:'read'}})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
   const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
@@ -89,7 +90,7 @@ try {
   }else if(process.argv.includes('--portal')){
     const {checkPortal}=await import('./check-portal.mjs')
     await checkPortal({home,team,api})
-  }else if(['--picker','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){
+  }else if(['--picker','--delivery-search','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){
     const {checkPicker}=await import('./check-picker.mjs')
     await checkPicker({api,save,lead,a,team,host,cookie,home})
   }else if(process.argv.includes('--browser')){
