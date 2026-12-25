@@ -9,7 +9,11 @@ import {discoverProject} from '../plugin/acceptance-discovery.js'
 import {homeKey} from '../plugin/workspace-knowledge.js'
 import {fixture} from './dispatch-fixture.mjs'
 import {BrowserChecks} from '../plugin/browser-check.js'
-import {installAcceptance,acceptanceGuide} from '../plugin/acceptance-agent.js'
+import {installAcceptance,acceptanceGuide,acceptanceLibrary} from '../plugin/acceptance-agent.js'
+import {requestAcceptance} from '../plugin/acceptance-mention.js'
+import {acceptanceSettings} from '../plugin/acceptance-settings.js'
+import {qaProgress} from '../plugin/acceptance-progress.js'
+import {agentPresetId} from '../plugin/presets.js'
 import {draftFor} from '../plugin/acceptance-launch.js'
 import {workspaceResources} from '../plugin/workspace-resources.js'
 
@@ -48,6 +52,129 @@ async function setup(t){
   }}
   return {f,room,service,r,call,update,launch,setEnvironment,url}
 }
+function mention(ctx,actor,text,intent){
+  const {f,room,r}=ctx
+  const target=f.db.snapshot(r.team).agents.find(a=>a.id===actor)
+  return requestAcceptance(room,r,target,text,{}, {commandId:'ui-'+intent,attachments:[]},intent)
+}
+for(const manual of [true,false])test('document request can run offline, preserves chosen tester and never grants execution, review='+manual, async t=>{
+  const ctx=await setup(t)
+  const {f,room,update,call,r,service}=ctx
+  update(f.b,{acceptance:true,policy:'read'})
+  delete globalThis[key]
+  const who={session:r.session,bindingId:r.bindingId,team:r.team}
+  await acceptanceSettings(room,{...who,op:'save',version:'',patch:{autoPlan:false,reviewCases:manual}})
+  const result=await mention(ctx,f.b,'请生成订单查询的测试用例','cases')
+  const card=await call('discovery',{id:result.qaId})
+  assert.equal(card.requirement,'请生成订单查询的测试用例')
+  assert.equal(card.intent,'cases')
+  assert.equal(card.settings.reviewCases,manual)
+  assert.equal(card.name,result.name)
+  assert.equal(card.prior,undefined)
+  const args={id:result.qaId,requirement:card.requirement,confirmed:true,reviewCases:manual}
+  await assert.rejects(call('chooseProject',{...args,services:['invalid']}),/不会启动/)
+  await call('chooseProject',args)
+  const job=draftFor(service,r)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  assert.equal(job.plan.ai.tester,f.b)
+  const finish={id:job.id,hash:job.plan.hash,confirmed:true}
+  if(manual){
+    assert.equal(qaProgress(service,r).anchor,result.qaAnchor)
+    assert.equal(qaProgress(service,r).plan,false)
+    await assert.rejects(call('acceptDraft',finish),/没有执行授权/)
+    await call('finishCases',finish)
+  }else await job.dispatched
+  assert.equal(qaProgress(service,r).phase,'complete',job.launch.autoError)
+  assert.equal((await call('status')).version,'')
+  assert.equal(f.calls.length,0)
+  assert.equal(service.jobs.size,0)
+  const list=await acceptanceLibrary(room,who)
+  assert.equal(list.items[0].documentOnly,true)
+  assert.equal(list.items[0].tester,f.b)
+  assert.match((await call('report',{id:job.id,name:'cases.md'})).text,/本次验收用例/)
+  assert.match((await call('report',{id:job.id,name:'design.md'})).text,/交付设计说明/)
+  await assert.rejects(call('report',{id:job.id,name:'report.html'}))
+  await assert.rejects(call('finishCases',finish))
+})
+test('a tester mention freezes the target, supports feedback and queues exactly one execution after approval',async t=>{
+  const ctx=await setup(t)
+  const {f,update,call,r,service,url}=ctx
+  update(f.b,{acceptance:true,policy:'read'})
+  const request=()=>mention(ctx,f.b,'请测试订单列表','run')
+  const [a,b]=await Promise.all([request(),request()])
+  assert.equal(a.qaId,b.qaId)
+  const card=await call('discovery',{id:a.qaId})
+  await call('chooseProject',{id:a.qaId,url,requirement:card.requirement,confirmed:true})
+  const job=draftFor(service,r)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  assert.equal(f.calls.length,0)
+  assert.equal(job.plan.ai.tester,f.b)
+  const finish={id:job.id,hash:job.plan.hash,confirmed:true}
+  await assert.rejects(call('finishCases',finish))
+  await call('acceptDraft',finish)
+  await f.pending(1)
+  assert.equal(f.calls[0].member.id,f.b)
+  assert.equal(f.calls.length,1)
+  assert.equal(qaProgress(service,r).anchor,a.qaAnchor)
+  assert.equal(qaProgress(service,r).stage,'execute')
+})
+test('a capability revoked while selecting materials never falls back to another tester',async t=>{
+  const ctx=await setup(t)
+  const {f,update,call,url}=ctx
+  update(f.b,{acceptance:true,policy:'read'})
+  const a=await mention(ctx,f.b,'测试一下订单列表','run')
+  update(f.b,{acceptance:false})
+  await assert.rejects(call('chooseProject',{id:a.qaId,url,confirmed:true}),/测试工程师|验收权限/)
+  assert.equal(f.calls.length,0)
+})
+test('a confirmed @ retest hands the tester only failed modules, without relearning or widening the scope',async t=>{
+  const ctx=await setup(t)
+  const {f,call,r,room,url,service}=ctx
+  await acceptanceSettings(room,{session:r.session,bindingId:r.bindingId,team:r.team,op:'save',version:'',patch:{autoLearn:false}})
+  writeFileSync(join(f.path,'server.js'),"app.get('/api/orders',list);app.get('/api/bills',list)")
+  writeFileSync(join(f.path,'index.html'),"<script>fetch('/api/orders');fetch('/api/bills')</script>")
+  const first=await call('generate',{tester:f.a,repo:r.workspaceId})
+  await Promise.all([...service.generations.jobs.values()].map(job=>job.done))
+  const {plan}=await call('generation',{id:first.id})
+  const prior=await call('status')
+  const {version}=await call('save',{confirmed:true,id:first.id,hash:plan.hash,version:prior.version,locationVersion:prior.locationVersion,
+    config:{...prior.config,tester:f.a,url,auto:false,autoLearn:false,profile:{access:'read'}}})
+  const calls=[]
+  service.execute=async(config,emit)=>{
+    calls.push(config.suite.map(x=>x.root))
+    for(const {root} of config.suite)for(const key of ['api-list','open']){
+      const ok=!(calls.length===1&&root==='/api/orders'&&key==='open')
+      emit({root,key,layer:key==='open'?'UI':'API',label:key,ok,error:ok?'':'控件未找到',requests:[{method:'GET',path:root,status:200}]})
+      if(!ok)return {failure:'open',remaining:[],uncertain:false}
+    }
+    return {failure:'',remaining:[],uncertain:false}
+  }
+  await call('run',{version})
+  await Promise.all([...service.jobs.values()].map(job=>job.done))
+  const failed=(await call('status')).history[0]
+  assert.deepEqual(failed.retryRoots,['/api/orders'])
+  const card=await mention(ctx,f.a,'重新测试刚才失败的用例','rerun')
+  const {prior:approved}=await call('discovery',{id:card.qaId})
+  assert.equal(approved.retry.id,failed.id)
+  const choose={id:card.qaId,confirmed:true,reuse:true,hash:plan.hash}
+  await assert.rejects(call('chooseProject',{...choose,retryId:'foreign'}),/可复测/)
+  await call('chooseProject',{...choose,retryId:approved.retry.id})
+  await f.pending(1)
+  const {branch,task,member,request,signal}=f.calls[0]
+  const session={id:branch,header:{id:branch,origin:'side',parentSession:'main',agentPreset:agentPresetId(member.id)},
+    snapshotEvents:()=>[{type:'user/message',data:{source:{kind:'user',rpcId:request},content:[]}}]}
+  const tools=new Map(),agent={session,ctx:{tools:{register(tool){tools.set(tool.name,tool);return ()=>tools.delete(tool.name)}}}}
+  t.after(room.group.install(agent,{task,request,signal}))
+  const tool=tools.get('group_acceptance')
+  const result=JSON.parse(await tool.execute({op:'run',version,root:'/api/bills'},{agent,signal}))
+  assert.equal(result.retryOf,failed.id)
+  assert.equal(result.last.status,'通过',result.last.note)
+  assert.deepEqual(calls,[['/api/bills','/api/orders'],['/api/orders']])
+  assert.equal(f.db.get('SELECT count(*) n FROM browser_reviews').n,0)
+  assert.equal(f.db.get('SELECT count(*) n FROM browser_controls').n,0)
+})
 test('checklist gates disabled members and missing assistant at click time without trusting client state',async t=>{
   const {call,update,launch,f}=await setup(t)
   const v=await call('readiness')
@@ -100,6 +227,100 @@ test('one click posts to the original chat and prepares an isolated session draf
   assert.equal(draftFor(service,r),undefined)
   await assert.rejects(call('acceptDraft',{...input,confirmed:true}),/预览/)
   assert.equal((await call('readiness')).action,'execute')
+})
+async function reviewFixture(t){
+  const ctx=await setup(t)
+  const {launch,call,f,r,url,service}=ctx
+  const card=await launch()
+  const design=(await call('discovery',card)).options.find(x=>x.name==='design.md')
+  const uploads=[{kind:'tests',name:'checks.md',data:Buffer.from('核对订单字段').toString('base64')}]
+  await call('chooseProject',{id:card.id,url,confirmed:true,uploads,materials:[design.id],requirement:'检查订单',brief:'本次设计稿'})
+  await f.pending(1)
+  const job=draftFor(service,r)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  const read=()=>call('generation',{id:job.id})
+  const base={id:job.id,hash:job.plan.hash},original=job.plan
+  return {...ctx,base,read,original,job}
+}
+test('owner feedback uses the original project and suite, waits for a new confirmation and can restore the last version',async t=>{
+  const {call,f,job,read,original,base,url}=await reviewFixture(t)
+  const inputs=[]
+  f.ctx.llm.stream=async function*(input){
+    const args=JSON.parse(input.messages[0].content[0].text.split('\n').at(-1))
+    inputs.push(args)
+    yield {type:'text-delta',text:JSON.stringify({cases:args.candidates.map((c,i)=>({id:c.id,title:i?c.label:'校验订单列表'})),
+      manual:[{title:'跨页核对',steps:['比较两页的编号'],expected:'没有重复订单'}]})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }
+  const focus=original.design.cases[0].id
+  await call('reviseDraft',{...base,focus,feedback:'增加跨页核对\npassword=example123',url:'https://example.invalid/',tester:'other',reviewCases:false})
+  await job.done
+  const revised=await read()
+  assert.ok(revised.review,revised.revisionError?.message)
+  assert.equal(inputs[0].review.focus.id,focus)
+  assert.ok(inputs[0].review.previous.some(c=>c.priorId===focus))
+  assert.match(inputs[0].review.feedback,/增加跨页核对/)
+  assert.doesNotMatch(JSON.stringify(inputs),/example123/)
+  assert.match(JSON.stringify(inputs),/核对订单字段/)
+  assert.match(JSON.stringify(inputs),/本次设计稿/)
+  assert.equal(revised.proposal.url,url)
+  assert.equal(revised.proposal.automatic,false)
+  assert.notEqual(revised.plan.hash,base.hash)
+  assert.deepEqual(revised.review.diff.added,['M-1'])
+  assert.ok(revised.review.diff.changed.some(row=>row.from===focus))
+  assert.doesNotMatch(revised.review.markdown,/跨页核对/)
+  assert.match(revised.cases,/跨页核对/)
+  await assert.rejects(call('acceptDraft',{...base,confirmed:true}),/草案已变化/)
+  await assert.rejects(call('restoreDraft',base),/草案已变化/)
+  assert.equal((await call('status')).version,'')
+  await call('restoreDraft',{...base,hash:revised.plan.hash})
+  assert.deepEqual((await read()).plan,original)
+  assert.equal(f.calls.length,1)
+  await call('reviseDraft',{...base,feedback:'增加跨页核对'})
+  await job.done
+  f.calls[0].output.resolve('请核对草案')
+  await call('acceptDraft',{...base,hash:job.plan.hash,confirmed:true})
+  await f.pending(2)
+  assert.equal((await call('approved')).plan.hash,job.plan.hash)
+})
+test('failed and unchanged feedback keeps the original draft and never reinterprets the feedback as permission',async t=>{
+  const {call,f,read,job,base,original}=await reviewFixture(t)
+  for(const args of [{feedback:' '},{feedback:'检查',focus:'M-9000'},{feedback:'调整',hash:'obsolete'},{feedback:'检查',session:'other'}])
+    await assert.rejects(call('reviseDraft',{...base,...args}))
+  await call('reviseDraft',{...base,feedback:'补充边界'})
+  await job.done
+  assert.match((await read()).revisionError.message,/未改动/)
+  f.ctx.llm.stream=async function*(){throw Error('failed')}
+  await call('reviseDraft',{...base,feedback:'补充跨页边界'})
+  await job.done
+  assert.equal((await read()).revisionError.feedback,'补充跨页边界')
+  assert.equal(job.plan,original)
+  writeFileSync(join(f.path,'design.md'),'新设计文档')
+  await call('reviseDraft',{...base,feedback:'核对'})
+  await job.done
+  assert.match((await read()).revisionError.message,/变更|变化|失效/)
+  assert.equal(job.plan,original)
+  assert.equal((await call('status')).version,'')
+  assert.equal(f.calls.length,1)
+})
+test('a pending revision blocks both stale approval and concurrent submissions, cancellation cannot resurrect the draft',async t=>{
+  const {call,job,f,base,read,r,service}=await reviewFixture(t)
+  let release,entered
+  const wait=new Promise(resolve=>{release=resolve})
+  const start=new Promise(resolve=>{entered=resolve})
+  f.ctx.llm.stream=async function*(){entered();await wait;yield {type:'text-delta',text:'{}'}}
+  await call('reviseDraft',{...base,feedback:'增加边界用例'})
+  await start
+  try{
+    assert.equal((await read()).revising,true)
+    await assert.rejects(call('reviseDraft',{...base,feedback:'第二条'}),/正在按意见修订/)
+    await assert.rejects(call('acceptDraft',{...base,confirmed:true}),/正在按意见修订/)
+    await call('dismissDraft',base)
+  }finally{release()}
+  await job.done
+  assert.equal(draftFor(service,r),undefined)
+  assert.equal((await call('status')).version,'')
 })
 test('a changed project cannot inherit approval and only its originating session can dismiss a draft',async t=>{
   const {call,r,launch,setEnvironment,service,url}=await setup(t)

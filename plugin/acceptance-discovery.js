@@ -120,7 +120,7 @@ async function scanRepo(item,enabled,result){
   // Rechecking before launch also catches changed entrypoints and config files.
   result.locks.push(fingerprint([index.root,files.map(f=>[f.name,f.version]).sort(([a],[b])=>a<b?-1:a>b?1:0)]))
 }
-export async function discoverProject(room,r,state,{refresh=false,anchor}={}){
+export async function discoverProject(room,r,state,{refresh=false,anchor,requirement=''}={}){
   const index=await indexProject(repository(room,r,state.repo),{db:room.db,scope:homeKey(r),refresh})
   const context=await resourceContext(room,r,index,state.repo)
   const {settings}=context
@@ -141,7 +141,9 @@ export async function discoverProject(room,r,state,{refresh=false,anchor}={}){
     const user=(await room.group.feed(r.session,r.bindingId)).slice().reverse().find(m=>m.mine&&!m.deleted&&m.text&&!m.text.startsWith('请按《测试工程师验收手册》'))
     if(user&&safeForRecall(user.text))ask=user.text.slice(0,400)
   }catch{}
-  const words=terms(ask+' '+result.changed.join(' '))
+  // The latest user turn may belong to an unrelated feature. An explicit
+  // mention takes priority for both document ranking and question matching.
+  const words=terms((requirement||ask)+' '+result.changed.join(' '))
   const score=x=>words.filter(t=>x.name.toLowerCase().includes(t)).length+(x.changed?5:0)
   let feed=[],notes=[]
   const warnings=[]
@@ -161,7 +163,16 @@ export async function discoverProject(room,r,state,{refresh=false,anchor}={}){
     row.question=owners.get(row.id)
     row.suggested=preferred.has(row.id)||score(row)>0
   }
-  const recommended=suggestScope(scope.list,options,changed,anchor)
+  let recommended=suggestScope(scope.list,options,changed,anchor)
+  if(requirement){
+    const focus=terms(requirement.replace(/请帮我|麻烦|帮我|测试|生成|用例|复测|重跑|验收|完整|检查|浏览器|自动化|执行|刚才|刚刚|上次|模块|功能|项目|一次|一下|进行|页面|接口|文档|问题|失败|需求|测试工程师|之前|上轮|最新|刚做|开发|工作区/g,' '))
+    if(focus.length){
+      const ranked=scope.list.map(q=>({id:q.id,score:focus.filter(term=>q.title.toLowerCase().includes(term)).length}))
+        .sort((a,b)=>b.score-a.score)
+      const score=ranked[0]?.score||0
+      recommended=score>=Math.min(focus.length,2)&&score>(ranked[1]?.score||0)?ranked[0].id:''
+    }
+  }
   options.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||Number(b.suggested)-Number(a.suggested)||score(b)-score(a))
   return {sites,services,options,ask,warnings,recommended,questions:scope.list.map(({id,title,time,version,messages})=>({id,title,time,version,count:messages.length})),digest:fingerprint(result.locks),
     summary:{sources,changed:changed.length,skipped,specs:specs.length,docs:docs.filter(x=>!x.test).slice(0,5).map(x=>x.name),

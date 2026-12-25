@@ -11,7 +11,7 @@ const getRoutes="app.get('/api/orders',list);app.get('/api/bills',list)"
 const writeRoutes="app.get('/api/orders',list);app.post('/api/orders',create);app.delete('/api/orders/:id',remove)"
 const clean={failure:'',remaining:[],uncertain:false}
 
-async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair=false}={}){
+async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair=false,maxRetests}={}){
   const f=fixture(t)
   const server=join(f.path,'server.js')
   writeFileSync(server,writable?writeRoutes:getRoutes)
@@ -40,7 +40,7 @@ async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair
   }
   const requirement=writable?'支持查询':''
   const {plan}=await act('scan',{requirement})
-  const config={...(await act('status')).config,url:'http://localhost:4181/',auto,mode,requirement,repairRun:repair?'original':''}
+  const config={...(await act('status')).config,url:'http://localhost:4181/',auto,mode,requirement,maxRetests,repairRun:repair?'original':''}
   const {version}=await act('save',{version:'',config,confirmed:true,hash:plan.hash})
   return {f,server,act,version,config,plan,invoked:()=>invoked,
     done:async()=>{await Promise.all([...service.jobs.values()].map(j=>j.done));return (await act('status')).history[0]},
@@ -230,7 +230,7 @@ test('cannot initiate repair from HTTP errors, even with a selected developer',a
   assert.equal(failed.rounds,1)
 })
 
-test('only the original developer receives a verified failure, stopping at two reworks with separate rounds',async t=>{
+for(const maxRetests of [1,2])test('only the original developer receives verified failures, stopping after '+maxRetests+' reworks',async t=>{
   const calls=[],tags=[]
   const {f,act,version,done}=await setup(t,async(config,emit)=>{
     const r=config.suite.find(r=>r.root==='/api/orders')
@@ -241,7 +241,7 @@ test('only the original developer receives a verified failure, stopping at two r
     emit({...receipt(r.root,'api-search'),ok:false,error:'查询未命中本轮数据',requests:[{method:'GET',path:r.list,status:200,output:{items:[]}}]})
     emit(receipt(r.root,'api-cleanup'))
     return {...clean,failure:'api-search'}
-  },{writable:true,repair:true})
+  },{writable:true,repair:true,maxRetests})
   const control=f.room.group.control
   control.row=(session,id)=>({team:f.team,member:f.a,thread:'dev',status:'done',run:id})
   control.act=async request=>{
@@ -250,14 +250,14 @@ test('only the original developer receives a verified failure, stopping at two r
   }
   await act('run',{version})
   const result=await done()
-  assert.equal(calls.length,2,JSON.stringify({result,tags}))
-  assert.deepEqual(calls.map(c=>c.run),['original','repair-1'])
+  assert.equal(calls.length,maxRetests,JSON.stringify({result,tags}))
+  assert.deepEqual(calls.map(c=>c.run),['original','repair-1'].slice(0,maxRetests))
   assert.ok(calls.every(c=>c.member===f.a&&c.op==='rework'&&c.session==='main'))
-  assert.equal(result.rounds,3)
-  assert.equal(new Set(tags).size,3)
+  assert.equal(result.rounds,maxRetests+1)
+  assert.equal(new Set(tags).size,maxRetests+1)
   assert.equal(result.status,'未通过')
   assert.ok((await act('status')).paused)
   const {steps,stages}=await act('trace',{id:result.id})
-  assert.deepEqual(steps.filter(s=>!s.ok).map(s=>s.round),[1,2,3])
-  assert.equal(stages.filter(s=>s.stage==='修复中').length,2)
+  assert.deepEqual(steps.filter(s=>!s.ok).map(s=>s.round),[1,2,3].slice(0,maxRetests+1))
+  assert.equal(stages.filter(s=>s.stage==='修复中').length,maxRetests)
 })

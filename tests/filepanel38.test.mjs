@@ -54,7 +54,7 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
   }
   t.after(()=>effects.reverse().forEach(off=>off?.()))
   const h=(type,props,...children)=>({type,props:props||{},children})
-  const {DeliveryFiles}=runInNewContext(hostSlot+'\n'+components+'\n'+registration+'\n;({DeliveryFiles})',{
+  const {DeliveryFiles,QaFile,qaRead}=runInNewContext(hostSlot+'\n'+components+'\n'+registration+'\n;({DeliveryFiles,QaFile,qaRead})',{
     parts:{},
     right:null,ctx,sideId:'team',sideKind:'team',React:{Fragment:'fragment'},h,
     MarkdownText:'markdown',MarkdownDelegateProvider:'md-scope',markdownLabels:{},useStyles(){},
@@ -119,9 +119,56 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
     await flush();panel.render()
     return {side,panel}
   }
-  return {card,room,member,item,calls,alerts,events,downloads,clipboard,tab,tabs,open,gesture,pane,show,sidebarRight,
+  const qa=props=>mount(h(QaFile,{sid,data:room,...props}))
+  return {qa,qaRead,card,room,member,item,calls,alerts,events,downloads,clipboard,tab,tabs,open,gesture,pane,show,sidebarRight,
     switchTo:id=>{mounted=id;for(const notify of listeners)notify()}}
 }
+
+test('QA drafts open by reference only and lose their reader if the reviewed version or team changes',async t=>{
+  for(const legacy of [false,true]){
+    const f=fixture(t,{legacy,respond:()=>({plan:{hash:'A'},cases:'approved text'})})
+    Object.assign(f.room,{active:true,canPost:true,qaDraft:{id:'current',hash:'A'}})
+    f.qa({doc:'cases',id:'current',hash:'A',text:'private text'}).click('测试用例.md')
+    const {params}=f.tabs[0]
+    assert.ok(!JSON.stringify(params).includes('private text'))
+    assert.equal(f.calls.length,0)
+    const tab=f.pane()
+    const hasReader=()=>tab.nodes.some(n=>n.type?.name==='QaReader')
+    assert.ok(hasReader())
+    assert.equal(await f.qaRead(params),'approved text')
+    assert.deepEqual(f.calls[0],{method:'browserCheck',session:sid,team:'团队',bindingId:'绑定',id:'current',op:'generation'})
+    for(const change of [{hash:'B'},{revising:true},{id:'new'}]){
+      f.room.qaDraft={hash:'A',id:'current',...change}
+      tab.render()
+      assert.equal(hasReader(),false)
+    }
+    f.room.qaDraft={id:'current',hash:'A'}
+    f.room.bindingId='replacement'
+    tab.render()
+    assert.equal(hasReader(),false)
+  }
+})
+test('QA preview checks server version, selects the actual previous draft, and refuses unknown report paths',async t=>{
+  const f=fixture(t,{respond:()=>({plan:{hash:'version'},cases:'current',design:'design',review:{markdown:'previous'}})})
+  const scope={sid,qaId:'draft',qaHash:'version',team:'团队',bindingId:'绑定'}
+  for(const [doc,expected] of [['design','design'],['cases','current'],['previous','previous']])
+    assert.equal(await f.qaRead({...scope,doc}),expected)
+  await assert.rejects(f.qaRead({...scope,doc:'cases',qaHash:'stale'}),/用例版本已变化/)
+  await assert.rejects(f.qaRead({...scope,doc:'../report.md'}),/文档已不可用/)
+  assert.equal(f.calls.length,4)
+})
+test('archived QA reports use their exact run and file, independent of current drafts',async t=>{
+  const f=fixture(t,{respond:()=>({text:'report body'})})
+  Object.assign(f.room,{active:true,canPost:true})
+  f.qa({doc:'report.html',id:'historical'}).click('图文报告 · report.html')
+  const tab=f.pane()
+  assert.ok(tab.nodes.some(n=>n.type?.name==='QaReader'))
+  assert.equal(await f.qaRead(f.tabs[0].params),'report body')
+  assert.deepEqual(f.calls[0],{method:'browserCheck',session:sid,team:'团队',bindingId:'绑定',id:'historical',op:'report',name:'report.html'})
+  f.switchTo('another-session')
+  tab.render()
+  assert.equal(tab.nodes.some(n=>n.type?.name==='QaReader'),false)
+})
 
 test('member and leader both open an ephemeral DSH sidebar bound to the original snapshot',async t=>{
   for(const leader of [false,true]){

@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {testerAuthorized} from './acceptance-agent.js'
 import {launchAction} from './acceptance-launch.js'
+import {runQa} from './acceptance-progress.js'
 import {stopServices,serviceKey} from './acceptance-services.js'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -68,6 +69,7 @@ function settings(p){
   need(Object.getPrototypeOf(ids)===Object.prototype&&Object.entries(ids).every(([k,v])=>
     /^(list|title|save|create|row|detail|result|edit|delete|confirm|query|search|next|page)$/.test(k)&&typeof v==='string'&&/^[\w-]{1,48}$/.test(v)),'测试标识映射无效')
   return {url,mode:p.mode,daily:p.daily||'',requirement:field(p.requirement||'',1200,true),auto:p.auto===true,
+    autoLearn:p.autoLearn!==false,maxRetests:p.maxRetests===1?1:2,
     tester:field(p.tester||'',48,true),repairRun:field(p.repairRun||'',128,true),ids,profile:testProfile(p.profile)}
 }
 function remember(memory,items){
@@ -121,7 +123,7 @@ export class BrowserChecks{
   async handle(p){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
-    if(['readiness','launch','acceptDraft','dismissDraft','discovery','refreshProject','designDraft','designState','materialText','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
+    if(['readiness','launch','finishCases','acceptDraft','reviseDraft','restoreDraft','dismissDraft','discovery','refreshProject','designDraft','designState','materialText','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
     if(foreign&&['approved','forget','disable','run','resume','stop','acknowledge'].includes(p.op))
@@ -154,6 +156,10 @@ export class BrowserChecks{
       return {...preview(old.approved),reuse:true}
     }
     if(p.op==='report'){
+      if(this.room.browser===this&&['cases.md','design.md'].includes(p.name)){
+        const doc=this.db.get('SELECT cases_md,design_md FROM qa_documents WHERE id=? AND scope=? AND session=? AND binding=?',p.id,key,r.session,r.bindingId)
+        if(doc)return {text:p.name==='cases.md'?doc.cases_md:doc.design_md}
+      }
       const row=traceRow(this.db,key,r,p.id)
       need(row.design&&['report.html','report.md','evidence.json','design.md','cases.md'].includes(p.name),'该报告不可用，请查看步骤回执')
       return {text:await readFile(join(this.db.base,'browser-reports',row.id,p.name),'utf8')}
@@ -307,6 +313,7 @@ export class BrowserChecks{
       this.jobs.delete(key)
       stopServices(this,serviceKey(r))
     })
+    runQa(this,r,job)
     return job.done
   }
   async perform(key,project,r,job,reason,day){
@@ -331,7 +338,8 @@ export class BrowserChecks{
     const memory=readControls(this.db,r,config,project.memory||{})
     const watch=setInterval(()=>{if(!valid())job.ctrl.abort()},1500)
     try{
-      for(let i=0;i<=2;i++){
+      const maxRetests=config.maxRetests===1?1:2
+      for(let i=0;i<=maxRetests;i++){
         check()
         run.plan=scan.plan
         run.diagnosis=null
@@ -382,9 +390,11 @@ export class BrowserChecks{
         }
         barrier=null
         trace.assess(round,focus,profile)
-        review(this.db,r,config,run,round,i,memory)
-        remember(memory,round.items)
-        writeControls(this.db,r,config,memory)
+        if(config.autoLearn!==false){
+          review(this.db,r,config,run,round,i,memory)
+          remember(memory,round.items)
+          writeControls(this.db,r,config,memory)
+        }
         if(result.uncertain||result.remaining?.length){run.note='请核查本轮未确认记录 '+round.tag;break}
         if(round.coverage.missingGuard||['identity','entry'].includes(result.failure)){
           run.status='环境阻塞'
@@ -407,7 +417,7 @@ export class BrowserChecks{
         const fail=round.items.find(it=>!it.ok)
         run.note=(fail?.label||'页面验证')+' · '+(fail?.error||'未通过')
         run.diagnosis=round.diagnosis=diagnose(run,suite)
-        if(!target||i===2||job.retry||!run.diagnosis?.repairable){
+        if(!target||i===maxRetests||job.retry||!run.diagnosis?.repairable){
           run.note+='。请负责人核对';break
         }
         check()

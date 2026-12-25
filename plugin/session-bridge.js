@@ -4,6 +4,7 @@ import {address,checkedImages} from './flow.js'
 import {checkedFileName} from './files.js'
 import {access,gate,signature} from './policy.js'
 import {teamPresetId} from './presets.js'
+import {acceptanceIntent,requestAcceptance} from './acceptance-mention.js'
 import {field,need,Notice,route as modelRoute} from './store.js'
 
 const commandName='agentteams-mention'
@@ -329,6 +330,10 @@ export class SessionBridge {
     }
     need(work?!member:!!member,work?'团队协作项目不能同时指定个人':'请用 @ 点名一位团队成员')
     const actor=member||snap.agents.find(a=>a.id===snap.leader)
+    if(invocation&&route?.kind==='team'&&!p.quote&&!leaderPlan&&member?.acceptance&&member.policy!=='none'){
+      const intent=acceptanceIntent(text)
+      if(intent)return requestAcceptance(this.room,route,member,text,p,invocation,intent)
+    }
     let parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
       {image:p.image,file:p.file}
     if(p.quote?.indices!=null){

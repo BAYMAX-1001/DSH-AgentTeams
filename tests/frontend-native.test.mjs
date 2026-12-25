@@ -1003,6 +1003,34 @@ test('native @ submits exactly one command, preserves failed drafts and never op
   assert.equal(ctx.sidebarRight.active(),undefined)
 })
 
+test('tester command shows the form, progress and history only on the originating message',async t=>{
+  const f=fixture(t),{slot,feed,command,calls}=f
+  const receipt={team:'a',target:'writer',name:'小鱼',qaAnchor:'c:test',qaId:'proposal'}
+  const node={...command,commandId:'test',args:JSON.stringify({target:'writer',text:'测试订单导出'}),
+    outcome:{kind:'success',text:JSON.stringify(receipt)}}
+  const render=cmd=>slot('conversation.chat.commandview:agentteams-mention',{node:cmd})
+  feed.qaDiscovery={anchor:'c:test',id:'new-proposal'}
+  const view=render(node)
+  await flush()
+  assert.match(view.render(),/@小鱼 测试订单导出.*选择验收资料/)
+  assert.doesNotMatch(view.scope.text,/没有匹配的任务记录/)
+  assert.equal(render({...node,commandId:'retry'}).render(),'')
+  feed.qaDiscovery=undefined
+  const own={anchor:'c:test',id:'qa-job',name:'小鱼',stage:'generate',plan:true,label:'正在生成',percent:51}
+  feed.qaProgress=own
+  view.render()
+  const progress=childView(f,view,'QaProgressCard')
+  const text=progress.render()
+  for(const expected of [/正在生成/,/51%/,/查看验收计划/])assert.match(text,expected)
+  feed.qaProgress={anchor:'c:later',label:'其他任务',history:[{...own,label:'已取消'}]}
+  view.render()
+  assert.match(childView(f,view,'QaProgressCard').render(),/已取消/)
+  feed.team='another-team'
+  view.render()
+  assert.equal(view.scope.nodes.some(n=>n.type?.name==='QaProgressCard'),false)
+  assert.ok(calls.every(c=>c.action==='sessionInfo'))
+})
+
 test('one shared native replay reads only the bound team, thread, run and speaker',async t=>{
   const {slot,command,calls,navigation}=fixture(t)
   const card=node=>slot('conversation.chat.commandview:agentteams-mention',{node})

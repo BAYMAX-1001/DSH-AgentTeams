@@ -624,8 +624,8 @@ export class GroupChat{
         skill:{type:'string',maxLength:200,description:'tool 为 skill 时填写 DSH 技能名'}
       },[],args=>JSON.stringify(permissionView(this.ctx,this.db,agent,args)))
       if(ctx?ctx.task.snap.agents.some(a=>a.id===run?.member&&a.acceptance):access(this.ctx,this.db,agent.session)?.a?.acceptance)
-        add('group_acceptance','先查 status。新需求或资料未确认时用 ask 在主会话询问并等待选择。仅用户明确执行已确认用例时查 cases，run 使用当前 version。同一分工只执行一次，wait 等待进度，result 获取报告摘要。',{
-          op:{type:'string',enum:['status','ask','cases','run','wait','result']},
+        add('group_acceptance','咨询历史结果或失败原因只读 history，不重新执行。新验收先查 status，资料未确认时用 ask 在主会话询问并等待选择。仅用户明确执行已确认用例时查 cases，run 使用当前 version。同一分工只执行一次，wait 等待进度，result 获取报告摘要。',{
+          op:{type:'string',enum:['status','history','ask','cases','run','wait','result']},
           version:{type:'string',maxLength:64},offset:{type:'integer',minimum:0}
         },['op'],(args,exec,signal,scope)=>acceptanceAction(this,agent,ctx,args,signal,scope))
       add('group_project','仅查用户绑定的仓库。locate 按业务词定位代码、用例、文档和本群资料。read 读已定位的文本原件，impact 分析静态依赖和受影响测试。不得指定目录或拉取。',{

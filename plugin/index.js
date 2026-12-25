@@ -27,6 +27,8 @@ import {workspaceResources} from './workspace-resources.js'
 import {projectReferences} from './project-references.js'
 import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
 import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
+import {acceptanceSettings} from './acceptance-settings.js'
+import {qaProgress} from './acceptance-progress.js'
 import {repositoryBinding} from './repository-binding.js'
 import {sessionActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
@@ -73,6 +75,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'generateAgent': return generateAgent(runtime,p,signal)
     case 'acceptanceHandbook': return {text:handbook}
     case 'browserCheck': return env.browser.handle(p)
+    case 'acceptanceSettings': return acceptanceSettings(env.team,p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
@@ -166,8 +169,10 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
         const scope={session:p.session,bindingId:data.bindingId,team:data.team}
         const job=draftFor(env.browser,scope),proposal=proposalFor(env.browser,scope)
-        if(proposal)data.qaDiscovery={id:proposal.id,requested:proposal.requested,name:proposal.name}
-        if(job)data.qaDraft={id:job.id,percent:job.state.percent,failed:!!job.state.error}
+        data.qaProgress=qaProgress(env.browser,scope)
+        if(proposal)data.qaDiscovery={id:proposal.id,anchor:proposal.anchor,requested:proposal.requested,name:proposal.name}
+        if(job)data.qaDraft={id:job.id,hash:job.plan?.hash,percent:job.revising?.state.percent??job.state.percent,failed:!!job.state.error,
+          revising:!!job.revising,automatic:!!job.launch.autoExecute}
       }
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
         data.unread=flow.attention.badge(p.session)
@@ -251,7 +256,7 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(['browserCheck','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+      if(['browserCheck','acceptanceSettings','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),

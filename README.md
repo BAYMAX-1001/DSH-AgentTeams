@@ -1,14 +1,14 @@
 # DSH-AgentTeams · 智能体与团队
 
-> **v0.75.0 使用手册**　从[调用链和任务管理](#06-调用链和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
+> **v0.76.0 使用手册**　从[调用链和任务管理](#06-调用链和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
 
 在 DeepSeek Harness（DSH）Web 里选择一个固定团队，就能在原生会话中点名成员、并行分工、核对交付，也能把有依赖关系的工作编排成可审批、可回放、可按版本重跑的多步计划。
 
-**本手册对应版本 v0.75.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
+**本手册对应版本 v0.76.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**GitHub 发行版 v0.75.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.75.0/DSH-AgentTeams-0.75.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.75.0/DSH-AgentTeams-v0.75.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.75.0/DSH-AgentTeams-0.75.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.75.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.75.0)
+**GitHub 发行版 v0.76.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.76.0/DSH-AgentTeams-0.76.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.76.0/DSH-AgentTeams-v0.76.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.76.0/DSH-AgentTeams-0.76.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.76.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.76.0)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 >
@@ -486,12 +486,22 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ### 浏览器验收
 
-测试工程师执行任务时会自动收到[测试工程师验收手册](plugin/TEST_ENGINEER.md)。在 **团队主会话 → 团队面板 → 浏览器验收** 查看启动条件，点击 **一键启动测试智能体**。面板不再要求重复填写仓库、网址、测试成员和用例参数。
+测试工程师执行任务时会自动收到[测试工程师验收手册](plugin/TEST_ENGINEER.md)。在 **团队主会话** 中单独 @ 一名有验收权限的成员，发送「请对订单列表进行完整测试」。**团队面板 → 测试与验收** 提供环境检测、工作区设置、任务状态、历史报告和测试经验。
+
+| 在主会话发送的消息 | 处理方式 |
+|---|---|
+| @测试工程师 请生成订单管理的测试用例 | 确认资料后仅生成文档，交付用例和设计依据，不启动服务或浏览器 |
+| @测试工程师 测试一下订单导出 | 弹窗核对范围，生成用例，经授权后执行，查看计划和验收报告 |
+| @测试工程师 重新测试任务列表 | 核对已有授权，明确选择复跑，或重新生成 |
+| @测试工程师 上次为什么失败 | 正常对话，不自动弹窗 |
+
+将示例中的名字换成真实成员。使用主会话的成员选择器点名，上传文件请放在弹窗里。意图由本地规则识别，引用转发和多人委派按原协作方式处理。
 
 1. 在「我的智能体」使用测试工程师模板创建成员，或为已有成员开启验收能力，加入固定团队。
 2. 确认本机已启用 DSH 浏览器助手。「代码仓库」和「项目资源」沿用会话与工作区设置。指定文档、交付版本、测试用例仓和知识按可见范围使用。
-3. 主会话弹出「确认验收范围」。输入需求或勾选关联问题，核对测试首页、仓库和建议服务。只在信任仓库时同意启动服务。前置文档和测试用例各有一个审核开关，默认均开启，仅对本次生效。进入「审核前置文档」可搜索、指定版本、上传多份资料、使用修订副本或请负责人生成设计文档。本轮选择不会改变工作区默认资料。
-4. 用例审核开启时，在主会话下载或预览并确认，关闭时明确授权后自动提交本次用例。已有授权可选「复跑上次用例」。直接对测试成员发起新需求时，成员可以在主会话请求选择资料。
+3. 主会话弹出「确认验收范围」。输入需求或勾选关联问题，核对测试首页、仓库和建议服务。只在信任仓库时同意启动服务。前置文档和测试用例各有一个审核开关，默认均开启。工作区保存默认设置，弹窗里的调整仅对本次生效。进入「审核前置文档」可搜索、指定版本、上传多份资料、使用修订副本或请负责人生成设计文档。本轮选择不会改变工作区默认资料。
+4. 用例审核开启时，在主会话点击文件名即可[在右侧预览](docs/browser-acceptance.md#在右侧预览文件)测试用例、设计依据或上一稿，下载入口独立保留。确认后执行。关闭审核时明确授权后自动提交本次用例。已有授权可选「复跑上次用例」。直接对测试成员发起新需求时，成员可以在主会话请求选择资料。
+   从 v0.75.1 开始，可点「提修改意见」反馈整套用例，或在一条用例旁点「提意见」指定修改重点。修订会复用原资料、重新生成整套用例。展开「对比上一稿」核对差异，必要时恢复上一稿。确认前不会执行。详见[给用例提修改意见](docs/browser-acceptance.md#给用例提修改意见)。
 5. 在 HTML 或 Markdown 报告里核对接口入参、响应、页面断言、截图和清理结果。核对本轮只修改了自己创建的数据。把待人工核对、未覆盖和失败项分开列出。复测时检查 **工作区知识库** 里保存的操作路径与失败记录。详见[验收指南与可运行示例](docs/browser-acceptance.md)。
 
 ### 父目录与项目索引
@@ -507,7 +517,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 ## 08 工具索引
 
-下表覆盖 v0.75.0 原生团队群可用的 **16 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
+下表覆盖 v0.76.0 原生团队群可用的 **16 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
 
 | 工具 | 典型调用者 | 输入 | 何时使用 |
 | --- | --- | --- | --- |
@@ -1454,7 +1464,7 @@ node --test tests/*.test.mjs
 
 运行 `node tests/integration.mjs --conversation58 --screenshots` 可在隔离的 DSH Web 中检查图文草稿迁移、连续委派倒序完成、按消息创建团队分支。请按下文配置 DSH 路径。
 
-在 v0.75.0 的 Windows 验证环境中，上述套件共 **748 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
+在 v0.76.0 的 Windows 验证环境中，上述套件共 **772 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
 
 **集成测试** 需要可用的 DSH 安装。默认读取当前目录的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。若安装在其他位置，可用下面的 PowerShell 示例设置当前进程的 `DSH_BIN`，将路径改成实际的 `lib/bin.js`，不要填 `dsh.cmd` 或插件目录。
 
@@ -1495,7 +1505,7 @@ node tests/resume-integration.mjs --deadlines
 
 ### 源码定位
 
-遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.75.0 的源码根目录。
+遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.76.0 的源码根目录。
 
 | 模块 | 主要文件 | 查什么 |
 | --- | --- | --- |
@@ -1504,6 +1514,7 @@ node tests/resume-integration.mjs --deadlines
 | 回答与执行进度 | `plugin/answer-mode.js`、`deadline.js`、`execution-log.js`、`group-monitor.js`、`client.js` | 模式、计时、告警、成员日志与原问题进度 |
 | 创建向导 | `plugin/agent-draft.js`、`plugin/team-generation.js`、`tests/agent-draft54.test.mjs`、`tests/check-agent-draft.mjs` | 模型请求、答案校验、格式修复、草稿编辑和保存 |
 | 图文剪贴板 | `plugin/client.js`、`tests/clipboard532.test.mjs`、`tests/check-clipboard.mjs` | 可复制图片、富文本和多图粘贴 |
+| 主会话验收 | `plugin/acceptance-mention.js`、`plugin/acceptance-settings.js`、`plugin/acceptance-progress.js` | 点名测试成员、工作区设置、验收计划与回执 |
 | 浏览器验收 | `plugin/browser-inputs.js`、`plugin/browser-generation.js`、`plugin/browser-check.js`、`plugin/browser-report.js` | 项目资料、分批生成、执行与报告 |
 | 档案和预设 | `plugin/store.js`、`state.js`、`presets.js`、`team-context.js` | 数据、成员预设、团队模式和上下文 |
 | 会话路由 | `plugin/session-bridge.js`、`workspace.js`、`workspace-access.js`、`teamroom.js` | 固定团队、主会话、工作区和旧入口 |
@@ -1524,6 +1535,9 @@ node tests/resume-integration.mjs --deadlines
 
 | 版本阶段 | 阅读旧截图或旧教程时需要知道的变化 |
 | --- | --- |
+| v0.76.0 | 主会话 @ 测试成员发起验收，工作区设置、独立文档交付、可查看的验收计划与执行回执 |
+| v0.75.2（随 v0.76.0 发布） | 在右侧预览待审核用例、设计稿、上一稿、图文报告及执行证据 |
+| v0.75.1（随 v0.76.0 发布） | 在主会话提出用例修改意见，重新生成后对比、恢复或确认执行 |
 | v0.75.0 | 调用链单图和历史轮次、节点与主会话双向定位、个人头像、验收资料与用例审核 |
 | v0.74.0 | 自动识别测试首页和本机服务，主会话推荐资料、确认启动，验收结束释放临时服务 |
 | v0.73.0 | 测试工程师手册、启动检查、一键派发、主会话预览与授权 |

@@ -15,6 +15,10 @@ export function installAcceptance(room,browser){
     scope TEXT, session TEXT, binding TEXT, task TEXT, anchor TEXT, actor TEXT, version TEXT, id TEXT, created INTEGER,
     PRIMARY KEY(scope,session,binding,task,anchor,actor,version));
     CREATE INDEX IF NOT EXISTS qa_assignments_id ON qa_assignments(id);
+    CREATE TABLE IF NOT EXISTS qa_retests(
+    session TEXT,binding TEXT,request TEXT,version TEXT,trace TEXT,PRIMARY KEY(session,binding,request));
+    CREATE TABLE IF NOT EXISTS qa_documents(
+    id TEXT PRIMARY KEY,scope TEXT,session TEXT,binding TEXT,cases_md TEXT,design_md TEXT);
     CREATE TABLE IF NOT EXISTS qa_deliveries(
     id TEXT PRIMARY KEY,scope TEXT,session TEXT,binding TEXT,checked INTEGER,content TEXT);
     CREATE INDEX IF NOT EXISTS qa_deliveries_session ON qa_deliveries(session,binding,checked)`)
@@ -24,7 +28,7 @@ export function installAcceptance(room,browser){
       version:run.plan?.hash,mode:run.mode,tester:project.config.tester,coverage:last?.coverage,diagnosis:run.diagnosis?.label,
       cleanup:last?.uncertain||last?.remaining?.length?'需人工核对':last?.uncertain===false&&last.remaining?.length===0?'已核实无遗留':'未核实'}
     room.db.sql('INSERT OR REPLACE INTO qa_deliveries VALUES(?,?,?,?,?,?)',run.id,scopeOf(r),r.session,r.bindingId,Date.now(),JSON.stringify(entry))
-    acceptanceReview(room.db,r,project.config,run)
+    if(project.config.autoLearn!==false)acceptanceReview(room.db,r,project.config,run)
   }
 }
 
@@ -74,7 +78,20 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const r=check(),key=scopeOf(r),who=identity(r)
   const p=browser.project(key)
   const op=args.op
-  need(['status','ask','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  need(['status','history','ask','cases','run','wait','result'].includes(op),'不支持的验收操作')
+  if(op==='history'){
+    // This is an inquiry, never an authorization. Only expose this member's
+    // summaries for this specific chat, without request bodies or screenshots.
+    const reports=db.all(`SELECT content FROM qa_deliveries
+      WHERE scope=? AND session=? AND binding=? AND json_extract(content,'$.tester')=?
+      AND json_extract(content,'$.documentOnly') IS NULL ORDER BY checked DESC LIMIT 5`,
+      key,sid,binding,actor.id).map(({content})=>{
+        const x=JSON.parse(content)
+        return {id:x.id,started:x.started,status:x.status,rounds:x.rounds,note:clean(x.note),diagnosis:clean(x.diagnosis),
+          cleanup:x.cleanup,missing:x.coverage?.missing,manual:x.coverage?.manual?.length}
+      })
+    return JSON.stringify({reports,source:'本会话本人最近的验收报告，未启动测试'})
+  }
   if(op==='ask'&&!proposalFor(browser,r)){
     need(!draftFor(browser,r),'请先处理主会话的验收草案')
     await launchAction(browser,r,{op:'launch'},{id:actor.id,anchor,check})
@@ -108,6 +125,11 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
     return state
   }
   let st=await status()
+  // Only the owner's confirmation can bind this specific assignment to a
+  // partial retest. The model cannot supply an arbitrary trace or widen it.
+  const retry=parent&&db.get(`SELECT q.version,q.trace FROM qa_retests q JOIN team_session_runs s
+    ON q.session=s.session AND q.request=s.request WHERE s.run=? AND q.session=? AND q.binding=?`,parent,sid,binding)
+  if(retry)need(retry.version===version,'复测授权已变化，请重新选择')
   if(st.needsReview){
     need(op==='status','项目资源已变化，请重新生成并确认用例')
     return JSON.stringify({approved:false,next:'请用户重新核对工作区资源，生成并确认用例。'})
@@ -131,7 +153,8 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
       // Claim before awaiting to prevent concurrent duplicate tool calls.
       need(db.sql("INSERT OR IGNORE INTO qa_assignments VALUES(?,?,?,?,?,?,?,'',?)",...keys,Date.now()).changes,'本分工已发起验收，请查看进度')
       try{
-        st=await browser.handle({...who,op:'run',version})
+        if(retry)need(st.history[0]?.id===retry.trace&&st.history[0].resumable,'未通过模块已变化，请重新核对复测范围')
+        st=await browser.handle({...who,version,...retry?{op:'resume',id:retry.trace,confirmed:true}:{op:'run'}})
         id=st.progress?.id||browser.jobs.get(key)?.id
         need(id,'未取得执行编号，请先核实执行状态')
         db.sql('UPDATE qa_assignments SET id=? WHERE scope=? AND session=? AND binding=? AND task=? AND anchor=? AND actor=? AND version=?',id,...keys)
@@ -157,6 +180,7 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const latest=id&&st.history.find(x=>x.id===id)
   const ownProgress=id&&st.progress?.id===id
   const result={approved:true,...basis(config,plan.ai?.meta?.map(m=>m.name)),version,hash:plan.hash,browser:config.mode,environment:config.profile.environment,access:config.profile.access,
+    ...retry&&{retryOf:retry.trace,retryModules:st.history.find(x=>x.id===retry.trace)?.retryRoots},
     automatic:plan.design.cases.length,manual:plan.design.manual?.length||0,paused:!!st.paused,needsCleanup:!!st.barrier,
     running:ownProgress?st.running:undefined,occupied:!!st.running&&!ownProgress,assignment:id||undefined,
     progress:ownProgress?describe(st.progress):null,last:describe(latest)}

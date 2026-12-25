@@ -190,7 +190,11 @@ export const mock=http.createServer(async(req,res)=>{
       if(!called)invoke44=['group_mention',{tasks:[{member:'报告作者',task:'TASK44-WRITE 提交原始数值'}]}]
     }
   }
-  const generated=recent.includes('AT_QA_DESIGN_V1')?'# 任务列表设计\n按名称查询并核对分页。':recent.includes('AT_QA_PLAN_V2')&&JSON.stringify({cases:JSON.parse(read(input.messages.at(-1)).split('\n').at(-1)).candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]}))})
+  const qa=recent.includes('AT_QA_PLAN_V2')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
+  const generated=recent.includes('AT_QA_DESIGN_V1')?'# 任务列表设计\n按名称查询并核对分页。':qa&&JSON.stringify({
+    cases:qa.candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]})),
+    manual:qa.review?.feedback.includes('跨页导出')?[{title:'跨页导出',steps:['勾选两页数据后导出'],expected:'导出结果覆盖两页且不重复'}]:[]
+  })
   const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
   const summary=revision?JSON.stringify({summary:'补充双人核对并收拢',tasks:[
     {id:'C1',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对订单数',member:revision.members[0]},
