@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
+import {cycleIntent,cyclePlan,nextStep,diagnosis} from './leader-cycle.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
@@ -10,6 +11,7 @@ const textOf=m=>m.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n').
 const requestOf=m=>m.source?.rpcId?.startsWith?.('leader-')?textOf(m).replace(/^@\S+\s+/,''):textOf(m)
 const humanInputs=events=>new Map(events.filter(human).map(e=>['u:'+e.data.id,e.data]))
 const labels={repair:'查明原因后修复并验证',hold:'修复前等我确认',cancel:'取消自动修复',question:'跟进追问',note:'补充排查要求'}
+const intentOf=(row,m)=>row.anchor===row.source?cycleIntent(requestOf(m)):followIntent(requestOf(m))
 // Deliberately narrow. Similar topics, pasted examples and member output never
 // authorize a change. Issue IDs are routing hints, not permission tokens.
 export function followIntent(raw){
@@ -29,7 +31,7 @@ export function followIntent(raw){
   const question=s=>/^(?:顺便|同时|也请|再确认|还有|另外还|查(?:到|完|明).{0,12}后.{0,4}顺便)/.test(s)&&
     /[？?]|吗$|是否|有没有|受不受|告诉我|影响范围|哪些|多少|什么|怎么|为什么/.test(s)
   let kind
-  if(stop.test(text)&&/(?:修复|改代码|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|取消刚才的指令|回归测试|回归验证|后续回归|自动接续)/.test(text))
+  if(stop.test(text)&&/(?:修复|改代码|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|取消刚才的指令|回归测试|回归验证|后续回归|自动接续|^(?:暂停|取消|停止|撤销)(?:后续|执行|任务|分工|接续)?[。！!]?$)/.test(text))
     kind=/(?:取消|撤销|不用|停止|无需|不必)/.test(text)?'cancel':'hold'
   else if(repair.test(command)&&clauses.slice(1).every(question)&&!sensitive.test(text)&&!stop.test(text))kind='repair'
   else if(/^(?:排查时|查的时候|排查的时候|补充要求[：:]|重点(?:查|检查|排查|看)|排查重点)/.test(text)&&!sensitive.test(text))kind='note'
@@ -53,6 +55,38 @@ export class GroupFollowups{
   active(sid,binding){
     return this.db.all("SELECT DISTINCT anchor FROM group_dispatches WHERE session=? AND binding=? AND state IN ('pending','sent')",sid,binding)
       .map(r=>r.anchor).filter(a=>this.group.workflow.replay.unchanged(sid,a)&&!this.group.control.isWorkStopped(sid,a))
+  }
+  // Reading the committed user event again avoids granting a repair from
+  // tool arguments, the most recent unrelated message or a quoted handoff.
+  cycle(session,anchor){
+    const input=session.snapshotEvents().find(e=>human(e)&&'u:'+e.data.id===anchor)?.data
+    if(input?.content?.length!==1||input.content[0].type!=='text'||session.header?.origin)return
+    const intent=cycleIntent(requestOf(input))
+    if(intent)return {...intent,digest:hash(textOf(input))}
+  }
+  automatic(sid,binding,snap){
+    const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
+    return autoPlan&&mode==='direct'&&!this.group.workflow.focus.active(sid)
+  }
+  stage(from,tasks,intent){
+    const {sid,binding,snap,anchor}=from
+    if(!intent)return
+    const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
+    if(!autoPlan)return
+    need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
+    need(!this.group.workflow.focus.active(sid),'逐步验收正在进行，先确认当前步骤。')
+    need(tasks.length===1&&!tasks[0].member.acceptance&&!tasks[0].source,'只派一位开发成员排查原问题，核实后自动接续修复和测试。')
+    const [task]=tasks
+    need(!veto(task.member,'write',{})||!veto(task.member,'edit',{}),'该成员没有本地修复权限。请选择有权限的开发成员，或向用户说明限制。')
+    need(!this.db.get('SELECT 1 FROM group_jobs g JOIN team_session_runs s ON g.run=s.run WHERE g.session=? AND g.anchor=? AND s.request<>?',sid,anchor,task.request),'此问题已登记排查，请等待原分工回执。')
+    need(task.spec.acceptance.length<8||task.spec.acceptance.includes(diagnosis),'请为根因验收预留一个条件。')
+    if(!task.spec.acceptance.includes(diagnosis))task.spec.acceptance.push(diagnosis)
+    task.spec.cycle='diagnose'
+    task.text=field('仅只读排查「'+intent.topic+'」，核实根因并报告依据。本轮禁止修改、转派或对外操作。排查范围：'+task.text,4000)
+  }
+  register({sid,binding,anchor},intent){
+    need(this.db.sql("INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,'repair',?,?,'pending',NULL,NULL)",
+      sid,binding,anchor,intent.digest,anchor,JSON.stringify([anchor])).changes,stale)
   }
   prepare(session,m){
     if(!session||session.header?.origin||m?.source?.kind!=='user'||!m.id||!m.content?.every(b=>b.type==='text'))return
@@ -111,7 +145,7 @@ export class GroupFollowups{
     const session=this.group.ctx.agents.get(sid)?.session
     const claimed=this.claims.get(session)
     if(claimed?.source===source&&claimed?.binding===binding)return true
-    return this.db.get("SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=? AND state IN ('pending','choose','held')",sid,binding,source)
+    return this.db.get("SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=? AND anchor IS NOT source AND state IN ('pending','choose','held')",sid,binding,source)
   }
   attach(session,{sid,binding,anchor,source,kind,choices},m){
     const db=this.db
@@ -156,7 +190,7 @@ export class GroupFollowups{
   current(sid,binding,anchor,events){
     const inputs=humanInputs(events)
     return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)).map(r=>{
-      const text=textOf(inputs.get(r.source)),intent=followIntent(requestOf(inputs.get(r.source)))
+      const text=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
       return {source:r.source,kind:r.kind,text,question:intent?.question||undefined,regression:intent?.regression,
         ...intent?.regression&&this.regressionStopped(r)?{regressionCancelled:true}:{}}
     })
@@ -184,7 +218,7 @@ export class GroupFollowups{
   }
   original(run){
     const spec=this.group.review.spec(run)
-    return spec?.round===0&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
+    return (spec?.round===0||spec?.cycle==='diagnose')&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
       !this.db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"verify-only\",%' UNION ALL SELECT 1 FROM group_replacements WHERE run=? AND op='verify'",run,run)
   }
   regressionStopped(row){
@@ -201,7 +235,8 @@ export class GroupFollowups{
     const next=review?.nextRun
     if(next&&this.group.review.spec(next)?.userRegression===row.source)return {regressionRun:next}
     if(this.regressionStopped(row))return {regressionCancelled:true}
-    const blockedReason=!fix.tester?'未找到唯一可执行独立回归的测试成员，请核对团队测试角色。':undefined
+    const blockedReason=!fix.tester?'未找到唯一可执行独立回归的测试成员，请核对团队测试角色。':
+      fix.cycle&&review&&!next?'独立回归尚未派发，请核对修复验收、权限和测试成员。':undefined
     const active=!review&&this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND run=? AND state IN ('pending','sent')",
       row.session,row.binding,row.anchor,row.nextRun)
     return {blockedReason,canCancelRegression:!!(active||blockedReason)}
@@ -212,7 +247,7 @@ export class GroupFollowups{
     const row=this.db.get("SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=? AND anchor=? AND source=? AND state='started' AND nextRun=?",
       sid,binding,anchor,spec.userRepair,run)
     const inputs=humanInputs(events)
-    if(!row||this.regressionStopped(row)||!this.valid(row,inputs)||!followIntent(requestOf(inputs.get(row.source)))?.regression)return
+    if(!row||this.regressionStopped(row)||!this.valid(row,inputs)||!intentOf(row,inputs.get(row.source))?.regression)return
     return {source:row.source,owner:run,testing:true,tester:spec.tester}
   }
   decorate(payload,sid,binding,events,snap){
@@ -224,14 +259,20 @@ export class GroupFollowups{
       payload.regression={source:regression.source,member:member?.name,eligible:valid&&!!member}
     }
     const items=this.current(sid,binding,payload.anchor,events)
-    if(!items.length)return
-    payload.followups=items
+    const extras=items.filter(r=>r.source!==anchor)
+    if(extras.length)payload.followups=extras
     const repair=items.findLast(r=>r.kind==='repair')
     if(repair&&!regression){
       const {owner,tester}=this.owners(sid,results.map(r=>r.run),snap,repair.regression)
       const eligible=valid&&!!owner&&results.every(r=>this.original(r.run))
       payload.repair={source:repair.source,eligible,owner,
         ...repair.regression&&!repair.regressionCancelled?{regression:true,tester:tester?.name}:{}}
+    }
+    const spec=this.group.review.spec(results[0].run)
+    if(spec?.cycle){
+      // A model cannot replace an anchored continuation with a free-form relay.
+      for(const result of results)result.actions=result.actions.filter(a=>a!=='relay')
+      payload.leaderPlan=cyclePlan(spec,nextStep(payload))
     }
   }
   repair(from,decisions){
@@ -275,7 +316,7 @@ export class GroupFollowups{
       need(this.restorable(row),stale)
       this.db.sql("UPDATE group_addenda SET state='pending' WHERE session=? AND binding=? AND source=?",sid,binding,source)
     }else if(p.op==='cancelRegression'){
-      need(row.state==='started'&&followIntent(requestOf(inputs.get(source)))?.regression&&this.regressionStatus(row).canCancelRegression,stale)
+      need(row.state==='started'&&intentOf(row,inputs.get(source))?.regression&&this.regressionStatus(row).canCancelRegression,stale)
       need(this.db.sql("UPDATE group_addenda SET state='regression-cancelled' WHERE session=? AND binding=? AND source=? AND state='started'",
         sid,binding,source).changes===1,stale)
     }else if(p.op==='cancel'){
@@ -295,11 +336,28 @@ export class GroupFollowups{
     const inputs=humanInputs(events)
     for(const p of data.projects)if(p.dispatchState&&p.anchor&&messages.has(p.anchor))
       messages.get(p.anchor).issueCode=hash(p.anchor).slice(0,10)
-    for(const row of this.rows(sid,binding)){
+    const rows=this.rows(sid,binding)
+    const plans=new Map(rows.filter(r=>r.source===r.anchor).map(r=>[r.anchor,r]))
+    for(const p of data.projects){
+      const row=plans.get(p.anchor)
+      if(!row||!messages.has(p.anchor)||!p.execution||!p.dispatchState||!this.valid(row,inputs))continue
+      const spec=this.group.review.spec(p.run)
+      if(!spec?.cycle)continue
+      const review=p.execution.leaderReview,stopped=['cancelled','held'].includes(row.state)
+      const next=review?.nextRun?'已提交后续分工':review?.action==='ask'?'等待用户确认':
+        stopped?'已暂停或撤销自动修复':p.status==='approval'?'等待用户审批':
+        ['running','queued','recovering'].includes(p.status)?'等待成员交付':
+        p.status!=='done'?'核对未完成的分工':review?.action!=='accept'?
+          (p.dispatchState==='done'?'负责人未提交验收判断，请核对交付':'等待负责人验收'):
+        p.dispatchState==='done'?'查看负责人汇总':'等待负责人汇总'
+      const plan=p.execution.leaderPlan=cyclePlan(spec,next)
+      if(!review?.nextRun&&!p.receipt?.nextRun)messages.get(p.anchor).leaderPlan={...plan,run:p.run,accepted:review?.action==='accept'}
+    }
+    for(const row of rows){
       const m=messages.get(row.source)
       if(!m||!this.valid(row,inputs))continue
       const note=row.note&&this.db.get('SELECT status FROM group_notes WHERE id=?',row.note)?.status
-      const intent=followIntent(requestOf(inputs.get(row.source)))
+      const intent=intentOf(row,inputs.get(row.source))
       const state=row.state==='regression-cancelled'?'started':row.state
       m.followup={anchor:row.anchor,kind:row.kind,label:labels[row.kind],state,nextRun:row.nextRun,note,
         question:intent?.question,regression:intent?.regression,regressionOnly:intent?.regressionOnly,

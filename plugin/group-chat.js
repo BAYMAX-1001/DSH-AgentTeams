@@ -19,6 +19,7 @@ import {GroupMonitor} from './group-monitor.js'
 import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupFollowups} from './group-followups.js'
+import {cycleHint,cycleIntent} from './leader-cycle.js'
 import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
@@ -323,7 +324,8 @@ export class GroupChat{
     const snap=this.db.snapshot(r.team),leader=snap.agents.find(a=>a.id===snap.leader)
     const answer=this.answer.prompt(session.id,r,leader)
     if(veto(leader,'group_history',{}))return answer||''
-    const hint=this.followups.hint(session,claimed?.key)
+    const hint=this.followups.hint(session,claimed?.key)||
+      (cycleIntent(claimed?.text)&&this.followups.automatic(session.id,r.bindingId,snap)?cycleHint:'')
     const style=[hint,answer,repositoryHint(this.room,r),leanContext(this.db,r)&&
       '简单查询直接回答。保留用户点名和强制复核。其余只派独立交付或需要不同能力的工作，写明目标、边界、验收条件和资料版本，避免重复粘贴原文。'].filter(Boolean).join('\n')
     const events=session.snapshotEvents?.()||[]
@@ -403,7 +405,7 @@ export class GroupChat{
         '本轮只能使用随附资料。若摘录不完整且影响结论，请说明缺少的内容。',
       a.acceptance&&active.acceptance&&acceptanceGuide,
       projectAllowed&&repositoryHint(this.room,r,true),
-      plan||(canRead&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
+      plan||(canRead&&!this.review.spec(task.run)?.cycle&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
       a.id===task.snap.leader?'用户已交接，请按需分工并汇总。':'只交付自己的工作，不要请负责人接管。',
       this.quality.prompt(task.run),review,memory
     ].filter(Boolean).join('\n')
@@ -426,7 +428,7 @@ export class GroupChat{
     const leader=snap.agents.find(a=>a.id===snap.leader)
     const policy=this.workflow.policy(sid,binding,snap)
     const planning=policy.autoPlan?
-      '简单问题直接回答，独立工作直接分派。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
+      '简单问题直接回答，独立工作直接分派。分析调研、数据核对、文档编写或开发等复杂任务，主动拆清交付、验收和汇总责任，不等待用户逐步催促。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
       '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
       '涉及从需求澄清或缺陷分析到开发、测试的大任务，按实际范围标注清晰的阶段标题和应验收的文件。逐步验收时只处理本阶段，用户确认交付并明确推进后由调度器放行。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 16 项。'+
@@ -440,7 +442,7 @@ export class GroupChat{
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
       '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
       planning+(snap.approval?'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
-      '已登记的查明后直接修复按接续指令处理，不重复建计划。'+
+      '已登记的查明后直接修复按接续指令处理，不重复建计划。原问题已指定只派排查时，按本轮接续要求执行。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
       '已核实的附件会自动展示可点击入口，交付时写明文件名即可，不要拼接本地路径或虚构链接。不要调用 team_dispatch 或原生子智能体工具。名单及分工如下。\n'+
       JSON.stringify(snap.agents.filter(a=>a.enabled).map(a=>({name:a.name,role:a.duty||a.role,model:a.model,vision:a.vision,...a.acceptance&&{验收:true}})))
@@ -512,7 +514,7 @@ export class GroupChat{
     }
     return JSON.stringify({leader:actor.name,scope:'本人在当前会话响应，未重复调用。只验证成员接单和回复能力。',receipts})
   }
-  async delegate(agent,ctx,args,exec,signal,checking=false){
+  async delegate(agent,ctx,args,exec,signal,checking=false,proposal){
     const from=this.scope(agent,ctx)
     const {sid,snap,actor,anchor,parent,chain}=from
     need(!from.notice,'任务回执仅可使用 group_review 判断后续分工')
@@ -555,6 +557,10 @@ export class GroupChat{
     const now=this.scope(agent,ctx)
     need(!now.notice&&(ctx||now.direct)&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&now.snap.id===snap.id&&
       now.actor.id===actor.id&&!veto(now.actor,allowed,{}),stale)
+    const cycle=background&&this.followups.cycle(agent.session,anchor)
+    if(proposal)need(cycle&&proposal.anchor===anchor&&proposal.binding===now.binding&&
+      this.followups.automatic(sid,now.binding,now.snap)&&!veto(now.actor,'group_plan',{}),stale)
+    if(cycle)this.followups.stage(now,tasks,cycle)
     for(const t of tasks){
       const live=now.snap.agents.find(a=>a.id===t.member.id)
       need(live?.enabled&&signature(now.snap,live)===signature(snap,t.member)&&!gate(this.db,now.snap,live),stale)
@@ -571,7 +577,7 @@ export class GroupChat{
     // A single read-only self check can cover all 19 workers in a full team.
     const limit=checking?Math.max(16,snap.agents.length-1):16
     need(n+tasks.filter(t=>!t.old).length<=limit,'已达到单条消息的接力上限，请用户确认后继续')
-    if(background)return JSON.stringify(this.dispatch.submit(from,tasks,catalog))
+    if(background)return JSON.stringify(this.dispatch.submit(now,tasks,catalog,cycle))
     const results=await Promise.all(tasks.map(async({member,text,request,old,parts,hash})=>{
       const id=old?.thread||this.room.flow.start({owner:snap.id,target:member.id,targetName:member.name,
         text,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,onBegin:task=>{
@@ -611,12 +617,13 @@ export class GroupChat{
     const run=ctx&&this.db.get('SELECT member,request FROM team_session_runs WHERE run=?',ctx.task.run)
     if(run?.request.startsWith('["self-check",'))return ()=>{}
     const followup=run?.request.startsWith('["leader-review",')||run?.request.startsWith('["user-repair",')
-    const regression=followup&&this.review.spec(ctx.task.run)?.userRegression
+    const spec=run&&this.review.spec(ctx.task.run)
+    const regression=followup&&spec?.userRegression
     const automated=run?.request.startsWith('["automation",')
     const disposers=[]
     let open=true
     const add=(name,description,properties,required,fn,output)=>
-      (name==='group_permissions'||(!automated||automationTool(name))&&(!followup||['group_history','group_read_attachment'].includes(name)||regression&&name==='group_acceptance'))&&disposers.push(agent.ctx.tools.register({
+      (name==='group_permissions'||(!automated||automationTool(name))&&(!followup||['group_history','group_read_attachment'].includes(name)||regression&&name==='group_acceptance'||spec?.cycle&&name==='group_project'))&&disposers.push(agent.ctx.tools.register({
       name,description,parameters:{type:'object',additionalProperties:false,properties,required},
       output:output||{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},
       execute:async(args,exec)=>{
@@ -639,6 +646,7 @@ export class GroupChat{
           need(!decision,decision+' 请勿重复委派。')
           need(!soloRequest(agent.session,scope.anchor),'用户要求亲自处理，不可转派')
         }
+        if(spec?.cycle)need(!['group_mention','group_send','group_self_check'].includes(name),'分步排查由负责人统一调度，不得转派。')
         need(!veto(scope.actor,name,args),'成员没有此工具权限')
         return fn(args,exec,signal,scope)
       }

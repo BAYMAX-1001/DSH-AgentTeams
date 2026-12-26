@@ -259,6 +259,22 @@ export function canDelegate(link,team){
 // A model's decision on a receipt cannot grant a fresh branch broad access.
 // Only a relay or a revision may write a new file in its own deliverables/.
 function reviewVeto(ctx,db,link,exec){
+  const cycle=db.get("SELECT json_extract(data,'$.cycle') stage FROM group_dispatch_specs WHERE run=?",link.run)?.stage
+  if(cycle){
+    // The source order allows a local repair, not a new shell, network or
+    // delegation grant. Browser QA also checks the existing assignment.
+    if(!exec.host&&!exec.parent?.host){
+      if(['group_history','group_read_attachment','group_progress','group_project','group_knowledge'].includes(exec.name))return
+      if(cycle==='regression'&&exec.name==='group_acceptance')return
+      if(['read','read_image','glob','grep'].includes(exec.name))
+        return fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
+      const path=exec.arguments?.file_path
+      if(cycle==='repair'&&['write','edit'].includes(exec.name)&&typeof path==='string'&&
+        !fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),{file_path:path})&&
+        ['deliverables','source'].includes(relative(link.root,resolve(link.root,path)).split(sep)[0]))return
+    }
+    return '本次分步排查仅可读取已授权资料，修复阶段仅可在分支 source/ 或 deliverables/ 中交付。禁止外部操作、命令或转派。'
+  }
   const job=db.get("SELECT request FROM team_session_runs WHERE run=? AND request LIKE '[\"leader-review\",%'",link.run)
   if(!job)return
   const action=JSON.parse(job.request)[1]

@@ -444,6 +444,21 @@ export class GroupWorkflow{
     add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
+        // A model can propose a full DAG for a single conditional bug fix.
+        // Admit the named investigator only, through the normal dispatch
+        // transaction. Later work needs fresh evidence on the same anchor.
+        const follow=this.group.followups,policy=this.policy(sid,scope.binding,snap)
+        if(args.op==='draft'&&args.fromRun==null&&!args.draftOnly&&!args.autoRepair&&
+          policy.autoPlan&&policy.mode==='direct'&&follow.cycle(agent.session,anchor)){
+          const nodes=this.prepare(snap,args.tasks,[],null,true)
+          const roots=nodes.filter(n=>!n.after.length),first=roots[0]
+          const owner=snap.agents.find(a=>a.id===first?.member)
+          need(roots.length===1&&owner&&first.kind==='general'&&
+            !nodes.some(n=>n.model||n.tools.length),'请用 group_mention 只派一名开发成员只读排查，修复和测试将在负责人核实后按原问题接续。')
+          const tasks=[{member:owner.name,task:first.task,acceptance:first.acceptance}]
+          const receipts=JSON.parse(await this.group.delegate(agent,null,{tasks},exec,signal,false,scope))
+          return JSON.stringify({anchor,receipts,notice:'已提交只读排查，后续步骤按原问题验收接续。仅核对回执中的实际分工，不要重复建计划。'})
+        }
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
         if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})

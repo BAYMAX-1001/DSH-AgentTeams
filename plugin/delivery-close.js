@@ -26,7 +26,7 @@ export function attachAcceptance(db,data){
   }
   for(const [anchor,items] of rows){
     const prompt=messages.get(anchor),answer=summaries.get(anchor)
-    if(!answer||!prompt?.mine||prompt.deleted||prompt.edited||blocked.has(anchor))continue
+    if(!answer||!prompt?.mine||prompt.deleted||prompt.edited||blocked.has(anchor)||prompt.leaderPlan&&!prompt.leaderPlan.accepted)continue
     const live=items.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
     if(!live.length||!live.some(p=>p.dispatchState==='done'))continue
     const receipts=[]
