@@ -138,7 +138,7 @@ export class GroupControl{
       this.db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND state IN ('running','stopping')",now,run)
       this.db.sql('UPDATE work_times SET ended=?,error=? WHERE run=? AND ended IS NULL',now,reason,run)
       this.db.sql('UPDATE group_controls SET paused=0,revision=revision+1 WHERE run=?',run)
-        try{this.room.group.monitor?.log?.interrupted(run,blocked)}catch{} // logging must not hold a lost turn open
+      try{this.room.group.monitor?.log?.interrupted(run,blocked)}catch{} // logging must not hold a lost turn open
       this.db.log(id,{kind:'notice',run,text:reason})
       audit(this.db,id,'调度器','群聊成员等待核对',reason)
     })

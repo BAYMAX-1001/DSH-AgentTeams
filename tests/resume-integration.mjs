@@ -25,9 +25,19 @@ let server,host,cookie,room,leader,worker,scenario,mockError
 let output=''
 
 async function listen(server){
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  return server.address().port
+  // Windows can allocate a low ephemeral port (e.g. 6697) blocked by Fetch.
+  // Keep both the mock model and DSH on Fetch-compatible loopback ports.
+  for(let attempt=0;attempt<20;attempt++){
+    const port=attempt===0?0:20000+Math.floor(Math.random()*40000)
+    server.listen(port,'127.0.0.1')
+    try{await once(server,'listening')}catch(e){
+      if(e.code==='EADDRINUSE')continue
+      throw e
+    }
+    if(server.address().port>10080)return server.address().port
+    await new Promise(resolve=>server.close(resolve))
+  }
+  throw Error('Unable to allocate a local integration port')
 }
 async function install(){
   const modelPort=await listen(mock)
@@ -231,6 +241,12 @@ async function run(tag,tool){
   assert.equal(final.group.filter(m=>m.replyTo===p.anchor&&m.agent===leader).length,s.receipts.length)
   assert.equal(s.stalls,['EXHAUST','TWICE','LATE_CHANGE'].includes(tag)?2:1)
   assert.equal(s.durations.length,s.stalls)
+  if(tag==='TWICE'){
+    const {checkpoint,events}=p.execution.monitor
+    assert.equal(checkpoint.completedTools,1)
+    assert.equal(checkpoint.remaining,0)
+    assert.equal(events.filter(e=>e.label==='已核对检查点').length,2)
+  }
   if(deadlines){
     const events=p.execution.monitor.events
     assert.equal(p.execution.monitor.level,{MEMBER_IDLE:'recovered',TOTAL:'danger',EXTEND:'info'}[tag])

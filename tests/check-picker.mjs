@@ -928,7 +928,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     if(process.argv.includes('--delivery-search')){
       const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
       const {bindingId,team}=await api('sessionInfo',{session})
-      const job=await api('sessionPost',{session,bindingId,team,target:a,text:'SEARCH-BUNDLE',requestId:'delivery-search-bundle',
+      const scope={session,bindingId,team}
+      for(const title of ['库存预警说明','库存预警规范','登录说明']){
+        await api('groupMemory',{...scope,op:'save',confirmed:true,title,
+          text:title==='登录说明'?'使用通行证登录。':'库存预警按门店区分，按周汇总缺货商品和补货天数，报告中保留每个门店的商品编号与统计周期。'.repeat(3)})
+      }
+      const job=await api('sessionPost',{...scope,target:a,text:'SEARCH-BUNDLE 按知识库核对库存预警',requestId:'delivery-search-bundle',
         file:{name:'门店简报.md',data:Buffer.from('原始草稿82').toString('base64')}})
       for(let n=0;n<60;n++){
         const info=await api('sessionInfo',{session})
@@ -1005,6 +1010,27 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(request82+".querySelector('.at82-compare')")
       await until(request82+".querySelector('.at82-diff')===null")
       console.log('Delivery folder, archive state and comparison of real upload and worker file OK')
+      const refs=await api('projectReferences',{...scope,run:job.run})
+      const notes=refs.items.filter(v=>v.kind==='knowledge')
+      console.log('Member context',refs.items.map(v=>[v.name,v.status]),refs.optimization)
+      assert.deepEqual(notes.map(v=>v.name).sort(),['库存预警说明','库存预警规范'].sort())
+      assert.ok(notes.every(v=>v.read&&v.reason))
+      assert.ok(refs.optimization.duplicates>=1&&refs.optimization.savedChars>0)
+      await click("document.querySelector('.at46-toggle')")
+      const chain="[...document.querySelectorAll('.at19-chain')].find(c=>c.innerText.includes('SEARCH-BUNDLE'))"
+      if(await read(chain+"?.querySelector('.at19-root')?.getAttribute('aria-expanded')==='false'"))
+        await click(chain+".querySelector('.at19-root')")
+      const note=chain+"?.querySelector('.at65-detail .at72-references')"
+      if(!await read('!!'+note))await click(chain+".querySelector('[data-call-run]')")
+      await until(note+"?.querySelector('.at85-stats')!=null")
+      await click(note+".querySelector('summary')")
+      await until(note+"?.querySelector('.at85-stats')?.offsetHeight>0")
+      assert.ok(await read(note+".innerText.includes('库存预警规范')"))
+      if(process.argv.includes('--screenshots')){
+        await read(note+".scrollIntoView({block:'center',behavior:'instant'})")
+        await writeFile('.sandbox/context85.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      }
+      console.log('Context, selection reasons, deduplication and savings in Chrome OK')
       return
     }
     if(process.argv.includes('--repositories')){

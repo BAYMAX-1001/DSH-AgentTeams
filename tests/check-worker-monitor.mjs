@@ -98,6 +98,8 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until(badge('failed'))
     await click(tree+'.querySelector(".at55-toggle")')
     const history=await read(tree+'.innerText')
+    assert.match(history,/执行检查点/)
+    assert.match(history,/续跑额度剩余 0 次/)
     for(const expected of ['无进展超时','时限的 75%','时限的 90%','未自动续跑'])assert.ok(history.includes(expected),history)
     assert.doesNotMatch(history,/QUEUE-HOLD|等待用户指定资料/)
     const alerts='document.querySelector(".at9-side .at16-head")'
@@ -108,6 +110,9 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
       const {writeFile}=await import('node:fs/promises')
       const shot=await send('Page.captureScreenshot',{format:'png'})
       await writeFile('.sandbox/worker-timeout55.png',Buffer.from(shot.data,'base64'))
+      await read(tree+'.querySelector(".at84-checkpoint").scrollIntoView({block:"center",behavior:"instant"})')
+      const detail=await send('Page.captureScreenshot',{format:'png'})
+      await writeFile('.sandbox/checkpoint84.png',Buffer.from(detail.data,'base64'))
     }
     await click(calls)
     await until(folded(calls)+'&&'+folded(members))

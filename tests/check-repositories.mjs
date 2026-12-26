@@ -52,7 +52,9 @@ export async function checkRepositories({home,click,read,until,send,button,api,f
   }
   await click(pref('测试失败自动委派修复'))
   await selectPref('最多自动复测','1')
-  await selectPref('浏览器模式','paired')
+  await click(qa+".querySelector('.at77-prefs details summary')")
+  await until(pref('浏览器与登录态')+"?.offsetHeight>0")
+  await selectPref('浏览器与登录态','paired')
   await until(qa+".innerText.includes('请连接扩展')")
   const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
   const {team:teamId,bindingId}=await api('sessionInfo',{session})
@@ -67,7 +69,7 @@ export async function checkRepositories({home,click,read,until,send,button,api,f
     await until(qa+".innerText.includes("+JSON.stringify(message)+")")
     await click(header)
   }
-  await selectPref('浏览器模式','isolated')
+  await selectPref('浏览器与登录态','isolated')
   if(process.argv.includes('--screenshots')){
     await read(qa+".scrollIntoView({block:'center',behavior:'instant'})")
     await writeFile('.sandbox/acceptance-settings.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))

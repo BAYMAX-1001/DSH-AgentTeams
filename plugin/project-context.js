@@ -250,7 +250,7 @@ function compose(notes,links,guide,member,lean){
     guide.join('')+checks+(member?'':'派单时带上必要的文件名、来源编号和检索词。')].filter(Boolean).join('\n')
 }
 
-export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,session,anchor,run}={}){
+export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,recordStats=true,session,anchor,run}={}){
   if(!text?.trim()||!authority?.trim()||veto(actor,'group_history',{})||optOut.test(text)||optOut.test(authority))return ''
   // The immutable human question sets the topic. A narrow delegated step
   // can prioritize relevant layers but cannot introduce an unrelated topic.
@@ -263,7 +263,9 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
     !verification.test(text)&&!verification.test(topic)
   const trace=traceSources(group,r,actor,{anchor,run})
   trace.bodies=new Map()
-  const optimization=contextOptimization(group.db,r,actor,topic,{anchor:materialsOnly?undefined:anchor,run,lean})
+  // Members without repository access still receive authorized workspace notes.
+  // Only an auxiliary tool lookup must leave the original prompt totals intact.
+  const optimization=contextOptimization(group.db,r,actor,topic,{anchor:recordStats?anchor:undefined,run,lean})
   const ranker=trace.ranker=recallRanker(topic,optimization.memo)
   const {notes,original}=group.memory.promptRows(r.session,actor.id,topic,lean,trace)
   const links={},fullExcerpts=[]

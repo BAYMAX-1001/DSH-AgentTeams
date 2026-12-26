@@ -1963,6 +1963,9 @@ window.__ModuleLoader__.load({
       .at55-log:is([data-level=warning],[data-level=danger]){border-inline-start:3px solid var(--tone);border-radius:7px;padding:6px 10px;background:color-mix(in srgb,var(--tone) 7%,transparent);margin-block:4px}
       .at55-head,.at55-times{display:flex;gap:2px 11px;align-items:baseline;flex-wrap:wrap}
       .at55-head strong{color:var(--tone);font-weight:600}
+      .at84-checkpoint{margin-block:5px;padding-block:5px;border-block:1px solid color-mix(in srgb,currentColor 14%,transparent);font-size:12.5px;line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+      .at84-checkpoint .at55-times{color:inherit;font-size:inherit}
+      .at84-checkpoint b{font-weight:600}
       .at9 .at55-log .at9-link{padding:2px 0;font-size:12.5px}
       .at9 .at55-log .at9-link:hover{text-decoration:underline;text-underline-offset:3px}
       .at55-head .ico{width:13px;height:13px}
@@ -6152,7 +6155,8 @@ window.__ModuleLoader__.load({
               open?'收起日志':'执行日志',glyph(open?'down':'chev')),
             locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
           (open||chat&&alert)&&detail&&detail!==title&&box('at55-detail',detail),
-          (open||chat&&!inCard&&tone==='danger')&&last&&box('at55-success','最后成功 · '+last),
+          (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
+          m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
           (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
           !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
           open&&h(React.Fragment,null,
@@ -6170,6 +6174,17 @@ window.__ModuleLoader__.load({
               m.truncated&&box('at55-note','更早的事件已省略。')):
               box('at55-note','暂无可核对的执行事件。')))
         return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
+      }
+      function workerCheckpoint(m){
+        const {phase,completedTools,remaining,lastSuccessAt,verified}=m.checkpoint
+        const when=t=>Number.isFinite(t)&&t>0?format(t):''
+        return h('div',{className:'at84-checkpoint','aria-label':'执行检查点'},
+          box('at55-times',h('b',null,'执行检查点'),
+            phase&&phase!==m.detail&&span('',phase),
+            Number.isSafeInteger(completedTools)&&span('','工具成功 '+completedTools+' 次'),
+            Number.isSafeInteger(remaining)&&span('','续跑额度剩余 '+remaining+' 次')),
+          m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
+          verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'))
       }
       // A run can serve several requests. Only the current server-issued
       // request may be extended, even if a different request has the same run.
@@ -6274,7 +6289,8 @@ window.__ModuleLoader__.load({
           box('at80-row',glyph('clock'),h('b',null,p.name+' · '+(m.title||'执行提醒')),
             m.autoExtensions>0&&span('','已自动加时 '+m.autoExtensions+' 次'),m.manualMinutes>0&&span('','已手动加时 '+m.manualMinutes+' 分钟')),
           m.detail&&box('',m.detail),
-          recent&&box('','最近进展 '+recent+(m.lastSuccess?' · '+m.lastSuccess:'')),
+          recent&&box('','最近进展 '+recent+(!m.checkpoint&&m.lastSuccess?' · '+m.lastSuccess:'')),
+          m.checkpoint&&workerCheckpoint(m),
           !warning&&m.advice&&box('',m.advice),
           warning&&deadlineAction(sid,data,p),
           box('at80-row',

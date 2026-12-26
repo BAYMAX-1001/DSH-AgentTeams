@@ -28,6 +28,19 @@ function setup(t){
   return {f,g,r,identity,actor,memory,refs,publish}
 }
 
+test('materials-only member prompts measure notes without a repository grant and tool lookups preserve the totals',async t=>{
+  const {g,r,actor,memory,refs}=setup(t)
+  for(const title of ['退款说明','退款规范'])await memory('save',{title,text:'原路退款，按工作日汇总。'.repeat(8)})
+  const opts={member:true,materialsOnly:true,anchor:'u:q',run:'member'}
+  const text=projectContext(g,r,actor,'按知识库核对退款',opts)
+  const first=await refs({run:'member'})
+  assert.equal(first.optimization.duplicates,1)
+  assert.equal(first.optimization.afterChars,chars(text))
+  assert.ok(first.items.every(v=>v.kind==='knowledge'))
+  projectContext(g,r,actor,'核对登录方式',{...opts,recordStats:false})
+  assert.deepEqual((await refs({run:'member'})).optimization,first.optimization)
+})
+
 test('deduplicate one passage across knowledge, delivery, team and repo while preserving all read evidence',async t=>{
   const {f,g,r,identity,memory,refs,publish}=setup(t)
   const body='退款按订单净额结算。🧭'.repeat(14)
