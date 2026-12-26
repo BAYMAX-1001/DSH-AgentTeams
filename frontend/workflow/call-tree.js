@@ -30,11 +30,14 @@ function chainOutcome(chain,projects,controls){
 // snapshot, while switching modes changes only the ordering and QA projections.
 const progressIndexes=new WeakMap()
 function progressIndex(data,mode){
-  let cache=progressIndexes.get(data)
-  if(!cache||cache.group!==data.group||cache.size!==data.group.length||cache.projects!==data.projects||
+  let cache=progressIndexes.get(data.group)
+  if(!cache||cache.session!==data.sessionId||cache.team!==data.team||cache.binding!==data.bindingId||
+    cache.members!==data.members||cache.peopleCount!==data.members.length||cache.leader!==data.leader||
+    cache.delegate!==data.groupDelegate||cache.contexts!==data.taskContexts||cache.count!==data.taskContexts?.length||
+    cache.size!==data.group.length||cache.projects!==data.projects||
     cache.jobs!==data.projects.length||cache.workflows!==data.workflows||cache.plans!==data.workflows?.length||
     cache.calls!==data.callChains||cache.records!==data.callChains?.length||cache.archive!==data.archivedPlans||
-    cache.controls!==data.workControls){
+    cache.controls!==data.workControls||cache.controlCount!==data.workControls?.length||cache.archivedCount!==data.archivedPlans?.length){
     const projects=new Map(data.projects.map(p=>[p.run,p]))
     const people=new Map(data.members.map(a=>[a.id,a]))
     const messages=new Map(),requests=new Map()
@@ -43,10 +46,13 @@ function progressIndex(data,mode){
       if(m.kind==='user')requests.set(m.run,m)
     }
     const controls=new Map((data.workControls||[]).map(row=>[row.anchor,row.mode]))
-    cache={group:data.group,size:data.group.length,projects:data.projects,jobs:data.projects.length,
+    cache={session:data.sessionId,team:data.team,binding:data.bindingId,leader:data.leader,
+      members:data.members,peopleCount:data.members.length,contexts:data.taskContexts,count:data.taskContexts?.length,
+      delegate:data.groupDelegate,controlCount:data.workControls?.length,archivedCount:data.archivedPlans?.length,
+      size:data.group.length,projects:data.projects,jobs:data.projects.length,
       workflows:data.workflows,plans:data.workflows?.length,calls:data.callChains,records:data.callChains?.length,
       archive:data.archivedPlans,controls:data.workControls,views:new Map(),index:{projects,people,messages,requests,controls}}
-    progressIndexes.set(data,cache)
+    progressIndexes.set(data.group,cache)
   }
   if(cache.views.has(mode))return cache.views.get(mode)
   const {projects,messages,controls}=cache.index

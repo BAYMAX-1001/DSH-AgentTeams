@@ -33,6 +33,27 @@ function reviewCompare105(data){
     hint('按原问题计。直答仅含负责人独立回复，协作包含点名、委派和多步计划。完成率与返工率只统计已完成、需核对或汇总失败的需求。模型重试不算返工，验收只统计明确结论。'),
     hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
 }
+const area115={question:'问答',document:'文档',investigate:'排查与调研',change:'开发与操作',other:'其他'}
+const size115={single:'简短',multiple:'多项或较长',complex:'多项长请求',unknown:'范围未知'}
+function ReviewSegments115({data}){
+  const [open,expand]=useState(false),[limit,more]=useState(10)
+  const rows=data.segments||[],ui=Object.entries(data.interfaceMs||{})
+  if(!rows.length&&!ui.length)return null
+  const latency=s=>s.n?s.median+' / '+s.p95+' 毫秒（'+s.n+' 项）':'未知'
+  return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
+    h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
+    open&&box('at-stack',
+      hint('耗时按中位数 / P95 展示。首次结果取直答或成员首份交付。界面耗时仅统计本标签页最近 128 次成功操作。'),
+      ...ui.map(([k,s])=>hint(({plan:'切到整体计划',qa:'切到问答轮次',jump:'定位主会话消息'})[k]+' · '+latency(s))),
+      !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
+      ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
+        h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
+        hint('完成 '+s.done+'/'+s.total+' 项 · 返工 '+s.reworked+' 项 · 人工操作 '+(s.actions==null?'未知':s.actions+' 次（记录 '+s.actionSamples+' 项）')),
+        hint('首次结果 '+latency(s.first)+' · 完成 '+latency(s.elapsed)),
+        hint('完成项平均 '+reviewTokens(s.meanTokens)+' · '+(s.estimated?'含补估 ':'')+reviewFee(s.meanFee)))),
+      limit<rows.length&&btn('查看后续分组',()=>more(n=>n+10),'border'),
+      hint('任务类型和规模根据原始要求的关键词、长度和分项数估算。人工操作只计已关联的任务控制、加时、验收等界面操作，聊天提醒和页面浏览不计入。')))
+}
 function ProjectReview59({profiles}){
   const [estimate,estimateAtCurrent]=useState(false)
   const [page,turnPage]=useState(0),size=20
@@ -52,7 +73,8 @@ function ProjectReview59({profiles}){
       if(current){
         const ua=globalThis.navigator?.userAgent||''
         const browser=['Edg','Chrome','Firefox','Version'].map(k=>ua.match(new RegExp(k+'/([0-9.]{1,40})'))).find(Boolean)
-        show({...r,preview:{...r.preview,browser:browser?.[0]||'未知'}})
+        show({...r,preview:{...r.preview,browser:browser?.[0]||'未知',
+          interfaceMs:typeof timings115==='function'?timings115(current):{}}})
       }
       else list(r.sessions)
     }).catch(e=>{if(active)report(e.message||'复盘暂时不可用')}).finally(()=>{if(active)load(false)})
@@ -88,6 +110,7 @@ function ProjectReview59({profiles}){
         result.rows.some(r=>r.estimated)&&hint('本次复盘及导出费用含现价补估，共 '+result.rows.filter(r=>r.estimated).length+' 项需求。'),
         line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
         reviewCompare105(result.preview.comparison),
+        h(ReviewSegments115,{data:result.preview}),
         ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
           line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
           hint('已完成 '+g.states.done+' 项 · 中位耗时 '+reviewTime(g.medianMs)+'（'+g.finishedSamples+' 项可计时） · 验收通过 '+g.passed+' 项 · 未通过 '+g.failed+' 项'),

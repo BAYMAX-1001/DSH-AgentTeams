@@ -51,8 +51,7 @@ export function remainingReview(control,row){
   const writes=log.checkpoint.writes
   if(writes?.drifted||log.checkpoint.blocked==='readChanged')return refuse(drift)
   if(out.unknown||log.unconfirmed||log.checkpoint.completedTools!==ledger.length||
-    (out.writes||writes)&&(!writes?.verified||writes.unconfirmed||writes.checked<1||
-      writes.changed+writes.unchanged!==out.writes))return refuse(missing)
+    writes&&(writes.unconfirmed||writes.changed+writes.unchanged!==out.writes))return refuse(missing)
   const reports=db.all(`SELECT c.request,c.ts,p.rowid id,m.version FROM group_progress_receipts c
     JOIN group_progress p ON p.run=c.run AND p.request=c.source
     LEFT JOIN group_marks m ON m.session=? AND m.item='p:'||p.rowid WHERE c.run=? ORDER BY c.request`,session,run)
@@ -67,6 +66,14 @@ export function remainingReview(control,row){
       UNION ALL SELECT 1 FROM group_mail WHERE srcRun=? OR dstRun=?
       UNION ALL SELECT 1 FROM messages WHERE thread=? AND json_extract(data,'$.kind') IN ('reply','intervention')`,
       run,run,run,run,thread))return refuse('原要求已变化，或已有补充、交接及回复，请核对完整记录。')
+  if(out.writes){
+    // Permit another snapshot comparison only when the original operation
+    // ledger is complete. A missing write proof can never be re-created.
+    out.recheckStamp=digest([ledger,writes,log.checkpoint.revision])
+    if(!writes?.verified||!Number.isSafeInteger(writes.checked)||writes.checked<1)
+      return refuse(log.checkpoint.writeIssue||'中断时未完成文件核验，请先只读复核。')
+  }
+  if(writes&&!out.writes)return refuse(missing)
   out.allowed=true
   return {...out,stamp:digest([run,thread,member,row.updated,anchor,input.seq,ledger,reports,writes])}
 }

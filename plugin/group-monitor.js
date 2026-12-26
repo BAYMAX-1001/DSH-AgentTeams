@@ -262,7 +262,9 @@ export class GroupMonitor{
       if(x.monitor)delete x.monitor.extension
       // File verification is an owner diagnostic. Tool status never grants
       // access to another member's write evidence or a reason to replay it.
-      if(x.monitor?.checkpoint)delete x.monitor.checkpoint.writes
+      if(x.monitor?.checkpoint){
+        for(const field of ['writes','writeIssue','recheckedAt','revision'])delete x.monitor.checkpoint[field]
+      }
       const report=p.progress?.at(-1)
       if(x.task!==null&&report&&(report.steps?.length||report.blocker)){
         x.lastReport={time:report.time,steps:report.steps||[],blocker:report.blocker||null}

@@ -2,6 +2,7 @@ import {assessReport} from './group-quality.js'
 import {impactTitle,impactReason} from './leader-cycle.js'
 import {conflictsFor,gapReason,gapsFor} from './leader-coordination.js'
 import {activeQuestion,requirementPoints,trackedPoints} from './summary-check.js'
+import {documentCheck} from './delivery-check.js'
 
 // A task has a single source of truth. Rebuild the short checklist from
 // plans, committed addenda, public dispatches and review edges on each read.
@@ -75,6 +76,37 @@ function planned(workflow,members){
 }
 
 const impactState=gate=>gate==='unmet'?status('done',impactReason(gate)):gate==='unknown'?waiting(impactReason(gate)):undefined
+// Report missing originals separately from missing *summary text*. Never
+// grant a rework option or guess which of several authors owns a gap.
+export function documentGap(payload,db,sid){
+  const {results,request,followups=[],priorResults=[]}=payload
+  if(payload.partial||payload.held||payload.awaitingUser?.length||payload.repair||payload.regression||
+    payload.impact||payload.leaderPlan||followups.some(f=>['cancel','hold'].includes(f.kind))||
+    results.some(r=>r.status!=='done'||r.reviewOf||r.decision))return
+  const deliveries=[...results,...priorResults]
+  let attachments=deliveries.flatMap(r=>r.attachments||[])
+  // Distinguish a second file from a renamed copy, just as the final
+  // completion check does. Never send internal file digests to the model.
+  if(db&&attachments.length>1)attachments=deliveries.flatMap(r=>(r.attachments||[]).map(f=>({...f,
+    digest:db.get('SELECT digest FROM group_media WHERE session=? AND run=? AND seq=? AND idx=? AND ref IS NULL',
+      sid,r.run,Number(r.source.slice(2)),f.index)?.digest})))
+  const gap=documentCheck([request,...followups.filter(f=>f.kind==='note').map(f=>f.text)],attachments)
+  if(!gap?.missing.length)return
+  let owners=results
+  if(results.length>1)owners=results.filter(r=>{
+    const own=documentCheck(r.task,r.attachments||[])
+    return own?.missing.length&&gap.missing.every(label=>!label.includes('份独立文档附件')&&
+      (own.missing.includes(label)||r.task.includes(label)))
+  })
+  const owner=owners.length===1?owners[0]:undefined
+  const target=owner?.actions?.includes('rework')&&!owner.checks?.some(c=>!c.passed)&&
+    !payload.coordination?.conflicts?.length?owner:undefined
+  const next=target?'确认原分工包含所缺文件后，仅退回该成员补交，保留已有成果。':
+    '核对实际附件、分工和权限，说明缺口，不重复派发或宣称交付齐全。'
+  for(const r of results)if(r===target||!target)r.decisionHint=next
+  return {...gap,missing:gap.missing.slice(0,5),...target?{run:target.run}:{},next}
+}
+
 // Feed only real, same-anchor obligations back to the reviewer. The
 // proposal from group_intent is advisory and never goes to a worker.
 export function receiptTasks(payload){
@@ -95,6 +127,11 @@ export function receiptTasks(payload){
         blocked(r.receipt?.advice||'这项分工暂不能继续',next)}
   })
   const next=(source,title,owner,reason)=>items.push({id:source+':'+title,source,title,owner,...pending(reason)})
+  if(payload.documentGap){
+    const {run,reason,next}=payload.documentGap
+    items.push({id:payload.anchor+':files',source:payload.anchor,title:'核对交付文件',
+      owner:results.find(r=>r.run===run)?.member||'负责人',...blocked(reason,next)})
+  }
   if(impact){
     const title=impactTitle(impact.target,impact.similar)
     items.push({id:impact.source+':'+title,source:impact.source,title,owner:results.length===1?results[0].member:undefined,

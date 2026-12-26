@@ -607,8 +607,9 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
             ' · 不可用 '+summary.items.filter(x=>x.status==='unavailable').length),
           summary.drift&&box('at9-error','与上次验收时的资料不一致，请核对受影响的步骤。'),
           summary.partial&&box('at9-error','仅列出最近 200 条引用，其余请在分工资料中核对。'),
-          ...summary.items.map(x=>h('div',{key:x.id,className:'at9-plain'},x.name,' · ',x.version,
-            x.status==='changed'?' → '+x.current:x.status==='current'?x.read?' · 已读':x.provided?' · 已提供':' · 仅定位':'')),
+          ...summary.items.map(x=>h('div',{key:x.id,className:'at9-plain'},x.node?x.node+' · ':'',x.name,x.version?' · '+x.version:'',
+            x.status==='changed'?' → '+x.current:x.status==='current'?x.read?' · 已读':x.provided?' · 已提供':' · 仅定位':'',
+            x.downstream?.length?' · 核对下游分工 '+x.downstream.join('、'):'')),
           ...summary.edges.map((e,i)=>h('div',{key:i,className:'at9-subtle'},e.from,' → ',e.to,' · ',e.kind,' · ',e.confidence))),
         f.changes?.length>0&&h('details',null,h('summary',null,'需求变更 · '+f.changes.length),
           ...f.changes.map(c=>h('div',{className:'at9-plain',key:c.seq},'#'+c.seq+' · '+c.from+' · '+format(c.at)+'\n'+
@@ -637,6 +638,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const available=!past&&!w.focus&&!w.held
     return box('at26-fields',
       !past&&w.focus?.phase===pinned&&w.held!=='本次工作已停止'&&reviewStep(),
+      frame.discussion&&box('at9-subtle','步骤追问 · 仅供回看，不改变验收依据。需要更改要求时，请登记变更。'),
       (available||frame.source)&&box('at9-links',
         available&&claim('持续跟进本步骤',()=>stepAction('followStep'),false,!!conflict),
         frame.source&&claim('定位到主会话',()=>locate43(sid,data,frame.source,true),true)),
@@ -758,6 +760,9 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
     requirements(),
+    !previewing&&!inactive&&w.tasks.some(t=>t.run&&!t.supersededBy)&&h(PlanMaterialVersions,{
+      key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
+      sid,data,w,who}),
     !previewing&&stageControl(),
     w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
     started&&h('div',{className:'at9-subtle',role:'status'},started),
@@ -816,4 +821,41 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           ask.op==='removeTemplate'?'确认移除这份团队模板？':'确认丢弃待确认的草案？已启动的工作会保留。',
           box('at9-links',btn('确认',()=>act({...ask,name}),'at9-primary',pending||ask.op==='saveTemplate'&&!name.trim()),
             claim('取消',()=>confirm(null),true))))))
+}
+
+function PlanMaterialVersions({sid,data,w,who}){
+  const [view,show]=useState(null),request=useRef(0)
+  const inspect=async()=>{
+    const n=++request.current
+    show({loading:true})
+    try{
+      const result=await api('groupWorkflow',{session:sid,bindingId:data.bindingId,team:data.team,
+        id:w.id,version:w.version,op:'materialImpact'})
+      if(request.current===n)show({result})
+    }catch(e){if(request.current===n)show({error:e.message||'核对失败，请重试。'})}
+  }
+  const report=view?.result
+  return h('details',{className:'at63-graph','data-material-versions':'',onToggle:e=>{
+    if(e.currentTarget.open)inspect()
+    else{request.current++;show(null)}
+  }},h('summary',null,'资料版本与下游影响'),
+  view?.loading&&h('div',{className:'at9-subtle',role:'status'},'正在核对资料版本…'),
+  view?.error&&box('at9-error',view.error),
+  view&&!view.loading&&box('at9-row',
+    span('at9-fill',report?.affected.length?'建议核对分工 · '+report.affected.join('、'):'仅核对当前分工，不改变进度或验收结果。'),
+    btn('重新核对',inspect,'at9-link')),
+  report&&box('at26-fields',
+    report.partial&&box('at9-error','仅列出最近 200 条使用记录，其他资料请在分工中核对。'),
+    !report.sources.length?box('at9-subtle','当前分工还没有资料使用记录。'):
+      box('at9-subtle','仅提供表示系统附带了资料。已读表示成员调用工具读取过内容。版本一致仍需按验收条件核对。'),
+    ...report.sources.map((x,i)=>h('div',{key:i,className:'at63-prior'},
+      h('strong',null,x.name,x.ordinal?' · 第 '+x.ordinal+' 版':''),
+      box('at9-subtle',x.producer?'交付分工 '+x.producer+' · ':null,x.source,
+        x.status==='changed'?' · 当前版本 '+x.current:''),
+      ...x.uses.map((u,j)=>h('div',{className:'at9-plain',key:j},u.phase===u.node?'':u.phase+' / ',
+        u.node,' · ',who(w.tasks.find(t=>t.id===u.node)?.member),' · ',
+        u.status==='unavailable'?'不可核对':(u.read?'已读 ':'仅提供 ')+u.version+(u.partial?'（部分）':'')+
+        (u.status==='changed'?' · 已变化':''))),
+      x.downstream.length>0&&box('at9-error','需核对的下游分工 · '+x.downstream.join('、')),
+      x.aligned?.length>0&&box('at9-subtle','独立验证读取了相同版本 · '+x.aligned.join('、'))))))
 }

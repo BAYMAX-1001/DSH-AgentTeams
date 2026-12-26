@@ -1,3 +1,5 @@
+import {documentCheck,isDocument} from './delivery-check.js'
+
 // Guard obvious sensitive instructions before sharing anything with a new
 // member. Tool restrictions apply independently of this conservative check.
 export const sensitive=/(?:密码|私钥|密钥|口令|验证码|凭据|身份证|银行卡|敏感资料|机密|对外发送|发送邮件|发邮件|发消息给|付款|支付|转账|下单|删除文件|清空目录|正式发布|部署|上线|推送代码|合并代码|\b(?:password|credential|secret|api[_ -]?key|access[_ -]?token|deploy|publish|git\s+(?:push|commit)|send\s+(?:an?\s+)?(?:email|message))\b)/i
@@ -13,22 +15,30 @@ const information=/介绍|解释|讲解|说明一下|科普|怎么看|有什么|
 const research=/资料查询|资料整理|查找|查询|查一?下|搜一?下|搜集|收集|梳理|调研|分析|整理.{0,30}(?:资料|清单)|研究一下|\b(?:research|look up)\b/iu
 const document=/文章|文案|短文|故事|小说|诗歌|撰写|写一(?:篇|首|段|份|封)|写个|写下|写作|创作|润色|翻译|摘要|总结|概括|研究报告|分析报告|(?:写|整理|输出|生成|编制|起草|制作|提供|给出).{0,36}(?:文档|说明|手册|指南|方案|简报|报告|清单|纪要|稿件|教程|表格|文件|\.md\b)|\b(?:summari[sz]e|translate|draft)\b/iu
 const investigate=/排查|定位|调查|查明|查清|只读核查|核对.{0,30}(?:依据|差异|原因)|查找.{0,16}(?:根因|原因)|\b(?:diagnose|investigate)\b/iu
+const caseDocument=/(?:编写|撰写|写|设计|生成|提供|补交|输出|交付|整理|制定|编制|给出|创建)[^。！？\n]{0,80}?(?:测试|回归)用例/u
+const runCase=/(?:执行|启动|跑|运行|验证|调试)(?:一下|一遍|一轮|这些|全部|上述|所有|该)?(?:测试|回归)?用例|(?:用例|并|再|后|然后|接着|同时)(?:直接|自动|立即|一起)?(?:执行|跑)/u
 const fileRequested=/(?:生成|写入|保存|交付|提供|输出|导出|创建).{0,45}(?:文件|附件|下载|\.md\b|\.docx?\b|\.pdf\b|\.xlsx?\b|Word\b|PDF\b|Excel\b)|deliverables[\\/]/iu
 const unresolved=/待(?:你|您|用户|人工|补充|确认|审批|核实|修复|验证)|需要(?:你|您|用户|人工)|请(?:先|你|您|用户)?(?:确认|补充|提供|选择|批准|授权|决定|验收)|能否提供|无法(?:完成|核实|继续|获取|确认|判断|验证|访问|执行)|证据(?:不足|不完整|缺失|冲突)|缺乏依据|仍需(?:确认|核对|提供|补充|验证)|做不到|已中止|未(?:完成|通过|交付|执行|验证|获授权|能确认)|缺少.{0,8}(?:权限|授权|证据|资料|数据)|权限不足|尚未|结论(?:冲突|不一致)|(?:测试|自测|验证|回归)(?:未通过|失败)|是否(?:继续|同意|批准)|^(?:收到|知道了|明白|好的|已委派|已安排|已记录|记下来了|稍等|完成了?|已完成|已交付|通过|没问题|ok)[。！!…]*$/iu
 const claimedAction=/(?:已经?|实际|成功)(?:执行|操作|完成)?(?:了)?(?:修改|变更|修复|写入|提交|发布|部署|推送|登录|删除|外发|付款|发送|重启|运行|执行测试)/u
 const reportedTest=/(?:回归|测试|自测|用例|验证|pytest|node --test|npm test).{0,32}(?:通过|成功|一致|\bpassed\b)/iu
-const partialTest=/(?:回归|测试|自测|用例|验证).{0,16}(?:部分通过|[1-9]\d*\s*(?:项|个)?失败|0\s*(?:项|个)?通过)/u
+const partialTest=/(?:回归|测试|自测|用例|验证).{0,32}(?:部分通过|没(?:有)?(?:全部|完全)?通过|不通过|未通过|[1-9]\d*\s*(?:项|个)?失败|(?<!\d)0\s*(?:项|个)?通过)|\b[1-9]\d*\s+failed\b/iu
 const privateValue=/(?:密码|令牌|密钥|口令|验证码|凭据|token|password|secret)\s*(?:为|是|[:=：])\s*[\w@!$.-]+|bearer\s+\S+|sk-[a-zA-Z0-9_-]{8,}/iu
 
 // Remove narrowly scoped prohibitions and noun phrases, never a following
 // clause. “介绍登录原理，然后登录” still contains an actual login request.
 function actions(text){
+  // An explanation of something that already happened is not a command.
+  // Keep the rest of the sentence so "然后发布" remains restricted.
+  text=text.replace(/((?:为什么|为何|分析|解释|讲解|说明|请问)(?:一下)?(?:正式|版本|项目|系统|网站|应用|产品)?)发布(?=后|以后|之后|的?(?:流程|机制|步骤|原理|失败|问题))/gu,'$1')
+    .replace(/^(\s*(?:版本|项目|系统|网站|应用|产品)?)发布(?=(?:后|以后|之后)[，, ]*(?:为什么|为何))/u,'$1')
+  if(caseDocument.test(text)&&!runCase.test(text))text=text.replace(/(?:回归|单元|集成|自动化)?(?:测试|回归)用例/gu,'用例')
   return text.replace(/(?:不(?:要|得|用|需|许|可|必)?|无需|禁止|勿|别)(?:再|去|进行|实际)?(?:修改|改动|改代码|写入|修复|执行|运行|部署|上线|测试|验证|提交|登录|发布|外发|对外操作)/gu,'')
     .replace(/(?:自动化|单元|集成|端到端|性能|回归)?测试(?=的?(?:原理|方法|优缺点|优劣|优势|劣势|区别|方案|指南|流程|概念|框架|作用|意义|策略|工具|用例设计))|(?:登录|验证|运行|配置|实现|开发|部署|上线|修改|修复)(?=的?(?:原理|方式|机制|过程|流程|思路|建议|方案|指南|方法|失败|问题|异常|报错|历史|原因|风险|步骤|优缺点|优劣|区别))|(?:账号|身份|双重|双因素)验证/gu,'')
 }
 const risky=t=>manual.test(t)||sensitive.test(t)||restricted.test(t)||privateValue.test(t)
 function classify(text){
-  const action=actions(text),doc=document.test(text)
+  const action=actions(text),doc=document.test(text)||caseDocument.test(text)||
+    /(?:交付|补交|创建|编写).{0,40}(?:清单|文档|手册|文件|报告|\.md\b)/iu.test(text)
   if(change.test(action)||check.test(action))return 'development'
   if(investigate.test(action))return 'diagnosis'
   if(doc)return 'document'
@@ -49,8 +59,8 @@ export function loginExplanation(request,text){
     !privateValue.test(text)&&!sensitive.test(text.replace(/密码(?:校验|验证)|(?:校验|验证)密码/gu,''))
 }
 
-const documentFile=m=>m.media?.some(f=>f.bytes>0&&m.fileVersions?.[f.index]&&
-  /\.(?:md|mdx|txt|rst|docx?|pdf|rtf|odt|pptx?|xlsx?|csv|tsv)$/iu.test(f.name))
+export const documentFiles=m=>m&&!m.deleted&&!m.edited?
+  m.media?.filter(f=>Number.isSafeInteger(m.fileVersions?.[f.index])&&m.fileVersions[f.index]>0&&isDocument(f))||[]:[]
 const incomplete=m=>!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text)||unresolved.test(m.text.trim())
 const waiting=m=>m.intent?.requiresConfirmation||['confirm','held','cancelled','expired'].includes(m.intent?.state)||
   m.scheduler?.state==='blocked'||m.followup?.blockedReason||m.followup?.restorable||m.followup?.canCancelRegression
@@ -61,24 +71,28 @@ const reasons={
   development:'有本地操作回执、验证报告和负责人核对记录。'
 }
 
-export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map()){
+export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map(),originals,verifyPeer){
   const kind=classify(prompt.text)
-  const hold=reason=>({kind,automatic:false,reason})
+  let documents
+  const hold=reason=>({kind,automatic:false,reason,...documents&&{documents}})
   const requests=[prompt,...additions.filter(m=>m!==prompt)]
   if(requests.some(m=>m.edited||m.deleted||!m.text||m.text.length>4000||waiting(m)||risky(actions(m.text))))
     return hold('要求中有人工确认、受限操作或尚未解决的事项。')
+  const outputs=originals||[...documentFiles(answer),...live.flatMap(p=>documentFiles(byRun.get(p.run)?.reply))]
+  documents=documentCheck(requests.filter(m=>m===prompt||m.followup?.kind!=='question').map(m=>m.text),outputs)
+  if(documents?.missing.length)return hold(documents.reason)
   if(kind==='unknown')return hold('需核对原要求和交付范围。')
   if(prompt.leaderTasks?.items.some(i=>!['done','cancelled'].includes(i.state))||
     prompt.leaderPlan&&!prompt.leaderPlan.accepted)return hold('还有未完成的步骤或待核对的依据。')
   const dev=kind==='development',doc=kind==='document',edits=dev&&change.test(actions(prompt.text))
-  const file=doc&&requests.some(m=>fileRequested.test(m.text))
+  const file=doc&&(documents||requests.some(m=>fileRequested.test(m.text)))
   if(requests.some(m=>other.test(actions(m.text))&&!(file&&!other.test(actions(m.text).replace(/写文件|写入|保存到/gu,'')))||
     !dev&&(m.intent?.explicitRepair||classify(m.text)==='development')))
     return hold('请核对实际操作范围和授权。')
   const outputRisk=m=>privateValue.test(m.text)||sensitive.test(m.text)&&!loginExplanation(prompt.text,m.text)||
     !dev&&claimedAction.test(m.text)
   if(incomplete(answer)||answer.formerLeader||outputRisk(answer))return hold('汇总中仍有疑问、受限内容或缺少明确结论。')
-  let published=documentFile(answer),tested=false,changed=false
+  let tested=false,changed=false,peer=false
   for(const p of live){
     const x=p.execution,review=x?.leaderReview,record=byRun.get(p.run)
     const task=record?.input,reply=record?.reply,ops=operations.get(p.run)
@@ -93,16 +107,17 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
     if(ops?.unknown||(p.receipt?.toolCount||0)>(ops?.total||0)||ops?.documents&&!doc||
       !edits&&ops?.written!=null||!dev&&ops?.tested!=null)
       return hold('有受限、未证实或超出本次要求的操作。')
-    const attached=documentFile(reply)
-    if(ops?.documents&&!attached)return hold('尚未收到对应的文档附件。')
-    published||=attached
+    if(ops?.documents&&!documentFiles(reply).length)return hold('尚未收到对应的文档附件。')
     if(kind==='diagnosis'&&(!(ops?.reads||evidence.test(reply.text))||review?.action!=='accept'))
       return hold('缺少定位依据或负责人核对记录。')
     if(dev){
       if(review?.action!=='accept')return hold('缺少负责人对修改和验证结果的核对。')
       if(ops?.written!=null){
-        if(!ops.changes||!(ops.lastTest>ops.lastWrite&&ops.tested>=ops.written))
-          return hold('修改后没有同一分工的有效测试回执。')
+        if(!ops.changes)return hold('没有可核对的实际改动。')
+        if(!(ops.lastTest>ops.lastWrite&&ops.tested>=ops.written)){
+          if(!verifyPeer?.(p))return hold('修改后缺少本分工的测试回执，或其他成员测试的交付版本无法核实。')
+          peer=true
+        }
         changed=true
       }
       if(ops?.tested!=null){
@@ -112,9 +127,9 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
       }
     }
   }
-  if(file&&!published)return hold('要求交付文件，尚未收到可核对的文档附件。')
+  if(file&&!outputs.length)return hold('要求交付文件，尚未收到可核对的文档附件。')
   if(dev&&(!tested||edits&&!changed))return hold('缺少实际改动或验证证据。')
-  return {kind,automatic:true,reason:reasons[kind]}
+  return {kind,automatic:true,reason:peer?'另一位成员已测试同一交付版本，负责人已核对双方结果。':reasons[kind],...documents&&{documents}}
 }
 
 export function finishWithoutReview(...args){

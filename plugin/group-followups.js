@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
-import {cycleIntent,cyclePlan,explicitRepair,impactIntent,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
+import {cycleIntent,cyclePlan,explicitRepair,impactIntent,impactTitle,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
@@ -38,6 +38,14 @@ export function followIntent(raw){
   if(!text||!pin&&/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/.test(text))return
   const impact=impactIntent(text)
   if(impact)return {...impact,pin:pin?.[1]}
+  // A question about a similar case is a question for the leader, not
+  // authorization for another investigation. Only the full imperative above
+  // may request a read-only investigation.
+  if(/[?？]$/u.test(text)&&impactIntent(text.slice(0,-1)))return {kind:'question',pin:pin?.[1],question:true}
+  // Split follow-up questions only after attempting a full instruction.
+  // “查明后修复。再跑一遍测试” is one order, not an unattended second step.
+  const direct=explicitRepair(text)
+  if(direct)return {kind:'repair',pin:pin?.[1],question:false,...direct.regression&&{regression:true}}
   const clauses=text.split(/[。！!；;\n]+|[，,](?=顺便|另外还|同时|还有|再确认)/u).map(s=>s.trim()).filter(Boolean)
   const compact=clauses[0]?.replace(/[\s，,]/g,'')||''
   // Only a complete imperative suffix grants a second hand-off. Do not
@@ -153,7 +161,7 @@ export class GroupFollowups{
       intent.kind==='investigate'&&!!readIntent(requestOf(inputs.get(matches[0])||{})))
     const selected=matches.length===1&&!!(intent.pin||safeTopic&&(matches[0]===previous||matches[0]===prior?.anchor))
     const anchor=selected?matches[0]:null
-    return {sid,binding,source,choices:intent.pin?matches:choices,anchor,kind:intent.kind,digest:digestOf(m),regressionOnly:intent.regressionOnly}
+    return {sid,binding,source,choices:intent.pin?matches:choices,anchor,kind:intent.kind,digest:digestOf(m),regressionOnly:intent.regressionOnly,media:mediaOf(m).length>0}
   }
   claim(session,m){
     this.group.intents?.claim(session,m,requestOf(m))
@@ -483,6 +491,12 @@ export class GroupFollowups{
         sid,binding,source).changes===1,stale)
     }else if(p.op==='cancel'){
       need(['pending','held','choose'].includes(row.state)&&!row.note,stale)
+      if(row.state==='pending'&&['question','note'].includes(row.kind)){
+        // A question already included in the reviewer's notice cannot be
+        // withdrawn from that notice by a stale button in another tab.
+        const open=this.db.all("SELECT state FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state IN ('pending','sent')",sid,binding,row.anchor)
+        need(open.length>0&&open.every(d=>d.state==='pending'),stale)
+      }
       this.db.sql("UPDATE group_addenda SET state='cancelled' WHERE session=? AND binding=? AND source=?",sid,binding,source)
     }else{
       need(p.op==='select'&&row.state==='choose'&&JSON.parse(row.choices).includes(p.anchor)&&inputs.has(p.anchor)&&
@@ -500,6 +514,9 @@ export class GroupFollowups{
     for(const p of data.projects)if(p.dispatchState&&p.anchor&&messages.has(p.anchor))
       messages.get(p.anchor).issueCode=hash(p.anchor).slice(0,10)
     const rows=this.rows(sid,binding)
+    // Don't offer a stale target that the admission check will refuse.
+    const selectable=rows.some(r=>r.state==='choose')?new Set(this.active(sid,binding)):null
+    if(selectable)for(const p of data.projects)if(p.dispatchState==='sent')selectable.delete(p.anchor)
     const plans=new Map(rows.filter(r=>r.anchor&&['repair','investigate'].includes(r.kind)).map(r=>[r.anchor,r]))
     for(const p of data.projects){
       const row=plans.get(p.anchor)
@@ -525,11 +542,12 @@ export class GroupFollowups{
       m.followup={anchor:row.anchor,kind:row.kind,label:labels[row.kind],state,nextRun:row.nextRun,note,
         ...intent?.check?{check:true,label:'只读核查'}:{},
         ...impactFields(intent),
+        ...intent?.impact&&{label:impactTitle(intent.impact,intent.similar)},
         ...['unmet','unknown'].includes(state)&&{label:impactReason(state)},
         question:intent?.question,regression:intent?.regression,regressionOnly:intent?.regressionOnly,
         ...intent?.regression?this.regressionStatus(row):{},
         restorable:this.restorable(row)||undefined,
-        choices:row.state==='choose'?JSON.parse(row.choices).filter(a=>messages.has(a)&&!messages.get(a).deleted):undefined}
+        choices:row.state==='choose'?JSON.parse(row.choices).filter(a=>selectable.has(a)&&messages.has(a)&&!messages.get(a).deleted&&!messages.get(a).edited):undefined}
     }
   }
 }

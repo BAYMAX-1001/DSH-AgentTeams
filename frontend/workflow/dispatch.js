@@ -48,6 +48,7 @@ function SessionProgress97({sid,data,policy=data.dispatchPolicy,applied}){
   const lock=useRef(false)
   const change=async progress=>{
     if(lock.current||progress===policy.progress)return
+    const measured=typeof timer115==='function'&&timer115(data,progress)
     lock.current=true;setBusy(progress);warn('')
     try{
       const next=await api('groupWorkflow',{op:'progressMode',session:sid,bindingId:data.bindingId,team:data.team,
@@ -56,6 +57,7 @@ function SessionProgress97({sid,data,policy=data.dispatchPolicy,applied}){
       // switch on serializing a second copy of the entire conversation.
       if(applied&&next?.progress===progress&&next.version!=null)applied(next)
       else await refresh(sid,true)
+      if(measured&&typeof requestAnimationFrame==='function')requestAnimationFrame(measured)
     }catch(e){warn(e.message||'切换失败，请刷新后重试。')}
     finally{lock.current=false;setBusy(false)}
   }

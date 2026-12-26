@@ -82,9 +82,14 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const now=Date.now(),since=live&&activity.since&&now-activity.since
     const silent=live&&!activity.operations&&activity.lastSignalAt&&now-activity.lastSignalAt
     const receipts=activity?.operations&&workerReceipts107(activity)
-    const advice=live&&activity.notice&&workerAdvice107(activity,now)
+    const advice=live&&activity.notice?workerAdvice107(activity,now):
+      visible&&['blocked','interrupted'].includes(p.status)&&p.receipt?.state!=='replaced'&&
+        (p.receipt?.mayRecheckWrites&&!monitor?.checkpoint?.writes?.verified?
+          '文件待核验。展开执行日志，选择「重新核验文件」。':monitor?.checkpoint?.next)
     const when=t=>t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
-    const progress=live?activity.action:visible&&!activity&&(report?.text||monitor?.detail)
+    const progress=live?activity.headline||activity.action:
+      visible&&p.status==='queued'&&p.execution?.upstream?.length&&!p.receipt?.paused?'等待依赖 · '+(p.execution.reason||'等待上游交付'):
+      visible&&!activity&&(report?.text||monitor?.detail)
     const update=live&&(report?.text?'上次汇报 '+when(report.time)+' · '+roundExcerpt37(report.text):
       !receipts&&last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
     const label=p.receipt?.label||p.execution?.label||statusName(p.status)

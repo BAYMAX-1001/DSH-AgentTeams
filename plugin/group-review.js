@@ -7,6 +7,7 @@ import {informational,loginExplanation,sensitive} from './completion-policy.js'
 import {dshMode} from './group-dispatch.js'
 import {conflictsFor,gapsFor,recheckText} from './leader-coordination.js'
 import {mainModel} from './group-model.js'
+import {isDocument} from './delivery-check.js'
 
 const stale='回执、原请求或分工已变化，请按当前结果向用户说明。'
 const blocked='此项不能继续委派，请向用户说明缺少的信息、授权或核对事项。'
@@ -94,6 +95,20 @@ export class GroupReview{
         if(checks.length)data.checks=checks
         result.push(data)
       }
+    }
+    // A narrowly requested supplement preserves the original files, not
+    // the old verdict, text or a new permission to access prior history.
+    for(const {run} of batch){
+      const spec=this.spec(run),source=spec?.retainDocuments
+      if(!source||spec.refs?.length!==1||!this.group.workflow.replay.unchanged(sid,source))continue
+      const original=spec.refs[0]
+      if(!this.db.get("SELECT 1 FROM group_leader_reviews WHERE run=? AND nextRun=? AND action='rework'",original,run))continue
+      try{
+        const [row]=this.sources({run,parentSession:sid,snap},spec)
+        if(source!=='m:'+row.answer.seq)continue
+        const attachments=this.group.media.delivery(sid,original,row.answer.seq)?.attachments?.filter(isDocument)
+        if(attachments?.length)result.push({source,run:original,attachments,filesOnly:true})
+      }catch(e){if(!(e instanceof Notice))throw e}
     }
     return result
   }
@@ -370,6 +385,9 @@ export class GroupReview{
       if(revision){
         const gaps=gapsFor(this.checks(row,result,spec))
         if(gaps)next.recheck=gaps
+        if(!gaps&&!spec.cycle&&!spec.reviewOf&&notice.source.supplementRun===run&&
+          /^(?:只|仅)补交/u.test(reason)&&result.attachments?.some(isDocument)&&
+          workflow.replay.unchanged(sid,result.source))next.retainDocuments=result.source
       }
       next.round=spec.round+1
       if(spec.cycle){
@@ -405,7 +423,8 @@ export class GroupReview{
         repair?requestLabel+'针对原排查问题执行修复并做'+(repair.regression?'必要自测':'回归验证')+'。'+
           (veto(member,'write',{})&&veto(member,'edit',{})?'本成员仅只读，禁止修改。仅提供修复建议和验证方法，明确标记未执行，不能声称已修复。':
           '先确认上游结论，仅修改必要文件。证据或权限不足就停止并说明，禁止对外操作。'):
-        retry?input.text:(revision?'仅修正以下失败项，交付修订版：':action==='review'?'独立复核：':'根据上游交付继续完成：')+reason
+        retry?input.text:(next.retainDocuments?'保留上轮已交付的文件，仅补交缺少的文档。要求：':
+          revision?'仅修正以下失败项，交付修订版：':action==='review'?'独立复核：':'根据上游交付继续完成：')+reason
       const key=JSON.stringify(repair?.impact?['leader-review','impact',run,repair.source]:repair?['user-repair',run,repair.source]:['leader-review',action,run])
       const approval=workflow.replay.approvals(run)||workflow.replay.approvals(target.run)||!!repair&&next.refs.some(id=>workflow.replay.approvals(id))
       tasks.push({member,text,request:key,spec:next,approval,replace,previous:run,

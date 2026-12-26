@@ -5,8 +5,8 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-export class Notice extends Error {}
-export function need(ok, text) { if (!ok) throw new Notice(text) }
+import {Notice,need} from './notice.js'
+export {Notice,need}
 export function field(s, max, optional = false) {
   need(typeof s === 'string' && s.trim().length <= max && (optional || s.trim()), '请填写必填项，且不超过 ' + max + ' 个字符')
   return s.trim()

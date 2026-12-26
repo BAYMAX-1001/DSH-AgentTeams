@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {join,relative,resolve} from 'node:path'
 import {need,field} from './store.js'
@@ -166,7 +167,13 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
         {...options,...row.category==='uploads'?{partial:true}:row.text&&{bodyId:fingerprint(row.text)}})
     },
     delivery(key,index,name,stamp,text,reason,options){
-      return record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text,reason,options)
+      // The message revision alone (often 0) is not a file revision. Pin the
+      // original immutable publication, never a forwarded copy or a local path.
+      const file=text&&/^m:\d+$/.test(key)&&group.db.get(
+        "SELECT digest FROM group_media WHERE session=? AND seq=? AND seq>0 AND idx=? AND name=? AND ref IS NULL AND parents='[]'",
+        r.session,Number(key.slice(2)),index,name)
+      return record({kind:'delivery',key,index,name,stamp,...file&&{fileDigest:file.digest},
+        source:'交付中心 · '+key},text,reason,options)
     }}
 }
 
@@ -308,29 +315,67 @@ export async function projectReferences(room,p){
 
 // Revalidate only on explicit stage review and transition, never on every UI poll.
 // No body, path from withdrawn resources or caller-supplied run is returned.
-export function stageReferences(group,r,runs,anchors,attachments){
+export function stageReferences(group,r,runs,anchors,attachments,assignments){
   const db=group.db
   const rows=db.all(`SELECT id,actor,entry,read,run,anchor FROM project_references WHERE scope=? AND
     (run IN (SELECT value FROM json_each(?)) OR (run='' AND anchor IN (SELECT value FROM json_each(?))))
+    ${assignments?"AND ((read=1 AND json_extract(entry,'$.readAt')>0) OR json_extract(entry,'$.window') IS NOT NULL)":''}
     ORDER BY at DESC,rowid DESC LIMIT 201`,scope(r),JSON.stringify(runs),JSON.stringify(anchors))
   if(!rows.length)return {items:[],edges:[],stamp:'',partial:false}
   const selection=resourcesFor(group.room,r)||empty,repos=sourceRepos(group.room,r,selection)
   const snap=db.snapshot(r.team),agents=snap.agents
-  const versions=[],live=new Map(),items=[]
+  const versions=[],live=new Map(),items=[],sources=new Map(),verified=new Map()
   for(const row of rows.slice(0,200)){
+    const task=assignments?.get(row.run)
+    if(assignments&&task?.member!==row.actor)continue
     const entry=JSON.parse(row.entry),actor=agents.find(a=>a.id===row.actor)
     let current
-    const status=!actor?.enabled||gate(db,snap,actor)||!group.workflow.replay.unchanged(r.session,row.anchor)?'unavailable':
+    let status=!actor?.enabled||gate(db,snap,actor)||!group.workflow.replay.unchanged(r.session,row.anchor)?'unavailable':
       state(group,r,actor,selection,entry,repos,attachments,value=>{current=value})
+    const origin=entry.kind==='delivery'&&status!=='unavailable'&&attachments.find(m=>m.key===entry.key&&!m.deleted)
+    if(origin&&entry.fileDigest){
+      const media=group.media.sources.get(origin)?.[entry.index]
+      const digest=entry.fileDigest
+      if(media?.digest!==digest||media.ref||media.run!==origin.run)status='unavailable'
+      else{
+        if(!verified.has(digest)){
+          const data=db.get('SELECT data FROM group_media_data WHERE session=? AND digest=? AND length(data)=?',r.session,digest,media.bytes)?.data
+          verified.set(digest,!!data&&createHash('sha256').update(data).digest('hex')===digest)
+        }
+        if(!verified.get(digest))status='unavailable'
+      }
+    }
     const visible=status!=='unavailable'
     const proof=evidence({...row,entry})
     const item={id:row.id,status,...visible?proof:{provided:false,read:false},run:row.run,kind:entry.kind,
       name:visible?entry.name:'资料已不可用',version:visible?versionLabel(entry.stamp):'',
       current:visible?versionLabel(current):'',source:visible?entry.source:''}
+    if(origin&&entry.fileDigest&&status==='current')item.version=item.current=entry.fileDigest.slice(0,10)
+    if(task){
+      item.node=task.node
+      item.dependency=proof.read
+      if(visible){
+        // Never merge namesakes from different repositories, messages or
+        // attachment slots. Keep paths, raw stamps and private IDs server-side.
+        const key=entry.kind==='knowledge'?['knowledge',entry.key]:entry.kind==='delivery'?
+          ['delivery',entry.key,entry.index]:['file',entry.repo,entry.root,entry.name]
+        const identity=JSON.stringify(key)
+        if(!sources.has(identity))sources.set(identity,row.id)
+        item.material=sources.get(identity)
+        if(origin){
+          const ordinal=origin?.fileVersions?.[entry.index]
+          if(Number.isSafeInteger(ordinal)&&ordinal>0){
+            item.ordinal=ordinal
+            if(origin.kind==='reply'&&entry.fileDigest)item.producer=assignments.get(origin.run)?.node
+          }
+        }
+      }
+    }
     items.push(item)
     if(status==='current')live.set(row.id,item)
-    versions.push([row.id,status,current,proof.read,proof.provided])
+    versions.push([row.id,status,current,proof.read,proof.provided,...entry.fileDigest?[entry.fileDigest]:[]])
   }
+  if(assignments)return {items,partial:rows.length>200}
   const ids=JSON.stringify([...live.keys()])
   const edges=db.all(`SELECT src,dst,kind,confidence FROM project_reference_edges
     WHERE src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))

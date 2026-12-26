@@ -13,17 +13,26 @@ export class WorkflowTurns{
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_workflow_turns('+
       'session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,source TEXT NOT NULL,'+
       'workflow TEXT,phase TEXT,PRIMARY KEY(session,binding,team,source))')
+    // Display-only questions are not part of the stage's acceptance digest,
+    // document, hand-off, permissions or the next member's context.
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_step_questions('+
+      'session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,source TEXT NOT NULL,'+
+      'workflow TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(session,binding,team,source))')
   }
   resolve(sid,binding,team,plans,messages){
     const rows=this.db.all('SELECT * FROM group_workflow_turns WHERE session=? AND binding=? AND team=?',sid,binding,team)
     const manual=new Map(rows.map(r=>[r.source,r]))
+    for(const q of this.db.all('SELECT * FROM group_step_questions WHERE session=? AND binding=? AND team=?',sid,binding,team)){
+      if(!manual.has(q.source))manual.set(q.source,{...q,discussion:true})
+    }
     const ids=new Map(plans.map(w=>[w.id,w]))
     const links=new Map()
     for(const m of messages){
       if(!human(m))continue
       const stored=manual.get(m.key),w=ids.get(stored?.workflow),id=stored?.phase
       if(!w||w.anchor===m.key||!valid(w,id))continue
-      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time})
+      if(stored.discussion&&m.edited)continue
+      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...stored.discussion&&{discussion:true}})
     }
     return links
   }
@@ -46,7 +55,8 @@ export class WorkflowTurns{
         seen.add(cursor)
       }
     }
-    this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=? AND phase=?",w.id,id)
+    this.db.sql('DELETE FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',w.session,w.binding,w.team,source)
+    if(!old?.discussion)this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=? AND phase=?",w.id,id)
     this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?) ON CONFLICT(session,binding,team,source) DO UPDATE SET '+
       'workflow=excluded.workflow,phase=excluded.phase',w.session,w.binding,w.team,source,remove?null:w.id,remove?null:id)
     return {id:w.id,version:w.version}

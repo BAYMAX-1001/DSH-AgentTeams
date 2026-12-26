@@ -22,13 +22,16 @@ function DeliveryClose80({sid,data,round}){
     }catch(e){report(e.message||'请核对最新交付后重试。')}
     finally{lock(false)}
   }
-  const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,text:draft?.text||''})
+  const missing=ack.documents?.missing||[]
+  const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,
+    text:draft?.text??(missing.length?'仅补交缺少的文件「'+missing.join('」、「')+'」，保留已有交付。':'')})
   return box('at80-close',box('at80-row',
     h('strong',null,ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
     ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
       !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
     (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
     ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
+    missing.length>0&&!ack.closed&&!ack.reason?.includes('尚缺')&&box('at9-subtle','尚缺 '+missing.join('、')),
     draft&&(!ack.closed||ack.automatic)&&box('at80-feedback',
       h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},
         ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),

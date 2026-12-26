@@ -7,6 +7,7 @@ import {checkPath,uiCheck} from './ui-check.js'
 import {archiveInbox} from './inbox-archive.js'
 import {confirmDelivery} from './delivery-close.js'
 import {projectReview} from './project-review.js'
+import {sampleAction,sampleRequest} from './review-stats.js'
 import {setContextMode} from './workspace-efficiency.js'
 import manifest from './package.json' with {type:'json'}
 import { Store, need, Notice, field } from './store.js'
@@ -341,6 +342,7 @@ export function apply(ctx) {
       try{team.group.workflow.focus.observe(session,event.data)}
       catch{ctx.logger?.warn?.('未能记录计划步骤，请在调用链核对当前轮次。')}
       team.group.followups.observe(session,event.data)
+      try{sampleRequest(team,session,event.data)}catch{ctx.logger?.warn?.('项目复盘未记录本次请求版本')}
     }
     // DSH can immediately claim another queued turn without ever going idle.
     // select() already queued the new model outside this event callback.
@@ -463,7 +465,11 @@ export function apply(ctx) {
     }
   },'teams.recovery')
   const env={ctx,presets,team}
-  serve=(p,signal)=>dispatch(db,flow,runtime,p,env,signal)
+  serve=async(p,signal)=>{
+    const result=await dispatch(db,flow,runtime,p,env,signal)
+    try{sampleAction(db,p)}catch{ctx.logger?.warn?.('项目复盘未记录本次操作')}
+    return result
+  }
   ctx.effect(()=>{
     try{return ctx.webServer.register({kind:'exact',path:checkPath,auth:'required',handler:uiCheck})}
     catch(e){ctx.logger?.warn?.('无法注册团队加载检查页：'+e.message)}

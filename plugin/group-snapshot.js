@@ -4,6 +4,9 @@ import {createHash} from 'node:crypto'
 // checked on every poll, even if a tab presents an old or foreign revision.
 const states=new WeakMap()
 const sections=['group','projects','callChains','members','tasks','workflows','reviewRows']
+// Older clients reject unfamiliar delta keys. Only include these columns
+// for a caller that opted into preserving the progress indexes.
+const indexSections=[...sections,'taskContexts','workControls','archivedPlans']
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 // Keep the same fixed number of hash slots for busy rooms. Larger rooms
 // compare adjacent rows in small blocks but send the original per-row wire
@@ -24,7 +27,7 @@ export function roomSnapshot(env,data,request){
     const {review59,...rest}=data
     data={...rest,reviewRows:review59.rows}
   }
-  const keys=sections.filter(k=>Array.isArray(data[k]))
+  const keys=(request.indexSections===true?indexSections:sections).filter(k=>Array.isArray(data[k]))
   const rows=keys.reduce((n,k)=>n+data[k].length,0)
   const stride=rows>limit?block:1
   const size=keys.reduce((n,k)=>n+Math.ceil(data[k].length/stride),0)

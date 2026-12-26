@@ -1,6 +1,6 @@
 import {currentDeadline} from './deadline.js'
 import {resumeReason} from './group-resume.js'
-import {writeCheckpoint} from './write-proof.js'
+import {writeCheckpoint,writeIssue} from './write-proof.js'
 
 // Replayable owner-facing diagnostics. Never store arguments, source text,
 // assistant content, raw errors or identifiers supplied by a model.
@@ -178,9 +178,30 @@ function activityView(log,execution,receipts,report){
   if(!live)return a
   const can=op=>execution.actions?.includes(op)
   const from=Math.max(log.startedAt,a.lastEffectiveAt||0)
+  // Phase is based on observed activity only. Long waits are a prompt to
+  // inspect; only an explicit report can mark the member as blocked.
+  const retry=execution.llmRetry?.current
+  if(retry||!waiting&&!operations.length&&/重试/.test(action)){
+    a.phase='请求重试'
+    a.next='等待模型服务返回本次重试结果。'
+  }else if(waiting){
+    a.phase='等待依赖'
+    a.next='收到关联分工回复后继续。'
+  }else if(operations.length){
+    a.phase='工具执行'
+    a.next='等待工具回执，尚未确认操作结果。'
+  }else if(action==='等待模型响应'){
+    a.phase='等待模型'
+    a.next='等待模型返回首段内容或工具请求。'
+  }else if(action==='模型正在生成'){
+    a.phase='模型生成'
+    a.next='等待模型提交回复或工具请求。'
+  }
+  if(['请求重试','工具执行','等待依赖'].includes(a.phase))a.headline=a.phase+' · '+action
   if(!waiting&&Date.now()-from>=90000)a.stalledSince=from
   if(report?.blocker){
     a.blocked=true
+    a.phase='成员汇报受阻'
     a.notice='成员汇报受阻'
     a.advice=can('supplement')?'请核对阻塞原因，用「补充要求」提供所需信息。':'请核对成员汇报中的阻塞原因。'
   }else if(a.failureStreak>=2){
@@ -260,6 +281,19 @@ export class ExecutionLog{
     const row=this.db.get('SELECT request,data FROM group_execution_logs WHERE run=?',run)
     if(row&&(!request||row.request===request))return JSON.parse(row.data)
   }
+  recheckWrites(run,request,checked,issue){
+    const log=this.read(run,request),c=log?.checkpoint
+    if(log?.end!=='failed'||log.unconfirmed||!c||c.writes?.drifted)return
+    const writes=savedWrites(this.db,run,checked)
+    if(!writes||writes.unconfirmed)return
+    c.writes=writes
+    c.writeIssue=writeIssue(writes,issue)
+    c.recheckedAt=Date.now()
+    c.revision=(c.revision||0)+1
+    if(writes.drifted)c.next='核对变动文件与已有交付，确认保留的版本后再决定剩余工作。'
+    this.save(run,request,log)
+    return {verified:writes.verified,checked:writes.checked,reason:c.writeIssue}
+  }
   save(run,request,log){
     this.db.sql(`INSERT INTO group_execution_logs VALUES(?,?,?)
       ON CONFLICT(run) DO UPDATE SET request=excluded.request,data=excluded.data`,run,request,JSON.stringify(log))
@@ -316,7 +350,10 @@ export class ExecutionLog{
         if(kind==='failed'){
           const blocked=log.unconfirmed?'unconfirmed':log.risky?'sideEffects':e.blocked
           log.checkpoint.blocked=Object.hasOwn(blockers,blocked)?blocked:'evidence'
-          try{log.checkpoint.writes=savedWrites(this.db,run,e.writes)}catch{/* An old ledger may predate file proofs. */}
+          try{
+            log.checkpoint.writes=savedWrites(this.db,run,e.writes)
+            log.checkpoint.writeIssue=writeIssue(log.checkpoint.writes,e.writes?.issue)
+          }catch{/* An old ledger may predate file proofs. */}
           recoveryInfo(log,e)
         }
         if(e.collected)log.collected=true

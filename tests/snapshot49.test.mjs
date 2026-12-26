@@ -83,3 +83,21 @@ test('errors back off and successful polls recover, unchanged snapshots do not r
   assert.equal(views.length,5)
   assert.equal(st.failures,0)
 })
+
+test('mode-only snapshots retain task and plan indexes, changes invalidate only their section, legacy tabs remain compatible',()=>{
+  const data={...sample(),taskContexts:[{anchor:'A',points:[{text:'original'}]}],workControls:[{mode:'running'}],archivedPlans:['old']}
+  const env={},first=roomSnapshot(env,data,{protocol:1,indexSections:true})
+  const old={revision:first.revision,data:unpack({},wire(first))}
+  const next=(changes,indexSections=true)=>wire(roomSnapshot(env,{...data,mode:'qa',...changes},
+    {protocol:1,indexSections,revision:first.revision}))
+  const same=unpack(old,next({}))
+  for(const k of ['group','members','taskContexts','workControls','archivedPlans'])assert.strictEqual(same[k],old.data[k])
+  const edit=unpack(old,next({taskContexts:[{anchor:'A',points:[{text:'changed'}]}],archivedPlans:[]}))
+  assert.equal(edit.taskContexts[0].points[0].text,'changed')
+  assert.equal(old.data.taskContexts[0].points[0].text,'original')
+  assert.equal(edit.archivedPlans.length,0)
+  assert.strictEqual(edit.group,old.data.group)
+  const legacy=next({},false)
+  assert.equal(legacy.delta.taskContexts,undefined)
+  assert.deepEqual(legacy.rest.taskContexts,old.data.taskContexts)
+})

@@ -1,5 +1,6 @@
 import {recordTool,publicOperation,operationHint} from './execution-log.js'
 import {beginWrite} from './write-proof.js'
+import {beginVerification} from './peer-verification.js'
 import {relative,resolve,sep} from 'node:path'
 
 // Keep trace data within a managed workspace task. Never store tool inputs,
@@ -20,6 +21,7 @@ export function installEvidence(db){
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,kind TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS workspace_test_inputs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS workspace_write_proofs(
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
     target TEXT NOT NULL,prior TEXT NOT NULL,result TEXT NOT NULL
@@ -46,7 +48,7 @@ function deliveryOperation(exec,write){
       /^(?:(?:npm|pnpm|yarn|bun)(?: run)? test|(?:node --test|pytest|python3? -m pytest|go test|cargo test|dotnet test)(?: (?:\.\/)?[\w][\w./-]*)*)$/u.test(cmd.trim()))return 'test'
   }
 }
-export function toolEvents(db){
+export function toolEvents(db,cwd){
   const active=new WeakMap()
   return {
     begin(exec,link,reason,path='',probe,write){
@@ -63,9 +65,12 @@ export function toolEvents(db){
         const hint=operationHint(ref.label)
         if(hint)db.sql('INSERT INTO workspace_operation_hints VALUES(?,?)',ref.id,hint)
       }
-      if(!reason)active.set(exec,{...ref,probe,version:probe?.(true),
-        operation:link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write),
-        written:write&&link.run===row.run&&beginWrite(db,row.run,write)})
+      if(!reason){
+        const operation=link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write)
+        active.set(exec,{...ref,probe,version:probe?.(true),operation,
+          verification:operation==='test'?beginVerification(exec,link,cwd):undefined,
+          written:write&&link.run===row.run&&beginWrite(db,row.run,write)})
+      }
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
     end(exec,failed,current){
@@ -80,8 +85,11 @@ export function toolEvents(db){
       if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes){
         if(failed===false&&ref.written)ref.written(ref.id,current)
         if(ref.operation&&failed===false&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&exec.name===ref.name&&
-            (ref.operation!=='test'||deliveryOperation(exec)===ref.operation))
+            (ref.operation!=='test'||deliveryOperation(exec)===ref.operation)){
           db.sql('INSERT OR IGNORE INTO workspace_delivery_operations VALUES(?,?)',ref.id,ref.operation)
+          const stamp=ref.verification?.(current)
+          if(stamp)db.sql('INSERT OR IGNORE INTO workspace_test_inputs VALUES(?,?)',ref.id,stamp)
+        }
         recordTool(db,ref,state,at)
       }
     }
@@ -99,6 +107,8 @@ export function deliveryOperations(db,session,team){
     count(*) FILTER (WHERE o.kind='code' AND w.prior!=w.result) AS changes,
     max(e.ended) FILTER (WHERE o.kind='code') AS written,
     max(e.started) FILTER (WHERE o.kind='test') AS tested,
+    min(e.started) FILTER (WHERE o.kind='code') AS firstWriteAt,
+    min(e.id) FILTER (WHERE o.kind='code') AS firstWrite,
     max(e.id) FILTER (WHERE o.kind='code') AS lastWrite,
     max(e.id) FILTER (WHERE o.kind='test') AS lastTest
     FROM team_session_runs s JOIN workspace_tool_events e ON e.run=s.run

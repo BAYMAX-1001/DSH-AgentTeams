@@ -175,8 +175,8 @@ function stepReviewText(w,items,who,report){
   }
   if(report){
     lines.push('## 阶段资料与代码关联',report.partial?'仅展示最近 200 条引用。':'共 '+report.items.length+' 条引用。')
-    for(const x of report.items)lines.push(quote([x.source,x.name,x.version,x.status==='current'?x.read?'已读':x.provided?'已提供':'仅定位':
-      x.status==='changed'?'已变为 '+x.current:'不可用'].filter(Boolean).join(' · ')))
+    for(const x of report.items)lines.push(quote([x.node,x.source,x.name,x.version,x.status==='current'?x.read?'已读':x.provided?'已提供':'仅定位':
+      x.status==='changed'?'已变为 '+x.current:'不可用',x.downstream?.length?'核对下游分工 '+x.downstream.join('、'):''].filter(Boolean).join(' · ')))
     for(const e of report.edges)lines.push(quote(e.from+' → '+e.to+' · '+e.kind+' · '+e.confidence))
   }
   for(const c of w.focus.changes||[]){

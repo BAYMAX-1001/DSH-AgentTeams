@@ -1,10 +1,40 @@
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
-import {completionDecision} from './completion-policy.js'
+import {completionDecision,documentFiles} from './completion-policy.js'
 import {deliveryOperations} from './task-evidence.js'
+import {peerVerified} from './peer-verification.js'
+import {fingerprint,homeKey} from './workspace-knowledge.js'
+import {resourcesFor} from './workspace-resources.js'
+import {allowedSource} from './project-references.js'
 
 const stale='交付或团队已变化，请重新核对本次结果'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// Rework normally supersedes the entire delivery. The only exception is
+// an explicit file supplement that names its original, still-visible reply.
+function retainedFor(db,p,live,messages,answer,byRun){
+  const r=p.receipt,d=p.execution?.leaderReview,source='m:'+r?.replySeq
+  if(d?.action!=='rework'||!d.nextRun||r?.nextRun!==d.nextRun||!r.accepted||
+    !live.some(x=>x.run===d.nextRun&&x.member===p.member)||!answer.replySources?.includes(source))return
+  const m=messages.get(source),input=byRun.get(p.run)?.input
+  if(!input||input.deleted||input.edited||m?.kind!=='reply'||m.agent!==p.member||m.run!==p.run||
+    m.thread!==p.thread||m.anchor!==p.anchor||!documentFiles(m).length)return
+  const spec=db.get('SELECT data FROM group_dispatch_specs WHERE run=?',d.nextRun)
+  if(spec&&JSON.parse(spec.data).retainDocuments===source)return m
+}
+
+function originals(db,sid,answer,replies){
+  const files=documentFiles(answer)
+  for(const m of replies){
+    for(const f of documentFiles(m))files.push({...f,run:m.run,seq:Number(m.key.slice(2))})
+  }
+  // Never expose the internal byte fingerprints on the wire. The lookup
+  // uses the group_media primary key and only runs on multi-file deliveries.
+  if(files.length>1)for(const file of files)if(file.run)
+    file.digest=db.get('SELECT digest FROM group_media WHERE session=? AND run=? AND seq=? AND idx=? AND ref IS NULL',
+      sid,file.run,file.seq,file.index)?.digest
+  return files
+}
 
 // User acceptance belongs to a specific set of delivered runs, not a member,
 // an entire session or a file name. Superseding a run invalidates the badge.
@@ -22,6 +52,11 @@ export function attachAcceptance(db,data,events=[]){
   }
   if(!rows.size)return
   const operations=deliveryOperations(db,sid,team)
+  let scope,selection
+  const references=()=>({
+    scope:scope??=fingerprint([homeKey(data),binding,team,sid]),
+    allowed:(key,index,version)=>allowedSource(selection??=resourcesFor({db},data),'delivery',key,index,version)
+  })
   const summaries=new Map(),blocked=new Set(),byRun=new Map(),additions=new Map()
   const uncertain=leaderActions(events)
   for(const m of group){
@@ -53,14 +88,23 @@ export function attachAcceptance(db,data,events=[]){
       receipts.push([p.run,r.replySeq,reply.edited?reply.text:null,reply.fileVersions])
     }
     if(receipts.length!==live.length)continue
+    const retained=new Map()
+    for(const p of items){
+      const prior=retainedFor(db,p,live,messages,answer,byRun)
+      if(!prior)continue
+      retained.set(p.run,prior)
+      receipts.push([p.run,p.receipt.replySeq,null,prior.fileVersions])
+    }
     const version=digest([anchor,prompt.text,answer.key,answer.text,answer.fileVersions,receipts.sort(([a],[b])=>a.localeCompare(b))])
     const record=saved.get(anchor),closed=!!(record?.closedAt&&record.version===version)
     // A human reopening or a superseded accepted version always wins.
-    const decision=completionDecision(prompt,answer,live,byRun,additions.get(anchor),operations)
+    const files=originals(db,sid,answer,[...live.map(p=>byRun.get(p.run).reply),...retained.values()])
+    const decision=completionDecision(prompt,answer,live,byRun,additions.get(anchor),operations,files,
+      writer=>live.some(peer=>peerVerified(db,data,writer,peer,byRun,operations,references)))
     const priorRisk=items.some(p=>{
       const op=operations.get(p.run)
       return (p.receipt?.nextRun||p.execution?.leaderReview?.nextRun)&&
-        (op?.unknown||op?.written!=null||op?.tested!=null||op?.documents||p.receipt.toolCount>(op?.total||0))
+        (op?.unknown||op?.written!=null||op?.tested!=null||op?.documents&&!retained.has(p.run)||p.receipt.toolCount>(op?.total||0))
     })
     const check=priorRisk||uncertain.has(anchor)
     const automatic=!record&&!check&&decision.automatic
@@ -69,7 +113,7 @@ export function attachAcceptance(db,data,events=[]){
     const reason=closed?'你已确认本次交付。':reopened?'你已重新打开本次交付。':record?'交付版本已变化，请重新核对。':
       check?'请核对主会话或前序分工中的实际操作。':decision.reason
     prompt.delivery80={version,revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
-      kind:decision.kind,state,reason,...automatic?{automatic:true}:{}}
+      kind:decision.kind,state,reason,...decision.documents&&{documents:decision.documents},...automatic?{automatic:true}:{}}
   }
 }
 

@@ -15,6 +15,25 @@ const scope=w=>[w.session,w.binding,w.team]
 const done=t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed'||t.supersededBy)
 const stampOf=m=>[m.key,m.version,m.text,m.deleted,(m.media||[]).map(f=>[f.name,f.digest,f.bytes])]
 
+// A conversation about an approval must not become another approval input.
+// Only plain, single questions qualify. A request to act, a new constraint,
+// attachments and ambiguous mixed turns still go through the normal gate.
+function turnKind(text,w,focus){
+  if(/^【追加 #|^(?:另一个问题|新问题|新任务|换个话题)[：:]/u.test(text))return 'independent'
+  // Past-tense status questions refer to an existing action. Permit a
+  // narrow set even when the name of the action normally implies a change.
+  if(/^(?:请问)?(?:当前步骤|这一步|本步骤|这个阶段|当前阶段|本阶段|本步)(?:(?:为什么|为何|怎么)(?:还)?(?:没能|没有|没|未|无法)|(?:已经|是否已|有没有|已)?)(?:发布|执行|运行|提交|启动|合并|部署|停止|暂停)(?:了|过|完|完毕|完成|失败|成功|完了)?(?:吗|呢|么|了吗)?[?？]$/u.test(text)&&
+    /(?:为什么|为何|怎么|是否|有没有|过|完|失败|成功|了|已经)/u.test(text))return 'discussion'
+  if(!text||text.length>360||/[\n。；;！!]|[?？].|^[@/#]|【追加|(?:改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|还要|必须|务必|要求|新增|增加|删|取消|撤销|重新|暂停|停止|先别|不要|暂不|不再|只要|请帮|帮我|麻烦|再查|核对一下|修复一下|请执行|改需求|换成|改用|顺便把|请把|能否把|能不能把|可不可以把)/u.test(text))return 'input'
+  if(!/(?:[?？]|吗|呢|么)$|^(?:请问|为什么|为何|如何|怎么|哪里|哪个|哪些|解释一下)/u.test(text))return 'input'
+  if(/(?:部署|上线|发布|重启|下单|付款|委派|写入|启动|提交|运行|执行|合并|重做|再做|补上|加上|处理一下|能不能|可否|是否可以|能否|要不要|可不可以|请(?!问)|[，,].{0,8}(?:修复|开发|修改|加|改|写|补|建|做|查|跑|测|导出|生成)|改[下成到为]|再[加做写补])|\b(?:add|update|change|fix|delete|execute|deploy|run)\b/iu.test(text))return 'input'
+  if(/(?:本次|这个|这次|当前|本步|这一步|该步骤|本阶段|该阶段|上面|刚才|这份|上一|刚刚|这里|上述|这个计划|第.{1,4}步)/u.test(text))return 'discussion'
+  const brief=[w.goal,...w.tasks.filter(t=>phase(t)===focus.phase).flatMap(t=>[t.phaseTitle,t.task])].join(' ').toLowerCase()
+  const related=Array.from(text.toLowerCase().matchAll(/(?=([\p{Script=Han}]{2}))|([a-z][a-z0-9_.-]{2,})/gu),
+    m=>m[1]||m[2]).some(k=>!['如何','怎么','什么','是否','哪里','为何','顺便','问题','一下','可以'].includes(k)&&brief.includes(k))
+  return related?'discussion':'independent'
+}
+
 // Exactly one conversational focus per binding. Suspending collection never
 // releases a gate or cancels work. The scheduler still checks each dependency.
 export class WorkflowFocus{
@@ -210,9 +229,11 @@ export class WorkflowFocus{
     const {w,focus}=entry
     const prior=key&&this.notice(...scope(w),key)
     if(prior||command(text))return (prior||'正在核对步骤推进指令，实际结果见团队面板。')+' 不要自行派单、启动新计划或声称已推进。'
-    if(/^【追加 #|^(?:另一个问题|新问题|新任务)[：:]/u.test(text.trim()))return ''
+    const kind=turnKind(text.trim(),w,focus)
+    if(kind==='independent')return ''
     const step=w.tasks.filter(t=>phase(t)===focus.phase)
-    return '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。以下资料仅作背景。\n'+
+    return (kind==='discussion'?'本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。':
+      '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。')+'以下资料仅作背景。\n'+
       this.stage.prompt(w,focus.phase)+'\n'+JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
   }
   observe(session,m){
@@ -221,12 +242,19 @@ export class WorkflowFocus{
     if(!entry)return
     const {w,focus}=entry,source='u:'+m.id
     const text=m.source.rpcId?.startsWith?.('leader-')?messageText(m).replace(/^@\S+\s+/u,''):messageText(m)
-    if((!text&&!m.content?.some(b=>['file','image'].includes(b.type)))||source===w.anchor||/^【追加 #|^(?:另一个问题|新问题|新任务)[：:]/u.test(text))return
+    const media=m.content?.some(b=>['file','image'].includes(b.type))
+    if(!text&&!media||source===w.anchor||/^【追加 #|^(?:另一个问题|新问题|新任务|换个话题)[：:]/u.test(text))return
+    const kind=media||command(text)?'input':turnKind(text,w,focus)
+    if(kind==='independent')return
     const fields=scope(w)
     let wake=false
     this.db.tx(()=>{
       if(this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=?',...fields,source)||
-        this.notice(...fields,source))return
+        this.notice(...fields,source)||this.db.get('SELECT 1 FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...fields,source))return
+      if(kind==='discussion'){
+        this.db.sql('INSERT INTO group_step_questions VALUES(?,?,?,?,?,?)',...fields,source,w.id,focus.phase)
+        return
+      }
       let id=focus.phase,notice=''
       if(command(text)&&m.content.every(b=>b.type==='text')){
         let checked=false

@@ -455,8 +455,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             await click(comp+".querySelector('summary')")
             await until(comp+"?.innerText.includes('执行完成率')")
             await snapshot('compare',comp)
+            if(process.argv.includes('--review115')){
+              const insights="document.querySelector('.at115-insights')"
+              await click(insights+".querySelector('summary')")
+              await until(insights+"?.innerText.includes('人工操作 0 次')")
+              assert.match(await read(insights+'.innerText'),/首次结果/)
+              await snapshot('review115',insights)
+            }
             await click("document.querySelector('.at59-preview')")
             const report=JSON.parse(await read("document.querySelector('.at59-json').textContent"))
+            if(process.argv.includes('--review115')){
+              assert.equal(report.segments.filter(s=>s.release&&s.actionSamples).length,2)
+              assert.ok(!JSON.stringify(report).includes('SOLO105'))
+              console.log('Versioned comparison and anonymized coverage of both task routes OK')
+            }
             assert.equal(report.comparison.team.done,1)
             assert.equal(report.comparison.single.done,1)
             for(const item of Object.values(report.comparison)){

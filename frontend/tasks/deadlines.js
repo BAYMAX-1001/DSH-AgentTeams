@@ -26,6 +26,8 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
     (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
     (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
     !compact&&m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
+    open&&data?.canPost&&p.receipt?.mayRecheckWrites&&p.receipt.request&&
+      h(RecheckWrites113,{sid,data,p,key:p.run+':'+p.receipt.request}),
     (open||chat&&alert)&&advice&&advice!==detail&&advice!==m.checkpoint?.next&&box('at55-advice',advice),
     !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
     open&&h(compact?'details':React.Fragment,compact?{className:'at55-technical'}:null,
@@ -48,6 +50,24 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
 }
+function RecheckWrites113({sid,data,p}){
+  const lock=useRef(false),[busy,setBusy]=useState(false),[result,report]=useState('')
+  const run=async()=>{
+    if(lock.current)return
+    lock.current=true;setBusy(true);report('')
+    try{
+      const {version,request}=p.receipt
+      const answer=await api('groupControl',{session:sid,bindingId:data.bindingId,team:data.team,thread:p.thread,
+        run:p.run,member:p.member,request,version,op:'recheckWrites',confirmed:true})
+      report(answer?.verified===true?'文件与原写入记录一致。分工仍中断，未重发任务。':
+        answer?.reason||'未确认核验结果，请刷新后查看。')
+    }catch(e){report(e.message||'无法核验，请先查看原会话。')}
+    finally{lock.current=false;setBusy(false);await refresh(sid,true)}
+  }
+  return box('at55-times',
+    h('button',{type:'button',className:'at9-link',disabled:busy,onClick:run},busy?'正在核验…':'重新核验文件'),
+    h('span',{role:'status'},result||'只读比对原分工文件，不重发任务。'))
+}
 // Use the same public reports as the conversation. Never copy their text to
 // the persisted diagnostics, so removing a message removes its log preview.
 function workerActivity(p,m,open,clock,inMember=false){
@@ -65,7 +85,8 @@ function workerActivity(p,m,open,clock,inMember=false){
   if(!open&&!live)return null
   return h('div',{className:'at55-activity','aria-label':'分工进展'},
     a?.stage&&box('at55-stage',a.stage),
-    live&&box('at55-current',h('strong',null,a.action),since>=1000&&span('',' · '+elapsed(since))),
+    live&&box('at55-current',h('strong',null,a.headline||a.action),since>=1000&&span('',' · '+elapsed(since))),
+    open&&live&&!a.notice&&a.next&&box('at55-note','下一步 · '+a.next),
     receipts&&box('at107-receipts',h('b',null,'工具回执'),span('',receipts),
       clock(a.lastReceiptAt)&&h('time',{title:format(a.lastReceiptAt)},'更新于 '+clock(a.lastReceiptAt))),
     live&&a.notice&&box('at55-quiet',workerAdvice107(a,now)),
@@ -134,6 +155,8 @@ function workerCheckpoint(m){
     typeof completed==='string'&&completed?box('','最近确认 · '+completed+(when(at)?' · '+when(at):'')):
       m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
     workerWrites104(writes),
+    writes&&!writes.verified&&!writes.drifted&&m.checkpoint.writeIssue&&box('at104-reason','核验提示 · '+m.checkpoint.writeIssue),
+    when(m.checkpoint.recheckedAt)&&box('at55-note','只读复核 · '+when(m.checkpoint.recheckedAt)+' · 未重发任务'),
     typeof next==='string'&&next&&next!==m.detail&&box('at104-next','下一步 · '+next),
     verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'+
       (verified.reports>0?' · '+verified.reports+' 次进度上报':'')))

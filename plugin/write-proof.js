@@ -5,6 +5,26 @@ import {resolve} from 'node:path'
 // These receipts describe observed bytes, not acceptance or permission to
 // replay an operation. A pending or failed call has no successful receipt.
 const limit=32,bytes=2*1024*1024
+// Only these diagnostic categories can leave the worker. Paths, payloads
+// and host exceptions must not appear in the room or persisted log.
+const problems={
+  busy:'中断时成员会话仍在运行或还有待处理输入，请等会话空闲后复核。',
+  branch:'无法确认原成员会话与接单记录的对应关系。',
+  history:'原请求的会话记录不完整，或已有更新的请求。',
+  access:'无法确认原分工的读取权限或工作目录。',
+  receipt:'写入回执或前后版本记录不完整，不能推断文件已写入。',
+  limit:'写入记录超过单次核验范围，请分段人工核对。',
+  mismatch:'原工具调用与写入记录无法逐项对应。',
+  unreadable:'部分文件不可安全读取或超过 2 MiB，请在原目录核对。',
+  drift:'当前文件与最后一次写入结果不同。',
+  missing:'中断时未能完成文件核验。'
+}
+export function writeIssue(writes,code){
+  if(!writes||writes.verified)return
+  if(writes.drifted)return problems.drift
+  if(writes.unconfirmed)return writes.changed+writes.unchanged+writes.unconfirmed>limit?problems.limit:problems.receipt
+  return typeof code==='string'&&Object.hasOwn(problems,code)?problems[code]:problems.missing
+}
 const write="name IN ('write','edit') AND state<>'denied'"
 const target=(run,path)=>createHash('sha256').update(JSON.stringify([run,path])).digest('hex')
 const same=(a,b)=>a&&b&&a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&
@@ -105,14 +125,16 @@ export function writeCheckpoint(db,run,review){
   }
   summary.unconfirmed=n-summary.changed-summary.unchanged
   if(review&&!summary.unconfirmed){
-    try{summary.verified=recheck(run,rows,review,summary)}catch{/* Cannot verify. */}
+    let issue='mismatch'
+    try{summary.verified=recheck(run,rows,review,summary,()=>{issue='unreadable'})}catch{/* Cannot verify. */}
+    if(!summary.verified)review.issue?.(summary.drifted?'drift':issue)
   }
   return summary
 }
 
 // Rebuild paths only from calls in an already verified branch. Bind them to
 // this run, request, tool and task root before touching the filesystem.
-function recheck(run,rows,{root,events,guard},summary){
+function recheck(run,rows,{root,events,guard},summary,matched){
   if(!root||!Array.isArray(events)||events.length>100000||typeof guard!=='function')return false
   const requests=new Set(rows.map(r=>r.request)),latest=new Map()
   let request,i=0,budget=32*1024*1024
@@ -129,6 +151,7 @@ function recheck(run,rows,{root,events,guard},summary){
     latest.set(row.target,{file,result:row.result})
   }
   if(i!==rows.length)return false
+  matched()
   for(const [key,{file,result}] of latest){
     const current=inspect(root,file,guard,key)
     if(!current)continue

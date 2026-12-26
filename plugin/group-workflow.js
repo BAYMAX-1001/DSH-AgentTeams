@@ -372,6 +372,10 @@ export class GroupWorkflow{
       const old=fresh?null:this.read(id)
       if(!fresh)need(old?.session===sid&&old.team===team&&old.binding===binding&&old.version===p.version&&old.state!=='discarded',stale)
       if(!source&&p.op==='history')return this.revisions.history(old,p.phase)
+      if(!source&&p.op==='materialImpact'){
+        const group=this.group.timeline(sid,snap,session.snapshotEvents())
+        return this.focus.stage.materialImpact(old,group)
+      }
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
       if(!source&&['stageReport','stageChange','stageCheck','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
         need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')

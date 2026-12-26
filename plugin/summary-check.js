@@ -14,12 +14,41 @@ function* prose(text){
   }
 }
 const unpin=text=>(text||'').replace(/^【追加\s*#[a-f0-9]+】\s*/u,'')
+const ordinal=s=>Number(s)||'一二三四五六七八九十'.indexOf(s)+1
+
+// Split only consecutive markers. Numbers inside versions, times and code
+// must not create obligations. Use the same offsets on replay and display.
+function numbered(line){
+  if(line.includes('\x60'))return []
+  const markers=[...line.matchAll(/(?:^|[\s。；;，,：:])(?:\*\*)?[（(【[]?([1-9]\d{0,2}|[一二三四五六七八九十])[.)）．、:：】\]](?!\d)/gu)]
+  if(markers.length<2)return []
+  const rows=markers.map((m,i)=>({
+    n:ordinal(m[1]),
+    body:line.slice(m.index+m[0].length,markers[i+1]?.index).replace(/^[* ]+|[，,；; ]+$/gu,'').trim()
+  }))
+  return rows.every(({n,body},i)=>body&&n===rows[0].n+i)?rows:[]
+}
+// Admit a bounded, explicit sequence of actions, not an arbitrary sentence
+// containing a comma, an example in code or an incidental temporal clause.
+function sequence(line){
+  if(!/^(?:请(?:你)?|帮我)?(?:先|首先)/u.test(line)||line.includes('\x60'))return []
+  const parts=line.split(/[，,。；;]\s*(?=然后|接着|再|最后|随后)/u)
+  if(parts.length<2)return []
+  const actions=parts.map(s=>s.replace(/^(?:请(?:你)?|帮我)?(?:先|首先|然后|接着|再|最后|随后)\s*/u,'').trim())
+  return actions.every(s=>/^(?:分析|查|排查|核查|定位|调查|整理|设计|生成|开发|修复|改|修改|实现|核对|验证|测试|执行|检查|跑|补|写|提供|输出|给出|对比|总结|交付|汇总|确认|统计|查看)/u.test(s))?actions:[]
+}
 function lines(text){
   const points=[]
   const bullet=/^\s*(?:[-*+]\s+|(?:[（(]?\d{1,3}[）)、.．](?!\d)|[一二三四五六七八九十]+、)\s*)(.+)/u
   for(const line of prose(text)){
+    const inline=numbered(line)
+    if(inline.length){
+      points.push(...inline.map(p=>p.body))
+      continue
+    }
     const m=bullet.exec(line)
     if(m&&m[1].trim())points.push(m[1].trim())
+    else points.push(...sequence(line.trim()))
   }
   if(points.length>=2)return points
   if(!text.includes('\n')&&!text.includes('\x60')&&text.includes('；')){
@@ -58,13 +87,35 @@ export function summaryPoints(payload){
 // missing line means "not located", never an inferred failed business test.
 export function checkedPoints(refs,text){
   if(!Array.isArray(refs)||!refs.length||refs.some(r=>!r||typeof r.source!=='string'||!Number.isInteger(r.part)))return
-  const seen=new Set()
+  const seen=new Set(),claims=new Set()
   const compact=s=>s?.replace(/[*_\s。！!？?]/gu,'')
+  function check(n,value){
+    const ref=refs[n-1],body=compact(value),title=compact(ref?.title)
+    if(!body||!ref||body===title||/[：:]$/u.test(body))return
+    if(/(?:^|[：:])(?:待补充|待处理|待核实|待确认|稍后补充|后续补充|略|收到|已收到|好的|同上|同前|见上|未知|暂无|tbd|todo|[.。…-]+)$/iu.test(body))return
+    // A bare request for a count needs a quantity. A question about how
+    // that number is computed need not contain any numerical answer.
+    if(/(?:订单|用户|记录|项目|文件|任务|客户)(?:的)?(?:数量|总数|笔数|行数)(?:是多少)?$/u.test(title)&&
+      !/如何|怎么|为什么|怎样|为何|是否|能否|支持/u.test(title)&&
+      !/[0-9０-９零〇]|[一二两三四五六七八九十百千万亿]+(?:笔|条|份|个|人|项|行|件|单|$)|无(?:受影响|符合|相关)|没有(?:订单|记录|影响)/u.test(body))return
+    // Repeating the same sentence under different headings is not an
+    // independent answer. Keep short, labelled measurements distinct.
+    const label=/^([^：:]{1,32})[：:](.{6,})$/u.exec(body)
+    const claim=label&&title?.includes(label[1])?label[2]:body
+    if(claim===title)return
+    const key=claim.replace(/[，,；;、]/gu,'')
+    if(!key||seen.has(n)||claims.has(key))return
+    seen.add(n)
+    claims.add(key)
+  }
   for(const line of prose(text)){
-    const m=/^\s*(?:[-*]\s+)?(?:#{1,5}\s*)?(?:\*\*)?[（(【[]?(\d{1,4})[.)）．、:：】\]](?!\d)\s*(.+)$/u.exec(line)
-    const n=Number(m?.[1]),ref=refs[n-1],body=compact(m?.[2])
-    if(!body||!ref||body===compact(ref.title)||/[：:]$/u.test(body))continue
-    if(!/(?:^|[：:])(?:待补充|待处理|待核实|待确认|稍后补充|后续补充|略|收到|已收到|好的|同上|tbd|todo|[.。…-]+)$/iu.test(body))seen.add(n)
+    const inline=numbered(line)
+    if(inline.length){
+      for(const {n,body} of inline)check(n,body)
+      continue
+    }
+    const m=/^\s*(?:[-*]\s+)?(?:#{1,5}\s*)?(?:\*\*)?[（(【[]?(\d{1,4}|[一二三四五六七八九十])[.)）．、:：】\]](?!\d)\s*(.+)$/u.exec(line)
+    if(m)check(ordinal(m[1]),m[2])
   }
   return refs.map(({source,part},i)=>({source,part,n:i+1,found:seen.has(i+1)}))
 }

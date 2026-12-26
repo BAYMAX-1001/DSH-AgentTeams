@@ -381,7 +381,22 @@ async function run(tag,tool){
 async function recover109(tag,target){
   await run(tag,'write')
   const s=scenario
-  const state=await view(),p=state.projects.find(v=>v.run===s.first.run)
+  let p=(await view()).projects.find(v=>v.run===s.first.run)
+  if(tag==='WRITE'&&process.argv.includes('--recheck113')){
+    assert.equal(p.receipt.mayRecheckWrites,true)
+    const payload={...room,op:'recheckWrites',request:p.receipt.request,run:p.run,member:worker,
+      thread:p.thread,version:p.receipt.version,confirmed:true}
+    const calls=s.calls
+    const results=await Promise.allSettled([api('groupControl',payload),api('groupControl',payload)])
+    const success=results.filter(x=>x.status==='fulfilled')
+    assert.equal(success.length,1,results.map(x=>x.reason?.message).join(' '))
+    assert.equal(success[0].value.verified,true)
+    p=(await view()).projects.find(v=>v.run===s.first.run)
+    assert.equal(p.execution.monitor.checkpoint.revision,1)
+    assert.equal(p.status,'blocked')
+    assert.equal(s.calls,calls)
+    console.log('Parallel read-only recheck accepted once. No replay or status change.')
+  }
   const next='REMAIN109-'+tag+' 只读核实已交付的内容并回复，不要改动原文件'+(target?'。另在新交付目录写入核对说明。':'')
   const payload={...room,op:'remaining',run:p.run,thread:p.thread,member:worker,version:p.receipt.version,
     confirmed:true,reviewed:true,text:next,target}

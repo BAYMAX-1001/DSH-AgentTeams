@@ -132,4 +132,42 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await until(trail+'==null')
   assert.equal(await read(active+'.dataset.at97View'),'calls')
   console.log('Boundary context menu locates the exact inline result and restores its closed member row')
+  if(process.argv.includes('--metrics115')){
+    // Both navigations and toggles must remain attributable when leaving
+    // the conversation and selecting the same binding in project review.
+    const mode=k=>q('.at10-space [data-progress-mode="'+k+'"]')
+    for(let i=0;i<5;i++){
+      for(const k of ['qa','plan']){
+        await until(mode(k)+'?.clientWidth>0&&!'+mode(k)+'.disabled')
+        if(await read(mode(k)+".getAttribute('aria-pressed')==='true'"))continue
+        await click(mode(k))
+        await until(mode(k)+".getAttribute('aria-pressed')==='true'&&!"+mode(k)+".disabled")
+      }
+    }
+    const label=k=>"[...document.querySelectorAll('button,a,[role=button]')].find(e=>e.clientWidth&&e.innerText.trim()==="+JSON.stringify(k)+")"
+    // Manager tabs are visible but disabled until the initial load finishes.
+    const selectPage=async title=>{
+      const button=label(title)
+      await until(button+'!=null&&!'+button+'.disabled')
+      await click(button)
+    }
+    await selectPage('智能体与团队')
+    await selectPage('用量与审计')
+    await until(q('.at59-open')+'?.clientWidth>0')
+    await click(q('.at59-open'))
+    const select=q('.at59-review select')
+    await until(select+'?.options.length>1')
+    await read('(()=>{const el='+select+';el.value='+JSON.stringify(session)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
+    await until(q('.at115-insights')+'?.clientWidth>0')
+    await click(q('.at115-insights summary'))
+    await until(q('.at115-insights')+".innerText.includes('首次结果')")
+    await shot('metrics115')
+    await click(q('.at59-preview'))
+    const {interfaceMs}=JSON.parse(await read(q('.at59-json')+'.textContent'))
+    console.log('UI timestamps with paged history',JSON.stringify(interfaceMs))
+    for(const k of ['qa','plan','jump']){
+      assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:4),k)
+      assert.ok(interfaceMs[k].median>=0&&interfaceMs[k].p95>=interfaceMs[k].median,k)
+    }
+  }
 }

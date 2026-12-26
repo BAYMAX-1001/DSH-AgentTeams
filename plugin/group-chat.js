@@ -32,6 +32,7 @@ import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
 import {readReview} from './project-review.js'
+import {installReviewStats} from './review-stats.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 
 const stale='群聊或成员已变更，请刷新当前团队会话'
@@ -82,6 +83,7 @@ export class GroupChat{
     this.db=room.db
     this.ctx=room.ctx
     initReferences(this.db)
+    installReviewStats(this.db)
     this.db.db.exec(`
       CREATE TABLE IF NOT EXISTS team_context_preferences(home TEXT PRIMARY KEY,lean INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS group_user_acceptance(session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,

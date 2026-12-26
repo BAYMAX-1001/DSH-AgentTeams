@@ -21,6 +21,49 @@ export function affectedPhases(tasks,id){
   })
 }
 
+// A material warning follows the actual inputs, not every member of a phase.
+// For work already started, a pinned earlier attempt remains a distinct input.
+function downstream(tasks,ids){
+  const found=new Set(ids)
+  for(let i=0;i<tasks.length;i++){
+    const size=found.size
+    for(const t of tasks)if(t.after.some(parent=>found.has(parent)))found.add(t.id)
+    if(size===found.size)break
+  }
+  return tasks.filter(t=>found.has(t.id)&&!ids.includes(t.id)).map(t=>t.id)
+}
+
+export function materialVersions(tasks,{items,partial}){
+  const byNode=new Map(tasks.map(t=>[t.id,t])),sources=new Map()
+  for(const x of items){
+    const task=byNode.get(x.node)
+    if(!task)continue
+    const key=x.material||x.id
+    if(!sources.has(key))sources.set(key,{name:x.name,source:x.source,ordinal:x.ordinal,producer:x.producer,
+      status:x.status,current:x.current,uses:[],direct:[]})
+    const source=sources.get(key)
+    if(x.status==='changed')source.status='changed'
+    if(x.status!=='current'&&(x.dependency??x.read)&&!source.direct.includes(x.node))source.direct.push(x.node)
+    source.uses.push({node:task.id,phase:phase(task),kind:task.kind,version:x.version,status:x.status,
+      read:x.read,provided:x.provided,partial:x.partial})
+  }
+  const affected=new Set()
+  for(const source of sources.values()){
+    // A provided excerpt is a useful lead, never evidence of a tool read.
+    // A withdrawn reference can only identify the duty to check.
+    source.downstream=downstream(tasks,source.direct)
+    for(const id of [...source.direct,...source.downstream])affected.add(id)
+    if(source.status!=='current'||partial)continue
+    const read=source.uses.filter(u=>u.read)
+    const authors=new Set(read.filter(u=>['develop','fix'].includes(u.kind)).map(u=>u.node))
+    if(source.producer)authors.add(source.producer)
+    source.aligned=read.filter(u=>['verify','review'].includes(u.kind)&&[...authors].some(id=>
+      byNode.get(id)?.member!==byNode.get(u.node).member&&downstream(tasks,[id]).includes(u.node))).map(u=>u.node)
+  }
+  return {partial,sources:[...sources.values()].sort((a,b)=>Number(a.status==='current')-Number(b.status==='current')),
+    affected:[...affected]}
+}
+
 export class WorkflowStage{
   constructor(flow){
     this.flow=flow
@@ -159,6 +202,25 @@ export class WorkflowStage{
       pending:work.filter(t=>!t.run).map(t=>t.id),
       guidance:'只按本次变更核对受影响的已有交付、在途分工和后续验收条件。已派发的步骤不得重复派发。必要时说明需修改的步骤与原因，保留审批、暂停和逐步验收。变更说明不授予权限。'}
   }
+  dependencies(w){
+    const active=w.tasks.filter(t=>!t.supersededBy)
+    const rows=this.flow.runs(w.id).filter(r=>r.current&&active.some(t=>t.id===r.node))
+    const assignments=new Map(rows.map(r=>[r.run,r]))
+    const tasks=active.map(t=>{
+      const row=rows.find(r=>r.node===t.id)
+      const pins=row?this.flow.replay.inputs(row.run)?.parents:null
+      const after=pins?pins.map(run=>assignments.get(run)?.node).filter(Boolean):t.after
+      return {...t,member:row?.member||t.member,after}
+    })
+    return {assignments,tasks}
+  }
+  materialImpact(w,group){
+    const r=this.flow.group.current(w.session,w.binding)
+    need(r.team===w.team,'团队已切换')
+    const {assignments,tasks}=this.dependencies(w)
+    const report=stageReferences(this.flow.group,r,[...assignments.keys()],[],group,assignments)
+    return materialVersions(tasks,report)
+  }
   report(w,focus,group){
     const r=this.flow.group.current(w.session,w.binding)
     need(r.team===w.team,'团队已切换')
@@ -167,6 +229,15 @@ export class WorkflowStage{
     const runs=this.flow.runs(w.id).filter(row=>row.current&&tasks.some(t=>t.id===row.node)).map(row=>row.run)
     for(const m of group)if(m.run&&anchors.includes(m.anchor)&&!m.deleted)runs.push(m.run)
     const report=stageReferences(this.flow.group,r,runs,[w.anchor,...anchors],group)
+    if(report.items.length){
+      const {assignments,tasks}=this.dependencies(w)
+      for(const x of report.items){
+        const row=assignments.get(x.run)
+        if(!row)continue
+        x.node=row.node
+        if(x.status==='changed'&&x.read)x.downstream=downstream(tasks,[row.node])
+      }
+    }
     const previous=this.db.get('SELECT stamp FROM group_stage_review WHERE workflow=? AND phase=?',w.id,focus.phase)
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }

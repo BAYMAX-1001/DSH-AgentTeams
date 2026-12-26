@@ -4,6 +4,7 @@ import {hostVersion} from './ui-check.js'
 import {efficiencyHints} from './workspace-efficiency.js'
 import {reviewComparison} from './review-comparison.js'
 import {readRepeats} from './read-proof.js'
+import {reviewSamples,safeSample,segments} from './review-stats.js'
 import manifest from './package.json' with {type:'json'}
 
 // Read-only projections. No second ledger, model request or task mutation.
@@ -215,6 +216,7 @@ export function readReview(db,data,events,estimate=false){
     sid,data.team,data.team,sid,sid,data.team)
   const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=?',sid,data.bindingId)
   const result=deriveReview(data,events,bills,links)
+  reviewSamples(db,data,result.rows)
   const hints=efficiencyHints(data,readRepeats(db,data))
   for(const row of result.rows){
     const h=hints.get(row.key)
@@ -227,6 +229,7 @@ export function readReview(db,data,events,estimate=false){
 // workspace or session identifiers, even when old records have extra fields.
 export function anonymousReview(report,details=false){
   const rows=report.rows.map(r=>({
+    ...safeSample(r),
     kind:kinds.includes(r.kind)?r.kind:'unknown',state:states.includes(r.state)?r.state:'unknown',
     closure:closures.includes(r.closure)?r.closure:null,estimated:r.estimated===true&&amount(r.fee),
     verdict:['passed','failed'].includes(r.verdict)?r.verdict:'unknown',
@@ -259,7 +262,7 @@ export function anonymousReview(report,details=false){
   }
   const comparison=reviewComparison(rows,report.orphanCalls!==0||report.orphanRuns!==0)
   return {schema:1,comparison,pricing:report.estimate===true?'fillMissingAtCurrentRates':'recorded',plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
-    orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,
+    orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,segments:segments(rows,report.orphanCalls!==0||report.orphanRuns!==0),
     ...(details?{items:rows.map(r=>({alias:randomUUID(),...r}))}:{})}
 }
 

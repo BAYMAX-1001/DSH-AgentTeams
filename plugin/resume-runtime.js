@@ -32,7 +32,7 @@ const onRoute=(source,a)=>source?.provider===a.provider&&source?.model===a.model
 
 // The delivery must be a single admitted input of the latest closed turn.
 // Inbox acceptance alone, an inherited message or a later turn cannot attest it.
-export function latestDelivery(session,events,requestId){
+export function latestDelivery(session,events,requestId,{writeReview=false}={}){
   if(!requestId||!session.id)return
   const begin=events.findLastIndex(e=>e.type==='turn/start')
   const end=events.findLastIndex(e=>e.type==='turn/end')
@@ -48,6 +48,10 @@ export function latestDelivery(session,events,requestId){
     if(event.seq!==events[i-1].seq+1)return
     // DSH appends an empty lifecycle marker on restore. A fork instead
     // carries { inherited: true } and cannot own this delivery.
+    // DSH can append a change-summary announcement after ending a turn.
+    // Only a read-only write check may ignore that same-turn notification.
+    // Never use it as evidence or relax the separate replay checks.
+    if(i>end&&writeReview&&event.type==='workspace/changes'&&event.data?.turn===turn)continue
     if(i>end&&!bookkeeping.has(event.type)&&
       !(event.type==='session/end-seed'&&Object.keys(event.data).length===0))return
     if(i<end&&(event.type==='turn/end'||event.type==='user/message'&&event!==input&&

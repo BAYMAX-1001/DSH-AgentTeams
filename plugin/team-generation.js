@@ -1,4 +1,4 @@
-import {need,Notice} from './store.js'
+import {need,Notice} from './notice.js'
 
 export const redact=text=>String(text).replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi,'[已隐藏]')
   .replace(/(?:["']?(?:api[_-]?key|access[_-]?token|authorization|cookie|password|passwd|token|secret|密钥|密码)["']?\s*[:=：]\s*|bearer\s+)[^\r\n]+/gi,'[已隐藏]')

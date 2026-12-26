@@ -19,11 +19,11 @@ function signals62(index,data){
       signals.set('result:'+member.key,{id:member.key,anchor,key:member.key,attention:false,
         label:(member.name||'成员')+'已交付'})
     }
-    const missed=r.extras62?.some(m=>m.followup.kind==='repair'&&m.followup.state==='pending')&&
-      active.every(p=>!['pending','sent'].includes(p.dispatchState))
+    const missed=active.every(p=>!['pending','sent'].includes(p.dispatchState))&&
+      r.extras62?.findLast(m=>(m.followup.kind==='repair'||m.followup.impact)&&m.followup.state==='pending')
     const key=finals.at(-1)?.key
     if(!key&&!missed)continue
-    const label=missed?'修复尚未启动':'有新结果'
+    const label=missed?(missed.followup.kind==='repair'?'修复尚未启动':'追查尚未启动'):'有新结果'
     signals.set(anchor,{id:['',label,key].join('|'),label,key,anchor,attention:!!missed})
   }
   for(const w of data.workflows||[]){

@@ -164,7 +164,8 @@ function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
   // Do not narrow the chat to an unloaded question. Apply the filter once
   // its own prompt has a real, measurable row.
   const only=filter&&!view.flowHost?filter:round?.anchor===view.only?view.only:null
-  change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump:{key,fromFlow,filter,note,original}})
+  const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
+  change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump:{key,fromFlow,filter,note,original,measured}})
 }
 function jump43(host,sid,data,jump){
   const {key}=jump
@@ -248,6 +249,7 @@ function jump43(host,sid,data,jump){
     focus.setAttribute('data-at43c-focus','')
     const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
     focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
+    jump.measured?.()
     timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
   }
   frame=requestAnimationFrame(find)

@@ -25,21 +25,24 @@ function verifyReads(db,task,events){
 // file paths nor DSH call arguments are copied into the execution log.
 function interruptedWrites(db,task,a,agent,requestId,ctx){
   try{
-    if(!task.groupControl||!db.base||veto(a,'read',{})||!idle(agent))return
+    if(!task.groupControl||!db.base||veto(a,'read',{}))return {issue:'access'}
+    if(!idle(agent))return {issue:'busy'}
     const session=agent.session,h=session.header
-    if(h?.id!==session.id||h.origin!=='side'||h.isSeeded||h.parentSession!==task.parentSession)return
+    if(h?.id!==session.id||h.origin!=='side'||h.isSeeded||h.parentSession!==task.parentSession)return {issue:'branch'}
     if(!db.get(`SELECT 1 FROM group_deliveries d JOIN links l ON l.session=d.branch
        WHERE d.run=? AND d.request=? AND d.accepted IS NOT NULL AND l.thread=? AND l.agent=? AND d.branch=?
        AND EXISTS(SELECT 1 FROM workspace_tool_events WHERE run=d.run AND name IN ('write','edit') AND state='done')`,
-       task.run,requestId,task.id,a.id,session.id))return
+       task.run,requestId,task.id,a.id,session.id))return {issue:'branch'}
     const events=session.snapshotEvents()
-    if(!latestDelivery(session,events,requestId))return
+    if(!latestDelivery(session,events,requestId,{writeReview:true}))return {issue:'history'}
     task.groupControl.room.group.validateExecution(task,a)
     const root=join(db.base,'workspaces','teams',task.snap.id,task.id)
     const live=db.snapshot(task.snap.id).agents.find(m=>m.id===a.id)
-    if(!live||veto(live,'read',{})||fileVeto(root,ctx.workingDirectory?.get?.(session)))return
-    return writeCheckpoint(db,task.run,{root,events,guard:fileVeto})
-  }catch{/* Evidence is optional. An error here cannot authorize another request. */}
+    if(!live||veto(live,'read',{})||fileVeto(root,ctx.workingDirectory?.get?.(session)))return {issue:'access'}
+    let issue
+    const summary=writeCheckpoint(db,task.run,{root,events,guard:fileVeto,issue:code=>{issue=code}})
+    return issue?{...summary,issue}:summary
+  }catch{return {issue:'missing'}}
 }
 
 // A recovered branch may have a new, unrelated turn. Never cancel it merely
@@ -287,7 +290,7 @@ export class DshRuntime {
             }
             err.resume=proof
           }
-        }
+        }else if(task.groupControl)err.writes={issue:reasonText?'access':sessionId!==agent.session.id?'branch':'busy'}
         // DSH closes an unfinished turn as "interrupted" when reopening its event log.
         const replayable=earlier&&code==='interrupted'
         const temporary=/^(TIMEOUT|RATE_LIMIT|NETWORK|UNAVAILABLE|TRANSPORT|STREAM_CLOSED|SERVER|SERVER_ERROR|HTTP_5\d\d)$/.test(code)

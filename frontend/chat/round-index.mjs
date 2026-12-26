@@ -7,8 +7,9 @@ const roundCache37=new WeakMap()
 function teamRounds37(data){
   // Normal updates replace the snapshot. Also tolerate a host appending
   // receipts or replacing a collection before the next snapshot arrives.
-  const cached=roundCache37.get(data)
-  if(cached&&cached.group===data.group&&cached.messages===data.group.length&&
+  const cached=roundCache37.get(data.group)
+  if(cached&&cached.session===data.sessionId&&cached.binding===data.bindingId&&cached.team===data.team&&
+    cached.members===data.members&&cached.leader===data.leader&&cached.messages===data.group.length&&
     cached.projects===data.projects&&cached.jobs===data.projects.length&&
     cached.workflows===data.workflows&&cached.plans===data.workflows?.length&&
     cached.contexts===data.taskContexts&&cached.count===data.taskContexts?.length)return cached.index
@@ -121,7 +122,8 @@ function teamRounds37(data){
     if(r)r.context93=r.context93===undefined?context:null
   }
   const index={rounds,tails,owners,messages,runs,feeds,plans}
-  roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
+  roundCache37.set(data.group,{index,session:data.sessionId,binding:data.bindingId,team:data.team,
+    members:data.members,leader:data.leader,messages:data.group.length,projects:data.projects,
     jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length,
     contexts:data.taskContexts,count:data.taskContexts?.length})
   return index

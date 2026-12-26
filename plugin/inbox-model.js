@@ -106,7 +106,7 @@ function leaderInbox80(data,index,currentRun){
     if(!f)continue
     const run=index.runs.get(f.regressionRun||f.nextRun)
     const decision=f.state==='choose'||f.restorable||f.blockedReason
-    if(!decision&&!f.canCancelRegression&&!(f.kind==='repair'&&(f.state==='pending'||currentRun(run?.status))))continue
+    if(!decision&&!f.canCancelRegression&&!((f.kind==='repair'||f.impact)&&(f.state==='pending'||currentRun(run?.status))))continue
     const card=get(f.anchor||item.key)
     if(!card)continue
     // A stale receipt must not bring back a superseded or unrelated branch.

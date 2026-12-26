@@ -8,6 +8,7 @@ import {GroupWork} from './group-work.js'
 import {resumeReason} from './group-resume.js'
 import {mainModel} from './group-model.js'
 import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining} from './group-remaining.js'
+import {recheckWrites} from './group-recheck.js'
 
 const stale='成员任务或群聊已变更，请刷新后核对'
 const busy='原成员仍在执行或有待处理消息，请等待退出后核对'
@@ -255,9 +256,10 @@ export class GroupControl{
     if(changed||scopeHold?.stopped||scopeHold?.paused)state.actions=state.actions.filter(a=>!['retry','reassign','rework','takeover'].includes(a))
     let reviewStamp
     if(state.actions.includes('retry')&&accepted&&!held&&!ctrl?.stopped&&!row.parent){
-      const {stamp,...review}=remainingReview(this,row)
+      const {stamp,recheckStamp,...review}=remainingReview(this,row)
       state.recovery=review
-      reviewStamp=stamp
+      reviewStamp=recheckStamp?[stamp,recheckStamp]:stamp
+      if(recheckStamp&&last?.request)state.mayRecheckWrites=true
       if(review.allowed)state.actions.unshift('remaining')
     }
     // Verification is an owner-only alternative to retry. Never substitute
@@ -322,7 +324,8 @@ export class GroupControl{
     need(p.member===undefined||p.member===row.member,stale)
     const snap=this.db.snapshot(p.team)
     const receipt=this.receipt(row,snap)
-    need(receipt.version===p.version&&(p.op==='verify'?receipt.mayVerify===true:receipt.actions.includes(p.op)),stale)
+    need(receipt.version===p.version&&(p.op==='verify'?receipt.mayVerify===true:
+      p.op==='recheckWrites'?receipt.mayRecheckWrites===true&&p.request===receipt.request:receipt.actions.includes(p.op)),stale)
     return {row,snap,receipt}
   }
   replacement(p,session){
@@ -434,11 +437,12 @@ export class GroupControl{
     field(p.thread,50)
     field(p.bindingId,128)
     field(p.team,50)
-    need(Object.hasOwn(operations,p.op),stale)
+    need(Object.hasOwn(operations,p.op)||p.op==='recheckWrites',stale)
     if(p.op==='supplement')need(!p.attachments&&!p.file&&!p.image,'请通过输入框上传补充附件。')
     const source=await this.room.workspace.checkSource(sid)
     need(source?.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
     const {session}=await this.room.sessions.check(sid,p.team)
+    if(p.op==='recheckWrites')return recheckWrites(this,p,session)
     if(['stop','remaining','verify','retry','reassign','rework','takeover'].includes(p.op))need(p.confirmed===true,'请先核对成员会话、工具和文件，再确认操作')
     if(['remaining','verify','retry','reassign','rework','takeover'].includes(p.op))return this.restart(p,session)
     return this.intervene(p,session)
@@ -493,6 +497,7 @@ export class GroupControl{
   intervene(p,session,onNote,attachmentLabel){
     const {db,room}=this
     const {op,run,thread}=p
+    need(op!=='recheckWrites',stale)
     const stop=op==='stop'
     const text=op==='supplement'?field(p.text,4000)+(attachmentLabel?'\n'+attachmentLabel:''):''
     let active,noteId

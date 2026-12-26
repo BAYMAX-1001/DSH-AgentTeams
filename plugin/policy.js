@@ -466,7 +466,7 @@ export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
   const billing=new WeakMap()
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
-  const trace=toolEvents(db)
+  const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
   ctx.tools.guard(exec=>{
     const link=identity(exec.agent?.session)
     if(!link)return
