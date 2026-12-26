@@ -40,13 +40,16 @@ function pending(log){
 function display(log,execution){
   const {attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated}=log
   const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
-    level:'info',title:'执行日志',detail:pending(log),advice:''}
+    level:'info',title:'执行日志',detail:pending(log),advice:'',
+    autoExtensions:log.autoExtensions||0,manualMinutes:log.manualMinutes||0}
   if(execution.delivered||log.end==='finished'){
     const recovered=log.retried
     return {...out,level:recovered?'recovered':'info',title:recovered?'续跑已恢复':'已完成',detail:'已收到成员交付。'}
   }
   if(log.end==='cancelled'||['stopped','replaced'].includes(execution.state))
     return {...out,title:'已停止原分工',detail:'请核对停止前已执行的操作。'}
+  if((log.end==='failed'||log.expired)&&(log.unconfirmed||log.risky||Object.keys(log.tools||{}).length))
+    out.checkResults=true
   if(log.expired){
     const title=reasons[log.expired]||'已超时'
     const detail='超时前记录为「'+log.atTimeout+'」。'+
@@ -147,9 +150,11 @@ export class ExecutionLog{
       }else if(kind==='renewed'){
         log.warning=0
       }else if(kind==='extended'){
+        log.autoExtensions=(log.autoExtensions||0)+1
         log.warning=0
         append(log,at,'已延长单步时限',e.totalTimeout?'最近确认有新进展，仍受总时限约束。':'近期有新进展，默认单步最多自动延长两次。')
       }else if(kind==='manualExtension'){
+        log.manualMinutes=(log.manualMinutes||0)+e.minutes
         log.warning=0
         log.hardUntil=e.hardUntil
         append(log,at,'用户延长时限','本次增加 '+e.minutes+' 分钟，原分工继续执行。')

@@ -4,6 +4,7 @@ import { writeFileSync,renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import {checkPath,uiCheck} from './ui-check.js'
+import {confirmDelivery} from './delivery-close.js'
 import {projectReview} from './project-review.js'
 import {setContextMode} from './workspace-efficiency.js'
 import manifest from './package.json' with {type:'json'}
@@ -141,6 +142,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)
     case 'groupFollowup': return env.team.group.followups.act(p)
+    case 'confirmDelivery': return confirmDelivery(env.team.group,p)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p)
     case 'groupWorkflow': return env.team.group.workflow.act(p,undefined,signal)

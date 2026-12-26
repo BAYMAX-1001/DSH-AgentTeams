@@ -31,6 +31,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
+      if(/at79-|at64-policy|at80-|at-self-chain|at61-toggle/.test(s)){
+        // Wait for native composer reflow or the preceding portal unmount.
+        // Do not dispatch a click until the same visible target owns the point.
+        await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
+      }
       const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn,.at-qa-request')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
       for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
       await wait(370)
@@ -257,7 +262,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.equal(await read("getComputedStyle("+live+".querySelector('.at61-target')).fontSize"),'16px')
         assert.equal(await read(live+".scrollWidth<="+live+".clientWidth+1"),true)
         assert.match(await read(live+'.innerText'),/展开查看/)
-        assert.doesNotMatch(await read(merged+'[0].innerText'),/WORK41-A/)
+        assert.equal(await read(merged+"[0].querySelector('.at18-order')===null"),true)
         if(process.argv.includes('--screenshots')){
           await read(live+".scrollIntoView({block:'center'})")
           const shot=await send('Page.captureScreenshot',{format:'png'})
@@ -277,14 +282,14 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         }
         await doubleToggle(live+".querySelector('.at61-toggle')")
         console.log('Same-location double click toggles the active chain without filtering OK')
-        await click(live)
-        await until(merged+"[0].innerText.includes('WORK41-A')")
+        await click(live+".querySelector('.at61-toggle')")
+        await until(merged+"[0].querySelector('.at18-order')?.innerText.includes('WORK41-A')")
         assert.equal(await read("getComputedStyle("+merged+"[0].querySelector('.at18-order')).fontSize"),'16px')
         await post('B')
         await waitFor('SUMMARY41-B')
         await until("document.body.innerText.includes('SUMMARY41-B')")
         assert.equal(await read(live+".querySelector('button').getAttribute('aria-expanded')"),'true')
-        assert.match(await read(merged+'[0].innerText'),/WORK41-A/)
+        assert.match(await read(merged+"[0].querySelector('.at18-order').innerText"),/WORK41-A/)
         await click(live+".querySelector('button')")
         await until(live+"?.innerText.includes('展开查看')")
         console.log('Live delegation notice, preview and per-request expansion OK')
@@ -301,6 +306,33 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until("!document.querySelector('.at62-notice')")
       await until("document.body.innerText.includes('SUMMARY41-A')")
       console.log('Unread result survived reload and was acknowledged OK')
+      // Two jobs use the same member and finish in reverse order. Acceptance must
+      // survive refresh and must not consume the other job's receipt.
+      const firstCard80=turns+'[0]',secondCard80=turns+'[1]'
+      const action80=(card,label)=>"[..."+card+".querySelectorAll('.at80-close button')].find(b=>b.innerText==="+JSON.stringify(label)+")"
+      await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
+      await until(secondCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
+      const press80=async(label)=>{
+        const button=action80(firstCard80,label)
+        await until(button+'?.disabled===false')
+        await read(button+'.scrollIntoView({block:"center",behavior:"instant"})')
+        await wait(300)
+        await click(button)
+      }
+      await press80('确认并归档')
+      await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('已确认归档')")
+      assert.ok(await read(secondCard80+".querySelector('.at80-close').innerText.includes('待你验收')"))
+      await press80('重新打开')
+      await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
+      const inbox80="document.querySelector('.at80-inbox')"
+      await click(inbox80+".querySelector('button[aria-expanded]')")
+      await until(inbox80+".querySelectorAll('.at80-item .at80-close').length===2")
+      await click(inbox80+".querySelector('button[aria-expanded]')")
+      await press80('提出修改')
+      await until(firstCard80+".querySelector('.at80-feedback textarea')!=null")
+      await press80('取消')
+      await until(firstCard80+".querySelector('.at80-feedback')===null")
+      console.log('Independent acceptance and reopening of competing delegations OK')
       assert.equal(await read(turns+'.length'),2)
       assert.ok(await read("document.body.innerText.indexOf('SUMMARY41-A')>document.body.innerText.indexOf('SUMMARY41-B')"))
       await wait(300)
@@ -412,9 +444,26 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       try{
         await issue('ASK62 排查订单漏导','lookup62')
         await until("document.body.innerText.includes('ACK62')&&!!document.querySelector('.at62-append')")
-        await issue('你查到对应问题之后，直接启动修复工作流去修复。顺便告诉我，历史订单也受影响吗？','extra62')
+        const follow79='你查到对应问题之后，直接启动修复工作流去修复。顺便告诉我，历史订单也受影响吗？'
+        await click(edit58)
+        await send('Input.insertText',{text:follow79})
+        await click("document.querySelector('.at62-append')")
+        await until(edit58+".innerText.includes('ASK62')&&!!document.querySelector('.at79-clear')")
+        await click("document.querySelector('.at79-toggle')")
+        await click("document.querySelector('.at79-choice:last-child')")
+        await until(edit58+".innerText.includes('独立提问')")
+        await click("document.querySelector('.at79-clear')")
+        await until("!document.querySelector('.at79-clear')")
+        assert.equal(await read(edit58+'.innerText.trim()'),follow79)
+        await click("document.querySelector('.at79-toggle')")
+        await click("document.querySelector('.at79-choice')")
+        await until(edit58+".innerText.includes('ASK62')&&!!document.querySelector('.at79-clear')")
+        assert.equal(await read(edit58+'.innerText.includes('+JSON.stringify(follow79)+')'),true)
+        for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
         await until("document.querySelector('.at62-follow')?.innerText.includes('已登记')")
         await until("document.body.innerText.includes('ADDED62')")
+        await until("!document.querySelector('.at79-clear')&&document.querySelector('.at79-prompt')?.innerText==='补充要求'")
+        console.log('Session-local targeting, independent question, draft preservation and native submit OK')
       }finally{finishLookup62()}
       await until("document.body.innerText.includes('DONE62')")
       await until("document.querySelector('.at62-follow')?.innerText.includes('修复与验证')")
@@ -462,7 +511,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const selfSrc=selfButton+".querySelector('img')?.src"
       const myDefault=await read(selfSrc)
       const originalProfiles=(await api('list')).profiles.map(p=>[p.id,p.avatar])
-      await click(selfButton)
+      await clickReceipt(selfButton)
       await until(selfDialog+'!=null')
       await click(selfDialog+".querySelector('.self-options button')")
       await click(avatarButton('取消'))
@@ -574,18 +623,18 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(settings+".querySelector('summary')")
       const auto=settings+".querySelector('input')"
       await click(settings+".querySelectorAll('.at64-options button')[1]")
-      await until(settings+".querySelector('summary').innerText.includes('委派前确认')")
+      await until(settings+"?.querySelector('summary')?.innerText.includes('委派前确认')")
       await click(auto)
-      await until("!"+settings+".querySelector('.at64-options')")
+      await until(settings+"&&!"+settings+".querySelector('.at64-options')")
       assert.doesNotMatch(await read(settings+".innerText"),/计划委派方式|委派前确认|直接委派/)
       if(process.argv.includes('--screenshots'))await writeFile('.sandbox/off64.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       await click(auto)
-      await until(settings+".querySelector('summary').innerText.includes('委派前确认')")
+      await until(settings+"?.querySelector('summary')?.innerText.includes('委派前确认')")
       if(process.argv.includes('--screenshots'))await writeFile('.sandbox/on64.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       console.log('Plan mode is hidden when disabled and restored on re-enable OK')
       await click("document.querySelector('.at19-tree .at26-fold')")
       await issue('PLAN63 先定位再验证','leader63')
-      const plan63="[...document.querySelectorAll('button')].find(e=>e.clientWidth&&e.innerText.includes('查看并确认计划')&&e.innerText.includes('核对页面跳转'))"
+      const plan63="[...document.querySelectorAll('button')].find(e=>e.clientWidth&&e.innerText.includes('查看并确认计划')&&(e.closest('.at78-card')||e).innerText.includes('核对页面跳转'))"
       await until("document.body.innerText.includes('PLAN63 草案已拟好')")
       await until("document.querySelector('.at62-notice')?.innerText.includes('计划待确认')")
       await clickReceipt(plan63)
@@ -606,7 +655,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(skip64.projects.length,6)
       assert.equal(skip64.dispatchPolicy.mode,'confirm')
       await click(button('恢复团队默认'))
-      await until(settings+".querySelector('summary').innerText.includes('跟随团队')")
+      await until(settings+"?.querySelector('summary')?.innerText.includes('跟随团队')")
       console.log('One-off direct assignment, original anchor and reset to team defaults OK')
       await issue('AUTO64 核对两个入口','direct64')
       await until("document.body.innerText.includes('AUTO64 已安排')")

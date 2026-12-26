@@ -335,6 +335,11 @@ function toolDenial(ctx,db,link,exec,switching){
   if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
   if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
     reason='自测仅允许直接回复'
+  if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"verify-only\",%'",link.run)){
+    if(!['read','read_image','glob','grep'].includes(exec.name)||exec.host||exec.parent?.host)
+      reason='中断核对仅允许本地只读检查，不能重复写入、执行命令或派发任务'
+    else reason=reason||fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
+  }
   const groupTool=['group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_acceptance','group_send','group_inbox','group_reply'].includes(exec.name)
   if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))
     reason='仅本群主会话负责人可以在当前任务回执中验收'

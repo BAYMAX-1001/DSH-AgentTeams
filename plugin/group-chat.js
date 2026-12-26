@@ -19,6 +19,7 @@ import {GroupMonitor} from './group-monitor.js'
 import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupFollowups} from './group-followups.js'
+import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
 import {readReview} from './project-review.js'
@@ -75,6 +76,8 @@ export class GroupChat{
     initReferences(this.db)
     this.db.db.exec(`
       CREATE TABLE IF NOT EXISTS team_context_preferences(home TEXT PRIMARY KEY,lean INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS group_user_acceptance(session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,
+        anchor TEXT NOT NULL,version TEXT NOT NULL,revision INTEGER NOT NULL,closedAt INTEGER,PRIMARY KEY(session,binding,team,anchor));
       CREATE TABLE IF NOT EXISTS group_jobs(run TEXT PRIMARY KEY REFERENCES team_session_runs(run),
         session TEXT NOT NULL,anchor TEXT NOT NULL,parent TEXT,sender TEXT NOT NULL,chain TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS group_anchor ON group_jobs(session,anchor);
@@ -249,6 +252,7 @@ export class GroupChat{
     attachCalls(this.db,data,runs)
     this.monitor.decorate(data)
     this.followups.view(data,events)
+    attachAcceptance(this.db,data)
     const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
     data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
     data.answerMode=this.answer.view(data,leader)
@@ -361,7 +365,8 @@ export class GroupChat{
     }
     this.validateExecution(task,a)
     const r=this.current(job.session),active=this.db.snapshot(r.team).agents.find(m=>m.id===a.id)
-    if(a.acceptance&&active?.acceptance&&job.request.startsWith('["user","qa-launch-')&&this.room.browser){
+    const regression=job.request.startsWith('["user-repair",')&&this.review.spec(task.run)?.userRegression
+    if(a.acceptance&&active?.acceptance&&(job.request.startsWith('["user","qa-launch-')||regression)&&this.room.browser){
       const project=this.room.browser.project(JSON.stringify([r.workspaceId,r.workspace,r.team]))
       const design=project?.approved?.design
       if(design&&project.session===r.session&&project.bindingId===r.bindingId&&project.config.tester===a.id&&
@@ -374,6 +379,7 @@ export class GroupChat{
     const review=this.review.prompt(task,a)
     if(job.request.startsWith('["leader-review",')||job.request.startsWith('["user-repair",'))return [
       review,canRead&&'用 group_history 按 source 读取原文，group_read_attachment 只读相关附件。',
+      regression&&a.acceptance&&active?.acceptance&&'浏览器验收仅可复测本问题原已授权的同版本用例。先检查 group_acceptance 的 status 和 cases，未确认或范围不符时向用户说明缺口，不得改用其他问题的用例。',
       '只以本人身份交付结果和依据。无法完成时报告具体阻塞，禁止请求他人代办。'
     ].filter(Boolean).join('\n')
     const input=canRead&&this.review.input({thread:task.id,run:task.run,member:a.id})
@@ -605,11 +611,12 @@ export class GroupChat{
     const run=ctx&&this.db.get('SELECT member,request FROM team_session_runs WHERE run=?',ctx.task.run)
     if(run?.request.startsWith('["self-check",'))return ()=>{}
     const followup=run?.request.startsWith('["leader-review",')||run?.request.startsWith('["user-repair",')
+    const regression=followup&&this.review.spec(ctx.task.run)?.userRegression
     const automated=run?.request.startsWith('["automation",')
     const disposers=[]
     let open=true
     const add=(name,description,properties,required,fn,output)=>
-      (name==='group_permissions'||(!automated||automationTool(name))&&(!followup||['group_history','group_read_attachment'].includes(name)))&&disposers.push(agent.ctx.tools.register({
+      (name==='group_permissions'||(!automated||automationTool(name))&&(!followup||['group_history','group_read_attachment'].includes(name)||regression&&name==='group_acceptance'))&&disposers.push(agent.ctx.tools.register({
       name,description,parameters:{type:'object',additionalProperties:false,properties,required},
       output:output||{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},
       execute:async(args,exec)=>{
@@ -617,6 +624,14 @@ export class GroupChat{
         const signal=AbortSignal.any([ctx?.signal,exec.signal].filter(Boolean))
         signal.throwIfAborted()
         const scope=this.scope(agent,ctx)
+        if(regression&&name==='group_acceptance'){
+          const r=this.current(scope.sid,scope.binding)
+          const key=JSON.stringify([r.workspaceId,r.workspace,r.team])
+          const version=this.room.browser?.project(key)?.version
+          need(version&&['status','cases','run','wait','result'].includes(args.op)&&this.db.get(
+            "SELECT 1 FROM qa_assignments WHERE scope=? AND session=? AND binding=? AND anchor=? AND actor=? AND version=? AND id<>''",
+            key,scope.sid,scope.binding,scope.anchor,scope.actor.id,version),'当前问题没有对应版本已授权的验收记录，请在主会话确认验收资料。')
+        }
         need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
           '任务回执仅供验收和汇总，不能作为新授权')
         if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){

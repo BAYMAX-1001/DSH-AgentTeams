@@ -1,0 +1,197 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+
+const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
+function part(begin,end){
+  const a=source.indexOf(begin),b=source.indexOf(end,a)
+  assert.ok(a>=0&&b>a,begin)
+  return source.slice(a,b)
+}
+const h=(type,props,...children)=>({type,key:props?.key,props:props||{},children})
+const box=(className,...children)=>h('div',{className},...children)
+const btn=(text,onClick,className,disabled)=>h('button',{onClick,className,disabled},text)
+const all=e=>Array.isArray(e)?e.flatMap(all):e?.type?[e,...all(e.children)]:[]
+const by=(e,c)=>all(e).filter(n=>n.props.className?.split(' ').includes(c))
+const text=e=>Array.isArray(e)?e.map(text).join(''):e?.type?text(e.children):typeof e==='string'?e:''
+const noop=()=>{}
+function fixture(){
+  const sid='sid',anchor='u:order',display={mode:'team',folds:new Map()}
+  const projects=['one','two','other'].map((run,i)=>({run,thread:'t'+run,anchor:i===2?'u:other':anchor,
+    member:'A',name:'甲',sender:'L',kind:'group',status:'running',dispatchState:'pending',
+    receipt:{state:'accepted',label:'已接单',accepted:true,acceptedAt:14},
+    execution:{task:'分工'+run,monitor:{detail:'等待模型响应',level:'warning',raw:'private',events:[]}}}))
+  const data={kind:'team',sessionId:sid,active:true,group:[{key:anchor,issueCode:'abcde12345',text:'排查',mine:true},{key:'u:other',mine:true,text:'排查'}],
+    team:'t',bindingId:'b',leader:'L',canPost:true,members:[{id:'L',name:'主编',isLeader:true},{id:'A',name:'甲'}],
+    projects,callChains:[],workControls:[{anchor,mode:'release',version:'v1',runs:['one','two'],released:[]}]}
+  for(const p of projects){
+    const {run,anchor,thread}=p
+    data.group.push({key:'d:'+run,anchor,thread,run,kind:'user',agent:'L',name:'主编',text:'派发 '+run,time:11},
+      {key:'p:'+run,anchor,thread,run,kind:'progress',agent:'A',name:'甲',text:'进展 '+run,time:15})
+  }
+  data.group.push({key:'a:ack',originKey:anchor,agent:'L',text:'我已安排核查。'},
+    {key:'p:bad',anchor,thread:'tother',run:'one',kind:'progress',agent:'A',text:'不匹配的进度'})
+  data.callChains.push({key:anchor,nodes:[{run:'one'},{run:'two'}]})
+  let live=data,offset=0
+  const calls=[],hooks=[]
+  const useState=v=>{
+    const i=offset++
+    if(!(i in hooks))hooks[i]=v
+    return [hooks[i],x=>{hooks[i]=typeof x==='function'?x(hooks[i]):x}]
+  }
+  const f=runInNewContext(
+    part('const flowCache75=','function flowLinks75(')+part('const noteStatus=','const modes43=')+
+    part('const topicCache79=','function decode79(')+
+    part('function Delegation58(','function WorkerLog(')+part('function WorkControls(','function QualityReview(')+
+    part('function workflowState(','function workflowTimes(')+part('const phaseOf=','function phaseTimeline(')+
+    ';({GroupFeed,WorkControls,TaskBody78,cardSteps78})',{
+      h,btn,box,span:box,React:{Fragment:'fragment'},useState,useEffect:noop,face:noop,glyph:noop,format:noop,tick:noop,
+      GroupMenu:'menu',WorkerLog:'log',Append62:'append',DeliveryFiles:'files',RunAlert80:'alert',DeliveryClose80:'close',
+      useDisplay43:()=>display,change43:noop,collapsed43:()=>false,deadlineTarget:noop,statusName:String,dutyOf:noop,
+      locate43:(sid,data,key)=>calls.push({sid,key}),mayPost:d=>d.canPost,elapsed:n=>n/1000+' 秒',
+      deliveryEntries:m=>m.deliveries||[],MarkdownText:null,newMessageId:()=>'uniq',activeFlow75:()=>live,
+      openPanel:(id,t)=>calls.push({id,...t}),api:async(action,p)=>calls.push({action,...p}),refresh:noop
+    })
+  const render=()=>{
+    offset=0
+    const outer=f.GroupFeed({sid,data,anchor})
+    const leader=outer.type(outer.props)
+    const card=all(leader).find(n=>n.type===f.TaskBody78)
+    return {leader,body:card.type(card.props)}
+  }
+  const controls=()=>{offset=0;return f.WorkControls({sid,data,anchor,inline:true})}
+  return {data,anchor,display,calls,render,controls,feed:()=>f.GroupFeed({sid,data,anchor}),setLive:v=>{live=v}}
+}
+
+test('card joins by verified run and thread, targets the exact parallel branch and keeps alerts visible',()=>{
+  const {render,display,calls,setLive}=fixture()
+  const {body,leader}=render()
+  assert.match(text(leader),/我已安排核查/)
+  assert.equal(by(body,'at78-stage').length,4)
+  assert.equal(by(body,'at78-stage').find(n=>n.props['aria-current']==='step').children[1].children[0],'执行与交付')
+  const workers=by(body,'at78-person')
+  assert.equal(workers.length,2)
+  assert.match(text(workers[0]),/进展 one/)
+  assert.match(text(workers[1]),/进展 two/)
+  assert.doesNotMatch(text(body),/other|不匹配|private/)
+  workers[1].props.onClick()
+  assert.equal(calls[0].focusFlow.run,'two')
+  assert.equal(calls[0].focusFlow.anchor,'u:order')
+  setLive(null)
+  workers[0].props.onClick()
+  assert.equal(calls.length,1)
+  display.mode='brief'
+  const small=render().body
+  assert.equal(by(small,'at78-stage').length,0)
+  assert.deepEqual(all(small).filter(n=>n.type==='alert').map(n=>n.props.p.run),['one','two'])
+  assert.equal(all(small).find(n=>n.type==='append').props.item.key,'u:order')
+})
+
+test('collapsing progress retains alerts, leader acknowledgment and a stable reopen control',()=>{
+  const {render,calls}=fixture()
+  const initial=render().body
+  by(initial,'at78-stage')[0].props.onClick()
+  assert.deepEqual(calls[0],{sid:'sid',key:'d:one'})
+  by(initial,'at78-fold')[0].props.onClick()
+  const {leader,body}=render()
+  assert.match(text(leader),/我已安排核查/)
+  assert.equal(by(body,'at78-person').length,0)
+  assert.deepEqual(all(body).filter(n=>n.type==='alert').map(n=>n.props.p.run),['one','two'])
+  by(leader,'at61-toggle')[0].props.onClick()
+  const next=render()
+  assert.equal(by(next.body,'at78-person').length,2)
+  assert.equal(by(next.leader,'at61-toggle')[0].props['aria-expanded'],true)
+  by(next.leader,'at61-toggle')[0].props.onClick()
+  assert.equal(by(render().leader,'at61-toggle')[0].props['aria-expanded'],false)
+})
+
+test('compact view leaves late leader reply at its native position and retains only verified attachments',()=>{
+  const {data,anchor,render}=fixture()
+  const media=[{name:'report.md'}]
+  data.group.push({key:'a:final',replyTo:anchor,text:'负责人最终汇总',agent:'L'},
+    {key:'m:good',run:'one',anchor,thread:'tone',agent:'A',kind:'reply',media},
+    {key:'m:wrong',run:'two',anchor,thread:'tother',agent:'A',kind:'reply',media})
+  const {leader}=render()
+  assert.doesNotMatch(text(leader),/负责人最终汇总/)
+  assert.equal(by(leader,'at62-latest').length,1)
+  assert.deepEqual(all(leader).filter(n=>n.type==='files'&&n.props.item.media).map(n=>n.props.item.key),['m:good'])
+})
+
+test('expanding the raw trail does not repeat the same warning or time-extension action',()=>{
+  const {anchor,display,data,render}=fixture()
+  display.folds.set(anchor,false)
+  const monitor=data.projects[0].execution.monitor
+  Object.assign(monitor,{title:'等候过久',extension:{request:'req'}})
+  const {leader,body}=render()
+  const entry=all(leader).find(n=>n.type==='log'&&n.props.p.run==='one')
+  assert.equal(entry.props.hasAlert,true)
+  assert.equal(all(body).filter(n=>n.type==='alert'&&n.props.p.run==='one').length,1)
+  const log=runInNewContext(part('function WorkerLog(','function deadlineTarget(')+';WorkerLog',{
+    h,box,span:box,glyph:noop,useState:()=>[false,noop],deadlineAction:()=>'延长本次时限'})
+  const single=text(log(entry.props))
+  assert.match(single,/执行日志/)
+  assert.doesNotMatch(single,/等候过久|延长本次时限/)
+  assert.match(text(log({...entry.props,hasAlert:false})),/等候过久.*延长本次时限/)
+})
+
+test('latest supplement links back to the actual user turn and reports the member receipt',()=>{
+  const {data,anchor,render,calls}=fixture()
+  data.group.push({key:'u:one',mine:true,text:'保留历史数据',followup:{anchor,kind:'note',note:'done'}},
+    {key:'u:two',mine:true,text:'【追加 #abcde12345】 不要批量操作',followup:{anchor,kind:'note',note:'delivered'}},
+    {key:'u:three',mine:true,text:'另一项',followup:{anchor:'u:other',kind:'note',note:'queued'}})
+  data.projects[1].execution.elapsedMs=42000
+  const {body}=render()
+  assert.match(text(body),/42 秒/)
+  assert.match(text(body),/第 2 次补充 · 已送达不要批量操作/)
+  assert.doesNotMatch(text(body),/另一项|abcde12345/)
+  assert.equal(data.group.find(m=>m.key==='u:two').text,'【追加 #abcde12345】 不要批量操作')
+  by(body,'at78-note')[0].props.onClick()
+  assert.deepEqual(calls[0],{sid:'sid',key:'u:two'})
+})
+
+test('ordinary non-delegated turns do not mount task cards, stopped jobs cannot be targeted',()=>{
+  const plain=fixture()
+  plain.data.projects=[]
+  plain.data.group=plain.data.group.filter(m=>!m.anchor)
+  assert.equal(plain.feed(),null)
+  const stopped=fixture()
+  stopped.data.workControls[0].mode='halt'
+  assert.equal(all(stopped.render().body).some(n=>n.type==='append'),false)
+})
+
+test('plan groups same-phase members, links unstarted phases to the real plan and excludes historical runs',()=>{
+  const {data,anchor,render,calls}=fixture()
+  const steps=['locate','verify','future'].map((id,i)=>({id,member:'A',phase:i===2?'ship':'inspect',
+    phaseTitle:i===2?'交付':'定位',after:i===2?['locate','verify']:[],status:i===2?'queued':'running',task:id,run:i<2?data.projects[i].run:null}))
+  const w={id:'plan',anchor,goal:'更新',state:'active',tasks:steps,draft:[]}
+  data.workflows=[w]
+  for(const [i,p] of data.projects.slice(0,2).entries())Object.assign(p,{node:steps[i].id,workflow:'plan',kind:'mention'})
+  data.projects.push({...data.projects[0],run:'old'})
+  const {body}=render(),stages=by(body,'at78-stage')
+  assert.equal(stages.length,2)
+  assert.equal(text(stages), '定位交付')
+  assert.equal(by(body,'at78-person').length,2)
+  stages[1].props.onClick()
+  assert.equal(calls[0].focusFlow.workflow,'plan')
+  assert.equal(calls[0].focusFlow.phase,'ship')
+  assert.equal(calls[0].focusFlow.view,'step')
+  assert.equal(calls[0].focusFlow.run,undefined)
+})
+
+test('pause is scoped, explicit, revision checked and resumes via the same host API',async()=>{
+  const {data,calls,controls}=fixture()
+  by(controls(),'at31-hold')[0].props.onClick()
+  assert.equal(calls.length,0)
+  data.workControls[0].version='v2'
+  assert.equal(by(controls(),'at31-confirm')[0].props.disabled,true)
+  all(controls()).find(n=>n.type==='button'&&text(n)==='取消').props.onClick()
+  by(controls(),'at31-hold')[0].props.onClick()
+  await by(controls(),'at31-confirm')[0].props.onClick()
+  assert.deepEqual(calls[0],{action:'groupWork',session:'sid',team:'t',bindingId:'b',anchor:'u:order',op:'hold',version:'v2',confirmed:true})
+  data.workControls[0].mode='hold'
+  by(controls(),'at31-release')[0].props.onClick()
+  await by(controls(),'at31-confirm')[0].props.onClick()
+  assert.equal(calls[1].op,'release')
+  assert.equal(calls[1].anchor,'u:order')
+})
