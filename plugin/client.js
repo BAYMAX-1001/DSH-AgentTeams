@@ -5577,15 +5577,16 @@ window.__ModuleLoader__.load({
             ...active.map(pair=>h('button',{type:'button',className:'at9-link',key:JSON.stringify(pair),
               onClick:()=>change(links.filter(p=>p!==pair))},'解除关联 · '+editions.get(pair[0]).f.name+' 与 '+editions.get(pair[1]).f.name))))
       }
-      function DeliveryCenter({sid,data}){
+      function DeliveryCenter({sid,data,dedicated=false}){
         // Opening the host preview unmounts the team pane. Keep only the
         // selection and filters in this live room, never the fetched bytes.
         const view=display43(sid,data),initial=view?.files46
-        const [open,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
+        const [expanded,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
         const [picked,select]=useState(initial?.picked||null),[take,more]=useState(initial?.take||8)
         const [field,setField]=useState(initial?.field||'auto'),[status,setStatus]=useState(initial?.status||'all')
         const [attachments,setAttachments]=useState(!!initial?.attachments)
-        onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status,attachments}},[view,open,query,filter,field,picked,take,status,attachments])
+        const open=dedicated||expanded
+        onLayout(()=>{if(view)view.files46={open:expanded,query,filter,field,picked,take,status,attachments}},[view,expanded,query,filter,field,picked,take,status,attachments])
         const bound=scope43(sid,data),{links,save,temporary}=useLinks98(bound)
         if(!bound)return null
         const scope={sid,team:data.team,bindingId:data.bindingId}
@@ -5666,11 +5667,12 @@ window.__ModuleLoader__.load({
               folder.prompt&&btn('定位需求',()=>locate43(sid,data,folder.prompt.key),'at9-link'))),
           ...rows.map(card))
         return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
-          toolHeading('folder','交付中心',open,()=>toggle(!open),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
+          !dedicated&&toolHeading('folder','交付中心',expanded,()=>toggle(!expanded),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
           open&&box('at26-fields',
-            archive.length>0&&box('at9-row at97-file-mode',
-              h('strong',{className:'at9-fill'},attachments?'全部附件':'正式交付'),
-              btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
+            (dedicated||archive.length>0)&&box('at9-row at97-file-mode',
+              box('at9-row at9-fill',h('strong',null,attachments?'全部附件':'正式交付'),
+                dedicated&&span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
+              (archive.length>0||attachments)&&btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
             temporary&&box('at9-subtle','浏览器未能保存版本关联，本次查看仍然有效。'),
             !all.length&&!filtered?box('at9-subtle',attachments?'暂无附件。':archive.length?'暂无正式交付。上传资料和过程文件可在全部附件中查看。':'暂无交付文档。'):
             h(React.Fragment,null,
@@ -6100,52 +6102,65 @@ window.__ModuleLoader__.load({
           if(!current()||reader.busy)return
           const trigger=e.currentTarget,rect=trigger.getBoundingClientRect()
           const point=anchor||!e.clientX&&!e.clientY?{x:rect.left,y:rect.bottom+4}:{x:e.clientX,y:e.clientY}
-          const choose=fn=>()=>{setMenu(null);if(current())return fn()}
-          const action=(id,label,separatorBefore=false)=>({id,label,separatorBefore,run:choose(()=>reader.run(f,id))})
           lookup.current?.abort()
           const controller=lookup.current=new AbortController()
           const signal=controller.signal,host=desktopFiles
-          let loc,capable=false,apps=[]
-          if(['localhost','127.0.0.1','[::1]'].includes(globalThis.location?.hostname)){
-            const doc=trigger.ownerDocument
-            const cancel=()=>controller.abort()
-            doc.addEventListener('pointerdown',cancel,true)
-            doc.addEventListener('keydown',cancel,true)
-            try{
-              loc=await originalFile({sid,team,bindingId},f,signal)
-              if(loc.path&&desktopDocument(f,loc.path)===f.name&&host?.open){
-                const check=await host.canOpen()
-                if(check?.ok&&check.value===true&&!signal.aborted){
-                  capable=true
-                  const list=await host.applications?.({path:loc.path},signal)
-                  if(list?.ok&&Array.isArray(list.value))apps=list.value.filter(a=>typeof a?.id==='string'&&a.id&&typeof a.name==='string'&&a.name)
-                }
-              }
-            }catch{/* Older hosts and frozen-only deliveries still offer preview and download. */}
-            finally{doc.removeEventListener('pointerdown',cancel,true);doc.removeEventListener('keydown',cancel,true)}
-            if(signal.aborted||!current())return
-          }
-          const original=(id,label,request,copy,separatorBefore=false)=>({id,label,separatorBefore,
-            run:choose(()=>reader.run(f,'original',{...loc,host,request,copy}))})
-          const choices=[
-            ...capable?[{...original('default','系统默认应用',{}),icon:applicationIcon(apps.find(a=>a.default))},
-              ...apps.map((a,i)=>({...original('app-'+i,a.name,{application:a.id}),icon:applicationIcon(a)}))]:[],
-            ...reader.savedApps(f).map(a=>({...a,label:'已另存副本 · '+a.label,run:choose(a.run)}))]
-          const items=[
+          const choose=fn=>()=>{controller.abort();setMenu(null);if(current())return fn()}
+          const action=(id,label,separatorBefore=false)=>({id,label,separatorBefore,run:choose(()=>reader.run(f,id))})
+          // Keep immediately actionable rows stable while the original and its
+          // registered desktop applications are checked. Never reopen a popup.
+          const quick=[
             {id:'preview',icon:{key:'open-in-app.sidebar'},label:'在侧边面板中打开',run:choose(()=>open(f))},
-            ...choices.length?[{id:'openWith',label:'打开方式',children:choices}]:[],
-            ...capable?[{...original('reveal',/^[a-z]:/i.test(loc.path)?'在文件资源管理器中显示':'在文件夹中显示',{action:'reveal'}),icon:{key:'open-in-app.reveal'}}]:[],
-            ...loc?.path?[original('path','复制路径',null,'path',true),original('relative','复制相对路径',null,'relativePath')]:[],
-            action('name','复制文件名',!loc?.path),
+            action('name','复制文件名'),
             ...(raster(f)?fileActions?.copyImage?[action('copyImage','复制图片')]:[]:binary(f)?[]:[action('copy','复制全文')]),
             action('download','下载原文件',true),
             ...(fileActions?.canSaveAs?[action('saveAs','另存为…')]:[])
           ]
-          if(deliveryMenus){
+          const saved=reader.savedApps(f).map(a=>({...a,label:'已另存副本 · '+a.label,run:choose(a.run)}))
+          const withApps=choices=>choices.length?[{id:'openWith',label:'打开方式',separatorBefore:true,children:choices}]:[]
+          let items=[...quick,...withApps(saved)]
+          const native=deliveryMenus,listeners=new Set()
+          if(native){
             const value=targetRef.current={sessionId:sid,key:f.key,index:f.index,version:f.version,run:f.run}
-            deliveryTargets.set(value,items)
-            deliveryMenus.open({kind:deliveryKind,value},point)
-          }else setMenu({...point,items,trigger})
+            deliveryTargets.set(value,{
+              getSnapshot:()=>items,
+              subscribe(fn){
+                listeners.add(fn)
+                return ()=>{listeners.delete(fn);if(!listeners.size)controller.abort()}
+              }
+            })
+            native.open({kind:deliveryKind,value},point)
+          }else setMenu({...point,items,trigger,signal})
+          if(!['localhost','127.0.0.1','[::1]'].includes(globalThis.location?.hostname))return
+          const publish=next=>{
+            if(signal.aborted||!current())return
+            items=next
+            if(native){for(const fn of [...listeners])fn()}
+            else setMenu(old=>old?.signal===signal?{...old,items}:old)
+          }
+          try{
+            const [loc,capability]=await Promise.all([
+              originalFile({sid,team,bindingId},f,signal),
+              host?.open&&Promise.resolve().then(()=>host.canOpen()).catch(()=>null)
+            ])
+            if(signal.aborted||!current()||!loc?.path)return
+            const capable=capability?.ok&&capability.value===true&&host===desktopFiles&&desktopDocument(f,loc.path)===f.name
+            const original=(id,label,request,copy,separatorBefore=false)=>({id,label,separatorBefore,
+              run:choose(()=>reader.run(f,'original',{...loc,host,request,copy}))})
+            const paths=[original('path','复制路径',null,'path',!capable),original('relative','复制相对路径',null,'relativePath')]
+            if(!capable)return publish([...quick,...withApps(saved),...paths])
+            const reveal={...original('reveal',/^[a-z]:/i.test(loc.path)?'在文件资源管理器中显示':'在文件夹中显示',{action:'reveal'}),icon:{key:'open-in-app.reveal'}}
+            const update=apps=>publish([...quick,...withApps([
+              {...original('default','系统默认应用',{}),icon:applicationIcon(apps.find(a=>a.default))},
+              ...apps.map((a,i)=>({...original('app-'+i,a.name,{application:a.id}),icon:applicationIcon(a)})),
+              ...saved]),reveal,...paths])
+            update([])
+            const response=await host.applications?.({path:loc.path},signal)
+            if(response?.ok&&Array.isArray(response.value)){
+              const apps=response.value.filter(a=>typeof a?.id==='string'&&a.id&&typeof a.name==='string'&&a.name)
+              if(apps.length)update(apps)
+            }
+          }catch{/* Preview and download remain available without a local original. */}
         }
         onLayout(()=>{
           const dismiss=()=>{
@@ -6164,18 +6179,18 @@ window.__ModuleLoader__.load({
           const doc=el.ownerDocument,win=doc.defaultView
           el.style.left=Math.max(8,Math.min(menu.x,win.innerWidth-el.offsetWidth-8))+'px'
           el.style.top=Math.max(8,Math.min(menu.y,win.innerHeight-el.offsetHeight-8))+'px'
-          const away=e=>{if(!el.contains(e.target))setMenu(null)}
-          const resize=()=>setMenu(null)
+          const resize=()=>{lookup.current?.abort();setMenu(null)}
+          const away=e=>{if(!el.contains(e.target))resize()}
           const key=e=>{
-            if(e.key==='Tab'){setMenu(null);return}
+            if(e.key==='Tab'){resize();return}
             if(!['ArrowDown','ArrowUp','Escape','Home','End'].includes(e.key))return
             e.preventDefault();e.stopPropagation()
-            if(e.key==='Escape'){setMenu(null);menu.trigger.focus({preventScroll:true});return}
+            if(e.key==='Escape'){resize();menu.trigger.focus({preventScroll:true});return}
             const buttons=[...el.querySelectorAll('button')]
             const index=buttons.indexOf(doc.activeElement)
             buttons[e.key==='Home'?0:e.key==='End'?buttons.length-1:(index+(e.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length]?.focus()
           }
-          el.querySelector('button')?.focus({preventScroll:true})
+          if(!el.contains(doc.activeElement))el.querySelector('button')?.focus({preventScroll:true})
           doc.addEventListener('pointerdown',away,true)
           doc.addEventListener('keydown',key,true)
           win.addEventListener('resize',resize)
@@ -13115,7 +13130,7 @@ window.__ModuleLoader__.load({
               data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
               data.workspaceId&&tool('resources',h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))})),
               data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa})),
-              tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
+              tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data,dedicated:active==='files'})),
               tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
               tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data}))),
             issue&&box('at9-error',issue),
@@ -14304,7 +14319,9 @@ window.__ModuleLoader__.load({
       ctx.inject(['contextMenus'],child=>child.effect(()=>{
         const menus=child.contextMenus
         if(!menus?.register||!menus.open)return
-        const off=menus.register({id:deliveryId,target:deliveryKind,order:10,resolve:value=>deliveryTargets.get(value)||[]})
+        const off=menus.register({id:deliveryId,target:deliveryKind,order:10,
+          observe:value=>deliveryTargets.has(value)?[deliveryTargets.get(value)]:[],
+          resolve:value=>deliveryTargets.get(value)?.getSnapshot()||[]})
         deliveryMenus=menus
         return ()=>{deliveryMenus=undefined;off()}
       },'teams.deliveryMenu'))
@@ -14355,7 +14372,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.99.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.99.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

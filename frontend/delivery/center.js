@@ -87,15 +87,16 @@ function VersionLinks98({choice,list,all,links,change}){
       ...active.map(pair=>h('button',{type:'button',className:'at9-link',key:JSON.stringify(pair),
         onClick:()=>change(links.filter(p=>p!==pair))},'解除关联 · '+editions.get(pair[0]).f.name+' 与 '+editions.get(pair[1]).f.name))))
 }
-function DeliveryCenter({sid,data}){
+function DeliveryCenter({sid,data,dedicated=false}){
   // Opening the host preview unmounts the team pane. Keep only the
   // selection and filters in this live room, never the fetched bytes.
   const view=display43(sid,data),initial=view?.files46
-  const [open,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
+  const [expanded,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
   const [picked,select]=useState(initial?.picked||null),[take,more]=useState(initial?.take||8)
   const [field,setField]=useState(initial?.field||'auto'),[status,setStatus]=useState(initial?.status||'all')
   const [attachments,setAttachments]=useState(!!initial?.attachments)
-  onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status,attachments}},[view,open,query,filter,field,picked,take,status,attachments])
+  const open=dedicated||expanded
+  onLayout(()=>{if(view)view.files46={open:expanded,query,filter,field,picked,take,status,attachments}},[view,expanded,query,filter,field,picked,take,status,attachments])
   const bound=scope43(sid,data),{links,save,temporary}=useLinks98(bound)
   if(!bound)return null
   const scope={sid,team:data.team,bindingId:data.bindingId}
@@ -176,11 +177,12 @@ function DeliveryCenter({sid,data}){
         folder.prompt&&btn('定位需求',()=>locate43(sid,data,folder.prompt.key),'at9-link'))),
     ...rows.map(card))
   return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
-    toolHeading('folder','交付中心',open,()=>toggle(!open),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
+    !dedicated&&toolHeading('folder','交付中心',expanded,()=>toggle(!expanded),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
     open&&box('at26-fields',
-      archive.length>0&&box('at9-row at97-file-mode',
-        h('strong',{className:'at9-fill'},attachments?'全部附件':'正式交付'),
-        btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
+      (dedicated||archive.length>0)&&box('at9-row at97-file-mode',
+        box('at9-row at9-fill',h('strong',null,attachments?'全部附件':'正式交付'),
+          dedicated&&span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
+        (archive.length>0||attachments)&&btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
       temporary&&box('at9-subtle','浏览器未能保存版本关联，本次查看仍然有效。'),
       !all.length&&!filtered?box('at9-subtle',attachments?'暂无附件。':archive.length?'暂无正式交付。上传资料和过程文件可在全部附件中查看。':'暂无交付文档。'):
       h(React.Fragment,null,

@@ -16,7 +16,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve))
 // Drive the actual plugin registration, tab navigation and menu callbacks in
 // isolated hook scopes, with no network, clipboard, native app or disk writes.
 function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=false,respond=()=>payload,
-  path='C:\\Saved\\报告.md',canOpen=true,original}={}){
+  path='C:\\Saved\\报告.md',canOpen=true,original,slowApplications}={}){
   assert.ok(components&&registration)
   const {data:ignored,...metadata}=payload
   const member={...identity,kind:'reply',media:[metadata]}
@@ -26,8 +26,8 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
   const doc={body:{},defaultView:{innerWidth:800,innerHeight:600,addEventListener(){},removeEventListener(){}},
     addEventListener(){},removeEventListener(){}}
   const list={ownerDocument:doc,closest:()=>null,getBoundingClientRect:()=>({left:31,bottom:61}),
-    querySelectorAll:()=>[],querySelector:()=>null,style:{}}
-  let mounted=sid,active,provider,hook
+    contains:()=>false,querySelectorAll:()=>[],querySelector:()=>null,style:{}}
+  let mounted=sid,active,provider,hook,unsub=()=>{}
   const listeners=new Set()
   const sidebarRight={mounted:{getSnapshot:()=>mounted,subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}},
     openTab:(kind,{params})=>tabs.push({kind,params})}
@@ -39,6 +39,7 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
     remote:{desktopFiles:{open:async opt=>{events.push(opt);return {ok:true}},canOpen:async()=>({ok:true,value:canOpen}),
       applications:async request=>{
         assert.equal(request.path,path)
+        if(slowApplications)await slowApplications
         return {ok:true,value:[{name:'编辑器',id:'editor-id',default:true,icon:'data:image/png;base64,QUJD'},
           {name:'无图标',id:'fallback',icon:'https://invalid.example/logo.png'}]}
       }}},
@@ -49,8 +50,16 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
       return desktop?{status:'saved',path}:{status:'requested'}
     },copyImage:async source=>clipboard.push((await source.read(new AbortController().signal)).type)},
     contextMenus:legacy?undefined:{active:{getSnapshot:()=>active},register:spec=>{provider=spec;return ()=>{}},
-      open:(target,point)=>{active=target;assert.equal(target.kind,provider.target);menus.push({point,items:provider.resolve(target.value)})},
-      close:()=>{active=null},notify:(...args)=>alerts.push(args)}
+      open:(target,point)=>{
+        unsub()
+        active=target
+        assert.equal(target.kind,provider.target)
+        const menu={point,items:provider.resolve(target.value)}
+        const [observer]=provider.observe(target.value)
+        unsub=observer.subscribe(()=>{menu.items=provider.resolve(target.value)})
+        menus.push(menu)
+      },
+      close:()=>{unsub();active=null},notify:(...args)=>alerts.push(args)}
   }
   t.after(()=>effects.reverse().forEach(off=>off?.()))
   const h=(type,props,...children)=>({type,props:props||{},children})
@@ -102,7 +111,8 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
     let prevented=false
     const e={currentTarget:list,clientX:80,clientY:140,key:'F10',shiftKey:true,preventDefault(){prevented=true},stopPropagation(){}}
     const trigger=card.nodes.find(n=>n.props.className==='at37-file')
-    if(keyboard)trigger.props.onKeyDown(e)
+    if(keyboard==='more')card.nodes.find(n=>n.props['aria-haspopup']==='menu').props.onClick(e)
+    else if(keyboard)trigger.props.onKeyDown(e)
     else trigger.props.onContextMenu(e)
     assert.ok(prevented)
     return original?flush().then(()=>menus.at(-1)):menus.at(-1)
@@ -121,7 +131,7 @@ function fixture(t,{payload=file(name,body),leader=false,legacy=false,desktop=fa
   }
   const qa=props=>mount(h(QaFile,{sid,data:room,...props}))
   return {qa,qaRead,card,room,member,item,calls,alerts,events,downloads,clipboard,tab,tabs,open,gesture,pane,show,sidebarRight,
-    switchTo:id=>{mounted=id;for(const notify of listeners)notify()}}
+    menus,closeMenu:()=>ctx.contextMenus.close(),switchTo:id=>{mounted=id;for(const notify of listeners)notify()}}
 }
 
 test('QA drafts open by reference only and lose their reader if the reviewed version or team changes',async t=>{
@@ -205,6 +215,50 @@ test('member and leader both open an ephemeral DSH sidebar bound to the original
     assert.equal(side.nodes.some(n=>n.type?.name==='DeliveryPanel'),false)
     panel.click('关闭')
     assert.equal(f.events.at(-1),'close')
+  }
+})
+
+test('right click and ellipsis show quick actions without waiting for paths or system apps',async t=>{
+  const path='C:\\Files\\'+name,relativePath='deliverables/'+name
+  for(const how of [false,'more',true]){
+    let resolvePath,resolveApps
+    const pending=new Promise(done=>{resolvePath=done})
+    const slowApplications=new Promise(done=>{resolveApps=done})
+    const f=fixture(t,{original:()=>pending,path,slowApplications})
+    const menu=await f.gesture(how)
+    const list=()=>Array.from(menu.items,i=>i.id)
+    const quick=['preview','name','copy','download']
+    assert.deepEqual(list(),quick)
+    resolvePath({path,relativePath})
+    await flush()
+    assert.deepEqual(list().slice(0,4),quick)
+    assert.ok(list().includes('reveal'))
+    const apps=()=>menu.items.find(i=>i.id==='openWith').children
+    assert.equal(apps().length,1)
+    resolveApps()
+    await flush()
+    assert.equal(apps().length,3)
+    assert.equal(f.menus.length,1)
+  }
+})
+
+test('late responses never reopen or overwrite a dismissed or replaced file menu',async t=>{
+  for(const close of ['dismiss','next','unmount','quick']){
+    const path='C:\\Files\\'+name,relativePath='deliverables/'+name
+    let resolvePath
+    const pending=new Promise(done=>{resolvePath=done})
+    const f=fixture(t,{original:()=>pending,path})
+    const menu=await f.gesture()
+    if(close==='dismiss')f.closeMenu()
+    if(close==='next')await f.gesture('more')
+    if(close==='unmount')f.switchTo('其他会话')
+    if(close==='quick')await menu.items.find(i=>i.id==='name').run()
+    resolvePath({path,relativePath})
+    await flush()
+    assert.equal(menu.items.some(i=>i.id==='path'),false)
+    assert.equal(f.menus.length,close==='next'?2:1)
+    if(close==='next')assert.ok(f.menus[1].items.some(i=>i.id==='path'))
+    if(close==='quick')assert.deepEqual(f.clipboard,[name])
   }
 })
 

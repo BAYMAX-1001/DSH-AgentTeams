@@ -272,7 +272,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
         data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
         data.workspaceId&&tool('resources',h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))})),
         data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa})),
-        tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
+        tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data,dedicated:active==='files'})),
         tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
         tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data}))),
       issue&&box('at9-error',issue),

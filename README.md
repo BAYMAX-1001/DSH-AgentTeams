@@ -1,16 +1,21 @@
 # DSH-AgentTeams · 智能体与团队
 
-> **v0.99.0 使用手册**　从[任务进度和任务管理](#06-任务进度和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
+> **v0.99.1 使用手册**　从[任务进度和任务管理](#06-任务进度和任务管理)查看成员进度与日志，在[自动多步计划](#自动多步计划)设置委派方式。常用操作包括[追加指令与追问](#阅读筛选和消息菜单)、[代码仓库绑定](#代码仓库绑定)、[项目验收](docs/browser-acceptance.md)和[项目复盘](#执行摘要与项目复盘)。遇到等待或超时，请查阅[主会话进度](#主会话响应慢)和[分工执行日志与告警](#分工执行日志与告警)。
 
 在 DeepSeek Harness（DSH）Web 里选择一个固定团队，就能在原生会话中点名成员、并行分工、核对交付，也能把有依赖关系的工作编排成可审批、可回放、可按版本重跑的多步计划。
 
-**本手册对应版本 v0.99.0** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
+**本手册对应版本 v0.99.1** · 包名 `dsh-agent-teams-local` · Web profile · 中文操作手册与智能体调用规范
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**GitHub 已发布版本 v0.99.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.0/DSH-AgentTeams-0.99.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.0/DSH-AgentTeams-v0.99.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.0/DSH-AgentTeams-0.99.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.99.0)
+**GitHub 已发布版本 v0.99.1**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.1/DSH-AgentTeams-0.99.1-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.1/DSH-AgentTeams-v0.99.1.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.1/DSH-AgentTeams-0.99.1-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.99.1/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.99.1)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
+
+### v0.99.1 文件操作与交付页面
+
+- **文件操作**　在主会话右键点击交付文件，或点文件旁的「…」，即可先使用预览、复制文件名和下载等操作。原文件路径核验通过后，菜单会补上可用的路径和打开选项。系统应用列表在后台加载，无需重新打开菜单。
+- **交付页面**　点击「团队面板 → 交付」直接查看正式交付及数量。筛选后的「2 / 3」表示 3 份交付中有 2 份匹配。点「查看全部附件」可查找其他文件。在「概览」中仍可折叠交付区块。
 
 ### v0.98 和 v0.99 的使用变化
 
@@ -622,7 +627,7 @@ AgentTeams 负责选择和调度成员。浏览器控制能力需要 DSH 已安�
 
 `kind` 取 `task`、`investigate`、`repair`、`question`、`note`、`hold`、`cancel` 或 `unclear`。目标最多 500 字，每个列表最多 8 项，每项最多 300 字。范围不明确时用 `unclear` 并在 `question` 写上需要用户回答的问题。只登记当前用户指令，不能代填原消息编号、角色、仓库权限或执行状态。没有工具回执就不能声称已派发。不要把密钥、登录信息或完整文档写进约定。登记暂停或取消的意图本身不能终止运行中的任务，需要核对原任务的控制状态。
 
-下表覆盖 v0.99.0 原生团队群可用的 **17 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
+下表覆盖 v0.99.1 原生团队群可用的 **17 个 `group_*` 工具**。能看到名称不代表当前阶段可调用。以会话实时提供的参数结构和权限检查为准，未声明的字段不要传。工具结果可能以 JSON 字符串呈现，先解析内容再判断，图片还可能随宿主的图片块返回。
 
 | 工具 | 典型调用者 | 输入 | 何时使用 |
 | --- | --- | --- | --- |
@@ -1592,7 +1597,7 @@ node --test tests/*.test.mjs
 
 运行 `node tests/integration.mjs --conversation58 --screenshots` 可在隔离的 DSH Web 中检查图文草稿迁移、连续委派倒序完成、按消息创建团队分支。请按下文配置 DSH 路径。
 
-在 v0.99.0 的 Windows 验证环境中，上述套件共 **1,048 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
+在 v0.99.1 的 Windows 验证环境中，上述套件共 **1,050 项**。关注实际输出的 `pass`、`fail`、`skipped` 和退出码。后续代码变化可能改变数量。单元及组件测试与真实 DSH 联调分开执行。
 
 **集成测试** 需要可用的 DSH 安装。默认读取当前目录的 `node_modules/@deepseek-ai/dsh/lib/bin.js`。若安装在其他位置，可用下面的 PowerShell 示例设置当前进程的 `DSH_BIN`，将路径改成实际的 `lib/bin.js`，不要填 `dsh.cmd` 或插件目录。
 
@@ -1674,6 +1679,7 @@ node tests/resume-integration.mjs --deadlines
 
 | 版本阶段 | 阅读旧截图或旧教程时需要知道的变化 |
 | --- | --- |
+| v0.99.1 | 右键和「…」菜单先显示常用操作，后台加载系统应用。交付页合并标题与数量，保留筛选和全部附件入口 |
 | v0.99.0 | 按原问题核对多项要求和补充，缺项时最多补一次汇总。按明确条件继续只读核查同类问题 |
 | v0.98.0 | 新增全栈目录和 SQL 文件菜单支持，执行中可追加附件，普通问答可自动结束，交付文档可关联改名版本 |
 | v0.97.0 | 按原问题查看进度、等待原因和成员交付，支持问答轮次、整体计划、待办归档和历史定位。交付文档按版本整理 |
