@@ -8,7 +8,7 @@ const normalize=s=>s.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowe
 const design=/设计|原型|规格|需求|design|requirements?|\bprd\b/i
 const clip=(s,n)=>s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'')
 
-export function recallRanker(request){
+export function recallRanker(request,memo){
   const query=normalize(request.slice(0,4000)),subject=query.replace(boilerplate,' ')
   const keys=queryTerms(subject).filter(k=>!ignore.test(k))
   const wantsDesign=design.test(query)
@@ -46,5 +46,5 @@ export function recallRanker(request){
     if(/[\uDC00-\uDFFF]/.test(text[start]))start--
     return clip(text.slice(start),limit)
   }
-  return {keys,rank,passage}
+  return {keys,rank:memo?memo(rank):rank,passage}
 }

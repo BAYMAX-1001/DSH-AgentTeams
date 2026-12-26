@@ -5,6 +5,7 @@ import {gate,veto} from './policy.js'
 import {fingerprint,homeKey} from './workspace-knowledge.js'
 import {filePathId,resourcesFor} from './workspace-resources.js'
 import {bindingInfo,locations,repository} from './browser-locations.js'
+import {contextStats} from './project-optimization.js'
 import {safeForRecall} from './group-memory.js'
 import {projectPath} from './project-locator.js'
 import {checkedProjectText,projectFileKind,regular,version} from './project-index-files.js'
@@ -78,7 +79,7 @@ export function sourceFile(root,name,excerpt=false,allowed,ranker){
     if(readSync(fd,buffer,0,buffer.length,0)!==buffer.length||!unchanged())return
     try{
       const text=checkedProjectText(new TextDecoder('utf-8',{fatal:true}).decode(buffer))
-      if(safeForRecall(text))return {stamp,text:ranker?ranker.passage(text,550):clip(text,550)}
+      if(safeForRecall(text))return ranker?{stamp,text:ranker.passage(text,550),bodyId:fingerprint(text)}:{stamp,text:clip(text,550)}
     }catch{/* Sensitive or binary files remain name-only hints. */}
     return {stamp}
   }catch{return}
@@ -176,5 +177,9 @@ export async function projectReferences(room,p){
     return item
   })
   need(!id||detail,stale)
-  return {items,...detail&&{detail}}
+  // A detail lookup can hide a withdrawn sibling. Only report totals on a
+  // complete, still-current task list, never on an individual excerpt.
+  const optimization=!id&&items.length>0&&items.length<100&&items.every(x=>x.status==='current'&&x.anchor===items[0].anchor)&&
+    contextStats(room.db,r,items[0].anchor,run)
+  return {items,...detail&&{detail},...optimization&&{optimization}}
 }
