@@ -5,24 +5,30 @@ function signals62(index,data){
   for(const r of index.rounds.values()){
     if(!r.dispatch58||r.prompt.deleted)continue
     const active=r.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
-    const issue=active.find(p=>p.status==='approval'||p.execution?.leaderReview?.action==='ask'||
-      p.dispatchState==='failed'||['blocked','interrupted','failed','rejected'].includes(p.status))
-    const last=active.findLast(p=>p.receipt?.replySeq!=null)
-    const member=last&&index.messages.get('m:'+last.receipt.replySeq)
-    const valid=member&&!member.deleted&&member.kind==='reply'&&member.run===last.run&&member.agent===last.member&&
-      index.owners.get(member.key)===r
+    // A concurrent approval and a delivery must be independently readable.
+    // Store only durable event keys, never task text or a member name.
+    const anchor=r.anchor
+    for(const issue of active){
+      if(!runIssue86(issue)||index.runs.get(issue.run)!==issue)continue
+      const label=issue.status==='approval'?'待审批':issue.execution?.leaderReview?.action==='ask'?'需要你确认':
+        ['pending','stale'].includes((issue.quality||issue.execution?.quality)?.status)?'待核验':'执行异常'
+      signals.set('issue:'+issue.run,{id:[issue.run,issue.status,label].join('|'),label,anchor,issue,attention:true})
+    }
+    const finals=r.answers58.filter(m=>m.replyTo===anchor)
+    for(const member of pendingResults86(index,r,active,finals)){
+      signals.set('result:'+member.key,{id:member.key,anchor,key:member.key,attention:false,
+        label:(member.name||'成员')+'已交付'})
+    }
     const missed=r.extras62?.some(m=>m.followup.kind==='repair'&&m.followup.state==='pending')&&
       active.every(p=>!['pending','sent'].includes(p.dispatchState))
-    const waiting=last&&['pending','sent'].includes(last.dispatchState)
-    const key=waiting&&valid?member.key:r.summary||(valid?member.key:null)
-    if(!issue&&!key&&!missed)continue
-    const label=issue?.status==='approval'?'待审批':issue?.execution?.leaderReview?.action==='ask'?'需要你确认':
-      issue?'执行异常':missed?'修复尚未启动':key===r.summary?'有新结果':(last.name||'成员')+'已交付'
-    signals.set(r.anchor,{id:[issue?.run,label,key].join('|'),label,key,issue,attention:!!issue||!!missed})
+    const key=finals.at(-1)?.key
+    if(!key&&!missed)continue
+    const label=missed?'修复尚未启动':'有新结果'
+    signals.set(anchor,{id:['',label,key].join('|'),label,key,anchor,attention:!!missed})
   }
   for(const w of data.workflows||[]){
     if(!w.id||index.messages.get(w.anchor)?.deleted||w.focus?.notice==='已归档')continue
-    const issue=w.tasks.find(t=>t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
+    const issue=w.tasks.find(t=>!t.supersededBy&&t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
       (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
     const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
       w.draft.length?'计划待确认':w.state==='done'&&!w.focus?'计划已完成':''
@@ -36,7 +42,7 @@ function LateResults58({sid,data,index}){
   const previous=useRef(null),[alerts,set]=useState([])
   const save=(events,unread)=>{
     previous.current={events,unread}
-    try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread:unread.slice(-100)}))}catch{}
+    try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread}))}catch{}
     set(unread)
   }
   const current=signals62(index,data)
@@ -45,40 +51,46 @@ function LateResults58({sid,data,index}){
       const state=JSON.parse(localStorage.getItem(storage))
       if(Array.isArray(state?.events)&&Array.isArray(state.unread))previous.current={events:new Map(state.events),unread:state.unread}
     }catch{}
-    const prev=previous.current,events=new Map(),unread=new Set()
+    const prev=previous.current,events=new Map(),unread=new Set(),saved=new Set(prev?.unread)
     const latest=[...index.rounds.keys()].at(-1)
     if(!latest&&!data.workflows?.length)return
     for(const w of data.workflows||[]){
       const k='plan:'+w.id,signal=current.get(k)
       events.set(k,signal?.id||'')
-      if(signal&&(prev?.unread.includes(k)||(prev?.events.has(k)?prev.events.get(k)!==signal.id:signal.attention)))unread.add(k)
+      if(signal&&(saved.has(k)||(prev?.events.has(k)?prev.events.get(k)!==signal.id:signal.attention)))unread.add(k)
     }
-    for(const r of index.rounds.values()){
-      if(!r.dispatch58)continue
-      const k=r.anchor,signal=current.get(k)
-      events.set(k,signal?.id||'')
-      if(!signal)continue
-      if(prev?.unread.includes(k)||(!prev?.events.has(k)&&signal.attention&&!r.old)||(prev?.events.has(k)&&prev.events.get(k)!==signal.id&&
-        (k!==latest||!!r.extras62?.length||signal.attention)))unread.add(k)
+    for(const r of index.rounds.values())if(r.dispatch58)events.set(r.anchor,'')
+    for(const [k,signal] of current){
+      if(signal.plan)continue
+      const r=index.rounds.get(signal.anchor)
+      events.set(k,signal.id)
+      const known=prev?.events.has(k)||prev?.events.has(signal.anchor)
+      const changed=known&&prev.events.get(k)!==signal.id
+      if(saved.has(k)||signal.attention&&(!known||changed)||
+        changed&&(signal.anchor!==latest||!!r.extras62?.length))unread.add(k)
     }
     const next=[...unread].sort((a,b)=>Number(current.get(b).attention)-Number(current.get(a).attention))
     if(prev&&prev.events.size===events.size&&[...events].every(([k,v])=>prev.events.get(k)===v)&&
       next.length===alerts.length&&next.every((k,i)=>alerts[i]===k))return
     save(events,next)
   },[index,data.workflows])
-  const anchor=alerts[0],r=index.rounds.get(anchor)
-  const entry=current.get(anchor)
-  if(!entry)return null
-  const dismiss=()=>save(previous.current.events,alerts.slice(1))
-  const view=()=>{
-    dismiss()
-    if(entry.issue?.status==='approval')openRun(sid,entry.issue)
-    else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
-    else locate43(sid,data,entry.key||anchor)
-  }
-  return h('div',{className:'at9 at62-notice',role:'status','data-attention':entry.attention},
-    h('strong',null,entry.label+(alerts.length>1?'（'+alerts.length+' 条）':'')),
-    span('at9-ell',roundExcerpt37(entry.plan?.goal||r?.prompt.text||'')),
-    btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':'查看结果',view,'at9-link'),
-    btn('已读',dismiss,'at9-link'))
+  const visible=alerts.filter(k=>current.has(k))
+  if(!visible.length)return null
+  return h('div',{className:'at86-unread',role:'status','aria-label':'未读提醒'},
+    ...visible.map((k,i)=>{
+      const entry=current.get(k),r=index.rounds.get(entry.anchor)
+      const dismiss=()=>save(previous.current.events,previous.current.unread.filter(key=>key!==k))
+      const view=()=>{
+        dismiss()
+        if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+        else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
+        else if(entry.issue)openRun(sid,entry.issue)
+        else locate43(sid,data,entry.key||entry.anchor)
+      }
+      return h('div',{key:k,className:'at9 at62-notice','data-attention':entry.attention,'data-at86-unread':k},
+        h('strong',null,entry.label+(i===0&&visible.length>1?'（共 '+visible.length+' 条）':'')),
+        span('at9-ell',entry.plan?roundExcerpt37(entry.plan.goal||''):roundTitle86(r)),
+        btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':entry.issue?'查看分工':'查看结果',view,'at9-link'),
+        btn('已读',dismiss,'at9-link'))
+    }))
 }

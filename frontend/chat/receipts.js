@@ -53,14 +53,15 @@ function watchGroupRows(root,sid,chat,render){
 // The host would display a generic execution request with an expandable
 // model payload. Label only our own notice with the public user question.
 function GroupReceipt({sid,data,anchor}){
-  const prompt=data.group?.find(m=>m.key===anchor&&m.mine&&!m.deleted&&m.text?.trim())
+  const round=data.group&&teamRounds37(data).rounds.get(anchor)
+  const prompt=round?.prompt.mine&&!round.prompt.deleted&&round.prompt.text?.trim()&&round.prompt
   const show=()=>{
     if(scope43(sid,data))return locate43(sid,data,prompt.key)
     const tasks=data.projects.filter(p=>p.anchor===anchor&&!p.parent&&!p.receipt?.nextRun)
     openPanel(sid,{message:prompt.key,run:tasks.length===1?tasks[0].run:undefined})
   }
   return h('div',{className:'at9 at9-row at41-reply','data-at43c-anchor':anchor},span('at9-subtle','团队进展'),
-    prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'),
+    prompt&&btn(span('at9-ell','回复「'+roundTitle86(round)+'」'),show,'at9-link at86-topic'),
     prompt&&scope43(sid,data)&&btn('查看本题全部消息',()=>filter43(sid,data,anchor),'at9-link'))
 }
 function filter43(sid,data,anchor){

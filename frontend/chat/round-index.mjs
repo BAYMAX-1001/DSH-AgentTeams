@@ -75,8 +75,19 @@ function teamRounds37(data){
     const a=roster.get(m.agent)
     r.people.set(m.agent,{id:m.agent,name:m.name||a?.name||'原成员',avatar:a?.avatar,text:m.text})
   }
-  const old=new Set([...rounds.keys()].slice(0,-5))
+  const old=new Set([...rounds.keys()].slice(0,-5)),titles=new Map()
   for(const r of rounds.values()){
+    // Distinguish even identical excerpts in receipts and filters. The
+    // ordinal is display-only. Navigation always uses the original key.
+    if(!r.prompt.deleted&&!r.prompt.followup&&r.prompt.text){
+      const title=roundExcerpt37(r.prompt.text)
+      const previous=titles.get(title)
+      if(previous){
+        previous.ordinal86??=1
+        r.ordinal86=previous.ordinal86+1
+      }
+      titles.set(title,r)
+    }
     r.old=old.has(r.anchor)
     r.compact=r.old&&!r.protected&&r.people.size>0
     r.complete=!r.pending&&r.projects.length>0&&!r.prompt.deleted&&owners.get(r.prompt.key)===r
@@ -106,6 +117,39 @@ function teamRounds37(data){
   roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
     jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length})
   return index
+}
+function roundTitle86(round){
+  return (round.ordinal86?'第 '+round.ordinal86+' 次 · ':'')+roundExcerpt37(round.prompt.text||'')
+}
+// Older summaries may cover only some siblings. A receipt from a
+// different thread or a replaced worker cannot close another branch.
+function pendingResults86(index,round,projects,finals){
+  const covered=new Set(finals.flatMap(m=>m.replySources||[]))
+  const results=[]
+  for(const p of projects){
+    if(p.receipt?.replySeq==null||p.receipt.nextRun||p.execution?.leaderReview?.nextRun||
+      index.runs.get(p.run)!==p||p.execution?.task===null)continue
+    const m=index.messages.get('m:'+p.receipt.replySeq)
+    if(!m||m.deleted||m.kind!=='reply'||m.agent!==p.member||m.run!==p.run||
+      m.thread!==p.thread||index.owners.get(m.key)!==round||!m.text?.trim()&&!m.media?.length)continue
+    if(covered.has(m.key)&&p.dispatchState!=='failed')continue
+    // Legacy notices without a source list are unambiguous only for a
+    // single delivery, after a successful dispatch and no retries.
+    if(round.projects.length===1&&p.dispatchState==='done'&&finals.some(a=>
+      !a.replySources?.length&&a.time>=m.time))continue
+    results.push(m)
+  }
+  return results.sort((a,b)=>a.time-b.time)
+}
+function runIssue86(p){
+  const quality=p.quality||p.execution?.quality
+  if(p.status==='approval')return '处理审批'
+  if(p.execution?.leaderReview?.action==='ask')return p.execution.leaderReview.reason||'需要你确认'
+  if(p.dispatchState==='failed')return '汇总失败，查看交付'
+  if(['failed','pending','stale'].includes(quality?.status))return quality.status==='failed'?'验收未通过':'等待你核验'
+  if(p.receipt?.state==='unconfirmed')return '交付待核对'
+  if(['blocked','interrupted','failed','rejected'].includes(p.status)||p.execution?.monitor?.level==='danger')
+    return p.execution?.monitor?.title||p.receipt?.label||'执行异常'
 }
 function roundExcerpt37(text){
   const plain=text.slice(0,1200).replace(/!?\[([^\]]*)\]\([^)]+\)/g,'$1')

@@ -48,7 +48,7 @@ function AnswerMode55({sid,data}){
 function ReadingMode({sid,data}){
   const view=useDisplay43(sid,data)
   if(!view)return null
-  const tips={brief:'折叠已完成的协作过程',team:'展开最近 5 个问题的协作过程',detail:'显示协作过程和工具记录'}
+  const tips={brief:'显示当前进度与交付，按需查看协作过程',team:'显示当前进度与交付，遇到执行告警时展开分工进度',detail:'显示协作过程和工具记录'}
   return box('at43c-display',span('','会话显示'),
     h('div',{className:'at43c-modes',role:'group','aria-label':'会话显示模式'},
       ...Object.entries(modes43).map(([mode,label])=>h('button',{type:'button',key:mode,className:'at9-link',

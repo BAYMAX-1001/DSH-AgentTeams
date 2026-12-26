@@ -12,7 +12,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
     (workflow.tasks?.length||workflow.draft?.length)&&index.owners.get(anchor)===round
   if(round?.prompt.followup&&!round.prompt.deleted&&!items.length&&!workflow)
     return h(Followup62,{sid,data,index,item:round.prompt})
-  if(!items.length&&!workflow)return null
+  if(!items.length&&!workflow&&!merged)return null
   const rows=[]
   if(!merged&&data.reviewRows&&projects.length)rows.push(h(ExecutionSummary59,{key:'summary59',sid,data,anchor,projects}))
   if(round?.complete&&!round.prompt.deleted&&!merged&&!planCard){
@@ -84,7 +84,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
   for(const m of timeline){
     const p=runs.get(m.run)
     if(!p||m.thread&&m.thread!==p.thread)continue
-    const collapse=folded&&(m.kind==='accepted'||index.owners.get(m.key)===round&&!m.mine&&m.kind!=='intervention')
+    const collapse=!planCard&&folded&&(m.kind==='accepted'||index.owners.get(m.key)===round&&!m.mine&&m.kind!=='intervention')
     if(collapse&&(m.kind==='accepted'||m.kind==='user'||m.kind==='progress'))continue
     if(m.deleted){
       rows.push(h('div',{key:m.key,className:'at9-subtle at18-removed','data-group-message':m.key},'此消息已移除'))
@@ -101,7 +101,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
       rows.push(say(m.key,dest,box('at37-receipt','收到委派，正在执行。',running&&inspect(p)),
         h(React.Fragment,null,latest&&box('at9-subtle at37-progress',latest),running&&trace(p)),receipt,m.time,'at37-accepted'))
     }else if(m.kind==='progress'){
-      if(merged||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
+      if(merged||planCard||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
         rows.push(h('div',{key:m.key,className:'at18-progress at43c-progress','data-group-message':m.key},
           span('at9-subtle',who.name+' · '+tick(m.time)),span('at37-progress',m.text),menu(m)))
     }else if(m.kind==='intervention'){

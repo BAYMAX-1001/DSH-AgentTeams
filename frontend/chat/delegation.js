@@ -12,8 +12,7 @@ function Delegation58({sid,data,round,display,rows}){
   const open=display.folds.get(anchor)===false
   const current=projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
   const latest=current.length?current:projects
-  const attention=latest.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.execution?.leaderReview?.action==='ask'||p.quality?.status==='failed'||
-    p.execution?.monitor?.level==='danger'||p.execution?.monitor?.level==='warning'&&deadlineTarget(sid,data,p)||
+  const attention=latest.filter(p=>runIssue86(p)||p.execution?.monitor?.level==='warning'&&deadlineTarget(sid,data,p)||
     !['running','queued','recovering','done'].includes(p.status))
   const pending=latest.filter(p=>p.status!=='done')
   const owners=list=>[...new Set(list.map(p=>p.name||data.members.find(a=>a.id===p.member)?.name).filter(Boolean))].join('、')
@@ -21,13 +20,13 @@ function Delegation58({sid,data,round,display,rows}){
     data.workControls?.some(w=>w.anchor===anchor&&w.mode==='hold'&&!w.released?.length)
   const stopped=pending.length&&pending.every(p=>p.receipt?.state==='stopped'||['stopped','cancelled'].includes(p.status))
   const waiting=latest.some(p=>['pending','sent'].includes(p.dispatchState))
-  const highlight=!!(attention.length||pending.length||waiting&&!finals.length)
+  const highlight=!!(attention.length||pending.length||waiting)
   const phase=stopped?'paused':attention.length?'attention':paused?'paused':'busy'
   const status=stopped?'已停止':attention.some(p=>p.status==='approval')?'等待你的审批':
     attention.some(p=>p.execution?.leaderReview?.action==='ask')?'需要你确认':
     attention.some(p=>p.dispatchState==='failed')?'负责人汇总未完成':attention.length?'需要处理':
     paused?'后续分工已暂停':pending.length?pending.every(p=>p.status==='queued')?'已排队':
-    pending.every(p=>p.status==='recovering')?'正在恢复':'正在处理':finals.length?'已完成':waiting?'等待负责人汇总':'成员已交付'
+    pending.every(p=>p.status==='recovering')?'正在恢复':'正在处理':waiting?'等待负责人汇总':finals.length?'已完成':'成员已交付'
   const leadNotes=answers.filter(m=>!m.replyTo)
   const detail=latest.length>1?(latest.length-pending.length)+' / '+latest.length+' 项已完成':
     !pending.length?'成员已交付':phase==='busy'?pending[0].receipt?.label||'已委派':''
@@ -67,46 +66,56 @@ function Delegation58({sid,data,round,display,rows}){
     box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
     h(DeliveryFiles,{sid,data,item:m}),
     box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
-      h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
-      btn('查看原消息',()=>raw(m.key),'at9-link'),h('time',{title:format(m.time)},tick(m.time))))
+      h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
+        h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
+        btn('查看原消息',()=>raw(m.key),'at9-link')),h('time',{title:format(m.time)},tick(m.time))))
   const deliveries=new Set(finals.flatMap(m=>deliveryEntries(m)||[]).map(f=>f.key))
   const index=teamRounds37(data)
-  const attachments=(index.feeds.get(anchor)?.items||[]).filter(m=>m.kind==='reply'&&!m.deleted&&m.media?.length&&
-    !deliveries.has(m.key)&&index.owners.get(m.key)===round)
+  const items=index.feeds.get(anchor)?.items||[]
+  const keep=new Set(items.filter(m=>!m.deleted&&(m.mine||m.kind==='intervention'||
+    m.kind==='reply'&&(m.isLeader||m.agent===data.leader))).map(m=>m.key))
+  const attachments=items.filter(m=>m.kind==='reply'&&!m.deleted&&m.media?.length&&
+    !keep.has(m.key)&&!deliveries.has(m.key)&&index.owners.get(m.key)===round)
+  const results=!open&&pendingResults86(index,round,latest,finals).filter(m=>!keep.has(m.key))
   return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at58-anchor':anchor,
     'data-at43c-anchor':anchor,'aria-label':'团队委派与回复'},
     box('at9-speech at18-line',face(leader||{name:actor?.name||'负责人'},36),
       box('at9-body',box('at9-byline',h('strong',null,actor?.name||leader?.name||'负责人'),span('at9-role','负责人')),
         box('at78-block',
-        box('at78-card',
-        highlight?h('div',{className:'at61-progress','data-phase':phase},
+        h('div',{className:'at78-card at86-card','data-expanded':open,'data-active':highlight},
+        highlight?h('div',{className:'at61-progress','data-phase':phase,title},
           h('span',{className:'at61-copy'},
-            h('span',{className:'at78-caption',title},title),
             h('span',{className:'at61-heading',role:'status','aria-atomic':true},
+              round.ordinal86&&span('at9-role','第 '+round.ordinal86+' 次'),
               h('span',{className:'at61-target'},target),
               h('span',{className:'at61-phase'},h('strong',null,status),
                 detail&&detail!==status&&detail!=='已接单'&&detail!=='已委派'&&h('span',{className:'at61-meta'},detail)))),
           h('button',{type:'button',className:'at61-toggle','aria-expanded':open,onClick:toggle,
-            'aria-label':(open?'收起过程':'展开查看')+' · '+target},
+            'aria-label':(open?'收起过程':'展开查看')+' · '+roundTitle86(round)+' · '+target},
             h('span',{className:'at61-action'},open?'收起过程':'展开查看'))):
         h('div',{className:'at58-state',title},
-          span('at61-target',target),h('strong',null,status),
+          round.ordinal86&&span('at9-role','第 '+round.ordinal86+' 次'),
+          h('strong',null,status),span('at86-owner',owners(latest)||'团队成员'),
           latest.length>1&&span('',(latest.length-pending.length)+' / '+latest.length),
           h('button',{type:'button',className:'at9-link','aria-expanded':open,onClick:toggle},
-            (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工')),
+            (open?'收起':'展开')+'协作过程')),
         h(TaskBody78,{sid,data,round,projects:latest,finals,expanded:open,active:highlight,display})),
         ...leadNotes.map(render)),
         box('at62-actions',
           finals.length>0&&btn('查看最新回复',()=>locate43(sid,data,finals.at(-1).key),'at9-link at62-latest'),
           round.extras62?.length>1&&btn('查看全部 '+round.extras62.length+' 条补充',()=>filter43(sid,data,anchor),'at9-link')),
         data.reviewRows&&h(ExecutionSummary59,{sid,data,anchor,projects}),
-        attention.map(p=>h(React.Fragment,{key:p.run},
-          h('button',{type:'button',className:'at9-link',onClick:()=>openRun(sid,p)},
-            (p.name||'成员')+' · '+(p.status==='approval'?'处理审批':p.dispatchState==='failed'?'汇总失败，查看交付':
-              p.execution?.leaderReview?.action==='ask'?p.execution.leaderReview.reason||'需要你确认':
-              p.execution?.monitor?.title||p.receipt?.label||statusName(p.status))))),
-        open&&box('at58-events',...rows),
+        attention.map(p=>h('button',{key:p.run,type:'button',className:'at9-link at86-issue',
+          'data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
+          (p.name||'成员')+' · '+(runIssue86(p)||p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
+        open?box('at58-events',...rows):rows.filter(r=>keep.has(r.props?.['data-group-message'])),
+        !open&&resultLinks86(sid,data,results),
         !open&&attachments.map(m=>h(DeliveryFiles,{sid,data,item:m,key:m.key})))))
+}
+function resultLinks86(sid,data,results){
+  return results.map(m=>h('button',{key:m.key,type:'button',className:'at9-link at86-delivery',
+    'data-at86-result':m.key,onClick:()=>locate43(sid,data,m.key)},
+    h('strong',null,(m.name||'成员')+'交付'),span('at9-ell',roundExcerpt37(m.text||'')),span('','查看结果')))
 }
 // Keep navigation scoped to the original instruction and live run. A
 // role may be working in several branches (or conversations) at once.

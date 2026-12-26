@@ -40,10 +40,10 @@ function GroupRows({sid,root,data}){
   },[sid,root])
   // A new conversation has no header. Never fall back to a separate row above the composer.
   const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
-    h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
+    h('select',{'aria-label':'筛选问题',title:only?roundTitle86(round):'筛选问题',
       value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
       h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
-        h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
+        h('option',{key:r.anchor,value:r.anchor},roundTitle86(r)+' · '+tick(r.prompt.time)))))
   return h(React.Fragment,null,
     controls&&createPortal(controls,header),
     view&&stepReminder(sid,data),
@@ -54,10 +54,39 @@ function GroupRows({sid,root,data}){
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
       record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
         h(React.Fragment,null,span('at9-ell',preview?.loading?'正在加载历史消息…':preview?'原消息已移除或不可用':'已定位主会话消息'),navigation)),
-    view&&(view.mode!=='detail'||data.workflows?.length>0)&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+    view&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+    view&&parallel86(sid,data,index,only),
     view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
-    only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
+    only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundTitle86(round)+'」'),
       btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
     targets.map(([id,{seat,anchor}])=>createPortal(anchor?
       h(GroupReceipt,{sid,data,anchor}):h(NativeGroupActions,{sid,messageId:id,mine:true}),seat,id)))
+}
+// When a user is reading one question, another one may still need input.
+// Jump to its real prompt without implicitly expanding or filtering it.
+function parallel86(sid,data,index,only){
+  const active=[]
+  for(const r of index.rounds.values()){
+    if(r.parent62||r.prompt.deleted||index.owners.get(r.prompt.key)!==r)continue
+    const jobs=r.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&
+      !['replaced','stopped'].includes(p.receipt?.state))
+    const plan=index.plans.get(r.anchor)
+    const pending=jobs.filter(p=>['queued','running','recovering','approval'].includes(p.status))
+    const waiting=jobs.some(p=>['pending','sent'].includes(p.dispatchState))
+    const approval=jobs.some(p=>p.status==='approval')
+    const held=pending.some(p=>p.receipt?.paused||p.receipt?.state==='paused')
+    const issue=jobs.some(runIssue86)
+    const planning=plan?.state==='active'||plan?.draft?.length
+    if(!(pending.length||waiting||planning||only&&issue&&r.anchor!==only))continue
+    const status=approval?'待审批':issue?'需处理':held?'已暂停':plan?.draft?.length?'待确认':
+      pending.length&&pending.every(p=>p.status==='queued')?'排队中':pending.length||planning?'进行中':'待汇总'
+    active.push({r,issue,status})
+  }
+  if(active.length<2&&(!only||!active.length||active[0].r.anchor===only))return null
+  return h('div',{className:'at86-parallel',role:'navigation','aria-label':'并行问题'},
+    h('strong',null,active.length+' 项任务'),
+    ...active.map(({r,issue,status})=>h('button',{key:r.anchor,type:'button',className:'at9-link',
+      'data-at86-anchor':r.anchor,'data-attention':issue,'aria-current':r.anchor===only?'true':undefined,
+      title:'定位原问题 · '+roundTitle86(r),onClick:()=>locate43(sid,data,r.prompt.key)},
+      span('',status),span('at9-ell',roundTitle86(r)))))
 }
