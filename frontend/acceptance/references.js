@@ -4,19 +4,21 @@ function ProjectReferences({sid,data,run,anchor}){
   const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
   const [refresh,reload]=useState(0),seq=useRef(0)
   const query={...scope72(sid,data),run,anchor}
+  const access=!!(data.workspaceId&&data.canPost&&!data.denied&&!data.pending&&data.active!==false&&!data.archived)
+  const scope=JSON.stringify([sid,data.workspaceId,data.team,data.bindingId,run,anchor])
   const status=run?data.projects.find(p=>p.run===run)?.status:data.group?.length
   useEffect(()=>{
     const request=++seq.current
     warn('');read(null)
-    if(!data.workspaceId||!data.canPost){set(null);return}
+    if(!access){set(null);return}
     Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
       .then(([v,reports])=>{
         if(request!==seq.current)return
-        set({items:v.value?.items||[],reports:reports.value?.items||[]})
+        set({scope,items:v.value?.items||[],reports:reports.value?.items||[]})
         if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
       })
     return ()=>{seq.current++}
-  },[sid,data.bindingId,run,anchor,status,refresh])
+  },[scope,access,status,refresh])
   const preview=async id=>{
     const request=++seq.current
     warn('');read(null)
@@ -25,6 +27,7 @@ function ProjectReferences({sid,data,run,anchor}){
       if(seq.current===request)read(result.detail)
     }catch(e){if(seq.current===request)warn(e.message)}
   }
+  if(!access||state&&state.scope!==scope)return null
   const items=state?.items||[],reports=state?.reports||[]
   const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
   const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
@@ -35,10 +38,10 @@ function ProjectReferences({sid,data,run,anchor}){
     error&&box('at9-error',error),
     ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
       box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
-      box('at9-subtle',[v.actor,v.source,v.version].filter(Boolean).join(' · ')),
+      box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
       v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
         btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v.id),'at9-link')),
-      detail?.id===v.id&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
+      detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
     ...reports.map(v=>h(QaTrace,{key:v.id,sid,data,row:v})),
     btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
 }

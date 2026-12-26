@@ -31,7 +31,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/at79-|at64-policy|at80-|at-self-chain|at61-toggle/.test(s)){
+      if(/at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at61-toggle/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -114,8 +114,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const more="document.querySelector('.at9-side .at26-toggle')"
       await click("document.querySelector('.at60-mode button')")
       await until("document.querySelector('.at60-today')!=null")
+      await until("document.querySelectorAll('.at80-inbox').length===1&&document.querySelector('.at60-today .at80-inbox button[aria-expanded=true]')!=null")
       await click("document.querySelector('.at60-mode button:last-child')")
       await until("!document.querySelector('.at60-today')")
+      assert.equal(await read("document.querySelectorAll('.at80-inbox').length"),1)
       const browser="[...document.querySelectorAll('.at9-side .at26-tool')].find(b=>b.innerText.includes('测试与验收'))"
       await click(browser)
       await until("document.querySelector('.at73-checks')!=null")
@@ -327,6 +329,17 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const inbox80="document.querySelector('.at80-inbox')"
       await click(inbox80+".querySelector('button[aria-expanded]')")
       await until(inbox80+".querySelectorAll('.at80-item .at80-close').length===2")
+      const pending81=inbox80+".querySelectorAll('[data-at81-list=pending] [data-at81-anchor]')"
+      assert.equal(await read(pending81+'.length'),2)
+      assert.deepEqual(await read('Array.from('+pending81+',e=>e.dataset.at81Anchor).sort()'),
+        await read('Array.from('+turns+',e=>e.dataset.at58Anchor).sort()'))
+      assert.ok(await read("Array.from("+pending81+").every(e=>e.innerText.includes('定位原问题'))"))
+      assert.ok(await read(inbox80+".scrollWidth<="+inbox80+".clientWidth+1"))
+      if(process.argv.includes('--screenshots')){
+        await read(inbox80+".scrollIntoView({block:'center',behavior:'instant'})")
+        await writeFile('.sandbox/questions81.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      }
+      console.log('Leader inbox shows both independent original questions exactly once OK')
       await click(inbox80+".querySelector('button[aria-expanded]')")
       await press80('提出修改')
       await until(firstCard80+".querySelector('.at80-feedback textarea')!=null")
@@ -915,7 +928,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     if(process.argv.includes('--delivery-search')){
       const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
       const {bindingId,team}=await api('sessionInfo',{session})
-      const job=await api('sessionPost',{session,bindingId,team,target:a,text:'SEARCH-BUNDLE',requestId:'delivery-search-bundle'})
+      const job=await api('sessionPost',{session,bindingId,team,target:a,text:'SEARCH-BUNDLE',requestId:'delivery-search-bundle',
+        file:{name:'门店简报.md',data:Buffer.from('原始草稿82').toString('base64')}})
       for(let n=0;n<60;n++){
         const info=await api('sessionInfo',{session})
         if(info.group.some(m=>m.run===job.run&&m.media?.length===2))break
@@ -971,6 +985,26 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(await read(input+'.value'),'简报')
       assert.deepEqual(await read(names),['门店简报.md'])
       console.log('Delivery search in Chrome OK')
+      const root82="document.querySelector('.at46-center')"
+      const request82=root82+".querySelector('.at82-request')"
+      await until(request82+"?.querySelector('.at82-heading')?.innerText.includes('SEARCH-BUNDLE')")
+      await click(category('已归档'))
+      await until(names+'.length===0')
+      await click(category('未归档'))
+      await until(names+'.length===1')
+      await click(request82+".querySelector('.at46-name')")
+      await click(request82+".querySelector('.at82-compare')")
+      await until(request82+".querySelector('.at82-diff')!=null")
+      assert.match(await read(request82+".querySelector('.at82-remove').textContent"),/原始草稿82/)
+      assert.match(await read(request82+".querySelector('.at82-add').textContent"),/门店简报/)
+      assert.equal(await read(root82+".scrollWidth<="+root82+".clientWidth+1"),true)
+      if(process.argv.includes('--screenshots')){
+        await read(request82+".scrollIntoView({block:'center',behavior:'instant'})")
+        await writeFile('.sandbox/versions82.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      }
+      await click(request82+".querySelector('.at82-compare')")
+      await until(request82+".querySelector('.at82-diff')===null")
+      console.log('Delivery folder, archive state and comparison of real upload and worker file OK')
       return
     }
     if(process.argv.includes('--repositories')){

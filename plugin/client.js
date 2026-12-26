@@ -1941,6 +1941,22 @@ window.__ModuleLoader__.load({
       .at37-result>summary{cursor:pointer;color:var(--at9-sea);width:fit-content;padding-block:2px}
       .at37-result[open]>.at9-answer{margin-block:5px 8px;padding-inline-start:12px;border-inline-start:2px solid var(--at9-border);overflow-wrap:anywhere}
       .at37-progress{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
+      .at46-center .at26-fields{grid-template-columns:minmax(0,1fr)}
+      .at46-center .at82-status{border-top:1px solid var(--at9-border);padding-top:6px}
+      .at46-center .at82-request{min-width:0}
+      .at82-heading{background:var(--at9-wash);padding:8px 9px;border-radius:8px 8px 0 0;line-height:1.55}
+      .at82-heading .at9-row{flex-wrap:wrap;gap:4px 8px}
+      .at82-heading .at9-link{font-size:12px}
+      .at46-center .at82-compare{justify-self:start;font-size:13px}
+      .at46-center .at82-baseline{border-top:1px solid var(--at9-border);padding-top:8px}
+      .at82-diff{overflow:auto;max-height:min(45vh,340px);overscroll-behavior:contain;user-select:text;font:12px/1.6 ui-monospace,Consolas,monospace;border-radius:5px}
+      .at82-diff>div{display:flex;gap:8px;padding:3px 6px}
+      .at82-diff span{flex:none;font-weight:600;user-select:none}
+      .at82-diff code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;tab-size:2}
+      .at82-add{background:#169a6819}
+      .at82-remove{background:#dd514719}
+      .at82-add span{color:var(--at9-sea)}
+      .at82-remove span{color:light-dark(#a42923,#ffa59f)}
       .at55-log{--tone:var(--at9-sea);font-size:12.5px;line-height:1.6;min-width:0;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
       .at55-log[data-level=warning]{--tone:light-dark(#905908,#ffc669)}
       .at55-log[data-level=danger]{--tone:var(--at9-warn)}
@@ -1990,6 +2006,21 @@ window.__ModuleLoader__.load({
       .at80-confirm{border-top:1px solid var(--at9-border);padding-block-start:8px}
       .at80-inbox .at62-follow{margin:8px 0}
       .at80-inbox .at80-item .at80-close{padding:0;margin-bottom:0}
+      .at80-inbox .at81-heading{margin:12px 5px 4px;font-size:13px}
+      .at80-inbox .at81-heading>strong{flex:none}
+      .at80-inbox .at81-section,.at80-inbox .at81-question,.at80-inbox .at80-row>*{min-width:0;max-width:100%}
+      .at9 .at81-question{padding:9px 11px;background:var(--at9-wash);font-size:13px}
+      .at81-question>.at80-row:first-child{margin-bottom:3px}
+      .at81-question .at80-row{gap:3px 8px}
+      .at81-question .at80-row>strong{flex:1 1 125px}
+      .at81-question .at80-row>.at9-link{margin-inline-start:auto}
+      .at81-question .at81-run,.at81-question .at81-plan{border-top:1px solid var(--at9-border);margin-top:7px;padding-top:7px}
+      .at81-question .at81-run strong,.at81-question .at81-plan strong{font-size:12px;color:var(--at9-sea)}
+      .at81-question .at81-task,.at81-question .at81-reason{font-size:12px;margin-block-start:2px}
+      .at81-question .at81-task{color:var(--at9-dim)}
+      .at81-question .at81-run[data-attention=true] strong,.at80-inbox .at9-count.at81-pending{color:light-dark(#904608,#ffd29a)}
+      .at81-question .at62-follow>.at9-link.at9-ell{display:none}
+      .at81-question .at80-close{background:transparent}
       .at62-notice .at9-link,.at62-follow .at9-link,.at62-follow strong,.at62-notice strong{font-weight:600;font-size:inherit;color:inherit}
       .at58-turn .at62-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px;margin-block:7px}
       .at43c-round{flex-wrap:wrap;justify-content:flex-end;font-size:12px;border-top:1px solid var(--at9-border);padding-top:4px}
@@ -2965,12 +2996,9 @@ window.__ModuleLoader__.load({
       .at60-options{width:100%;font-size:13px;padding:6px}
       .at60-options summary{cursor:pointer}
       .at60-pins{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px;margin:8px 0}
-      .at60-today{display:grid;gap:12px;margin:4px 0 12px}
+      .at60-today{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:4px 0 12px}
       .at60-section{min-width:0;display:grid;gap:4px}
       .at60-section>strong{font-size:13px;margin:4px 0}
-      .at60-job{display:flex;align-items:center;gap:6px;color:inherit;border:0;cursor:pointer;text-align:start;padding:7px 8px;background:var(--at9-wash);border-radius:7px;min-width:0}
-      .at60-job:hover{background:var(--at9-pale)}
-      .at60-job>.at9-ell{flex:1}
       .at60-part{display:contents}
       .at60-part[data-hidden=true]:not(:has([role=alert],[aria-expanded=true],.at9-approval)){display:none}
       .at60-part>.at18-board{min-width:0;margin:0;padding:0;border:none}
@@ -4862,18 +4890,50 @@ window.__ModuleLoader__.load({
         deliveryCache46.set(data,{group:data.group,count:data.group.length,versions})
         return versions
       }
-      const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息'}
+      // Preserve the server ordinal for reads. History and "多版本" are scoped
+      // to the owning request, even when another request uses the same name.
+      const archiveCache82=new WeakMap()
+      function deliveryArchive82(data,index){
+        const versions=deliveryIndex46(data),cached=archiveCache82.get(versions)
+        if(cached?.index===index)return cached.files
+        const folders=new Map()
+        for(const [name,list] of versions)for(const edition of list){
+          const {item}=edition
+          if(index.messages.get(item.key)!==item)continue
+          const job=item.run&&index.runs.get(item.run)
+          const trusted=!item.run||job&&job.thread===item.thread&&(job.anchor||'r:'+job.run)===item.anchor&&
+            (item.kind!=='reply'||job.member===item.agent)
+          const owner=trusted&&index.owners.get(item.key)
+          const prompt=owner&&!owner.prompt.deleted&&index.messages.get(owner.prompt.key)===owner.prompt?owner.prompt:null
+          const plan=trusted&&!prompt&&item.anchor?.startsWith('w:')&&index.plans.get(item.anchor)
+          const key=prompt?owner.anchor:plan?plan.anchor:'file:'+item.key
+          if(!folders.has(key)){
+            const ack=prompt?.delivery80
+            const folder={key,prompt,title:prompt?.text||plan?.goal||'',closed:ack?.closed===true,
+              pending:ack?.closed===false,time:prompt?.time||item.time,closedAt:ack?.closedAt}
+            folders.set(key,{folder,files:new Map(),time:0})
+          }
+          const group=folders.get(key)
+          group.time=Math.max(group.time,item.time||0)
+          if(!group.files.has(name))group.files.set(name,[])
+          group.files.get(name).push({...edition,folder:group.folder})
+        }
+        const files=[...folders.values()].sort((a,b)=>b.time-a.time).flatMap(group=>[...group.files])
+        archiveCache82.set(versions,{index,files})
+        return files
+      }
+      const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息',request:'原需求'}
       function filterDeliveries46(all,query='',filter='all',field='auto'){
-        const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(({item})=>test(item))])
+        const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(test)])
           .filter(([,list])=>list.length)
         // Changing category must only narrow the results, never switch a
         // filename hit to a different file mentioned in the same message.
         const category=rows=>{
           if(filter==='many'){
-            const multiple=new Set(all.filter(([,list])=>list.length>1).map(([name])=>name))
-            return rows.filter(([name])=>multiple.has(name))
+            const multiple=new Set(all.flatMap(([,list])=>list.length>1?list:[]))
+            return rows.filter(([,list])=>multiple.has(list[0]))
           }
-          if(filter==='team'||filter==='mine')return byEdition(rows,item=>filter==='mine'?item.mine:!item.mine)
+          if(filter==='team'||filter==='mine')return byEdition(rows,({item})=>filter==='mine'?item.mine:!item.mine)
           return rows
         }
         const normal=s=>(s||'').normalize('NFKC').toLowerCase()
@@ -4884,12 +4944,90 @@ window.__ModuleLoader__.load({
           return words.every(word=>text.includes(word))
         }
         // A single reply may name every file in the batch.
-        for(const key of field==='auto'?['file','author','message']:[field]){
+        for(const key of field==='auto'?['file','author','message','request']:[field]){
           const found=key==='file'?all.filter(([name])=>matches(name)):
-            byEdition(all,item=>matches(key==='author'?item.name:item.text))
+            byEdition(all,({item,folder})=>matches(key==='author'?item.name:key==='request'?folder?.title:item.text))
           if(found.length)return {groups:category(found),matched:key}
         }
         return {groups:[]}
+      }
+
+      // Trim the shared ends before computing a bounded longest common
+      // subsequence. Keep only changed lines, with their original line numbers.
+      function deliveryDiff82(before,after){
+        if(before===after)return {added:0,removed:0,lines:[]}
+        const split=text=>text?text.split(/\r\n?|\n/):[]
+        const a=split(before),b=split(after)
+        let start=0,endA=a.length,endB=b.length
+        while(start<endA&&start<endB&&a[start]===b[start])start++
+        while(start<endA&&start<endB&&a[endA-1]===b[endB-1]){endA--;endB--}
+        const m=endA-start,n=endB-start
+        if(m+n>8192||m*n>1000000)return null
+        const width=n+1,table=new Uint16Array((m+1)*width)
+        for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--){
+          const k=i*width+j
+          table[k]=a[start+i]===b[start+j]?1+table[k+width+1]:Math.max(table[k+1],table[k+width])
+        }
+        const lines=[]
+        let i=0,j=0
+        while((i<m||j<n)&&lines.length<160){
+          const k=i*width+j
+          if(i<m&&j<n&&a[start+i]===b[start+j]){i++;j++;continue}
+          const remove=i<m&&(j===n||table[k+width]>=table[k+1])
+          const at=start+(remove?i++:j++)
+          lines.push({remove,number:at+1,text:(remove?a:b)[at]})
+        }
+        return {removed:m-table[0],added:n-table[0],lines}
+      }
+      // Resolve both identities in the same live request before and after the
+      // asynchronous reads. A withdrawn edition must never fall back to another.
+      async function compareEditions82(scope,base,target,signal){
+        const editions=[base,target],limit=262144
+        const validate=()=>{
+          const data=latest(scope.sid)
+          if(signal.aborted||right&&right.mounted.getSnapshot()!==scope.sid||
+            !scope43(scope.sid,data)||!editions.every(({f})=>matchDelivery(data,{...f,...scope,owner:f.key,revision:f.version})))
+            throw Error('附件已失效或会话已切换，请重新选择。')
+          const files=deliveryArchive82(data,teamRounds37(data))
+          if(base.id===target.id||!files.some(([,list])=>list[0].folder.key===target.folder.key&&
+            editions.every(v=>list.some(entry=>entry.id===v.id))))
+            throw Error('文件归属已变化，请重新选择同一需求的版本。')
+        }
+        validate()
+        if(editions.some(({f})=>f.bytes>limit))return {notice:'文件超过 256 KB，仅比较文件信息。可分别预览或下载。'}
+        const binaryNotice={notice:'此格式不支持文本对比，可分别预览或下载原文件。'}
+        if(editions.some(({f})=>raster(f)||binary(f)))return binaryNotice
+        const files=await Promise.all(editions.map(({f})=>fetchDelivery(scope,f,signal)))
+        validate()
+        const [before,after]=files.map(({raw})=>deliveryText(raw,limit).text)
+        if(before===undefined||after===undefined)return binaryNotice
+        const diff=deliveryDiff82(before,after)
+        if(!diff)return {notice:'变更行过多，仅比较文件信息。可分别预览或下载。'}
+        if(!diff.added&&!diff.removed)return {notice:files[0].raw===files[1].raw?'两版内容相同。':'仅换行格式或 UTF-8 字节顺序标记有变化。'}
+        return diff
+      }
+      function DeliveryDiff82({scope,base,target}){
+        const [result,setResult]=useState(null),[attempt,retry]=useState(0)
+        onLayout(()=>{
+          const request=new AbortController()
+          compareEditions82(scope,base,target,request.signal).then(value=>{
+            if(!request.signal.aborted)setResult(value)
+          }).catch(e=>{
+            if(!request.signal.aborted)setResult({error:e.message||'暂时无法读取附件。'})
+            request.abort()
+          })
+          return ()=>request.abort()
+        },[attempt])
+        if(result?.error)return h('div',{className:'at9-error',role:'alert'},result.error,
+          btn('重试',()=>{setResult(null);retry(attempt+1)},'at9-link'))
+        if(!result||result.notice)return h('div',{className:'at9-subtle',role:'status'},result?.notice||'正在读取两个版本…')
+        const {added,removed,lines}=result
+        return box('at26-fields',
+          h('strong',{role:'status'},'新增 '+added+' 行 · 删除 '+removed+' 行'),
+          h('div',{className:'at82-diff',tabIndex:0,role:'region','aria-label':'文本差异，减号为基准版行号，加号为目标版行号'},
+            ...lines.map(({remove,number,text},i)=>h('div',{key:i,className:remove?'at82-remove':'at82-add'},
+              h('span',null,(remove?'−':'+')+number),h('code',null,text||'↵')))),
+          lines.length<added+removed&&box('at9-subtle','仅显示前 '+lines.length+' 行变化。'))
       }
       function DeliveryCenter({sid,data}){
         // Opening the host preview unmounts the team pane. Keep only the
@@ -4897,54 +5035,89 @@ window.__ModuleLoader__.load({
         const view=display43(sid,data),initial=view?.files46
         const [open,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
         const [picked,select]=useState(initial?.picked||null),[take,more]=useState(initial?.take||8)
-        const [field,setField]=useState(initial?.field||'auto')
-        onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take}},[view,open,query,filter,field,picked,take])
+        const [field,setField]=useState(initial?.field||'auto'),[status,setStatus]=useState(initial?.status||'all')
+        onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status}},[view,open,query,filter,field,picked,take,status])
         if(!scope43(sid,data))return null
-        const all=deliveryIndex46(data)
-        const filtered=!!query.trim()||filter!=='all'
-        const {groups,matched}=filterDeliveries46(all,query,filter,field)
+        const scope={sid,team:data.team,bindingId:data.bindingId}
+        const all=deliveryArchive82(data,teamRounds37(data))
+        const filtered=!!query.trim()||filter!=='all'||status!=='all'
+        const visible=status==='all'?all:all.filter(([,list])=>list[0].folder.closed===(status==='closed'))
+        const {groups,matched}=filterDeliveries46(visible,query,filter,field)
         const reset=()=>{more(8);select(null)}
-        const card=([name,versions])=>{
-          const expanded=picked?.name===name
-          // Pin a concrete source, independent of list order or new arrivals.
+        const fileKey=([name,list])=>JSON.stringify([list[0].folder.key,name])
+        const history=open&&new Map(visible.map(row=>[fileKey(row),row[1]]))
+        const label=v=>'第 '+v.f.ordinal+' 版 · '+v.item.name+' · '+format(v.item.time)
+        const controls=(v,main)=>h(DeliveryList,{key:v.id,...scope,owner:v.item.key,revision:v.item.version,files:[v.f],
+          tools:h(React.Fragment,null,btn('定位来源',()=>locate43(sid,data,v.item.key),'at9-link at46-locate'),
+            main&&h(GroupMenu,{sid,data,item:v.item,edition:v.f}))})
+        const card=row=>{
+          const [name,versions]=row,key=fileKey(row),expanded=picked?.key===key
+          // Pin concrete sources, independent of list order or new arrivals.
           const choice=expanded&&versions.find(v=>v.id===picked.id)
-          const {item,f}=choice||versions[0]
-          const pick=id=>select({name,id})
-          return h('div',{key:name,className:'at46-file'},
+          const list=history.get(key),base=choice&&list.find(v=>v.id===picked.base)
+          const comparing=choice&&!!picked.base
+          const {f}=choice||versions[0]
+          const pick=id=>select({key,id,base:comparing?(id===picked.base?picked.id:picked.base):null})
+          const compare=()=>select({...picked,base:comparing?null:(list[list.indexOf(choice)+1]||list[0]).id})
+          const option=v=>[v.id,label(v)]
+          const description=v=>box('at9-subtle',bytes(v.f.bytes)+' · '+(v.f.mediaType||v.f.name.split('.').pop())+' · '+roundExcerpt37(messageText(v.item)))
+          const change=base&&f.bytes-base.f.bytes
+          return h('div',{key,className:'at46-file'},
             h('button',{type:'button',className:'at9-link at9-row at46-name','aria-expanded':expanded,title:name,
               onClick:()=>expanded?select(null):pick(versions[0].id)},
               glyph(raster(f)?'image':/\.[ct]sv$/i.test(name)?'sheet':'file'),
               span('at9-fill',h('strong',{className:'at9-ell'},name),
-                !expanded&&h('small',{className:'at9-subtle at9-ell'},'第 '+f.ordinal+' 版 · '+item.name+' · '+format(item.time))),
-              versions.length>1&&span('at9-count',versions.length+' 版'),glyph(expanded?'down':'chev')),
+                !expanded&&h('small',{className:'at9-subtle at9-ell'},label(versions[0]))),
+              list.length>1&&span('at9-count',list.length+' 版'),glyph(expanded?'down':'chev')),
             expanded&&box('at26-fields at46-selected',
               !choice&&h('div',{className:'at9-subtle',role:'status'},'所选版本已失效，请重新选择。'),
-              versions.length>1||!choice?opts([...(!choice?[['','选择版本']]:[]),...versions.map(v=>[v.id,
-                '第 '+v.f.ordinal+' 版 · '+v.item.name+' · '+format(v.item.time)])],choice?.id||'',pick,'选择 '+name+' 的版本'):
-                box('at9-subtle','第 '+f.ordinal+' 版 · '+item.name+' · '+format(item.time)),
-              choice&&box('at9-subtle',bytes(f.bytes)+' · '+roundExcerpt37(messageText(item))),
-              choice&&h(DeliveryList,{key:choice.id,sid,team:data.team,bindingId:data.bindingId,owner:item.key,
-                revision:item.version,files:[f],tools:h(React.Fragment,null,
-                  btn('定位来源',()=>locate43(sid,data,item.key),'at9-link at46-locate'),
-                  h(GroupMenu,{sid,data,item,edition:f}))})))
+              comparing&&h('strong',null,'目标版本'),
+              versions.length>1||!choice?opts([...(!choice?[['','选择版本']]:[]),...versions.map(option)],choice?.id||'',pick,'选择 '+name+' 的版本'):
+                box('at9-subtle',label(choice)),
+              choice&&description(choice),
+              choice&&controls(choice,true),
+              choice&&(list.length>1||comparing)&&btn(comparing?'结束对比':'对比版本',compare,'at9-link at82-compare'),
+              comparing&&box('at26-fields at82-baseline',
+                h('strong',null,'基准版本'),
+                !base&&h('div',{className:'at9-subtle',role:'status'},'基准版本已失效，请重新选择。'),
+                opts([...(!base?[['','选择基准版本']]:[]),...list.filter(v=>v.id!==choice.id).map(option)],base?.id||'',
+                  id=>select({...picked,base:id}),'选择 '+name+' 的基准版本'),
+                base&&description(base),base&&controls(base,false),
+                base&&box('at9-subtle','第 '+base.f.ordinal+' 版 → 第 '+f.ordinal+' 版 · '+(change?(change>0?'增加 ':'减少 ')+bytes(Math.abs(change)):'大小相同')),
+                base&&h(DeliveryDiff82,{key:JSON.stringify([scope,base.f,f]),scope,base,target:choice}))))
         }
+        const folders=new Map()
+        if(open)for(const row of groups.slice(0,take)){
+          const {folder}=row[1][0]
+          if(!folders.has(folder))folders.set(folder,[])
+          folders.get(folder).push(row)
+        }
+        const section=([folder,rows])=>h('section',{className:'at82-request',key:folder.key},
+          box('at82-heading',
+            h('strong',null,folder.title?roundExcerpt37(folder.title):'独立附件'),
+            box('at9-row',span('at9-subtle at9-fill',(folder.closed?'已归档':folder.pending?'待验收':'未归档')+' · '+format(folder.closedAt||folder.time)),
+              folder.prompt&&btn('定位需求',()=>locate43(sid,data,folder.prompt.key),'at9-link'))),
+          ...rows.map(card))
         return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
           toolHeading('folder','交付中心',open,()=>toggle(!open),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
           open&&box('at26-fields',
             !all.length&&!filtered?box('at9-subtle','本群还没有共享文件。群内上传和成员交付的文件会显示在这里。'):
             h(React.Fragment,null,
               box('at46-search',
-                h('input',{type:'search','aria-label':'搜索共享文件',placeholder:field==='auto'?'搜索文件名、成员或原消息':'搜索'+searchFields46[field],value:query,
+                h('input',{type:'search','aria-label':'搜索共享文件',placeholder:field==='auto'?'搜索文件、成员、消息或需求':'搜索'+searchFields46[field],value:query,
                   onChange:e=>{search(e.target.value);reset()}}),
                 opts(Object.entries(searchFields46),field,value=>{setField(value);reset()},'搜索范围')),
               box('at46-filters',...Object.entries({all:'全部',team:'团队交付',mine:'我上传的',many:'多版本'}).map(([id,label])=>
                 h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':filter===id,onClick:()=>{show(id);reset()}},label))),
+              h('div',{className:'at46-filters at82-status',role:'group','aria-label':'按需求归档状态筛选'},
+                ...Object.entries({all:'全部需求',open:'未归档',closed:'已归档'}).map(([id,label])=>
+                  h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':status===id,onClick:()=>{setStatus(id);reset()}},label))),
               filtered&&box('at9-row',
                 h('span',{className:'at9-subtle at9-fill',role:'status'},!groups.length?'没有匹配的文件。':
                   (matched?searchFields46[matched]+'匹配 · ':'')+groups.length+' 个文件'),
-                btn('清除筛选',()=>{search('');show('all');setField('auto');reset()},'at9-link'))),
+                btn('清除筛选',()=>{search('');show('all');setField('auto');setStatus('all');reset()},'at9-link'))),
             data.workspaceId&&h(QaDeliveries,{sid,data,hidden:filtered}),
-            ...groups.slice(0,take).map(card),
+            ...[...folders].map(section),
             groups.length>take&&btn('查看更多 · 还有 '+(groups.length-take)+' 个文件',()=>more(take+8),'at9-link')))
       }
       const raster=f=>f.type==='image'&&/^image\/(?:jpeg|png|gif|webp)$/.test(f.mediaType)
@@ -10894,59 +11067,191 @@ window.__ModuleLoader__.load({
           box('at9-subtle','后续普通分工缩短知识摘录，保留原任务、必要复核和按需查阅。'),
           error&&box('at9-error',error))
       }
-      function Daily60({sid,data,focus}){
-        const tasks=data.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&p.execution?.task!==null)
-        const attention=tasks.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.receipt?.paused||
-          p.execution?.leaderReview?.action==='ask'||['warning','danger'].includes(p.execution?.monitor?.level)||
-          ['blocked','interrupted','failed'].includes(p.status)&&p.receipt?.state!=='stopped')
-        const running=tasks.filter(p=>!attention.includes(p)&&(currentRun(p.status)||['pending','sent'].includes(p.dispatchState)))
-        const last=data.group.filter(m=>!m.deleted&&deliveryEntries(m)?.length).sort((a,b)=>b.time-a.time)[0]
-        const list=(label,items)=>items.length>0&&box('at60-section',
-          h('strong',null,label+' · '+items.length),
-          ...items.map(p=>h('button',{type:'button',key:p.run,className:'at60-job',onClick:()=>focus(p)},
-            span('at9-ell',p.name+' · '+(p.execution?.task||p.title||'查看分工')),
-            span('at9-state',p.dispatchState==='failed'?'汇总失败':p.status==='approval'?'待审批':
-              p.execution?.leaderReview?.action==='ask'?'待补充':p.receipt?.paused?'已暂停':
-              p.status==='done'?'等待汇总':p.execution?.monitor?.level==='danger'?'需核对':p.execution?.label||statusName(p.status)),glyph('chev'))))
-        return box('at60-today',list('待我处理',attention),list('执行中',running),
-          last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})),
-          !attention.length&&!running.length&&!last&&box('at9-subtle','暂无待处理分工。直接在主会话发送需求即可。'))
+      function Daily60({sid,data}){
+        // Use the same question and attention rules in both panel modes.
+        // Only the latest delivery is an extra shortcut in the daily view.
+        let last
+        for(const item of data.group){
+          if(!item.deleted&&(!last||item.time>last.time)&&deliveryEntries(item)?.length)last=item
+        }
+        return box('at60-today',
+          h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data,daily:true}),
+          last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})))
       }
-      // Follow-ups, deliveries and execution issues are derived from a single
-      // immutable room. Never store interaction state in this selector.
+      // Derive the inbox from the current room only. A prompt owns one card even
+      // when its branches need different actions or a follow-up starts another run.
       const inboxCache80=new WeakMap()
+      function inboxRun81(p,currentRun){
+        const e=p.execution,r=p.receipt,review=e?.leaderReview,quality=p.quality||e?.quality
+        const alert=['warning','danger'].includes(e?.monitor?.level)&&
+          (p.status!=='approval'||e.monitor.level==='danger')
+        const entry=(label,reason,action='查看分工',attention=true)=>({p,label,reason,action,attention,alert})
+        if(p.status==='approval')return entry('等待你的审批',p.waiting?.title||e?.approval||r?.label,'处理审批')
+        if(review?.action==='ask')return entry('等待你补充',review.reason||'负责人有待确认的问题','查看追问')
+        if(p.dispatchState==='failed')return entry('负责人汇总失败','请核对成员交付和负责人回复。','查看交付')
+        if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
+          quality.status==='failed'?'验收未通过':'等待你核验',quality.issues?.[0]||quality.issue||quality.label,'查看验收')
+        if(r?.paused||r?.state==='paused')return entry('后续已暂停',e?.reason||r?.detail,'查看暂停原因')
+        if(alert)return entry(e.label||r?.label||'执行需核对',null,'查看分工')
+        if(['blocked','interrupted','failed','rejected'].includes(p.status)||r?.state==='unconfirmed')
+          return entry(r?.label||({blocked:'执行受阻',interrupted:'执行中断',failed:'执行失败',rejected:'审批已拒绝'})[p.status]||'交付待核对',
+            e?.reason||r?.detail||r?.advice,'核对分工')
+        if(p.status==='queued'||currentRun(p.status))
+          return entry(e?.label||r?.label,null,'查看进度',false)
+        if(['pending','sent'].includes(p.dispatchState))return entry('等待负责人汇总',null,'查看交付',false)
+      }
+      function inboxPlan81(plan){
+        const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy)
+        // Ordinary dependency and capacity waits have no user action. Keep
+        // them visible without claiming the plan needs confirmation.
+        const waiting=tasks.find(t=>!t.run&&t.reason)?.reason
+        const issue=tasks.find(t=>t.reason&&(t.status==='done'||!t.run&&!t.reason.startsWith('等待')))
+        const focus=plan.focus
+        const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
+          focus?.following&&focus.ready?(focus.accepted?'等待你推进下一步':'等待你验收当前步骤'):
+          issue?.reason)
+        if(!reason&&plan.state!=='active')return
+        return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')).length,
+          count:tasks.length}
+      }
       function leaderInbox80(data,index,currentRun){
         const cached=inboxCache80.get(data)
         if(cached&&cached.index===index&&cached.currentRun===currentRun)return cached.result
-        const follow=data.group.filter(item=>{
+        const cards=new Map(),follow=[],ready=[],issues=[]
+        const hidden=new Set((data.workControls||[]).filter(w=>w.mode==='halt').map(w=>w.anchor))
+        const planRuns=new Map(),visibleRuns=new Set(),inactivePlans=new Set()
+        for(const w of data.workflows||[]){
+          if(!w.id||!w.anchor)continue
+          if(w.archived||w.focus?.notice==='已归档'||w.held==='本次工作已停止')inactivePlans.add(w.id)
+          planRuns.set(w.id,new Set((w.tasks||[]).filter(t=>!t.supersededBy&&t.run).map(t=>t.run)))
+        }
+        const get=anchor=>{
+          if(!anchor||hidden.has(anchor))return
+          if(cards.has(anchor))return cards.get(anchor)
+          const round=index.rounds.get(anchor),prompt=round?.prompt
+          // Direct mentions use r:<run> for grouping, but navigation needs m:<seq>.
+          if(prompt&&(prompt.deleted||prompt.delivery80?.closed||index.messages.get(prompt.key)!==prompt))return
+          const card={anchor,round,rows:[],plans:[],follow:[],done:0,count:0,attention:false}
+          cards.set(anchor,card)
+          return card
+        }
+        for(const w of data.workflows||[]){
+          if(!w.id||inactivePlans.has(w.id))continue
+          const info=inboxPlan81(w),card=info&&get(w.anchor)
+          if(!card)continue
+          card.plans.push(info)
+          if(info.reason)card.attention=true
+        }
+        for(const p of data.projects){
+          const r=p.receipt,e=p.execution
+          if(!p.run||index.runs.get(p.run)!==p||e?.run&&e.run!==p.run||r?.nextRun||e?.leaderReview?.nextRun||e?.task===null||
+            ['replaced','stopped'].includes(r?.state)||['stopped','cancelled','history'].includes(p.status)||
+            inactivePlans.has(p.workflow)||planRuns.has(p.workflow)&&!planRuns.get(p.workflow).has(p.run))continue
+          const card=get(p.anchor||'r:'+p.run)
+          if(!card||card.anchor.startsWith('r:')&&card.round&&card.round.prompt.run===p.run&&
+            card.round.prompt.thread!==p.thread)continue
+          visibleRuns.add(p.run)
+          if(['pending','sent'].includes(p.dispatchState))card.awaiting=true
+          card.count++
+          if(p.status==='done'&&r?.state!=='unconfirmed'&&(!p.quality||p.quality.status==='passed'))card.done++
+          const row=inboxRun81(p,currentRun)
+          if(!row)continue
+          if(row.alert||p.status==='approval')issues.push(p)
+          if(row.attention)card.attention=true
+          card.rows.push(row)
+        }
+        for(const item of data.group){
+          if(item.deleted||index.messages.get(item.key)!==item)continue
+          if(item.delivery80&&!item.delivery80.closed){
+            const card=get(item.key)
+            if(card?.round?.prompt===item){
+              ready.push(card.round)
+              card.ready=card.attention=true
+            }
+          }
           const f=item.followup
-          if(item.deleted||!f||index.messages.get(f.anchor)?.delivery80?.closed)return false
-          if(f.state==='choose'||f.restorable||f.blockedReason||f.canCancelRegression)return true
-          return f.kind==='repair'&&(f.state==='pending'||currentRun(index.runs.get(f.regressionRun||f.nextRun)?.status))
-        })
-        const ready=[...index.rounds.values()].filter(r=>r.prompt?.delivery80&&!r.prompt.delivery80.closed)
-        const issues=data.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&
-          !['replaced','stopped'].includes(p.receipt?.state)&&!index.messages.get(p.anchor)?.delivery80?.closed&&
-          (p.status==='approval'||p.execution?.task!==null&&['warning','danger'].includes(p.execution?.monitor?.level)))
+          if(!f)continue
+          const run=index.runs.get(f.regressionRun||f.nextRun)
+          const decision=f.state==='choose'||f.restorable||f.blockedReason
+          if(!decision&&!f.canCancelRegression&&!(f.kind==='repair'&&(f.state==='pending'||currentRun(run?.status))))continue
+          const card=get(f.anchor||item.key)
+          if(!card)continue
+          // A stale receipt must not bring back a superseded or unrelated branch.
+          if([f.nextRun,f.regressionRun].some(id=>{
+            const p=index.runs.get(id)
+            return id&&p&&(p.anchor||'r:'+p.run)!==card.anchor
+          }))continue
+          if(run&&!visibleRuns.has(run.run)&&!decision&&!f.canCancelRegression)continue
+          if(decision||f.state==='pending'&&!card.awaiting)card.attention=true
+          follow.push(item)
+          card.follow.push(item)
+        }
+        const pending=[],tracking=[]
+        for(const card of cards.values()){
+          if(!card.attention&&!card.rows.length&&!card.follow.length&&!card.plans.length)continue
+          if(card.attention)pending.push(card)
+          else tracking.push(card)
+        }
+        // Preserve the v80 event counts for consumers. The panel counts questions.
         const total=follow.length+ready.length+issues.length
-        const result={follow,ready,issues,total}
+        const result={follow,ready,issues,total,pending,tracking}
         inboxCache80.set(data,{index,currentRun,result})
         return result
       }
-      function LeaderInbox80({sid,data}){
-        const [open,toggle]=useState(false)
+      function InboxQuestion81({sid,data,index,card,canAppend}){
+        const {anchor,round,rows,plans,follow,ready}=card
+        const prompt=round?.prompt
+        const title=roundExcerpt37(prompt?.text||plans[0]?.plan.goal||rows[0]?.p.execution?.task||'团队分工')
+        const jump=item=>scope43(sid,data)?locate43(sid,data,item.key):openPanel(sid,{message:item.key,run:item.run})
+        // Followup62 already links to its repair and regression runs, including
+        // their own approval cards. Keep exactly one launch point per run.
+        const linked=new Set(follow.flatMap(m=>[m.followup.nextRun,m.followup.regressionRun]))
+        const answer=ready&&index.messages.get(round.summary)
+        const renderRun=({p,label,reason,action,attention,alert})=>{
+          const e=p.execution,name=p.name||'成员'
+          const status=label||statusName(p.status)
+          const duration=elapsed(e?.elapsedMs??p.receipt?.elapsedMs)
+          const progress=!attention&&p.status!=='done'&&(e?.progress||p.progress?.at(-1)?.text)
+          const detail=reason||(!attention&&p.status!=='done'&&(e?.reason||p.receipt?.detail))
+          return h('div',{key:p.run,className:'at81-run','data-attention':attention,'data-at81-run':p.run},
+            box('at80-row',h('strong',null,name+' · '+status),
+              duration&&span('at9-subtle',duration),
+              !linked.has(p.run)&&btn(action,()=>openRun(sid,p),'at9-link')),
+            e?.task&&e.task!==prompt?.text&&box('at81-task',roundExcerpt37(e.task)),
+            detail&&detail!==status&&box('at81-reason',detail),
+            progress&&progress!==detail&&box('at9-subtle','最近进展 · '+roundExcerpt37(progress)),
+            alert&&h(RunAlert80,{sid,data,p}))
+        }
+        return h('section',{className:'at80-item at81-question','data-at81-anchor':anchor,'aria-label':title},
+          box('at80-row',h('strong',null,title),
+            prompt&&btn(prompt.followup?'定位追加要求':'定位原问题',()=>jump(prompt),'at9-link')),
+          !plans.length&&card.count>0&&box('at80-row at9-subtle',
+            span('','已完成 '+card.done+' / '+card.count+' 项分工'),
+            answer&&!answer.deleted&&btn('查看汇总',()=>jump(answer),'at9-link'),
+            canAppend&&prompt&&h(Append62,{sid,data,item:prompt})),
+          ...plans.map(({plan,reason,waiting,done,count})=>h('div',{key:plan.id,className:'at81-plan'},
+            box('at80-row',h('strong',null,reason||waiting||'分步计划进行中'),
+              btn(plan.draft?.length?'查看并确认计划':'查看计划',()=>openPanel(sid,{workflow:plan.id}),'at9-link')),
+            count>0&&box('at9-subtle','计划已完成 '+done+' / '+count+' 项分工'))),
+          ...rows.map(renderRun),
+          ...follow.map(item=>h(Followup62,{key:item.key,sid,data,index,item})),
+          ready&&h(DeliveryClose80,{sid,data,round}))
+      }
+      function LeaderInbox80({sid,data,daily=false}){
+        const [open,toggle]=useState(daily)
         const index=teamRounds37(data)
-        const {follow,ready,issues,total}=leaderInbox80(data,index,currentRun)
+        const {pending,tracking}=leaderInbox80(data,index,currentRun)
+        const count=pending.length+tracking.length
+        const topics=open&&new Set(topics79(sid,data).map(t=>t.key))
+        const section=(title,cards)=>cards.length>0&&h('div',{className:'at81-section','data-at81-list':cards===pending?'pending':'tracking'},
+          box('at80-row at81-heading',h('strong',null,title),span('at9-count',cards.length)),
+          ...cards.map(card=>h(InboxQuestion81,{key:card.anchor,sid,data,index,card,canAppend:topics.has(card.anchor)})))
         return box('at18-board at80-inbox',
-          toolHeading('clock','负责人待办',open,()=>toggle(!open),'',span('at9-count',total)),
-          open&&total===0&&box('at9-subtle','当前会话暂无待办。'),
-          open&&issues.map(p=>p.status==='approval'?
-            h('div',{className:'at80-item at80-row',key:p.run},h('strong',null,p.name+' · 待审批'),btn('处理审批',()=>openRun(sid,p),'at9-link')):
-            h(RunAlert80,{key:p.run,sid,data,p})),
-          open&&follow.map(item=>h(Followup62,{key:item.key,sid,data,index,item})),
-          open&&ready.map(round=>h('div',{className:'at80-item',key:round.anchor},
-            btn('↳ '+roundExcerpt37(round.prompt.text),()=>locate43(sid,data,round.anchor),'at9-link'),
-            h(DeliveryClose80,{sid,data,round}))))
+          toolHeading('clock','负责人待办',open,()=>toggle(!open),'',
+            span('at9-count'+(pending.length?' at81-pending':''),pending.length?'待处理 '+pending.length:count?'跟踪 '+count:'0')),
+          open&&!count&&box('at9-subtle','当前会话暂无待办。'),
+          open&&section('待你处理',pending),
+          open&&section('任务跟踪',tracking))
       }
       function WorkspacePane({sid,data,options,nav,hide}){
         const [latestQa,setQa]=useState(null)
@@ -11110,11 +11415,11 @@ window.__ModuleLoader__.load({
           h('div',{className:'at9-scroll',ref:scroll},
             overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
             pref.temporary&&box('at9-subtle','当前浏览器仅本次记住视图。'),
-            daily&&h(Daily60,{sid,data,focus:p=>{select(p.run);openRun(sid,p)}}),
+            daily&&h(Daily60,{sid,data}),
             board,
             data.group&&(show('members')||probe)&&roster,
             (canManage||groupTools)&&box('at26-toolbox',
-              groupTools&&data.group&&h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data}),
+              !daily&&groupTools&&h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data}),
               groupTools&&data.workspaceId&&tool('repo',h(React.Fragment,null,
                 h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data}),
                 h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}))),
@@ -11403,19 +11708,21 @@ window.__ModuleLoader__.load({
         const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
         const [refresh,reload]=useState(0),seq=useRef(0)
         const query={...scope72(sid,data),run,anchor}
+        const access=!!(data.workspaceId&&data.canPost&&!data.denied&&!data.pending&&data.active!==false&&!data.archived)
+        const scope=JSON.stringify([sid,data.workspaceId,data.team,data.bindingId,run,anchor])
         const status=run?data.projects.find(p=>p.run===run)?.status:data.group?.length
         useEffect(()=>{
           const request=++seq.current
           warn('');read(null)
-          if(!data.workspaceId||!data.canPost){set(null);return}
+          if(!access){set(null);return}
           Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
             .then(([v,reports])=>{
               if(request!==seq.current)return
-              set({items:v.value?.items||[],reports:reports.value?.items||[]})
+              set({scope,items:v.value?.items||[],reports:reports.value?.items||[]})
               if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
             })
           return ()=>{seq.current++}
-        },[sid,data.bindingId,run,anchor,status,refresh])
+        },[scope,access,status,refresh])
         const preview=async id=>{
           const request=++seq.current
           warn('');read(null)
@@ -11424,6 +11731,7 @@ window.__ModuleLoader__.load({
             if(seq.current===request)read(result.detail)
           }catch(e){if(seq.current===request)warn(e.message)}
         }
+        if(!access||state&&state.scope!==scope)return null
         const items=state?.items||[],reports=state?.reports||[]
         const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
         const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
@@ -11434,10 +11742,10 @@ window.__ModuleLoader__.load({
           error&&box('at9-error',error),
           ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
             box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
-            box('at9-subtle',[v.actor,v.source,v.version].filter(Boolean).join(' · ')),
+            box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
             v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
               btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v.id),'at9-link')),
-            detail?.id===v.id&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
+            detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
           ...reports.map(v=>h(QaTrace,{key:v.id,sid,data,row:v})),
           btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
       }
@@ -12167,7 +12475,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.80.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.85.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

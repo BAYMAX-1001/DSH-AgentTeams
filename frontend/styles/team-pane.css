@@ -67,12 +67,9 @@
 .at60-options{width:100%;font-size:13px;padding:6px}
 .at60-options summary{cursor:pointer}
 .at60-pins{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px;margin:8px 0}
-.at60-today{display:grid;gap:12px;margin:4px 0 12px}
+.at60-today{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:4px 0 12px}
 .at60-section{min-width:0;display:grid;gap:4px}
 .at60-section>strong{font-size:13px;margin:4px 0}
-.at60-job{display:flex;align-items:center;gap:6px;color:inherit;border:0;cursor:pointer;text-align:start;padding:7px 8px;background:var(--at9-wash);border-radius:7px;min-width:0}
-.at60-job:hover{background:var(--at9-pale)}
-.at60-job>.at9-ell{flex:1}
 .at60-part{display:contents}
 .at60-part[data-hidden=true]:not(:has([role=alert],[aria-expanded=true],.at9-approval)){display:none}
 .at60-part>.at18-board{min-width:0;margin:0;padding:0;border:none}

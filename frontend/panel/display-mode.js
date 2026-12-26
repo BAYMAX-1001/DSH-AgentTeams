@@ -32,21 +32,14 @@ function ContextMode60({sid,data}){
     box('at9-subtle','后续普通分工缩短知识摘录，保留原任务、必要复核和按需查阅。'),
     error&&box('at9-error',error))
 }
-function Daily60({sid,data,focus}){
-  const tasks=data.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&p.execution?.task!==null)
-  const attention=tasks.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.receipt?.paused||
-    p.execution?.leaderReview?.action==='ask'||['warning','danger'].includes(p.execution?.monitor?.level)||
-    ['blocked','interrupted','failed'].includes(p.status)&&p.receipt?.state!=='stopped')
-  const running=tasks.filter(p=>!attention.includes(p)&&(currentRun(p.status)||['pending','sent'].includes(p.dispatchState)))
-  const last=data.group.filter(m=>!m.deleted&&deliveryEntries(m)?.length).sort((a,b)=>b.time-a.time)[0]
-  const list=(label,items)=>items.length>0&&box('at60-section',
-    h('strong',null,label+' · '+items.length),
-    ...items.map(p=>h('button',{type:'button',key:p.run,className:'at60-job',onClick:()=>focus(p)},
-      span('at9-ell',p.name+' · '+(p.execution?.task||p.title||'查看分工')),
-      span('at9-state',p.dispatchState==='failed'?'汇总失败':p.status==='approval'?'待审批':
-        p.execution?.leaderReview?.action==='ask'?'待补充':p.receipt?.paused?'已暂停':
-        p.status==='done'?'等待汇总':p.execution?.monitor?.level==='danger'?'需核对':p.execution?.label||statusName(p.status)),glyph('chev'))))
-  return box('at60-today',list('待我处理',attention),list('执行中',running),
-    last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})),
-    !attention.length&&!running.length&&!last&&box('at9-subtle','暂无待处理分工。直接在主会话发送需求即可。'))
+function Daily60({sid,data}){
+  // Use the same question and attention rules in both panel modes.
+  // Only the latest delivery is an extra shortcut in the daily view.
+  let last
+  for(const item of data.group){
+    if(!item.deleted&&(!last||item.time>last.time)&&deliveryEntries(item)?.length)last=item
+  }
+  return box('at60-today',
+    h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data,daily:true}),
+    last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})))
 }
