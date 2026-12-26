@@ -9,7 +9,7 @@ const write="name IN ('write','edit') AND state<>'denied'"
 const target=(run,path)=>createHash('sha256').update(JSON.stringify([run,path])).digest('hex')
 const same=(a,b)=>a&&b&&a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&
   a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs
-function inspect(root,file,guard,key){
+function inspect(root,file,guard,key,collect){
   if(!root||typeof file!=='string'||!file||file.length>4096||file.split(/[\\/]/).some(s=>
     /^(?:\.\.|\.git|\.dsh|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc)$/i.test(s)))return
   let fd
@@ -23,17 +23,53 @@ function inspect(root,file,guard,key){
     if(!same(initial,fstatSync(fd,{bigint:true}))||guard(root,root,{file_path:file}))return
     const hash=createHash('sha256').update(key)
     const buffer=Buffer.allocUnsafe(65536)
+    const chunks=collect&&[]
     let left=Number(initial.size)
     while(left>0){
       const n=readSync(fd,buffer,0,Math.min(left,buffer.length),null)
       if(!n)return
       hash.update(buffer.subarray(0,n))
+      if(chunks)chunks.push(Buffer.from(buffer.subarray(0,n)))
       left-=n
     }
     if(same(initial,fstatSync(fd,{bigint:true}))&&same(initial,lstatSync(path,{bigint:true}))&&
-       !guard(root,root,{file_path:file}))return hash.digest('hex')
+       !guard(root,root,{file_path:file})){
+      if(chunks)collect(Buffer.concat(chunks))
+      return hash.digest('hex')
+    }
   }catch{/* Missing authority, races and unsupported files stay unconfirmed. */}
   finally{if(fd!=null)closeSync(fd)}
+}
+
+// For a user-approved continuation, retain exactly the bytes we hashed
+// through the checked descriptor. No second open of an untrusted path and
+// no copies of untracked files found beside a deliverable.
+export function checkedOutputs(db,run,root,files,guard,destination){
+  const rows=db.all(`SELECT e.state,p.target,p.prior,p.result FROM workspace_tool_events e
+    LEFT JOIN workspace_write_proofs p ON p.event=e.id WHERE e.run=? AND `+write+' ORDER BY e.id LIMIT ?',run,limit+1)
+  if(rows.length>limit)return
+  const expected=new Map()
+  for(const row of rows){
+    if(row.state!=='done'||!row.target||!row.result||!row.prior||
+      expected.has(row.target)&&expected.get(row.target)!==row.prior)return
+    expected.set(row.target,row.result)
+  }
+  let budget=12*1024*1024
+  const copies=[]
+  for(const f of files){
+    if(!f.path.startsWith('deliverables/'))continue
+    const key=target(run,resolve(root,f.path))
+    if(!expected.has(key))continue
+    if(f.size>budget)return
+    let data
+    const result=inspect(root,f.path,guard,key,bytes=>{data=bytes})
+    const path='shared/previous/'+f.path
+    if(result!==expected.get(key)||!data||(budget-=data.length)<0||
+      destination&&inspect(destination,path,guard,key)!==result)return
+    copies.push({path,data})
+    expected.delete(key)
+  }
+  if(!expected.size)return copies
 }
 
 // Pin the original target in memory until DSH returns. Only store hashes

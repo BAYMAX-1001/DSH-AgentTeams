@@ -1,5 +1,6 @@
-import {recordTool,publicOperation} from './execution-log.js'
+import {recordTool,publicOperation,operationHint} from './execution-log.js'
 import {beginWrite} from './write-proof.js'
+import {relative,resolve,sep} from 'node:path'
 
 // Keep trace data within a managed workspace task. Never store tool inputs,
 // credentials, results or a model transcript in the execution ledger.
@@ -10,11 +11,40 @@ export function installEvidence(db){
     started INTEGER NOT NULL,ended INTEGER
   );
   CREATE INDEX IF NOT EXISTS workspace_tool_run ON workspace_tool_events(run,id);
+  CREATE INDEX IF NOT EXISTS workspace_tool_pending ON workspace_tool_events(run,id) WHERE ended IS NULL;
+  CREATE TABLE IF NOT EXISTS workspace_operation_hints(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('read','query','verify','build'))
+  );
+  CREATE TABLE IF NOT EXISTS workspace_delivery_operations(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,kind TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS workspace_write_proofs(
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
     target TEXT NOT NULL,prior TEXT NOT NULL,result TEXT NOT NULL
   );`)
+}
+
+// Preserve only a fixed operation category. A shell receipt means the tool
+// returned successfully. It says nothing about test coverage or acceptance.
+const reading=new Set(['read','read_image','glob','grep','web_search','web_fetch','group_project','group_read_attachment','group_knowledge','group_history'])
+const reporting=new Set(['group_permissions','group_status','group_mention','group_progress','group_inbox','todo_write'])
+function deliveryOperation(exec,write){
+  if(exec.host||exec.parent?.host||exec.signal?.aborted)return
+  if(reading.has(exec.name))return 'read'
+  if(reporting.has(exec.name))return 'report'
+  if(write){
+    const path=relative(write.root,resolve(write.root,write.file)).split(sep).join('/')
+    if(/^deliverables\/.*\.(?:md|mdx|txt|rst|docx?|pdf|rtf|odt|pptx?|xlsx?|csv|tsv)$/iu.test(path))return 'document'
+    if(!path.startsWith('..')&&/\.(?:[cm]?[jt]sx?|vue|svelte|py|java|go|rs|php|rb|cs|c|cpp|h|html|css)$/iu.test(path))return 'code'
+  }
+  if(exec.name==='bash'||exec.name==='pwsh'){
+    const cmd=exec.arguments?.command
+    // No shell combinations, redirections, substitutions or arbitrary flags.
+    if(typeof cmd==='string'&&cmd.length<=512&&!cmd.includes('..')&&
+      /^(?:(?:npm|pnpm|yarn|bun)(?: run)? test|(?:node --test|pytest|python3? -m pytest|go test|cargo test|dotnet test)(?: (?:\.\/)?[\w][\w./-]*)*)$/u.test(cmd.trim()))return 'test'
+  }
 }
 export function toolEvents(db){
   const active=new WeakMap()
@@ -28,9 +58,13 @@ export function toolEvents(db){
       const {lastInsertRowid}=db.sql('INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended) VALUES(?,?,?,?,?,?,?,?,?)',
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)
       const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
-      if(link.project.kind==='team'&&!reason&&!exec.host&&!exec.parent?.host)
+      if(link.project.kind==='team'&&!reason&&!exec.host&&!exec.parent?.host){
         ref.label=publicOperation(exec.name,exec.arguments)
+        const hint=operationHint(ref.label)
+        if(hint)db.sql('INSERT INTO workspace_operation_hints VALUES(?,?)',ref.id,hint)
+      }
       if(!reason)active.set(exec,{...ref,probe,version:probe?.(true),
+        operation:link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write),
         written:write&&link.run===row.run&&beginWrite(db,row.run,write)})
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
@@ -38,17 +72,40 @@ export function toolEvents(db){
       const ref=active.get(exec)
       if(!ref)return
       active.delete(exec)
-      const at=Date.now(),state=failed?'failed':'done'
-      if(!failed&&ref.version&&ref.version===ref.probe(true)){
+      const at=Date.now(),state=failed===true?'failed':failed===false?'done':'unconfirmed'
+      if(state==='done'&&ref.version&&ref.version===ref.probe(true)){
         const stamp=ref.probe(false)
         if(stamp)db.sql('INSERT OR IGNORE INTO workspace_read_proofs VALUES(?,?)',ref.id,stamp)
       }
       if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes){
         if(failed===false&&ref.written)ref.written(ref.id,current)
+        if(ref.operation&&failed===false&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&exec.name===ref.name&&
+            (ref.operation!=='test'||deliveryOperation(exec)===ref.operation))
+          db.sql('INSERT OR IGNORE INTO workspace_delivery_operations VALUES(?,?)',ref.id,ref.operation)
         recordTool(db,ref,state,at)
       }
     }
   }
+}
+
+// Use one room-scoped aggregate. The monitor's last three tools cannot
+// establish that an earlier write succeeded or a test followed the edit.
+export function deliveryOperations(db,session,team){
+  return new Map(db.all(`SELECT e.run,count(*) AS total,
+    sum(CASE WHEN e.agent!=s.member OR e.state!='done' OR e.ended IS NULL OR d.accepted IS NULL OR o.kind IS NULL
+        OR (o.kind IN ('document','code') AND w.event IS NULL) THEN 1 ELSE 0 END) AS unknown,
+    count(*) FILTER (WHERE o.kind='read') AS reads,
+    count(*) FILTER (WHERE o.kind='document') AS documents,
+    count(*) FILTER (WHERE o.kind='code' AND w.prior!=w.result) AS changes,
+    max(e.ended) FILTER (WHERE o.kind='code') AS written,
+    max(e.started) FILTER (WHERE o.kind='test') AS tested,
+    max(e.id) FILTER (WHERE o.kind='code') AS lastWrite,
+    max(e.id) FILTER (WHERE o.kind='test') AS lastTest
+    FROM team_session_runs s JOIN workspace_tool_events e ON e.run=s.run
+    LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request
+    LEFT JOIN workspace_delivery_operations o ON o.event=e.id
+    LEFT JOIN workspace_write_proofs w ON w.event=e.id
+    WHERE s.session=? AND s.team=? AND s.kind='group' GROUP BY e.run`,session,team).map(r=>[r.run,r]))
 }
 
 export function evidence(db,d){

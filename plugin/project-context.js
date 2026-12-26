@@ -259,9 +259,10 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
       const file=sourceFile(repo.path,name,full&&relevant&&remaining>0,stamp=>trace.allowed('file',repo,name,stamp),trace.ranker,analyze)
       if(!file||trace.budget&&!trace.budget.accept(match,name))continue
       seen.add(path)
+      let row
       if(file.text){
         links.excerpts??=[]
-        const row={name,repo:repo.id,text:file.text}
+        row={name,repo:repo.id,text:file.text}
         links.excerpts.push(row)
         trace.bodies.set(row,file.bodyId)
         remaining--
@@ -270,7 +271,8 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
       layers.push(repo.role==='test'?'test':repo.role==='frontend'&&kind==='code'?'frontend':hint?.layer||projectLayer({name}))
       ids.push(repo.id)
       versions.push(fingerprint(file.stamp).slice(0,10))
-      const id=trace.record(sourceEntry(repo,name,file.stamp),file.text,match.reason||'项目目录匹配')
+      const id=trace.record(sourceEntry(repo,name,file.stamp),file.text,match.reason||'项目目录匹配',
+        {row,bodyId:file.bodyId,required:match.reason==='点名资料'||match.reason==='手动指定'})
       if(id&&facts){
         sources.push({id,name,repo:repo.id,module:hint?.module})
         records.set(id,facts.refs)
@@ -321,9 +323,15 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   const design=designIntent(topic)&&!projectExcluded(text)
   // Never shorten a mandatory verification or a principal's original input.
   // Each lookup is performed afresh under the member's current grant.
-  const ordinary=member&&!review&&!verification.test(text)&&!verification.test(topic)
+  const required=review||verification.test(text)||verification.test(topic)
+  const ordinary=member&&!required
   const lean=ordinary&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)
-  const trace=traceSources(group,r,actor,{anchor,run})
+  // A prompt may be assembled more than once before DSH receives it. Only
+  // shorten subsequent automatic lookups or an already admitted worker's
+  // continuation. Explicit reads, approvals and review always get the text.
+  const reuse=!required&&!!anchor&&(!recordStats||member&&run&&group.db.get(
+    'SELECT 1 FROM group_deliveries WHERE run=? AND accepted IS NOT NULL LIMIT 1',run))
+  const trace=traceSources(group,r,actor,{anchor,run,automatic:true,reuse,topic})
   trace.parents=parents
   trace.bodies=new Map()
   // Members without repository access still receive authorized workspace notes.
@@ -367,16 +375,17 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
       const full=body&&ranker.passage(body,500)
       const required=file.pinned||parents.has(source)||file.reason==='点名资料'||file.reason==='本题资料'
       const excerpt=body&&lean&&!required?ranker.passage(body,160):full
-      const publish=text=>trace.delivery(source,index,name,version,text,file.reason)
       if(excerpt){
         const row={name,source,index,text:excerpt,version:file.digest.slice(0,10),reason:file.reason}
+        const publish=text=>trace.delivery(source,index,name,version,text,file.reason,
+          {row,required,bodyId:text&&trace.bodies.get(row)})
         fullExcerpts.push({...row,text:full})
         links.excerpts??=[]
         links.excerpts.push(row)
         trace.bodies.set(row,fingerprint(body))
         if(trace.budget)trace.budget.offer(row,'delivery',required,publish)
         else publish(excerpt)
-      }else publish(undefined)
+      }else trace.delivery(source,index,name,version,undefined,file.reason)
       return {name,source,index}
     })
     guide.push('相关交付先按 source 和 index 用 group_read_attachment 读原件；需要旧版用 group_history 查文件名。')
@@ -393,8 +402,16 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   // code points includes escaping, source labels and the cost of aliases.
   const baseline=lean||trace.budget?{...links,team:fullTeam,excerpts:fullExcerpts.length?fullExcerpts:undefined}:links
   const before=compose(original,baseline,guide,member,false)
+  let reused=0
+  for(const row of trace.repeated){
+    if(!row.text||Array.from(row.text).length<12)continue
+    delete row.text
+    delete row.partial
+    row.已提供=true
+    reused++
+  }
   const duplicates=mergeExcerpts(notes,links,trace.bodies)
-  const after=duplicates||lean||trace.budget?compose(notes,links,guide,member,lean):before
-  optimization.report(before,after,duplicates,trace.budget)
+  const after=duplicates||reused||lean||trace.budget?compose(notes,links,guide,member,lean):before
+  optimization.report(before,after,duplicates,trace.budget,reused)
   return after
 }

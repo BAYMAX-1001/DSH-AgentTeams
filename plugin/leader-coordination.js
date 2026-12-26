@@ -60,28 +60,40 @@ export function recheckText(gaps){
     '已通过项仅核对是否受影响，仍按原编号逐项报告'].filter(Boolean).join('。')+'。'
 }
 
+export function gapReason(gaps){
+  if(!gaps)return
+  return [gaps.failed&&'第 '+gaps.failed.join('、')+' 项未通过',
+    gaps.missing&&'第 '+gaps.missing.join('、')+' 项缺少证据'].filter(Boolean).join('，')
+}
+
 // Review hints are evidence, never permissions. Keep conflicts compact by
 // referencing one-based checks in results rather than repeating claims.
-export function coordination(db,sid,binding,{anchor,results,followups}){
-  const issues=[],claims=new Map(),changes=[]
-  for(const {run,checks,status,source} of results){
-    if(!source&&status!=='blocked')continue
-    const gaps=gapsFor(checks)
-    const blocker=latestProgress(db,sid,run)?.blocker
-    if(gaps||blocker)issues.push({run,...gaps,...blocker?{lastBlocker:blocker}:{}})
+export function conflictsFor(results,prior=[]){
+  const claims=new Map(),active=new Set(results.map(r=>r.run))
+  for(const {run,checks} of [...prior,...results]){
     for(const [i,{item,passed}] of (checks||[]).entries()){
       if(passed==null)continue
       if(!claims.has(item))claims.set(item,{passed:[],failed:[]})
       claims.get(item)[passed?'passed':'failed'].push({run,check:i+1})
     }
   }
-  const conflicts=[...claims.values()].filter(c=>c.failed.length&&c.passed.length&&
-    new Set([...c.passed,...c.failed].map(r=>r.run)).size>1)
+  return [...claims.values()].filter(c=>c.failed.length&&c.passed.length&&
+    [...c.passed,...c.failed].some(r=>active.has(r.run))&&new Set([...c.passed,...c.failed].map(r=>r.run)).size>1)
+}
+export function coordination(db,sid,binding,{anchor,results,priorResults,followups}){
+  const issues=[],changes=[]
+  for(const {run,checks,status,source} of results){
+    if(!source&&status!=='blocked')continue
+    const gaps=gapsFor(checks)
+    const blocker=latestProgress(db,sid,run)?.blocker
+    if(gaps||blocker)issues.push({run,...gaps,...blocker?{lastBlocker:blocker}:{}})
+  }
+  const conflicts=conflictsFor(results,priorResults)
   for(const {source,kind} of followups||[]){
     if(kind!=='note')continue
     const note=db.get('SELECT n.run,n.status FROM group_addenda a JOIN group_notes n ON a.note=n.id '+
       'WHERE a.session=? AND a.binding=? AND a.anchor=? AND a.source=?',sid,binding,anchor,source)
-    const deliveredTo=['done','delivered'].includes(note?.status)&&results.some(r=>r.run===note.run)?note.run:undefined
+    const deliveredTo=['done','delivered'].includes(note?.status)&&[...results,...priorResults||[]].some(r=>r.run===note.run)?note.run:undefined
     changes.push({source,deliveredTo,review:deliveredTo?'核对成员是否已落实':'未确认送达本批成员，核对受影响分工'})
   }
   if(issues.length||conflicts.length||changes.length)

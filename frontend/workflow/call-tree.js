@@ -168,7 +168,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     return ()=>cancelAnimationFrame(id)
   },[selected,match?.key,nav,open,command,jumpVisible])
   const leader=people.get(data.leader)
-  const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',retry:'重试',verify:'只读核对',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
+  const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',remaining:'继续剩余工作',retry:'重试',verify:'只读核对',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
   const state=p=>p.status==='running'?
     (p.stats?.attempt>1?'重试中':p.accepted||p.stats?.state==='running'?'执行中':'等待接单'):
     ({blocked:'受阻',interrupted:'已中断',failed:'失败',history:'历史记录'}[p.status]||statusName(p.status))

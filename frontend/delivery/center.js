@@ -173,7 +173,7 @@ function DeliveryCenter({sid,data,dedicated=false}){
   const section=([folder,rows])=>h('section',{className:'at82-request',key:folder.key},
     box('at82-heading',
       h('strong',null,folder.title?roundExcerpt37(folder.title):'独立附件'),
-      box('at9-row',span('at9-subtle at9-fill',(folder.closed?'已归档':folder.pending?'待验收':'未归档')+' · '+format(folder.closedAt||folder.time)),
+      box('at9-row',span('at9-subtle at9-fill',(folder.automatic?'已自动结束':folder.closed?'已归档':folder.pending?'待验收':'未归档')+' · '+format(folder.closedAt||folder.time)),
         folder.prompt&&btn('定位需求',()=>locate43(sid,data,folder.prompt.key),'at9-link'))),
     ...rows.map(card))
   return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},

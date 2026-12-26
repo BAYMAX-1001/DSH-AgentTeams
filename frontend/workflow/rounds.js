@@ -175,14 +175,17 @@ function stepReviewText(w,items,who,report){
   }
   if(report){
     lines.push('## 阶段资料与代码关联',report.partial?'仅展示最近 200 条引用。':'共 '+report.items.length+' 条引用。')
-    for(const x of report.items)lines.push(quote([x.source,x.name,x.version,x.status==='current'?x.read?'已读':'仅定位':
+    for(const x of report.items)lines.push(quote([x.source,x.name,x.version,x.status==='current'?x.read?'已读':x.provided?'已提供':'仅定位':
       x.status==='changed'?'已变为 '+x.current:'不可用'].filter(Boolean).join(' · ')))
     for(const e of report.edges)lines.push(quote(e.from+' → '+e.to+' · '+e.kind+' · '+e.confidence))
   }
   for(const c of w.focus.changes||[]){
-    lines.push('## 变更 #'+c.seq+' · '+c.from,quote(c.note),'登记时涉及 '+c.impact.join('、'))
+    lines.push('## 用户变更 #'+c.seq+' · '+c.from,quote(c.note),'登记时涉及 '+c.impact.join('、'))
     if(c.deliverable)lines.push('预期交付物',quote(c.deliverable))
     if(c.condition)lines.push('补充验收条件',quote(c.condition))
+  }
+  for(const item of w.focus.changeImpact||[]){
+    if(item.evidence)lines.push(quote('变更 #'+item.seq+' · '+item.id+' · '+(item.state==='kept'?'核对后沿用':'待核对')+' · '+item.evidence))
   }
   lines.push('## 补充与公开回复')
   if(!items.length)lines.push('暂无公开记录。')

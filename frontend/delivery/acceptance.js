@@ -11,7 +11,7 @@ function DeliveryClose80({sid,data,round}){
       const live=latest(sid)
       const proof=live?.group?.find(m=>m.key===round.anchor&&!m.deleted)?.delivery80
       if(!live?.canPost||live.team!==data.team||live.bindingId!==data.bindingId||!proof||
-        proof.revision!==ack.revision||proof.version!==ack.version)throw Error('交付已变化，请重新核对。')
+        proof.revision!==ack.revision||proof.version!==ack.version||proof.state!==ack.state)throw Error('交付已变化，请重新核对。')
       const scope={session:sid,team:data.team,bindingId:data.bindingId,op,confirmed:true}
       if(op==='rework'){
         if(!selected||ack.closed&&!ack.automatic||draft.version!==selected.receipt.version||draft.proof!==ack.version||!draft.text.trim())
@@ -24,10 +24,11 @@ function DeliveryClose80({sid,data,round}){
   }
   const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,text:draft?.text||''})
   return box('at80-close',box('at80-row',
-    ack.automatic?h('strong',null,'已自动结束'):ack.closed?h('strong',null,'已确认归档'):h('strong',null,'待你验收'),
+    h('strong',null,ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
     ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
       !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
     (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
+    ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
     draft&&(!ack.closed||ack.automatic)&&box('at80-feedback',
       h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},
         ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),

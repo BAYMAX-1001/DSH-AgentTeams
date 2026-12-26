@@ -197,6 +197,20 @@ test('worker log keeps revisions distinct and labels stale steps as historical',
   assert.doesNotMatch(text(render()),/导出复测|缺少输入/)
 })
 
+test('an expanded worker log keeps all public changes and separates failed receipts from member claims',()=>{
+  const {log,projects}=fixture(),p=projects[0],now=Date.now()
+  p.progress=Array.from({length:9},(_,i)=>({text:'第 '+(i+1)+' 组',time:now-9000+i}))
+  p.execution.monitor={level:'info',activity:{action:'等待模型响应',lastSignalAt:now,lastReceiptAt:now-1000,
+    stalledSince:now-120000,notice:'长时间未收到有效操作回执',advice:'请核对执行日志。',
+    operations:[{label:'读取',done:2,failed:1},{label:'修改操作',denied:1,raw:'PRIVATE'}]}}
+  const render=()=>log({p})
+  by(render(),'at55-toggle').props.onClick()
+  assert.match(text(render()),/读取成功 2 次，失败 1 次.*修改操作未获授权 1 次.*更新于.*未收到新的成功回执.*成员汇报 · 9 次.*第 9 组.*第 1 组/)
+  assert.doesNotMatch(text(render()),/PRIVATE/)
+  p.status='done'
+  assert.doesNotMatch(text(render()),/未收到新的成功回执|请核对执行日志/)
+})
+
 test('recovery shows confirmed steps, advice and file counts once, without raw evidence or a replay',()=>{
   const {feed,log,projects}=fixture()
   const m=projects[0].execution.monitor

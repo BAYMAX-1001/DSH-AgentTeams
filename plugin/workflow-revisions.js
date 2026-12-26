@@ -215,7 +215,8 @@ export class WorkflowRevisions{
     need(locked.every(t=>t.after.every(id=>locked.some(p=>p.id===id))),'前置步骤正在重跑，请稍后调整')
     const budget=16-locked.length-this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
     need(budget>0,'本次分工已达上限，请新建计划')
-    const stamp=hash([w.id,w.version,w.state,w.leader,snap.revision,snap.agents.map(a=>[a.id,a.revision]),rows,budget])
+    const focus=this.flow.focus.get(w)
+    const stamp=hash([w.id,w.version,w.state,w.leader,snap.revision,snap.agents.map(a=>[a.id,a.revision]),rows,budget,focus?.revision])
     return {snap,locked,editable,budget,stamp}
   }
   proposal(w,context,result,catalog){
@@ -257,7 +258,14 @@ export class WorkflowRevisions{
         const result=await generateJSON(this.flow.room,w,instruction+correction,data,signal)
         const latest=read()
         need(context.stamp===latest.stamp,changed)
-        return this.proposal(w,latest,result,catalog).preview
+        const preview=this.proposal(w,latest,result,catalog).preview
+        // The suggestion is a bounded owner-only record. Client-supplied
+        // wording never becomes an authoritative change or preview summary.
+        this.db.sql('INSERT OR IGNORE INTO group_plan_advice VALUES(?,?,?,?,?,?,NULL)',w.id,preview.token,w.version,
+          Date.now(),redact(feedback).slice(0,600),redact(preview.summary).slice(0,600))
+        this.db.sql('DELETE FROM group_plan_advice WHERE workflow=? AND rowid NOT IN '+
+          '(SELECT rowid FROM group_plan_advice WHERE workflow=? ORDER BY rowid DESC LIMIT 8)',w.id,w.id)
+        return preview
       }catch(e){
         if(i||!(e instanceof Notice)||signal?.aborted||read().stamp!==context.stamp)throw e
         correction='\n上次提案未通过校验，请按格式修正并精简输出。'
@@ -277,6 +285,7 @@ export class WorkflowRevisions{
     this.flow.limit(w)
     this.db.sql('DELETE FROM group_workflow_wait WHERE workflow=?',w.id)
     this.flow.save(w)
+    this.db.sql('UPDATE group_plan_advice SET applied=? WHERE workflow=? AND token=?',w.version,w.id,proposal.token)
     audit(this.db,'','用户','按建议调整计划',w.id+' v'+w.version)
     return {id:w.id,version:w.version,state:w.state}
   }

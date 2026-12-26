@@ -41,7 +41,7 @@ test('materials-only member prompts measure notes without a repository grant and
   assert.deepEqual((await refs({run:'member'})).optimization,first.optimization)
 })
 
-test('deduplicate one passage across knowledge, delivery, team and repo while preserving all read evidence',async t=>{
+test('deduplicate one passage across knowledge, delivery, team and repo while preserving distinct provision records',async t=>{
   const {f,g,r,identity,memory,refs,publish}=setup(t)
   const body='退款按订单净额结算。🧭'.repeat(14)
   const post=await publish(body)
@@ -65,7 +65,7 @@ test('deduplicate one passage across knowledge, delivery, team and repo while pr
   assert.ok(first.savedChars>400)
   assert.deepEqual(items.map(x=>x.kind).sort(),['delivery','document','knowledge'])
   for(const row of items){
-    assert.ok(row.read&&row.preview&&text.includes(row.name))
+    assert.ok(row.provided&&!row.read&&row.preview&&text.includes(row.name))
     assert.equal((await refs({id:row.id})).detail.text,body)
   }
   assert.equal(prompt(),text)

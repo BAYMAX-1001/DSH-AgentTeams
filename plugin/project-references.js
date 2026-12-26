@@ -104,12 +104,16 @@ export function sourceEntry(repo,name,stamp){
   return {kind,name,repo:repo.id,root:fingerprint(repo.path),source:safeForRecall(repo.name)?repo.name:'项目仓库',stamp,layer}
 }
 const layerOf=entry=>entry.layer||(entry.kind==='code'?projectLayer(entry):entry.kind==='document'?'doc':entry.kind)
-export function traceSources(group,r,actor,{run='',anchor=''}={}){
+// This marker is returned only by an explicit lookup. It carries neither
+// the location nor a permission to open the source. IDs include the actor,
+// binding, run, original request and revision, including attachment index.
+export const citation=id=>id&&'【资料#'+id.slice(0,16)+'】'
+export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reuse=false,topic}={}){
   const selection=resourcesFor(group.room,r)||empty
-  const nodes=new Map()
+  const nodes=new Map(),repeated=new Set()
   const allowed=(...args)=>allowedSource(selection,...args)
   const selected=(...args)=>selection.include.some(row=>match(row,...args))
-  const record=(entry,text,reason)=>{
+  const record=(entry,text,reason,{row,required,bodyId,offset,partial}={})=>{
     if(!entry.name||!safeForRecall(entry.name))return
     const home=scope(r)
     // Repeated prompt composition and subsequent tool reads coalesce for
@@ -117,17 +121,32 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
     const id=fingerprint([home,run,anchor,actor.id,entry.kind,entry.key,entry.index,entry.root,entry.name,entry.stamp])
     nodes.set(id,{id,name:entry.name,repo:entry.repo,layer:layerOf(entry),version:versionLabel(entry.stamp)})
     if(!anchor)return id
-    const read=typeof text==='string'&&text.length>0
+    const prior=group.db.get('SELECT entry FROM project_references WHERE id=?',id)
+    const before=prior&&JSON.parse(prior.entry)
+    const content=typeof text==='string'&&text.length>0
+    if(!content&&prior)return id
+    const read=content&&!automatic
+    const window=content&&automatic?fingerprint([selection.version,actor.revision,topic,text]):undefined
+    if(window&&before?.window===window){
+      if(row&&!required&&reuse)repeated.add(row)
+      return id
+    }
     let excerpt=''
-    if(read&&safeForRecall(text)){
+    if(content&&safeForRecall(text)){
       try{excerpt=clip(checkedProjectText(text),1000)}catch{/* Keep metadata only. */}
     }
-    const value=JSON.stringify({...entry,excerpt,reason})
+    const now=Date.now()
+    const range=read&&fingerprint([offset,partial,text])
+    // Before proof fields existed, the old read bit covered both an
+    // automatic excerpt and a tool result. Never promote it to a tool read.
+    const value=JSON.stringify({...before,...entry,reason:reason||before?.reason,
+      excerpt:before?.readAt&&!read?before.excerpt:excerpt,
+      ...bodyId&&{bodyId},...window&&{window},...read&&{readAt:before?.readAt||now,
+        range,repeats:(before?.repeats||0)+Number(before?.range===range),
+        offset,chars:text.length,partial:!!partial}})
     group.db.sql(`INSERT INTO project_references VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET read=1,entry=json_set(excluded.entry,'$.reason',
-        coalesce(json_extract(excluded.entry,'$.reason'),json_extract(project_references.entry,'$.reason'))),at=excluded.at
-      WHERE excluded.read=1 AND (project_references.read=0 OR length(excluded.entry)>length(project_references.entry))`,
-      id,home,run,anchor,actor.id,Date.now(),Number(read),value)
+      ON CONFLICT(id) DO UPDATE SET read=excluded.read,entry=excluded.entry,at=excluded.at`,
+      id,home,run,anchor,actor.id,now,Number(read||!!before?.readAt),value)
     return id
   }
   function connect(edges){
@@ -140,14 +159,57 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
         from,to,kind,evidence,confidence)
     }
   }
-  return {selection,allowed,selected,record,nodes,connect,
-    knowledge(row,text,reason){
-      record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
-        source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text,reason)
+  return {selection,allowed,selected,record,nodes,connect,repeated,citation,
+    knowledge(row,text,reason,options){
+      return record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
+        source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text,reason,
+        {...options,...row.category==='uploads'?{partial:true}:row.text&&{bodyId:fingerprint(row.text)}})
     },
-    delivery(key,index,name,stamp,text,reason){
-      record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text,reason)
+    delivery(key,index,name,stamp,text,reason,options){
+      return record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text,reason,options)
     }}
+}
+
+function evidence({entry,read}){
+  const explicit=!!read&&!!entry.readAt
+  return {provided:!!entry.window,read:explicit,...read&&!explicit?{legacy:true}:{},
+    ...explicit&&{chars:entry.chars,offset:entry.offset,partial:entry.partial,repeats:entry.repeats||0}}
+}
+
+// Look only at the final public reply from this actor and task. A cited
+// passage is not a verification of the conclusion, or proof of a full read.
+function citedIn(row,feed,finals,db){
+  const message=feed.findLast(m=>m.agent===row.actor&&!m.mine&&
+    (row.run?m.run===row.run&&m.kind==='reply':m.originKey===row.anchor&&finals.has(m.key)))
+  if(!message||message.deleted||message.edited||!Number.isFinite(message.time)||message.time<row.entry.readAt)return false
+  if(row.run&&!db.get(`SELECT 1 FROM threads t WHERE t.run=? AND t.id=? AND t.status='done'
+    AND EXISTS(SELECT 1 FROM group_deliveries d WHERE d.run=t.run AND d.accepted IS NOT NULL)
+    AND NOT EXISTS(SELECT 1 FROM group_replacements x WHERE x.previousRun=t.run)`,row.run,message.thread))return false
+  const tag=citation(row.id)
+  let fence=''
+  for(const line of message.text.split(/\r?\n/)){
+    const marker=/^\s*(\x60{3,}|~{3,})/u.exec(line)?.[1]
+    if(marker){
+      if(!fence)fence=marker
+      else if(marker.startsWith(fence)&&line.trim()===marker)fence=''
+    }else if(!fence&&!/^(?: {4}|\t|\s*>)/.test(line)&&line.includes(tag))return true
+  }
+  return false
+}
+
+// Compare only verified full-body digests. Equal filenames, differing
+// excerpts or different versions of one source cannot prove a conflict.
+function annotateConflicts(items,rows){
+  const sets=new Map()
+  for(const [i,item] of items.entries()){
+    const {bodyId}=rows[i].entry
+    if(item.status!=='current'||!bodyId)continue
+    const key=JSON.stringify([rows[i].actor,rows[i].run,rows[i].anchor,item.kind,item.name])
+    if(!sets.has(key))sets.set(key,[])
+    sets.get(key).push({item,bodyId})
+  }
+  for(const group of sets.values())if(new Set(group.map(v=>v.bodyId)).size>1)
+    for(const {item} of group)item.conflict='同名资料的正文不同，请核对来源和版本。'
 }
 
 function state(group,r,actor,selection,entry,repos,attachments,observe){
@@ -186,26 +248,44 @@ export async function projectReferences(room,p){
   const rows=room.db.all(`SELECT id,actor,anchor,run,entry,read,at FROM project_references WHERE scope=? AND run=?
     AND (?='' OR anchor=?) AND (?='' OR id=?) ORDER BY read DESC,at DESC,rowid LIMIT 100`,scope(before),run,anchor,anchor,id,id)
     .map(row=>({...row,entry:JSON.parse(row.entry)}))
-  const attachments=rows.some(row=>row.entry.kind==='delivery')?await group.feed(sid,binding):[]
+  const deliveries=rows.some(row=>row.entry.kind==='delivery')
+  const explicit=rows.some(row=>row.entry.readAt)
+  const events=deliveries||explicit?await group.events(sid):[]
   const r=check()
   need(scope(before)===scope(r),stale)
   const selection=resourcesFor(room,r),repos=sourceRepos(room,r,selection),snap=room.db.snapshot(r.team)
+  const attachments=deliveries||explicit?group.timeline(sid,snap,events,deliveries?undefined:run?[run]:[]):[]
+  const finals=new Set()
+  let last
+  for(const e of events){
+    if(e.type==='turn/start'||e.type==='user/message'&&e.data.source?.kind==='user')last=undefined
+    else if(e.type==='assistant/message'&&!e.data.interrupted&&!e.data.message?.content?.some(b=>b.type==='tool-call'))
+      last='a:'+e.data.message?.id
+    else if(e.type==='turn/end'){
+      if(last&&e.data?.reason?.kind==='completed')finals.add(last)
+      last=undefined
+    }
+  }
   let detail
   const items=rows.map(row=>{
     const actor=snap.agents.find(a=>a.id===row.actor)
     const entry=row.entry
-    const status=!actor?.enabled||gate(room.db,snap,actor)?'unavailable':state(group,r,actor,selection,entry,repos,attachments)
+    const status=!actor?.enabled||gate(room.db,snap,actor)||!group.workflow.replay.unchanged(sid,row.anchor)?
+      'unavailable':state(group,r,actor,selection,entry,repos,attachments)
     const visible=status!=='unavailable'
     const ordinal=entry.kind==='delivery'&&attachments.find(m=>m.key===entry.key)?.fileVersions?.[entry.index]
     const version=ordinal?'第 '+ordinal+' 版':versionLabel(entry.stamp)
-    const item={id:row.id,kind:entry.kind,read:!!row.read,preview:status==='current'&&!!entry.excerpt,
+    const proof=evidence(row)
+    const item={id:row.id,kind:entry.kind,...visible?proof:{read:false,provided:false},
+      cited:status==='current'&&proof.read&&citedIn(row,attachments,finals,room.db),preview:status==='current'&&!!entry.excerpt,
       actor:actor?.name||'原成员',run:row.run,anchor:row.anchor,
       name:visible?entry.name:'资料已不可用',source:visible?entry.source:'',status,at:row.at,
       version:visible?version:'',reason:visible?entry.reason||'手动检索':''}
-    if(id===row.id)detail={...item,text:status==='current'&&row.read?entry.excerpt:''}
+    if(id===row.id)detail={...item,text:item.preview?entry.excerpt:''}
     return item
   })
   need(!id||detail,stale)
+  if(!id)annotateConflicts(items,rows)
   // A detail lookup can hide a withdrawn sibling. Only report totals on a
   // complete, still-current task list, never on an individual excerpt.
   const optimization=!id&&items.length>0&&items.length<100&&items.every(x=>x.status==='current'&&x.anchor===items[0].anchor)&&
@@ -230,7 +310,7 @@ export async function projectReferences(room,p){
 // No body, path from withdrawn resources or caller-supplied run is returned.
 export function stageReferences(group,r,runs,anchors,attachments){
   const db=group.db
-  const rows=db.all(`SELECT id,actor,entry,read,run FROM project_references WHERE scope=? AND
+  const rows=db.all(`SELECT id,actor,entry,read,run,anchor FROM project_references WHERE scope=? AND
     (run IN (SELECT value FROM json_each(?)) OR (run='' AND anchor IN (SELECT value FROM json_each(?))))
     ORDER BY at DESC,rowid DESC LIMIT 201`,scope(r),JSON.stringify(runs),JSON.stringify(anchors))
   if(!rows.length)return {items:[],edges:[],stamp:'',partial:false}
@@ -240,15 +320,16 @@ export function stageReferences(group,r,runs,anchors,attachments){
   for(const row of rows.slice(0,200)){
     const entry=JSON.parse(row.entry),actor=agents.find(a=>a.id===row.actor)
     let current
-    const status=!actor?.enabled||gate(db,snap,actor)?'unavailable':
+    const status=!actor?.enabled||gate(db,snap,actor)||!group.workflow.replay.unchanged(r.session,row.anchor)?'unavailable':
       state(group,r,actor,selection,entry,repos,attachments,value=>{current=value})
     const visible=status!=='unavailable'
-    const item={id:row.id,status,read:!!row.read,run:row.run,kind:entry.kind,
+    const proof=evidence({...row,entry})
+    const item={id:row.id,status,...visible?proof:{provided:false,read:false},run:row.run,kind:entry.kind,
       name:visible?entry.name:'资料已不可用',version:visible?versionLabel(entry.stamp):'',
       current:visible?versionLabel(current):'',source:visible?entry.source:''}
     items.push(item)
     if(status==='current')live.set(row.id,item)
-    versions.push([row.id,status,current,row.read])
+    versions.push([row.id,status,current,proof.read,proof.provided])
   }
   const ids=JSON.stringify([...live.keys()])
   const edges=db.all(`SELECT src,dst,kind,confidence FROM project_reference_edges

@@ -86,7 +86,7 @@ test('explicit test repo, knowledge and exclusions are respected in actual conte
   assert.doesNotMatch(text,/refund=888|退款按尾款计算/)
   const list=(await refs()).items
   assert.deepEqual(list.map(f=>f.kind).sort(),['knowledge','test'])
-  assert.ok(list.every(f=>f.read&&f.status==='current'))
+  assert.ok(list.every(f=>f.provided&&!f.read&&f.status==='current'))
   await assert.rejects(f.call('group_project',{op:'read',file:'refund.ts'}),/索引/)
   assert.equal((await f.call('group_knowledge',{query:'退款规则'})).total,0)
   assert.match((await f.call('group_project',{op:'read',repo:other.repo,file:spec.name})).text,/sum,100/)
@@ -118,7 +118,7 @@ test('fully authorized prompts use small excerpts, separate member tasks, and re
   const [job]=await f.send([item('核对退款接口 refund.ts 代码')])
   await f.pending(1)
   const list=(await refs({run:job.run,anchor:undefined})).items
-  assert.ok(list.some(x=>x.kind==='knowledge'&&x.read))
+  assert.ok(list.some(x=>x.kind==='knowledge'&&x.provided&&!x.read))
   assert.ok(list.some(x=>x.name==='refund.ts'&&!x.read))
   assert.ok((await refs()).items.every(x=>!x.run))
   await f.deliver(job,'已核对')
@@ -137,7 +137,7 @@ test('published delivery reads are scoped and withdrawn material cannot be recov
   const [file]=(await refs()).items
   assert.equal(file.kind,'delivery')
   assert.equal(file.version,'第 1 版')
-  assert.ok(file.read)
+  assert.ok(file.provided&&!file.read)
   assert.equal(file.status,'current')
   assert.match((await refs({id:file.id})).detail.text,/全额退款/)
   await f.room.group.mark({...identity,key:m.key,op:'delete',version:m.version,confirmed:true})

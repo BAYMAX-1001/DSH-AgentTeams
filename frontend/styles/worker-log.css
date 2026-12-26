@@ -7,6 +7,11 @@
 .at84-checkpoint{margin-block:5px;padding-block:5px;border-block:1px solid color-mix(in srgb,currentColor 14%,transparent);font-size:12.5px;line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .at84-checkpoint .at55-times{color:inherit;font-size:inherit}
 .at84-checkpoint b{font-weight:600}
+.at109-review{display:grid;gap:5px;background:var(--at9-wash);padding:9px 11px;border-radius:8px;
+  overflow-wrap:anywhere;line-height:1.6;font-size:13px;min-width:0}
+.at109-review ol{padding-inline-start:20px;margin:0;max-height:26dvh;overflow:auto}
+.at109-review select{min-width:0;max-width:100%}
+.at109-review .at9-link{justify-self:start}
 .at9 .at55-log .at9-link{padding:2px 0;font-size:12.5px}
 .at9 .at55-log .at9-link:hover{text-decoration:underline;text-underline-offset:3px}
 .at55-head .ico{width:13px;height:13px}
@@ -39,6 +44,8 @@
 .at55-activity .at55-stage{font-weight:600}
 .at55-activity .at55-quiet,.at55-activity .at55-report:not([data-state=done])[data-state]{color:light-dark(#905908,#ffc669)}
 .at55-activity :is(.at55-reports,.at55-steps){padding-block:5px}
+.at55-activity .at107-receipts{display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;padding-block:3px}
+.at55-activity .at55-reports{max-height:min(42dvh,360px);overflow:auto;scrollbar-width:thin}
 .at55-activity .at55-report{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;margin-top:3px}
 .at55-activity time{font-size:12px;color:var(--at9-dim);font-variant-numeric:tabular-nums}
 .at55-reports .at55-report{padding:5px 8px;border-radius:6px;background:var(--at9-wash);white-space:pre-wrap}

@@ -4,6 +4,8 @@ const reviewStates={approval:'待审批',paused:'等待继续',running:'执行�
 const reviewTime=n=>Number.isFinite(n)?elapsed(n):'未知'
 const reviewTokens=n=>Number.isFinite(n)?(n>0&&n<100?'<0.01':Number((n/10000).toFixed(2)))+' 万 Token':'未上报'
 const reviewFee=n=>Number.isFinite(n)?'¥'+n.toFixed(5):'未知'
+const closure110={automatic:'已自动收尾',accepted:'用户已验收',review:'等待用户验收',reopened:'已重新打开'}
+const costGap110={usage:'用量不完整',price:'缺少计价记录',unmatched:'用量与账单无法逐笔核对'}
 const repeatHint60=h=>h&&[h.reads?'同一请求重复读取相同版本及范围 '+h.reads+' 次':'',
   h.dispatches?'同一成员收到相同任务文本 '+h.dispatches+' 次重复委派':'',
   '建议核对是否需要再次读取或独立复核。'].filter(Boolean).join(' · ')
@@ -11,7 +13,7 @@ const reviewTotals=r=>[r.mainTokens!=null?'负责人 '+reviewTokens(r.mainTokens
   r.workers?'成员 '+reviewTokens(r.workerTokens):null,r.summaryTokens!=null?'汇总 '+reviewTokens(r.summaryTokens):null,
   r.usage&&'输入 '+reviewTokens(r.usage.input)+'（含缓存读取 '+reviewTokens(r.usage.cacheRead)+'）',
   r.usage&&'输出 '+reviewTokens(r.usage.output),
-  '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次','估算费用 '+reviewFee(r.fee)].filter(Boolean).join(' · ')
+  '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次',(r.estimated?'含现价补估 ':'计价费用 ')+reviewFee(r.fee)+(costGap110[r.costGap]?'（'+costGap110[r.costGap]+'）':'')].filter(Boolean).join(' · ')
 function reviewCompare105(data){
   if(!data||!data.single.total&&!data.team.total)return null
   const ratio=(n,d)=>d?Math.round(n/d*1000)/10+'%（'+n+'/'+d+'）':'暂无样本'
@@ -32,6 +34,7 @@ function reviewCompare105(data){
     hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
 }
 function ProjectReview59({profiles}){
+  const [estimate,estimateAtCurrent]=useState(false)
   const [page,turnPage]=useState(0),size=20
   const [open,toggle]=useState(false),[sessions,list]=useState([]),[selected,select]=useState('')
   const [result,show]=useState(null),[loading,load]=useState(false),[error,report]=useState('')
@@ -44,7 +47,7 @@ function ProjectReview59({profiles}){
     load(true);report('');show(null);inspect(false);turnPage(0)
     const op=current?'read':'list'
     api('projectReview',{op,...current&&{session:current.session,workspaceId:current.workspaceId,
-      team:current.team,bindingId:current.bindingId,details}},ctrl?.signal).then(r=>{
+      team:current.team,bindingId:current.bindingId,details,estimate}},ctrl?.signal).then(r=>{
       if(!active)return
       if(current){
         const ua=globalThis.navigator?.userAgent||''
@@ -54,8 +57,8 @@ function ProjectReview59({profiles}){
       else list(r.sessions)
     }).catch(e=>{if(active)report(e.message||'复盘暂时不可用')}).finally(()=>{if(active)load(false)})
     return ()=>{active=false;ctrl?.abort()}
-  },[open,current,details,rev])
-  const reset=()=>{show(null);inspect(false);report('');detail(false)}
+  },[open,current,details,rev,estimate])
+  const reset=()=>{show(null);inspect(false);report('');detail(false);estimateAtCurrent(false)}
   const json=preview&&result?JSON.stringify(result.preview,null,2):''
   function save(){
     if(!json)return
@@ -77,25 +80,31 @@ function ProjectReview59({profiles}){
       loading&&h('div',{role:'status'},'正在核对本机会话记录…'),
       error&&h('div',{className:'at-error',role:'alert'},error),
       !loading&&!error&&!sessions.length&&hint('暂无可复盘的团队会话。'),
+      current&&h('div',{className:'at-stack at110-pricing'},
+        check('用当前模型单价补估历史未计价请求',estimate,v=>{show(null);inspect(false);estimateAtCurrent(v)}),
+        estimate&&hint('只补估可逐笔核对的请求，缓存按输入计。保留已有费用，不改历史账本和预算。')),
       result&&box('at-stack',
+        result.rows.some(r=>r.costGap==='price')&&hint(estimate?'仍缺少单价，请在下方「模型计价与累计预算」补全后刷新。':'存在未计价请求。可在下方「模型计价与累计预算」填写单价后开启补估。'),
+        result.rows.some(r=>r.estimated)&&hint('本次复盘及导出费用含现价补估，共 '+result.rows.filter(r=>r.estimated).length+' 项需求。'),
         line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
         reviewCompare105(result.preview.comparison),
         ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
           line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
           hint('已完成 '+g.states.done+' 项 · 中位耗时 '+reviewTime(g.medianMs)+'（'+g.finishedSamples+' 项可计时） · 验收通过 '+g.passed+' 项 · 未通过 '+g.failed+' 项'),
+          g.closures&&Object.values(g.closures).some(Boolean)&&hint(Object.entries(g.closures).filter(([,n])=>n).map(([k,n])=>closure110[k]+' '+n+' 项').join(' · ')),
           hint('重试 '+g.retries+' 次 · 续跑 '+g.resumes+' 次 · 已恢复 '+g.recovered+' 项分工 · 当前告警 '+g.alerts+' 项'),
           (g.repeatReads>0||g.repeatDispatches>0)&&hint('可核对 · 重复读取 '+g.repeatReads+' 次 · 同文委派 '+g.repeatDispatches+' 次'),
           hint('每项合格交付成本 '+reviewFee(g.costPerPass)+' · '+g.unpriced+' 项费用未知'))),
-        hint('只统计明确的验收结论。缺少价格、漏报或无法归属时不推算单价。未关联的外部验收和人工耗时不计。'),
+        hint('自动收尾不计为人工验收。缺少价格、漏报或无法归属时费用显示未知。未关联的外部验收和人工耗时不计。'),
         result.rows.length>size&&line(btn('上一页',()=>turnPage(n=>n-1),'border',page===0),
           hint('需求明细 · 第 '+(page+1)+' / '+Math.ceil(result.rows.length/size)+' 页'),
           btn('下一页',()=>turnPage(n=>n+1),'border',(page+1)*size>=result.rows.length)),
         ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
-          h('summary',null,reviewStates[r.state]+(r.reworked?' · 有返工':'')+' · '+r.title),
+          h('summary',null,(closure110[r.closure]||reviewStates[r.state])+(r.reworked?' · 有返工':'')+' · '+r.title),
           hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
           hint('首次结果 '+reviewTime(r.firstMs)+' · 总耗时 '+reviewTime(r.elapsedMs)),
           r.workers>0&&hint('成员交付 '+reviewTime(r.workerMs)+' · 交付至汇总 '+reviewTime(r.summaryMs)),
-          hint(reviewTotals(r)),r.hints&&hint(repeatHint60(r.hints)),hint('验收 · '+({passed:'已通过',failed:'未通过',unknown:'无明确结论'}[r.verdict])))),
+          hint(reviewTotals(r)),r.hints&&hint(repeatHint60(r.hints)),hint(closure110[r.closure]||'验收 · '+({passed:'已通过',failed:'未通过',unknown:'无明确结论'}[r.verdict])))),
         result.rows.length>0&&line(check('附带匿名逐项数据',details,v=>{inspect(false);show(null);detail(v)}),
           btn(preview?'关闭预览':'预览脱敏报告',()=>inspect(!preview),'border at59-preview')),
         preview&&box('at-stack',hint('下方是将要保存的完整 JSON。仅下载到本机，不会上传。'),

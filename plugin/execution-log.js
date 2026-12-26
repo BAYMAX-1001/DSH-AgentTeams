@@ -29,7 +29,7 @@ export function publicOperation(name,args){
   }
   if(name==='bash'||name==='pwsh'){
     const cmd=typeof args?.command==='string'?args.command.trim():''
-    if(cmd.length<=1024&&!/[|&;\r\n]/.test(cmd)){
+    if(cmd.length<=1024&&!/[|&;<>$`\r\n]/.test(cmd)){
       if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest|python(?:3)?\s+-m\s+pytest|go\s+test|cargo\s+test|dotnet\s+test)(?:\s|$)/i.test(cmd))return '运行测试'
       if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|dotnet\s+build|go\s+build|cargo\s+build)(?:\s|$)/i.test(cmd))return '构建项目'
       if(/^git\s+(diff|status|show|log)(?:\s|$)/i.test(cmd))return '检查 Git 记录'
@@ -38,6 +38,48 @@ export function publicOperation(name,args){
   return tools.get(name)||(/^browser[_-]/.test(name)?'浏览器操作':'调用工具')
 }
 const reporting=new Set(['group_status','group_permissions','group_inbox','group_progress'])
+export const publicToolName=name=>tools.has(name)?name:/^browser[_-]/.test(name)?'browser':'other'
+// Only add a hint when the name alone doesn't distinguish the operation.
+// The receipt authorizes a count of calls, never a count of distinct files
+// or a claim that a test passed or that a change survived later writes.
+const hints=new Map([['读取项目文件','read'],['运行测试','verify'],['构建项目','build'],['检查 Git 记录','query']])
+export const operationHint=label=>hints.get(label)
+const categories=new Map([
+  ['read','读取'],['write','修改操作'],['query','查询'],['verify','验证命令'],['build','构建命令'],
+  ['command','命令'],['browser','浏览器操作'],['collab','协作']
+])
+function category(name,hint){
+  if(categories.has(hint))return hint
+  if(['read','read_image','group_read_attachment','web_fetch'].includes(name))return 'read'
+  if(['write','edit'].includes(name))return 'write'
+  if(['group_knowledge','group_project','group_history','grep','glob','web_search'].includes(name))return 'query'
+  if(['bash','pwsh'].includes(name))return 'command'
+  if(['group_mention','group_send','group_reply','group_plan'].includes(name))return 'collab'
+  if(/^browser[_-]/.test(name))return 'browser'
+}
+// One grouped ledger read across all attempts, including receipts persisted
+// just before a crash. Never reconstruct totals from the clipped event list.
+function operationViews(db,sid,team){
+  const runs=new Map()
+  for(const row of db.all(`SELECT e.run,e.name,h.kind,e.state,count(*) n,max(e.ended) at
+    FROM team_session_runs r JOIN workspace_tool_events e ON e.run=r.run AND e.agent=r.member
+    JOIN group_deliveries d ON d.run=e.run AND d.request=e.request AND d.accepted IS NOT NULL
+    LEFT JOIN workspace_operation_hints h ON h.event=e.id
+    WHERE r.session=? AND r.team=? AND e.state IN ('done','failed','denied') AND e.ended>=e.started
+    GROUP BY e.run,e.name,h.kind,e.state`,sid,team)){
+    const kind=category(row.name,row.kind)
+    if(!kind)continue
+    if(!runs.has(row.run))runs.set(row.run,{counts:new Map(),lastEffectiveAt:null,lastReceiptAt:null})
+    const totals=runs.get(row.run)
+    if(!totals.counts.has(kind))totals.counts.set(kind,{kind,label:categories.get(kind),done:0,failed:0,denied:0})
+    totals.counts.get(kind)[row.state]+=row.n
+    totals.lastReceiptAt=Math.max(totals.lastReceiptAt||0,row.at)
+    if(row.state==='done')totals.lastEffectiveAt=Math.max(totals.lastEffectiveAt||0,row.at)
+  }
+  for(const [run,{counts,lastEffectiveAt,lastReceiptAt}] of runs)
+    runs.set(run,{operations:[...categories.keys()].filter(k=>counts.has(k)).map(k=>counts.get(k)),lastEffectiveAt,lastReceiptAt})
+  return runs
+}
 const reasons={idle:'无进展超时',total:'分工总时限已到',step:'单步超时'}
 const blockers={
   disabled:'团队或成员已关闭重试。请先核对原会话和已有成果。',
@@ -120,7 +162,7 @@ function pending(log){
   if(list.length)return [...new Set(list)].join('、')+' 尚无完成回执'
   return log.waiting||'尚未收到成员接单回执'
 }
-function activityView(log,execution){
+function activityView(log,execution,receipts,report){
   const operations=Object.entries(log.tools)
   const live=!log.end&&!log.expired&&['running','recovering'].includes(execution.status)&&
     !execution.delivered&&!execution.approval&&!['stopping','stopped','paused','replaced'].includes(execution.state)
@@ -130,14 +172,36 @@ function activityView(log,execution){
     log.waiting||'等待成员接单'
   const since=live&&!waiting&&(operations.length?log.toolStarts?.[operations[0][0]]:log.waitingSince||log.startedAt)
   const lastSignalAt=live&&!waiting&&Math.max(log.lastProgressAt||0,log.waitingSince||0,log.startedAt||0)
-  return {action,since:since||null,lastSignalAt:lastSignalAt||null,steps:log.steps||0,recent:log.recent||[]}
+  const a={action,since:since||null,lastSignalAt:lastSignalAt||null,steps:log.steps||0,recent:log.recent||[],
+    operations:receipts?.operations||[],lastEffectiveAt:receipts?.lastEffectiveAt||null,
+    lastReceiptAt:receipts?.lastReceiptAt||null,lastReportAt:report?.time||null,failureStreak:log.failureStreak||0}
+  if(!live)return a
+  const can=op=>execution.actions?.includes(op)
+  const from=Math.max(log.startedAt,a.lastEffectiveAt||0)
+  if(!waiting&&Date.now()-from>=90000)a.stalledSince=from
+  if(report?.blocker){
+    a.blocked=true
+    a.notice='成员汇报受阻'
+    a.advice=can('supplement')?'请核对阻塞原因，用「补充要求」提供所需信息。':'请核对成员汇报中的阻塞原因。'
+  }else if(a.failureStreak>=2){
+    a.notice='连续 '+a.failureStreak+' 次操作未成功'
+    a.advice=(a.recent.at(-1)?.state==='denied'?'请检查成员权限。':'请查看执行日志，核对失败的操作。')+
+      (can('pause')?'可先「暂停后续」，避免重复执行。':'')
+  }else if(a.stalledSince){
+    a.notice='长时间未收到有效操作回执'
+    a.advice='请查看执行日志，核对模型或工具是否仍在运行。'+(can('supplement')?'需要调整时可「补充要求」。':'')
+  }
+  return a
 }
-function display(log,execution){
-  const {attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated}=log
+function display(log,execution,receipts,report){
+  const {attempt,startedAt,deadlineAt,lastSuccess,events,truncated}=log
+  // The host's idle clock can renew on a real stream delta. A stream or
+  // progress message alone is never evidence of a completed operation.
+  const lastProgressAt=receipts?.lastEffectiveAt||null
   const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
     level:'info',title:'执行日志',detail:pending(log),advice:'',
     autoExtensions:log.autoExtensions||0,manualMinutes:log.manualMinutes||0}
-  if(execution.task!==null)out.activity=activityView(log,execution)
+  if(execution.task!==null)out.activity=activityView(log,execution,receipts,report)
   if(log.checkpoint)out.checkpoint={...log.checkpoint,lastSuccessAt:log.lastSuccessAt,
     phase:log.end==='finished'?'已收到交付':log.atTimeout||pending(log)}
   if(execution.delivered||log.end==='finished'){
@@ -154,7 +218,7 @@ function display(log,execution){
   if(log.expired){
     const title=reasons[log.expired]||'已超时'
     const detail='超时前记录为「'+log.atTimeout+'」。'+
-      (log.lastProgressAt?'距上次确认进展 '+timeLabel(Math.max(0,log.expiredAt-log.lastProgressAt))+'。':'')
+      (lastProgressAt?'距上次操作成功 '+timeLabel(Math.max(0,log.expiredAt-lastProgressAt))+'。':'')
     return {...out,level:'danger',title,detail,advice:advice||(log.end==='failed'?
       (log.unconfirmed?'未自动续跑。有工具缺少成功回执，请先核对结果，避免重复执行。':
        log.risky?'未自动续跑。已有写入、命令或外部操作，请先核对结果，避免重复执行。':
@@ -201,18 +265,16 @@ export class ExecutionLog{
       ON CONFLICT(run) DO UPDATE SET request=excluded.request,data=excluded.data`,run,request,JSON.stringify(log))
   }
   views(sid,team,bindingId){
+    const receipts=operationViews(this.db,sid,team)
     const entries=new Map(this.db.all(`SELECT r.run,l.request,l.data FROM team_session_runs r
       JOIN group_execution_logs l ON l.run=r.run WHERE r.session=? AND r.team=?`,sid,team)
       .map(row=>[row.run,row]))
-    return execution=>{
+    return (execution,report)=>{
       const row=entries.get(execution.run)
       if(row)try{
         const log=JSON.parse(row.data),clock=currentDeadline(row.run,row.request)
-        if(clock&&!log.end&&!log.expired){
-          log.deadlineAt=clock.deadline
-          if(clock.lastProgress>log.startedAt)log.lastProgressAt=clock.lastProgress
-        }
-        execution.monitor=display(log,execution)
+        if(clock&&!log.end&&!log.expired)log.deadlineAt=clock.deadline
+        execution.monitor=display(log,execution,receipts.get(row.run),report)
         if(bindingId&&clock&&clock.deadline>Date.now()&&!log.end&&!log.expired&&execution.status==='running'&&
           !['stopping','stopped','replaced'].includes(execution.state)){
           execution.monitor.extension={session:sid,bindingId,team,run:row.run,request:row.request,revision:clock.revision}
@@ -298,7 +360,7 @@ export class ExecutionLog{
   }
   tool(row,state,at){
     const {run,request,name,id}=row
-    const useful=state==='done'&&!['group_status','group_permissions','group_inbox'].includes(name)
+    const useful=state==='done'&&!!category(name)
     if(useful)this.progress(run,request,at)
     const log=this.read(run,request)
     if(!log||log.end||log.expired)return
@@ -315,6 +377,7 @@ export class ExecutionLog{
       delete log.toolStarts[id]
       if(!reporting.has(name)){
         const recent=log.recent??=[],last=recent.at(-1)
+        if(category(name)&&state!=='unconfirmed')log.failureStreak=state==='done'?0:(log.failureStreak||0)+1
         if(last?.label===label&&last.state===state){last.count++;last.at=at}
         else recent.push({label,state,at,count:1})
         if(recent.length>5)recent.shift()
@@ -323,11 +386,11 @@ export class ExecutionLog{
       else if(state==='done'){
         if(log.checkpoint){
           log.checkpoint.completedTools=(log.checkpoint.completedTools||0)+1
-          if(!reporting.has(name))Object.assign(log.checkpoint,{completed:label,at})
+          if(useful)Object.assign(log.checkpoint,{completed:label,at})
         }
-        activity(log,at,'操作完成',label,useful,true)
+        activity(log,at,'操作完成',label,useful,useful)
         log.waiting='上一步操作已完成，等待下一步'
-      }else activity(log,at,'操作未成功',label)
+      }else activity(log,at,state==='unconfirmed'?'回执待核对':'操作未成功',label)
       if(started&&at>=started)log.events.at(-1).elapsedMs=at-started
     }
     this.save(run,request,log)
@@ -352,7 +415,7 @@ export class ExecutionLog{
     }else if(log.waiting===label){
       if(!progress&&type!=='step/start')return
       if(progress)log.lastProgressAt=at
-    }else activity(log,at,label,'',progress,progress&&type!=='stream')
+    }else activity(log,at,label,'',progress)
     this.save(run,request,log)
   }
   stream(active,frame){

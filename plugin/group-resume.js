@@ -58,13 +58,14 @@ function blocker(control,task,member,stage,source,inspect){
   if(evidence.some(e=>e.state!=='done'))return 'unconfirmed'
   if(evidence.some(e=>e.name!=='group_progress'&&!resumeReadOnly(e.name)))return 'sideEffects'
   const reports=evidence.filter(e=>e.name==='group_progress')
-  if(reports.length){
+  if(reports.length||db.get('SELECT 1 FROM group_progress WHERE run=?',run)){
     if(veto(member,'group_progress',{})||veto(current,'group_progress',{}))return 'identity'
-    if(reports.length>5||db.get(`SELECT count(*) n FROM group_progress p
+    const receipts=db.get(`SELECT count(*) n,count(*) FILTER(WHERE json_extract(d.details,'$.blocker') IS NOT NULL
+        OR m.item IS NOT NULL) invalid FROM group_progress_receipts c
+        JOIN group_progress p ON p.run=c.run AND p.request=c.source
         LEFT JOIN group_progress_details d ON d.run=p.run AND d.request=p.request
-        WHERE p.run=? AND json_extract(d.details,'$.blocker') IS NULL
-        AND NOT EXISTS(SELECT 1 FROM group_marks m WHERE m.session=? AND m.item='p:'||p.rowid)`,run,sid).n!==reports.length)
-      return 'unconfirmed'
+        LEFT JOIN group_marks m ON m.session=? AND m.item='p:'||p.rowid WHERE c.run=?`,sid,run)
+    if(receipts.invalid||receipts.n!==reports.length)return 'unconfirmed'
   }
   if(!inspect){
     const currentTools=evidence.filter(e=>e.request===source.requestId)

@@ -83,8 +83,10 @@ export class WorkflowFocus{
       JOIN team_session_runs s ON s.run=g.run JOIN threads t ON t.id=s.thread AND t.run=s.run
       WHERE l.workflow=? AND l.phase=? AND t.status IN ('running','approval','queued','recovering') LIMIT 1`,plan.id,focus.phase)
     const changes=this.stage.changes(plan,focus.phase)
-    const stamp=digest([plan.id,plan.version,focus.phase,...changes,tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
-    const blocked=inflight||!tasks.length||plan.draft.length||plan.held||!tasks.every(done)
+    const changeImpact=this.stage.impact(plan,changes)
+    const stamp=digest([plan.id,plan.version,focus.phase,...changes,...changeImpact.filter(t=>t.state!=='unaffected'),
+      tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
+    const blocked=inflight||!tasks.length||plan.draft.length||plan.held||!tasks.every(done)||changeImpact.some(t=>t.state==='adjust'||t.staleProof)
     const stage=tasks[0]&&title(tasks[0])||focus.phase
     const label=id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))})
     const ids=stages(plan)
@@ -94,7 +96,7 @@ export class WorkflowFocus{
     const previous=prior&&ids.includes(prior.phase)&&prior.phase!==focus.phase?label(prior.phase):null
     const canBack=!!previous&&!inflight&&!plan.held&&!plan.draft.length&&
       !plan.tasks.some(t=>t.run&&['running','approval','queued','recovering'].includes(t.status))
-    return {phase:focus.phase,stage,stageReview:true,changes,impact:affectedPhases(plan.tasks,focus.phase),revision:focus.revision,following:!!focus.following,notice:focus.notice,
+    return {phase:focus.phase,stage,stageReview:true,changes,changeImpact,impact:affectedPhases(plan.tasks,focus.phase),revision:focus.revision,following:!!focus.following,notice:focus.notice,
       previous,canBack,returning:!!resume,stamp,accepted:!blocked&&focus.accepted===stamp,ready:!blocked,next,keys:messages.map(m=>m.key)}
   }
   handoff(w,node){
@@ -149,13 +151,17 @@ export class WorkflowFocus{
     const focus=this.get(w)
     need(p.confirmed===true&&(focus?.revision||0)===p.revision,stale)
     need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')
-    if(['stageReport','stageChange'].includes(p.op)){
+    if(['stageReport','stageChange','stageCheck'].includes(p.op)){
       need(focus&&focus.phase===p.phase,stale)
       const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
       const group=this.flow.group.timeline(w.session,this.db.snapshot(w.team),session.snapshotEvents())
-      need(this.snapshot(plan,focus,group).stamp===p.stamp,stale)
+      const view=this.snapshot(plan,focus,group)
+      need(view.stamp===p.stamp,stale)
       if(p.op==='stageReport')return this.stage.report(w,focus,group)
-      this.stage.record(w,focus,p,plan)
+      if(p.op==='stageCheck'){
+        need(!plan.held&&!plan.draft.length,stale)
+        this.stage.decide(w,focus,p,view)
+      }else this.stage.record(w,focus,p,plan)
     }else if(p.op==='followStep'){
       const id=field(p.phase,32)
       const active=this.active(w.session)

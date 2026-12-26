@@ -616,7 +616,7 @@ test('repository drift invalidates both the preview and the last signature befor
   await finish(['analyse'])
   const first=await focus()
   const before=await change('stageReport',first)
-  assert.ok(before.items.some(i=>i.name==='RefundDesign.md'&&i.read&&i.status==='current'))
+  assert.ok(before.items.some(i=>i.name==='RefundDesign.md'&&i.provided&&!i.read&&i.status==='current'))
   writeFileSync(file,'退款设计第二次更新')
   await assert.rejects(change('acceptStep',{...first,materialStamp:before.stamp}),/资料版本/)
   const reviewed=await change('stageReport',first)

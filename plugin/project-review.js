@@ -18,6 +18,22 @@ const kinds=['leader','dispatch','mention','plan']
 const valid=r=>r?.kind==='team'&&r.active&&!r.denied&&!r.pending&&!r.archived
 const unavailable='原团队会话已变更或不可访问，请刷新会话列表。'
 
+const closures=['accepted','automatic','reopened','review']
+const amount=n=>Number.isFinite(n)&&n>=0
+// Preserve every metered amount. Only missing prices can be filled in, using
+// the same input (including cache) and output convention as policy.charge.
+function costOf(b){
+  if(amount(b.fee))return {fee:b.fee}
+  if(b.fee!=null||!count(b.input)||!count(b.output)||b.input+b.output!==b.tokens)return {fee:null}
+  if(!amount(b.inRate)||!amount(b.outRate)||!(b.inRate||b.outRate))return {fee:null,unpriced:true}
+  const fee=(b.input*b.inRate+b.output*b.outRate)/1e6
+  return amount(fee)?{fee,estimated:true}:{fee:null}
+}
+function costTotal(parts){
+  const fee=parts.length&&parts.every(s=>amount(s.fee))?sum(parts.map(s=>s.fee)):null
+  return {fee:amount(fee)?fee:null,estimated:amount(fee)&&parts.some(s=>s.estimated),
+    unpriced:parts.some(s=>s.unpriced)}
+}
 function usage(d){
   return d?.usage??(Array.isArray(d?.stream)?d.stream.findLast(r=>r?.chunk?.type==='usage')?.chunk.usage:null)
 }
@@ -72,7 +88,9 @@ function mainSpans(events,rows,receipts,meter){
       last.input=count(u.inputTokens)&&count(last.output)&&tokens>=last.output?tokens-last.output:null
       last.cacheRead=u.cacheReadTokens
       last.cacheWrite=u.cacheWriteTokens
-      last.fee=bill?.tokens===tokens?bill.fee:null
+      last.fee=null
+      last.estimated=last.unpriced=false
+      if(bill?.tokens===tokens)Object.assign(last,costOf(bill))
     }
     if(row&&e.type==='assistant/message'&&!d.interrupted&&d.message?.id&&
        !d.message.content?.some(b=>b.type==='tool-call')){
@@ -125,8 +143,13 @@ function finish(r){
     (kind==='dispatch'&&done&&!main.some(s=>s.summary))
   const total=items=>items.some(s=>count(s.tokens))?sum(items.map(s=>s.tokens??0)):null
   // A finished run and a positive acceptance decision are different facts.
+  const ack=done&&latest.length?r.delivery:null
+  const closure=ack?.closed?ack.automatic?'automatic':count(ack.closedAt)&&ack.closedAt>0?'accepted':null:
+    ack?.state==='reopened'?'reopened':ack?'review':null
   const verdict=latest.some(p=>p.quality?.status==='failed')?'failed':
+    closure==='accepted'?'passed':closure?'unknown':
     done&&latest.length&&latest.every(approved)?'passed':'unknown'
+  const costs=costTotal(known)
   const recovered=workers.filter(p=>p.execution?.monitor?.level==='recovered').length
   const alerts=latest.filter(p=>['warning','danger'].includes(p.execution?.monitor?.level)).length
   const resumes=sum(workers.map(p=>p.receipt?.resumes||0))
@@ -136,7 +159,8 @@ function finish(r){
     workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
     mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
     workerTokens:total(r.member),tokens:total(known),partial,usage:breakdown(calls),
-    fee:!partial&&known.every(s=>Number.isFinite(s.fee)&&s.fee>=0)?sum(known.map(s=>s.fee)):null}
+    closure,fee:partial?null:costs.fee,estimated:!partial&&costs.estimated,
+    costGap:partial?'usage':costs.fee!=null?null:costs.unpriced?'price':'unmatched'}
 }
 
 export function deriveReview(data,events,bills=[],links=[]){
@@ -158,7 +182,7 @@ export function deriveReview(data,events,bills=[],links=[]){
     if(m.key.startsWith('a:'))answers.set(m.key,m)
     if(m.kind==='reply'&&m.run)delivered.set(m.run,m.time)
     const key=m.mine&&userKeys.has(m.key)?m.key:m.mine&&m.kind==='user'&&m.anchor==='r:'+m.run?m.anchor:null
-    if(key&&!rows.has(key))rows.set(key,{key,start:m.time,main:[],workers:[],member:[],retries:0,answers,delivered})
+    if(key&&!rows.has(key))rows.set(key,{key,start:m.time,delivery:m.delivery80,main:[],workers:[],member:[],retries:0,answers,delivered})
   }
   for(const w of data.workflows||[])if(rows.has(w.anchor))rows.get(w.anchor).plan=w
   for(const p of data.projects)threads.set(p.thread,(threads.get(p.thread)||0)+1)
@@ -172,21 +196,22 @@ export function deriveReview(data,events,bills=[],links=[]){
     const tokens=p.execution?.tokens??p.receipt?.tokens
     const entries=p.thread&&threads.get(p.thread)===1?workerBills.get(p.thread):null
     const matched=count(tokens)&&entries?.length&&sum(entries.map(b=>b.tokens))===tokens
-    const priced=matched&&entries.every(b=>Number.isFinite(b.fee))
-    r.member.push({tokens:count(tokens)?tokens:null,fee:priced?sum(entries.map(b=>b.fee)):null,
+    r.member.push({tokens:count(tokens)?tokens:null,...costTotal(matched?entries.map(costOf):[]),
       ...breakdown(matched?entries:[])})
   }
   const orphanCalls=mainSpans(own,rows,receipts,mainBills)
   return {rows:[...rows.values()].map(finish),orphanCalls,orphanRuns}
 }
 
-export function readReview(db,data,events){
+export function readReview(db,data,events,estimate=false){
   const sid=data.sessionId
-  const bills=db.all(`SELECT session,seq,thread,tokens,fee,inTok AS input,outTok AS output,cacheRead,cacheWrite
+  const bills=db.all(`SELECT m.*${estimate?',p.inRate,p.outRate':''} FROM (
+    SELECT session,seq,thread,provider,model,tokens,fee,inTok AS input,outTok AS output,cacheRead,cacheWrite
     FROM meter LEFT JOIN meter_cache USING(session,seq) WHERE session=? AND owner=?
-    UNION ALL SELECT session,seq,thread,tokens,fee,inTok,outTok,cacheRead,cacheWrite
+    UNION ALL SELECT session,seq,thread,provider,model,tokens,fee,inTok,outTok,cacheRead,cacheWrite
     FROM meter LEFT JOIN meter_cache USING(session,seq) WHERE owner=? AND session<>?
-    AND thread IN (SELECT thread FROM team_session_runs WHERE session=? AND team=?)`,
+    AND thread IN (SELECT thread FROM team_session_runs WHERE session=? AND team=?)) m
+    ${estimate?'LEFT JOIN prices p ON p.provider=m.provider AND p.model=m.model':''}`,
     sid,data.team,data.team,sid,sid,data.team)
   const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=?',sid,data.bindingId)
   const result=deriveReview(data,events,bills,links)
@@ -203,6 +228,7 @@ export function readReview(db,data,events){
 export function anonymousReview(report,details=false){
   const rows=report.rows.map(r=>({
     kind:kinds.includes(r.kind)?r.kind:'unknown',state:states.includes(r.state)?r.state:'unknown',
+    closure:closures.includes(r.closure)?r.closure:null,estimated:r.estimated===true&&amount(r.fee),
     verdict:['passed','failed'].includes(r.verdict)?r.verdict:'unknown',
     ...Object.fromEntries(['workers','resumes','retries','recovered','alerts','firstMs','workerMs','summaryMs','elapsedMs','mainTokens',
       'workerTokens','summaryTokens','tokens'].map(k=>[k,count(r[k])?r[k]:null])),
@@ -220,6 +246,8 @@ export function anonymousReview(report,details=false){
     const durations=items.flatMap(r=>r.elapsedMs==null?[]:[r.elapsedMs]).sort((a,b)=>a-b)
     const mid=Math.floor(durations.length/2)
     groups.push({kind,count:items.length,states:Object.fromEntries(states.map(s=>[s,n(s)])),
+      closures:Object.fromEntries(closures.map(key=>[key,items.filter(r=>r.closure===key).length])),
+      estimated:items.filter(r=>r.estimated).length,
       passed,failed:items.filter(r=>r.verdict==='failed').length,
       finishedSamples:durations.length,medianMs:durations.length?(durations[mid]+durations[(durations.length-1)>>1])/2:null,
       tokens:items.some(r=>r.tokens!=null)?sum(items.map(r=>r.tokens??0)):null,
@@ -230,7 +258,7 @@ export function anonymousReview(report,details=false){
       costPerPass:passed&&fees!=null&&!report.orphanCalls&&!report.orphanRuns?fees/passed:null})
   }
   const comparison=reviewComparison(rows,report.orphanCalls!==0||report.orphanRuns!==0)
-  return {schema:1,comparison,plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
+  return {schema:1,comparison,pricing:report.estimate===true?'fillMissingAtCurrentRates':'recorded',plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
     orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,
     ...(details?{items:rows.map(r=>({alias:randomUUID(),...r}))}:{})}
 }
@@ -250,7 +278,7 @@ export async function projectReview(team,p){
   const sid=field(p.session,128)
   const matches=r=>valid(r)&&r.team===p.team&&r.bindingId===p.bindingId&&r.workspaceId===p.workspaceId
   need(matches(team.workspace.route(sid)),unavailable)
-  const data=await team.sessionInfo(sid,undefined,p.workspaceId)
+  const data=await team.sessionInfo(sid,undefined,p.workspaceId,p.estimate===true)
   need(matches(data)&&data.sessionId===sid&&data.canPost&&matches(team.workspace.route(sid)),unavailable)
   const report=data.review59
   need(report?.rows,'复盘记录暂时无法读取，请刷新后重试。')
@@ -258,5 +286,5 @@ export async function projectReview(team,p){
   for(const m of data.group)if(m.mine&&!m.deleted&&(m.key.startsWith('u:')||m.kind==='user'))
     names.set(m.key.startsWith('u:')?m.key:'r:'+m.run,m.text?.slice(0,80))
   return {rows:report.rows.map(r=>({...r,title:names.get(r.key)||'未命名要求'})).reverse(),
-    preview:anonymousReview(report,p.details===true)}
+    preview:anonymousReview({...report,estimate:p.estimate===true},p.details===true)}
 }

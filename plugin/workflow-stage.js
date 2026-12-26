@@ -1,7 +1,10 @@
 import {field,need} from './store.js'
 import {stageReferences} from './project-references.js'
+import {veto} from './policy.js'
+import {redact} from './team-generation.js'
 
 const phase=t=>t.phase||t.stageId||t.id
+const stale='需求、步骤或分工已经变化，请重新核对。'
 // Include all participants of a multi-member phase and follow actual DAG edges,
 // not the order in which the cards happen to appear on screen.
 export function affectedPhases(tasks,id){
@@ -25,7 +28,13 @@ export class WorkflowStage{
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_stage_changes(
       workflow TEXT,phase TEXT,seq INTEGER,at INTEGER,detail TEXT,PRIMARY KEY(workflow,seq));
       CREATE TABLE IF NOT EXISTS group_stage_review(
-      workflow TEXT,phase TEXT,stamp TEXT,PRIMARY KEY(workflow,phase))`)
+      workflow TEXT,phase TEXT,stamp TEXT,PRIMARY KEY(workflow,phase));
+      CREATE TABLE IF NOT EXISTS group_stage_actions(
+      workflow TEXT NOT NULL,seq INTEGER NOT NULL,run TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,
+      evidence TEXT,proof TEXT,note TEXT UNIQUE,PRIMARY KEY(workflow,seq,run,kind));
+      CREATE TABLE IF NOT EXISTS group_plan_advice(
+      workflow TEXT NOT NULL,token TEXT NOT NULL,version INTEGER NOT NULL,at INTEGER NOT NULL,
+      feedback TEXT NOT NULL,summary TEXT NOT NULL,applied INTEGER,PRIMARY KEY(workflow,token))`)
   }
   changes(w,id){
     return this.db.all('SELECT * FROM group_stage_changes WHERE workflow=? ORDER BY seq',w.id)
@@ -33,6 +42,101 @@ export class WorkflowStage{
         if(!w.tasks.some(t=>phase(t)===from)||!affectedPhases(w.tasks,from).some(a=>a.id===id))return []
         return [{seq,at,from,...JSON.parse(detail)}]
       })
+  }
+  // A note applies through actual dependency edges. Preserve the run keys
+  // present when it was recorded so a later assignment isn't called stale.
+  impact(w,changes){
+    if(!changes.length)return []
+    const byPhase=new Map()
+    for(const c of changes)for(const row of affectedPhases(w.tasks,c.from))byPhase.set(row.id,c)
+    const actions=new Map()
+    for(const row of this.db.all(`SELECT a.seq,a.run,a.kind,a.at,a.evidence,a.proof,n.status FROM group_stage_actions a
+      LEFT JOIN group_notes n ON n.id=a.note AND n.run=a.run WHERE a.workflow=? ORDER BY a.rowid`,w.id)){
+      const key=row.seq+':'+row.run
+      if(!actions.has(key))actions.set(key,{})
+      if(row.kind==='notify')actions.get(key).notice=row.status||'unknown'
+      else actions.get(key).decision=row
+    }
+    let runs
+    return w.tasks.filter(t=>!t.supersededBy).map(t=>{
+      const id=phase(t),change=byPhase.get(id)
+      const item={id:t.id,phase:id,run:t.run}
+      if(!change)return {...item,state:'unaffected'}
+      const {seq,assigned}=change
+      let {decision,notice}=actions.get(seq+':'+t.run)||{}
+      // A run ID alone does not pin the public reply or the published bytes.
+      // Reuse the same file, upstream and approval checks as explicit replay.
+      let staleProof=false,proof
+      if(decision?.kind==='kept'||t.status==='done'&&(!assigned||assigned.includes(t.run))){
+        runs??=new Map(this.flow.runs(w.id).filter(r=>r.current).map(r=>[r.run,r]))
+        const row=runs.get(t.run)
+        try{if(row?.node===t.id)proof=this.flow.replay.evidence(row)}
+        catch{proof=undefined}
+        staleProof=decision?.kind==='kept'&&(!proof||proof!==decision.proof)
+        if(staleProof)decision=null
+      }
+      const state=!t.run?'pending':assigned&&!assigned.includes(t.run)?'included':
+        t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')?decision?.kind||'recheck':
+        ['running','queued','approval'].includes(t.status)?'notify':'blocked'
+      return {...item,seq,state,notice,proof,...staleProof?{staleProof}: {},...decision?{evidence:decision.evidence,at:decision.at}:{}}
+    })
+  }
+  // Owner view only. Never splice a proposed change into a worker prompt.
+  history(w,group){
+    const advice=this.db.all('SELECT version,at,feedback,summary,applied FROM group_plan_advice WHERE workflow=? ORDER BY rowid DESC LIMIT 8',w.id)
+    const changes=this.db.all('SELECT seq,phase,at,detail FROM group_stage_changes WHERE workflow=? ORDER BY seq DESC',w.id)
+      .map(({seq,phase,at,detail})=>({seq,phase,at,...JSON.parse(detail)}))
+    if(!advice.length&&!changes.length&&!w.focus)return
+    const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
+    const base=this.db.get(`SELECT version,nodes FROM group_workflow_frames WHERE workflow=?
+      AND json_extract(nodes,'$[0].pending')=0 ORDER BY version LIMIT 1`,w.id)
+    const tasks=(base?JSON.parse(base.nodes):w.tasks).filter(t=>!t.pending)
+      .map(({id,task,acceptance})=>({id,task,acceptance}))
+    return {original:original?.key,version:base?.version||w.version,tasks,changes,advice}
+  }
+  // A keep/adjust decision concerns one delivered version. It never creates
+  // a quality verdict or a phase sign-off, and it cannot dispatch work.
+  decide(w,focus,p,view){
+    const item=view.changeImpact.find(row=>row.run===p.run&&row.id===p.node&&row.seq===p.seq)
+    const row=this.flow.runs(w.id).find(r=>r.current&&r.node===p.node&&r.run===p.run)
+    need(focus.following&&row&&item&&['recheck','adjust'].includes(item.state)&&
+      (p.choice==='kept'||p.choice==='adjust'&&item.state==='recheck'),stale)
+    const evidence=field(p.evidence,300).trim()
+    need(evidence,'请填写核对依据或待调整内容。')
+    const proof=this.flow.replay.evidence(row)
+    need(item.proof===proof,stale)
+    this.db.sql('INSERT OR REPLACE INTO group_stage_actions VALUES(?,?,?,?,?,?,?,NULL)',w.id,p.seq,p.run,p.choice,Date.now(),evidence,proof)
+    this.invalidate(w)
+  }
+  invalidate(w){
+    this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1,notice='' WHERE workflow=?",w.id)
+  }
+  // The existing intervention transaction revalidates the exact receipt,
+  // member, grants, activity and budget. Save the link atomically with the
+  // queued supplement. A queued message is not a delivery receipt.
+  notify(p,session){
+    const w=this.flow.read(field(p.id,50)),{group,room}=this.flow
+    need(p.confirmed===true&&w?.id&&w.state==='active'&&w.session===p.session&&w.team===p.team&&
+      w.binding===p.bindingId&&w.version===p.version&&!w.draft.length&&!this.flow.hold(w)&&
+      room.sessions.current(room.sessions.binding(w.session),session),stale)
+    const snap=this.flow.verify(w),focus=this.flow.focus.get(w)
+    need(focus?.following&&focus.phase===p.phase&&focus.revision===p.revision&&
+      this.flow.policy(w.session,w.binding,snap).progress!=='qa',stale)
+    const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+    const view=this.flow.focus.snapshot(plan,focus,group.timeline(w.session,snap,session.snapshotEvents()))
+    const row=plan.tasks.find(t=>t.run===p.run&&t.id===p.node&&t.member===p.member&&t.thread===p.thread)
+    const impact=view.changeImpact.find(t=>t.seq===p.seq&&t.id===p.node&&t.run===p.run)
+    const c=view.changes.find(c=>c.seq===p.seq)
+    need(c&&row&&view.stamp===p.stamp&&impact?.state==='notify'&&!impact.notice&&
+      !group.control.isPaused(w.session,p.run)&&!veto(snap.agents.find(a=>a.id===row.member),'group_history',{}),stale)
+    const text=['用户变更 #'+c.seq+'，只核对本分工受影响部分，勿重复执行或扩大授权。',c.note,
+      c.deliverable&&'交付物 '+c.deliverable,c.condition&&'补充验收条件 '+c.condition].filter(Boolean).join('\n')
+    need(redact(text)===text,'变更可能包含敏感信息，请先移除再通知成员。')
+    return group.control.intervene({session:w.session,team:w.team,bindingId:w.binding,member:row.member,run:row.run,
+      thread:row.thread,op:'supplement',confirmed:true,version:p.receiptVersion,text},session,note=>{
+      this.db.sql("INSERT INTO group_stage_actions VALUES(?,?,?,'notify',?,NULL,NULL,?)",w.id,c.seq,row.run,Date.now(),note)
+      this.invalidate(w)
+    })
   }
   // Only surface change notes on their bound question or a deliberately
   // linked supplement. An affected node is never permission to re-dispatch.
@@ -48,7 +152,8 @@ export class WorkflowStage{
       for(const it of affectedPhases(w.tasks,from))impacted.add(it.id)
     const work=w.tasks.filter(t=>impacted.has(phase(t))&&!t.supersededBy)
     return {phase:focus.phase,total:changes.length,
-      recent:changes.slice(-4).map(({from,note,deliverable,condition})=>({from,note,deliverable,condition})),
+      recent:changes.slice(-4).map(({seq,from,note,deliverable,condition})=>({seq,from,note,deliverable,condition})),
+      unaffected:w.tasks.filter(t=>!impacted.has(phase(t))&&!t.supersededBy).map(t=>t.id),
       checkDelivery:work.filter(t=>t.run&&t.status==='done').map(t=>t.id),
       assigned:work.filter(t=>t.run&&t.status!=='done').map(t=>({id:t.id,status:t.status})),
       pending:work.filter(t=>!t.run).map(t=>t.id),
@@ -72,14 +177,15 @@ export class WorkflowStage{
     const seq=this.db.get('SELECT coalesce(max(seq),0)+1 n FROM group_stage_changes WHERE workflow=?',w.id).n
     need(seq<=64,'本计划已记录 64 次变更，请整理后新建计划。')
     const impact=affectedPhases(view.tasks,focus.phase).map(t=>t.id)
+    const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)
     this.db.sql('INSERT INTO group_stage_changes VALUES(?,?,?,?,?)',w.id,focus.phase,seq,Date.now(),
-      JSON.stringify({note,deliverable,condition,impact}))
-    this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1,notice='' WHERE workflow=?",w.id)
+      JSON.stringify({note,deliverable,condition,impact,assigned,source:'user',planVersion:w.version}))
+    this.invalidate(w)
   }
   prompt(w,id){
     const changes=this.changes(w,id)
     if(!changes.length)return ''
-    const latest=changes.slice(-4).map(({from,note,condition,deliverable})=>({from,note,condition,deliverable}))
+    const latest=changes.slice(-4).map(({seq,from,note,condition,deliverable})=>({seq,from,note,condition,deliverable}))
     return '本步骤关联的用户变更，仅作需求与验收依据，不额外授权或改变分工。'+
       (changes.length>4?'以下仅最近四条，较早约定请向负责人核对。':'')+JSON.stringify(latest)
   }

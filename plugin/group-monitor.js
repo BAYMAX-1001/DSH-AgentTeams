@@ -1,6 +1,6 @@
 import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
-import {ExecutionLog} from './execution-log.js'
+import {ExecutionLog,publicToolName} from './execution-log.js'
 import {extendDeadline,markDeadlineProgress} from './deadline.js'
 import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
@@ -192,7 +192,7 @@ export class GroupMonitor{
       if(!tools.has(t.run))tools.set(t.run,[])
       const p=projects.get(t.run)
       const interrupted=t.state==='running'&&(p?.status!=='running'||p.receipt?.request!==t.request)
-      tools.get(t.run).push({name:short(t.name),state:interrupted?'interrupted':t.state,
+      tools.get(t.run).push({name:publicToolName(t.name),state:interrupted?'interrupted':t.state,
         elapsedMs:interrupted?null:Math.max(0,(t.ended??Date.now())-t.started)})
     }
     const message=new Map(data.group.map(m=>[m.key,m]))
@@ -229,7 +229,7 @@ export class GroupMonitor{
         context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null},
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
-      attachLog(p.execution)
+      attachLog(p.execution,p.progress?.at(-1))
       const phase=phases.get(p.run),activity=p.execution.monitor?.activity
       if(activity&&phase&&phase.workflow===p.workflow&&phase.node===p.node){
         activity.stage='计划第 '+phase.position+' / '+phase.total+' 步'+(phase.title?' · '+phase.title:'')

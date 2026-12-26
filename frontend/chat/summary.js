@@ -33,12 +33,12 @@ function NextStep59({sid,data,p}){
     !active&&(alert||['blocked','interrupted','failed','rejected'].includes(p.status))?
       risk?'已有工具调用，请先核对文件、外发或提交结果。未确认前不要重复执行。':monitor?.advice||'先核对执行日志和原会话，再决定是否继续。':
     alert?monitor.advice||'检查最近一次有效进展。':null
-  const last=monitor?.lastProgressAt,deadline=monitor?.deadlineAt
+  const last=monitor?.activity?.lastEffectiveAt,deadline=monitor?.deadlineAt
   return box('at59-worker',
     box('at9-row',h('strong',null,p.name||'成员'),p.execution?.label||receipt?.label||statusName(p.status),
       p.status==='approval'&&btn('处理审批',()=>openRun(sid,p),'at9-link'),
       p.sessionId&&btn('原会话 ↗',()=>viewRun(sid,p),'at9-link')),
-    box('',[monitor?.lastSuccess?'最后成功 · '+monitor.lastSuccess:null,last?'最近进展 '+tick(last):null,
+    box('',[monitor?.lastSuccess?'最后成功 · '+monitor.lastSuccess:null,last?'最近有效操作 '+tick(last):null,
       active&&deadline?(deadline>Date.now()?'剩余 '+elapsed(deadline-Date.now()):'已到预计时限，等待状态更新'):null,
       active&&!last&&!monitor?.lastSuccess?'等待进展，具体原因未知':null].filter(Boolean).join(' · ')),
     receipt?.checkpoint&&box('at9-subtle','上次中断前 · '+receipt.checkpoint.steps+' 步 · '+receipt.checkpoint.reads+' 次工具调用'),
@@ -61,7 +61,7 @@ function ExecutionSummary59({sid,data,anchor,projects=[],answer}){
   const r=record
   return h('details',{className:'at59-summary',onToggle:e=>expand(e.currentTarget.open)},
     h('summary',{className:r.alerts||['attention','summaryFailed','approval'].includes(r.state)?'at59-warn':''},
-      ['执行摘要',reviewStates[r.state],r.alerts?r.alerts+' 项告警':null,r.elapsedMs!=null?elapsed(r.elapsedMs):null,
+      ['执行摘要',closure110[r.closure]||reviewStates[r.state],r.alerts?r.alerts+' 项告警':null,r.elapsedMs!=null?elapsed(r.elapsedMs):null,
       reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].filter(Boolean).join(' · ')),
     expanded&&h(React.Fragment,null,
       box('',reviewTotals(r)),

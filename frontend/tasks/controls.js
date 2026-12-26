@@ -1,5 +1,5 @@
 const groupOps={supplement:'补充要求',pause:'暂停后续',continue:'继续执行',stop:'停止执行',
-  retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
+  remaining:'仅继续剩余工作',retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
 function WorkControls({sid,data,anchor,inline=false}){
   const [form,edit]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
   const work=data.workControls?.find(w=>w.anchor===anchor)
@@ -80,6 +80,9 @@ function GroupControls({sid,data,p,command}){
   const [form,edit]=useState(null),[busy,working]=useState(false),[error,report]=useState('')
   const op=form?.op,lock=useRef(false)
   const candidates=replacementMembers(data,p)
+  const remaining=op==='remaining',review=r.recovery
+  const reportSteps=p.execution?.task!==null&&p.progress?.at(-1)?.steps||[]
+  const pending=reportSteps.filter(s=>s.state!=='done')
   useEffect(()=>{
     if(!command||command.run!==p.run||!data.canPost||lock.current)return
     if(command.version!==r.version||!r.actions?.includes(command.op)||!Object.hasOwn(groupOps,command.op)){
@@ -108,31 +111,46 @@ function GroupControls({sid,data,p,command}){
     if(['continue','pause'].includes(op))return run({op,version:r.version})
     edit({op,version:r.version})
   }
-  const stale=form&&form.version!==r.version
+  const stale=form&&(form.version!==r.version||remaining&&!review?.allowed)
   return box('at26-fields at26-controls',
     box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
     r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
     ...(r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
     error&&box('at9-error',error),
+    !op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
     !op&&deadlineAction(sid,data,p),
     data.canPost&&!op&&box('at9-links',...(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&(a!=='reassign'||candidates.length)).map(a=>
       h('button',{key:a,type:'button',className:'at9-action at26-'+a,disabled:busy,onClick:()=>begin(a)},groupOps[a]))),
     op&&box('at26-fields',
       h('strong',null,groupOps[op]+' · '+p.name),
+      remaining&&review&&box('at109-review',
+        box('',h('b',null,'已确认'), ' · '+review.confirmed+' 次操作，其中读取文件 '+review.reads+' 次、写入 '+review.writes+' 次。'),
+        workerWrites104(p.execution?.monitor?.checkpoint?.writes),
+        box('',h('b',null,'未确认'),' · '+review.unknown+' 次操作。成员自报的步骤仍需核对。'),
+        box('',h('b',null,'剩余步骤'),' · '+(pending.length?'按成员上次汇报列出，请自行核对范围。':'缺少未完成步骤清单，请对照原会话填写。')),
+        pending.length>0&&h('ol',null,...pending.map((item,i)=>h('li',{key:i},item.title,' · ',
+          ({active:'中断前进行中',next:'待执行',blocked:'受阻'})[item.state]))),
+        p.sessionId&&btn('查看原成员会话',()=>viewRun(sid,p),'at9-link'),
+        opts([[p.member,p.name+' · 原成员'],...candidates.map(a=>[a.id,a.name+' · 接手'])],form.target||p.member,
+          target=>edit({...form,target,reviewed:false}),'继续执行的成员')),
       op==='reassign'&&opts([['','选择接手人'],...candidates.map(a=>[a.id,a.name+' · '+a.model])],form.target||'',
         target=>edit({...form,target}),'选择接手人'),
       !['stop','pause','continue'].includes(op)&&h('textarea',{rows:3,maxLength:4000,value:form.text||'',disabled:busy,
-        'aria-label':groupOps[op],placeholder:op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
-        onChange:e=>edit({...form,text:e.target.value})}),
+        'aria-label':groupOps[op],placeholder:remaining?'只填写尚未完成的工作及交付要求（必填）':op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
+        onChange:e=>edit({...form,text:e.target.value,...remaining&&{reviewed:false}})}),
       op==='stop'?box('at9-subtle','停止此分支。已执行的工具操作和文件修改将保留。'):
         op==='pause'?box('at9-subtle','暂停本分工的后续执行。'):
         op==='continue'?box('at9-subtle','恢复本分工的后续执行。'):
         op==='supplement'?box('at9-subtle','在当前分支的下一步送达。如果本轮已结束，成员会在原分支继续处理。'):
+        remaining?box('at26-fields',
+          box('at9-subtle','确认后新建分支，保留原分工。仅转交本次填写的范围和已核验交付快照，不转发原指令或附件。新分支不能执行命令、外发或转派。'),
+          h('label',null,h('input',{type:'checkbox',checked:!!form.reviewed,disabled:busy||stale||!form.text?.trim(),
+            onChange:e=>edit({...form,reviewed:e.target.checked})}),'我已核对回执和文件，只继续上述剩余工作。')):
         box('at9-subtle',r.warning||'请先核对原会话。确认后会发起新的模型请求，并保留原分支。'),
       stale&&box('at9-error','执行状态已变化，请取消并重新选择。'),
       box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
         btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',busy||stale||
-          op==='reassign'&&!form.target||['supplement','rework'].includes(op)&&!form.text?.trim()))))
+          op==='reassign'&&!form.target||remaining&&!form.reviewed||['supplement','rework','remaining'].includes(op)&&!form.text?.trim()))))
 }
 function ExecutionDetails({sid,data,p}){
   const [ask,confirm]=useState(null),[notice,report]=useState(''),[working,wait]=useState(false)

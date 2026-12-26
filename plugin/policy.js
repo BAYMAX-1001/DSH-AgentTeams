@@ -358,6 +358,31 @@ function toolDenial(ctx,db,link,exec,switching){
       reason='中断核对仅允许本地只读检查，不能重复写入、执行命令或派发任务'
     else reason=reason||fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
   }
+  if(!reason&&link.project?.kind==='team'){
+    const source=db.get(`SELECT t.snapshot,s.member FROM group_replacements r JOIN team_session_runs s ON s.run=r.previousRun
+      JOIN threads t ON t.run=s.run AND t.id=s.thread WHERE r.run=? AND r.op='remaining'`,link.run)
+    if(source){
+      const previous=JSON.parse(source.snapshot),profiles=db.profiles(),name=exec.name
+      const denied='剩余工作仅限核对本分支资料、汇报进度及在 deliverables/remaining/ 新建交付，禁止重放原操作、外发和转派。'
+      // The replacement cannot regain a revoked permission or borrow a
+      // stronger one from the recipient. Its copied inputs stay read-only.
+      for(const id of new Set([source.member,link.agent])){
+        const before=previous.agents.find(m=>m.id===id),current=profiles.find(m=>m.id===id)
+        if(!before?.enabled||!current?.enabled||before.revision!==current.revision||
+          veto(before,name,exec.arguments)||veto(current,name,exec.arguments))reason=denied
+      }
+      if(exec.host||exec.parent?.host||!localFiles.has(name)&&name!=='group_progress')reason=denied
+      else if(localFiles.has(name)){
+        const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
+        reason=reason||fileVeto(link.root,cwd,exec.arguments)
+        if(!reason&&['write','edit'].includes(name)){
+          const file=exec.arguments?.file_path
+          if(typeof file!=='string'||!relative(link.root,resolve(cwd,file)).startsWith('deliverables'+sep+'remaining'+sep))
+            reason=denied
+        }
+      }
+    }
+  }
   const groupTool=['group_intent','group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_send','group_inbox','group_reply'].includes(exec.name)
   if(exec.name==='group_intent'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||resultTurn(exec.agent.session)))
     reason='仅限团队主会话负责人登记当前用户指令'

@@ -51,7 +51,7 @@ function deliveryArchive82(data,index){
     const key=prompt?owner.anchor:plan?plan.anchor:'file:'+item.key
     if(!folders.has(key)){
       const ack=prompt?.delivery80
-      const folder={key,prompt,title:prompt?.text||plan?.goal||'',closed:ack?.closed===true,
+      const folder={key,prompt,title:prompt?.text||plan?.goal||'',closed:ack?.closed===true&&!ack.automatic,automatic:!!ack?.automatic,
         pending:ack?.closed===false,time:prompt?.time||item.time,closedAt:ack?.closedAt}
       folders.set(key,{folder,files:new Map(),time:0})
     }

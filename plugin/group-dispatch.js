@@ -1,11 +1,13 @@
 import {randomUUID} from 'node:crypto'
-import {audit,gate,signature} from './policy.js'
+import {audit,gate,signature,veto} from './policy.js'
+import {deliveryExcerpt} from './group-history.js'
 import {need} from './store.js'
 import {currentModelReason,mainModel} from './group-model.js'
 import {SummaryAlerts} from './summary-alerts.js'
 import {checkAssignments,coordination} from './leader-coordination.js'
 import {cycleGuide} from './leader-cycle.js'
-import {checkedPoints,gapsInTurn,summaryPoints} from './summary-check.js'
+import {receiptTasks} from './leader-tasks.js'
+import {checkedPoints,gapsInTurn,pointTitles,summaryPoints} from './summary-check.js'
 
 const kind='agentteams-group-result'
 const stale='团队会话或派单已变更，请在原会话核对'
@@ -185,12 +187,14 @@ export class GroupDispatch{
       UNION ALL SELECT r.message,d.anchor FROM group_receipt_rechecks r JOIN group_dispatches d ON d.run=r.run WHERE d.session=?`,sid,sid)
       .map(r=>[r.message,r.anchor]))
     let reply,refs
+    const inputs=new Map()
     for(const event of events){
+      if(human(event))inputs.set('u:'+event.data.id,publicText(event.data))
       if(human(event)||event.type==='turn/end'||event.type==='turn/start')reply=null
       else if(notice(event)){
         const replyTo=byId.get(event.data.id)
         reply=replyTo&&{replyTo,replySources:event.data.source.deliveries||[]}
-        refs=event.data.source.checkRefs
+        refs=pointTitles(event.data.source.checkRefs,inputs)
       }else if(reply&&final(event)){
         const summaryCheck=refs?.length&&checkedPoints(refs,publicText(event.data.message))
         answers.set('a:'+event.data.message.id,summaryCheck?{...reply,summaryCheck}:reply)
@@ -323,7 +327,7 @@ export class GroupDispatch{
     const rank=batch=>batch[0].message?2:Math.max(...batch.map(r=>this.group.control.rank(r.run)))
     return ready.map(batch=>({batch,rank:rank(batch)})).sort((a,b)=>b.rank-a.rank).map(item=>item.batch)
   }
-  result(row,snap,limit){
+  result(row,snap,limit,originalLimit=limit){
     const {run,session:sid,thread,member,status}=row
     const receipt=this.group.control.summary(sid,run)
     const original=JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=? AND run=?',thread,run).snapshot)
@@ -340,8 +344,10 @@ export class GroupDispatch{
     const reason=!valid?'成员身份已变更':reply?.deleted?'交付已撤回':state==='unconfirmed'?'未确认交付':receipt.detail||receipt.label
     return {member:who.name,run,task,status:state,receipt:{accepted:receipt.accepted,state,code:receipt.code||undefined,
       toolCount:receipt.toolCount,advice:receipt.advice||undefined},
-      result:ok?reply.text.slice(0,limit):reason,
-      ...ok?{source:'m:'+reply.seq,partial:reply.text.length>limit||undefined,...this.group.media.delivery(sid,run,reply.seq)}:{}}
+      result:ok?deliveryExcerpt(reply.text,limit):reason,
+      ...ok?{source:'m:'+reply.seq,partial:reply.text.length>limit||undefined,
+        ...reply.text.length>limit&&reply.text.length<=originalLimit?{compressed:true,originalLength:reply.text.length}:{},
+        ...this.group.media.delivery(sid,run,reply.seq)}:{}}
   }
   withdrawn(sid,key){
     return !!this.db.get("SELECT 1 FROM group_marks WHERE session=? AND item=? AND json_extract(data,'$.deleted')=1",sid,key)
@@ -393,11 +399,11 @@ export class GroupDispatch{
     const queued=[...agent.inbox?.nextTurn||[],...agent.inbox?.nextStep||[]]
     for(const batch of this.pending(sid)){
       const {message,anchor,attempts}=batch[0]
-      let recheck=false,restore=false,gaps=[]
+      let recheck=false,restore=false,gaps=[],previous
       if(!batch.every(r=>r.binding===current.bindingId&&r.team===snap.id&&r.anchor===anchor))continue
       const former=batch.some(r=>r.sender!==snap.leader)
       const input=events.find(e=>human(e)&&'u:'+e.data.id===anchor)
-      if(!input||this.withdrawn(sid,anchor)){
+      if(!input||!group.workflow.replay.unchanged(sid,anchor)){
         for(const {run} of batch)db.sql("UPDATE group_dispatches SET state='cancelled' WHERE run=?",run)
         continue
       }
@@ -409,18 +415,21 @@ export class GroupDispatch{
           const state=this.group.review.continued(sid,message)?'done':outcome(events,index)
           // A textual acknowledgement does not commit a repair. Ask once
           // for an actual review, only if the same user instruction is live.
-          const {repairSource,regressionSource,cycle}=events[index].data.source
-          recheck=!!(repairSource||regressionSource||cycle)&&attempts===1&&state==='done'&&
+          previous=events[index].data.source
+          const {repairSource,regressionSource,cycle}=previous
+          const unchanged=attempts===1&&state==='done'&&!former&&!events.slice(index+1).some(human)&&
+            !group.control.isWorkStopped(sid,anchor)&&
+            [...previous.deliveries||[],...previous.followups||[]].every(key=>group.workflow.replay.unchanged(sid,key))&&
+            batch.every(r=>!group.control.isPaused(sid,r.run)&&!group.control.isStopped(sid,r.run)&&
+              !db.get('SELECT 1 FROM group_replacements WHERE previousRun=? UNION ALL SELECT 1 FROM group_main_handoffs WHERE run=?',r.run,r.run))
+          recheck=unchanged&&!!(repairSource||regressionSource||cycle)&&
             batch.every(r=>!db.get('SELECT 1 FROM group_leader_reviews WHERE run=?',r.run))&&
             (!repairSource&&!regressionSource?!!cycle:regressionSource?group.followups.regression(sid,current.bindingId,anchor,events,batch[0].run)?.source===regressionSource:
               group.followups.current(sid,current.bindingId,anchor,events).some(r=>r.source===repairSource&&r.kind==='repair'))
           // A missing point allows one summary-only turn, never a new job.
           // A steering input, outstanding decision or changed run wins.
-          if(!recheck&&!former&&attempts===1&&state==='done'&&events[index].data.source.checkRefs?.length&&
-            !events.slice(index+1).some(human)&&!group.control.isWorkStopped(sid,anchor)&&
-            batch.every(r=>r.status==='done'&&!group.control.isStopped(sid,r.run)&&
-              !db.get("SELECT 1 FROM group_leader_reviews WHERE run=? AND (action!='accept' OR nextRun IS NOT NULL)",r.run)&&
-              !db.get('SELECT 1 FROM group_replacements WHERE previousRun=? UNION ALL SELECT 1 FROM group_main_handoffs WHERE run=?',r.run,r.run))){
+          if(!recheck&&unchanged&&previous.checkRefs?.length&&
+            batch.every(r=>r.status==='done'&&!db.get("SELECT 1 FROM group_leader_reviews WHERE run=? AND (action!='accept' OR nextRun IS NOT NULL)",r.run))){
             gaps=gapsInTurn(events,index)
             recheck=gaps.length>0
           }
@@ -440,6 +449,14 @@ export class GroupDispatch{
         }else if(this.submitted.get(agent)===message&&!former)return
         else if(queued.length===1&&queued[0].id===message&&queued[0].source?.kind===kind){
           restore=true
+          // Reconstruct a pending correction from its original notice. A
+          // restart must never turn a summary-only inbox item into a review.
+          if(queued[0].source.summaryOnly){
+            const original=db.get('SELECT message FROM group_receipt_rechecks WHERE run=?',batch[0].run)
+            const index=events.findIndex(e=>notice(e)&&e.data.id===original?.message)
+            previous=index>=0&&events[index].data.source
+            if(previous?.checkRefs?.length&&!events.slice(index+1).some(human))gaps=gapsInTurn(events,index)
+          }
         }else if(attempts>=2){
           this.finish(sid,message,'failed')
           continue
@@ -469,31 +486,58 @@ export class GroupDispatch{
         this.restoring=message
         try{if(!agent.inbox.remove?.(message))return}
         finally{this.restoring=null}
+        if(queued[0].source.summaryOnly&&!gaps.length){
+          this.finish(sid,message,'done')
+          continue
+        }
         queued.length=0
       }
       if(queued.length||agent.status!=='idle')return
-      const limit=Math.floor(48000/batch.length)
+      // A compact handoff remains expandable through the original source.
+      // Retain the former allowance if this leader cannot retrieve history.
+      const full=Math.floor(48000/batch.length)
+      const limit=veto(leader,'group_history',{})?full:Math.min(5000,Math.floor(12000/batch.length))
       const request=publicText(input.data)
       const payload={anchor,request:request.slice(0,16000),...request.length>16000?{partial:true,source:anchor}:{},
-        results:batch.map(r=>this.result(r,snap,limit))}
+        results:batch.map(r=>this.result(r,snap,limit,full))}
       this.group.review.decorateNotice(payload,batch,snap,sid)
       this.group.followups.decorate(payload,sid,current.bindingId,events,snap)
-      if(!gaps.length)payload.coordination=coordination(db,sid,current.bindingId,payload)
+      if(!gaps.length){
+        payload.coordination=coordination(db,sid,current.bindingId,payload)
+        for(const conflict of payload.coordination?.conflicts||[]){
+          for(const {run} of conflict.passed){
+            const result=payload.results.find(r=>r.run===run)
+            if(result)result.actions=result.actions.filter(a=>a!=='relay')
+          }
+        }
+      }
+      if((recheck||gaps.length)&&(payload.held||
+        JSON.stringify(previous.followups||[])!==JSON.stringify(payload.followups?.map(f=>f.source)||[])||
+        JSON.stringify(previous.deliveries||[])!==JSON.stringify([...payload.results,...payload.priorResults||[]].flatMap(r=>r.source?[r.source]:[])))){
+        this.finish(sid,message,'done')
+        continue
+      }
       const points=summaryPoints(payload)
       if(gaps.length){
-        const refs=events.find(e=>notice(e)&&e.data.id===message)?.data.source.checkRefs
+        const refs=previous.checkRefs
         if(!points.length||points.length!==refs?.length||points.some((p,i)=>p.source!==refs[i].source||p.part!==refs[i].part)||
-          payload.results.some(r=>!r.source||r.partial)){
+          payload.results.some(r=>!r.source||r.partial&&!r.compressed)){
           this.finish(sid,message,'done')
           continue
         }
         payload.missingPoints=gaps
-        for(const r of payload.results)r.actions=[]
+        for(const r of payload.results){
+          r.actions=[]
+          delete r.decisionHint
+        }
+        delete payload.leaderPlan
       }
       if(points.length)payload.points=points
+      payload.leaderTasks=receiptTasks(payload)
       if(recheck&&!gaps.length)payload.reviewRequired=payload.leaderPlan?'上一轮只回复了文字，尚未提交验收判断。请核对本轮证据后作出决定。':
         '上一轮仅回复了文字，'+(payload.regression?'回归':'修复')+'尚未启动。请提交验收判断，证据不足用 ask 说明具体阻塞。'
-      const guide=(payload.coordination?'核对 coordination 的失败项、缺项、相互矛盾的证据和追加要求。lastBlocker 是成员此前自报，先核实是否仍受阻。只按 actions 处理受影响分工，保留已通过成果。':'')+
+      const guide=payload.held?'用户已暂停或取消后续操作，限汇总已有交付并说明未完成项，不得重新派发。':
+        (payload.coordination?'核对 coordination 的失败项、缺项、相互矛盾的证据和追加要求。lastBlocker 是成员此前自报，先核实是否仍受阻。只按 actions 处理受影响分工，保留已通过成果。':'')+
         (payload.followups?'followups 是已核实的本题用户追加，请逐一回答追问和补充，不照搬其他问题。':'')+
         (payload.leaderPlan?cycleGuide:
         (payload.regression?payload.regression.eligible?'用户已要求已授权成员回归。请用 group_review 核对修复证据，通过用 accept，调度器将自动交给已授权执行成员。无法核实用 ask。不要另派、重复询问或提前宣称通过。':
@@ -512,14 +556,14 @@ export class GroupDispatch{
           ...(points.length?{checkRefs:points.map(({source,part})=>({source,part}))}:{}),
           ...(gaps.length?{summaryOnly:true}:{}),
           ...(payload.followups?{followups:Object.freeze(payload.followups.map(i=>i.source))}:{}),
-          ...(payload.leaderPlan?{cycle:payload.leaderPlan.stage}:{}),
+          ...(payload.leaderPlan&&!payload.held?{cycle:payload.leaderPlan.stage}:{}),
           ...(payload.repair?.eligible?{repairSource:payload.repair.source,repairRun:payload.repair.owner}:{}),
           ...(payload.regression?.eligible?{regressionSource:payload.regression.source}:{}),
           deliveries:Object.freeze([...payload.results,...payload.priorResults||[]].flatMap(r=>r.source?[r.source]:[]))})})
       db.tx(()=>{
         if(recheck)db.sql('INSERT OR IGNORE INTO group_receipt_rechecks VALUES(?,?)',batch[0].run,message)
-        for(const r of batch)need(db.sql(`UPDATE group_dispatches SET state='sent',message=?,attempts=attempts+1
-          WHERE run=? AND state=? AND message IS ?`,id,r.run,r.state,r.message).changes,stale)
+        for(const r of batch)need(db.sql(`UPDATE group_dispatches SET state='sent',message=?,attempts=attempts+?
+          WHERE run=? AND state=? AND message IS ?`,id,restore&&gaps.length?0:1,r.run,r.state,r.message).changes,stale)
       })
       this.claimed.set(session,id)
       this.submitted.set(agent,id)

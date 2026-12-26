@@ -83,6 +83,18 @@ function leaderInbox80(data,index,currentRun){
   }
   for(const item of data.group){
     if(item.deleted||index.messages.get(item.key)!==item)continue
+    // A completed dispatch can still have concrete missing evidence. Show
+    // that obligation without offering to accept an incomplete delivery.
+    if(!item.delivery80&&item.leaderTasks?.items){
+      const card=cards.get(item.key)
+      if(card?.round?.prompt===item&&!card.plans.length)for(const task of item.leaderTasks.items){
+        if(!task.run||!visibleRuns.has(task.run)||!['blocked','waiting','paused'].includes(task.state))continue
+        const p=index.runs.get(task.run)
+        if(p?.anchor!==item.key||p.dispatchState!=='done'||p.status!=='done'||card.rows.some(row=>row.p===p))continue
+        card.attention=true
+        card.rows.push({p,label:'交付待核对',reason:task.reason,action:'查看分工',attention:true})
+      }
+    }
     if(item.delivery80&&!item.delivery80.closed){
       const card=get(item.key)
       if(card?.round?.prompt===item){

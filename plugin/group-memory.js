@@ -354,8 +354,8 @@ export class GroupMemory{
     need(Number.isSafeInteger(offset)&&offset>=0,'请提供有效的查询位置')
     const hits=this.accessible(sid,memberId,needle,trace).filter(n=>normalize(n.title+' '+n.text).includes(needle))
     const items=hits.slice(offset,offset+3).map(({meta,pinned,...row})=>{
-      trace?.knowledge(meta,row.text)
-      return row
+      const id=trace?.knowledge(meta,row.text)
+      return id&&row.text?{...row,version:meta.version,citation:trace.citation(id)}:row
     })
     return {total:hits.length,items,next:offset+3<hits.length?offset+3:undefined}
   }
@@ -404,7 +404,7 @@ export class GroupMemory{
         notes.push(item)
         original.push({...full})
         trace?.bodies?.set(item,fingerprint(row.text))
-        const publish=text=>trace?.knowledge(meta,text,item.reason)
+        const publish=text=>trace?.knowledge(meta,text,item.reason,{row:item,required})
         if(trace?.budget)trace.budget.offer(item,'knowledge',required,publish)
         else publish(item.text)
       }

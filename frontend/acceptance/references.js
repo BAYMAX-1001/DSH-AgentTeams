@@ -1,4 +1,6 @@
 const scope72=(sid,data)=>({session:sid,bindingId:data.bindingId,team:data.team})
+const referenceLabel110=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':
+  v.cited?'已引用':v.read?v.partial?'已读节选':'已读取':v.provided?'已提供摘录':v.legacy?'旧版记录，读取方式不明':'已匹配'
 function ProjectReferences({sid,data,run,anchor}){
   const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
   const [refresh,reload]=useState(0),seq=useRef(0),rows=useRef(new Map())
@@ -28,7 +30,7 @@ function ProjectReferences({sid,data,run,anchor}){
     try{
       const {detail}=await api('projectReferences',{...query,id:item.id})
       if(seq.current!==request)return
-      if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.read||detail.preview===false){
+      if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.preview){
         reload(i=>i+1)
         return
       }
@@ -48,22 +50,31 @@ function ProjectReferences({sid,data,run,anchor}){
   const items=state?.items||[],reports=state?.reports||[]
   const metrics=items.some(v=>v.status==='current')&&referenceSummary85(state?.optimization)
   const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
-  const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
+  const current=items.filter(v=>v.status==='current')
+  const count=key=>current.filter(v=>v[key]).length
   if(!items.length&&!reports.length&&!error)return null
   return h('details',{className:'at72-references',onToggle:e=>{if(e.target===e.currentTarget&&e.currentTarget.open)reload(i=>i+1)}},
-    h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
+    h('summary',null,(run?'分工':'负责人')+'资料 · 匹配 '+current.length+' · 已提供 '+count('provided')+' · 已读 '+count('read')+' · 已引用 '+count('cited')+
+      (items.length>current.length?' · 变化或失效 '+(items.length-current.length):'')+
+      (count('conflict')?' · 同名差异 '+count('conflict'):'')+
       (reports.length?' · 验收 '+reports.length+' 次':'')),
     error&&box('at9-error',error),
+    !!items.length&&box('at9-subtle','已提供指自动附带摘录。已读指工具返回正文，已引用指答复标明该版本的来源。各项可重叠。'),
     metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
       box('at9-subtle',metrics.detail)),
     state?.graph&&h(ProjectGraph94,{key:scope,model:state.graph,loading,jump,refresh:()=>reload(i=>i+1)}),
     ...items.map(v=>h('div',{key:v.id,className:'at72-reference','data-id':v.id,tabIndex:-1,
       ref:node=>{if(node)rows.current.set(v.id,node);else rows.current.delete(v.id)}},
-      box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
+      box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',referenceLabel110(v))),
       box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
-      v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
-        btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading)),
-      detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
+      v.conflict&&box('at9-error',v.conflict),
+      v.status==='current'&&v.read&&v.chars&&box('at9-subtle',[v.partial?'最近读取节选':'最近读取正文',
+        Number.isInteger(v.offset)?'偏移 '+v.offset:'',v.chars+' 字符',
+        v.repeats?'相同范围连续重读 '+v.repeats+' 次':''].filter(Boolean).join(' · ')),
+      v.status==='current'&&(v.preview?
+        btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading):
+        v.read&&span('at9-subtle','仅记录来源，未保存摘录')),
+      detail?.id===v.id&&v.status==='current'&&v.preview&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
     ...reports.map(v=>box('at9-subtle','历史交付 · '+[v.status,v.note,v.diagnosis].filter(Boolean).join(' · '))),
     btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
 }
@@ -144,7 +155,7 @@ function ProjectGraph94({model,loading,jump,refresh}){
       h('div',{className:'at94-focus','data-id':item.id,tabIndex:-1,ref:focus,'aria-live':'polite'},
         box('at9-row',h('strong',{className:'at9-fill'},layer+' · '+item.name),
           btn('跳转资料',()=>jump(item.id),'at9-link at94-jump')),
-        box('at9-subtle',[item.source,item.version,item.read?'已读取':'已定位'].filter(Boolean).join(' · ')),
+        box('at9-subtle',[item.source,item.version,referenceLabel110(item)].filter(Boolean).join(' · ')),
         span('at94-count','上游 '+up.length+' · 下游 '+down.length+(related.length?' · 名称线索 '+related.length:''))),
       links.length?box('at94-branches',...links.slice(index*size,index*size+size).map(show)):
         box('at9-subtle','当前资料暂无可见关联。'),

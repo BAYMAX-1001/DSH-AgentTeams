@@ -227,3 +227,44 @@ test('plan replay counts historical costs, but only the live revision determines
   plan.state='discarded'
   assert.equal(measure().state,'stopped')
 })
+
+test('106 completed, confirmed, automatic and reopened are distinct in review and anonymous metrics',()=>{
+  const project=run('a',{dispatchState:'done',execution:{leaderReview:{action:'accept'}}})
+  for(const [delivery80,closure,verdict] of [
+    [{closed:true,closedAt:60},'accepted','passed'],
+    [{closed:true,automatic:true,closedAt:null},'automatic','unknown'],
+    [{closed:false,state:'reopened'},'reopened','unknown'],
+    [{closed:false,state:'review'},'review','unknown']
+  ]){
+    const report=deriveReview(feed([{...prompt('x'),delivery80}],[project]),[ask('x')])
+    const row=report.rows[0],out=anonymousReview(report,true)
+    assert.deepEqual([row.state,row.closure,row.verdict],['done',closure,verdict])
+    assert.equal(out.groups[0].closures[closure],1)
+    assert.equal(out.comparison.team.accepted,Number(closure==='accepted'))
+    assert.equal(out.items[0].closure,closure)
+  }
+  const manual=deriveReview(feed([{...prompt('x'),delivery80:{closed:true,closedAt:60}}],[run('a',{dispatchState:'done'})]),[ask('x')])
+  assert.equal(manual.rows[0].verdict,'passed')
+})
+test('110 estimate only unpriced attributable calls at current rates, avoid double-counting cache',()=>{
+  const data=feed([prompt('x'),answer('ack','x'),response('a',105),answer('final','x')],[run('a',{dispatchState:'done'})])
+  const events=[ask('x'),model('ack',20,4),ask('receipt',106,'agentteams-group-result'),model('final',125,3)]
+  const bills=[{...bill(20,4,1),input:3,output:1},{...bill(125,3,null),input:2,output:1},
+    {...bill(1,10,null,'thread-a'),input:7,output:3,cacheRead:4}]
+  const review=rows=>deriveReview(data,events,rows,[{anchor:'u:x',message:'receipt'}])
+  const priced=bills.map(b=>({...b,inRate:2,outRate:3,provider:'never export provider'}))
+  const [orig]=review(bills).rows
+  assert.deepEqual([orig.costGap,orig.fee,orig.estimated],['price',null,false])
+  const projected=review(priced)
+  assert.equal(projected.rows[0].estimated,true)
+  assert.ok(Math.abs(projected.rows[0].fee-(1+30/1e6))<1e-12)
+  const out=anonymousReview({...projected,estimate:true},true)
+  assert.equal(out.groups[0].estimated,1)
+  assert.equal(out.items[0].estimated,true)
+  assert.doesNotMatch(JSON.stringify(out),/provider|inRate|outRate|thread-a/)
+  assert.deepEqual(priced.map(b=>b.fee),[1,null,null])
+  for(const bad of [{input:0},{input:null},{tokens:5},{inRate:-1},{inRate:0,outRate:0},{outRate:Infinity}]){
+    const [x]=review(priced.map((b,i)=>i===2?{...b,...bad}:b)).rows
+    assert.deepEqual([x.fee,x.estimated],[null,false])
+  }
+})

@@ -17,13 +17,14 @@ const env={...process.env,DSH_HOME:home,DSH_AGENTS_HOME:join(home,'agents'),TMP:
 // stream timeout. Keep the fast transport tests independent by default.
 const parallel=process.argv.includes('--parallel105')
 const names=['甲方组员','乙方组员','丙方组员','丁方组员']
+const remaining109=process.argv.includes('--remaining109')
 const deadlines=process.argv.includes('--deadlines')
 const idleMs=deadlines?45000:1600
 const options={env,windowsHide:true,cwd:home}
 const patch=join(home,'fixture.yml')
 const file='deliverables/probe.txt'
 const evidence='READ-EVIDENCE-9327'
-let server,host,cookie,room,leader,worker,scenario,mockError
+let server,host,cookie,room,leader,worker,scenario,mockError,receiver109
 let output=''
 
 async function listen(server){
@@ -94,6 +95,10 @@ async function bind(){
   leader=await save({kind:'agent',name:'负责人',provider:'lab',model:'coder',policy:'inherit',allowDelegate:true})
   worker=await save({kind:'agent',name:'测试成员',provider:'lab',model:'vision',policy:'custom',tools:['read','write'],retries:1})
   const ids=[leader,worker]
+  if(remaining109){
+    receiver109=await save({kind:'agent',name:'接手成员',provider:'lab',model:'vision',policy:'custom',tools:['read','write']})
+    ids.push(receiver109)
+  }
   if(parallel)for(const name of names)ids.push(await save({kind:'agent',name,provider:'lab',model:'vision',policy:'inherit'}))
   const team=await save({kind:'team',name:'续跑联测',leader,members:ids.map(id=>({id})),retries:2})
   const {workspaces}=await api('workspaceInfo')
@@ -169,6 +174,20 @@ async function respond(req,res){
     assert.ok(!s.delivered.has(id),'replayed a completed assignment')
     s.delivered.add(id)
     return end({content:'RESULT105-'+id},'stop')
+  }
+  if(s.pending109){
+    const users=messages.filter(m=>m.role==='user').map(content)
+    assert.ok(users.some(text=>text.includes(s.pending109)),'Missing reviewed remainder')
+    assert.ok(!users.some(text=>text.includes(s.task)||text.includes(continuation)),'Replayed original task')
+    assert.equal(readFileSync(join(dir(s.first),file),'utf8'),'written once')
+    if(!s.checked109++){
+      return call('read',{file_path:'shared/previous/'+file})
+    }
+    assert.ok(messages.some(m=>m.role==='tool'&&content(m).includes('written once')),'New member cannot read preserved deliverable')
+    if(s.tag==='TRANSFER109'&&s.checked109===2){
+      return call('write',{file_path:'deliverables/remaining/confirmed.md',content:'reviewed once'})
+    }
+    return end({content:'CHECKED109-'+s.tag},'stop')
   }
   const step=++s.calls
   const users=messages.filter(m=>m.role==='user').map(content)
@@ -359,6 +378,49 @@ async function run(tag,tool){
     assert.equal(r.label,tag==='TOTAL'?'团队分工总超时（15 秒）':'模型响应流空闲超时')
   }
 }
+async function recover109(tag,target){
+  await run(tag,'write')
+  const s=scenario
+  const state=await view(),p=state.projects.find(v=>v.run===s.first.run)
+  const next='REMAIN109-'+tag+' 只读核实已交付的内容并回复，不要改动原文件'+(target?'。另在新交付目录写入核对说明。':'')
+  const payload={...room,op:'remaining',run:p.run,thread:p.thread,member:worker,version:p.receipt.version,
+    confirmed:true,reviewed:true,text:next,target}
+  const control=changes=>api('groupControl',{...payload,...changes})
+  if(tag==='DRIFT'){
+    assert.ok(!p.receipt.recovery?.allowed)
+    await assert.rejects(control({}))
+    assert.equal(readFileSync(join(dir(p),file),'utf8'),'changed outside')
+    return
+  }
+  assert.ok(p.receipt.recovery?.allowed,JSON.stringify(p.receipt.recovery))
+  assert.ok(p.receipt.actions.includes('remaining'))
+  await assert.rejects(control({reviewed:false}))
+  await assert.rejects(control({confirmed:false}))
+  await assert.rejects(control({text:''}))
+  await assert.rejects(control({target:leader}))
+  if(tag==='STALE109'){
+    writeFileSync(join(dir(p),file),'changed after review')
+    await assert.rejects(control({}))
+    assert.equal(readFileSync(join(dir(p),file),'utf8'),'changed after review')
+    return
+  }
+  s.pending109=next
+  s.checked109=0
+  const results=await Promise.allSettled([control({}),control({})])
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1,results.map(v=>v.reason?.message).join(' '))
+  const {run:newRun}=results.find(r=>r.status==='fulfilled').value
+  const final=await waitFor(v=>v.projects.some(a=>a.run===newRun&&a.status==='done')&&s.receipts.length===2)
+  assert.equal(s.checked109,target?3:2)
+  const replacement=final.projects.find(v=>v.run===newRun)
+  if(target)assert.equal(readFileSync(join(dir(replacement),'deliverables/remaining/confirmed.md'),'utf8'),'reviewed once')
+  assert.equal(replacement.member,target||worker)
+  assert.equal(replacement.anchor,p.anchor)
+  assert.notEqual(replacement.thread,p.thread)
+  assert.equal(final.projects.filter(v=>v.anchor===p.anchor).length,2)
+  assert.equal(readFileSync(join(dir(p),file),'utf8'),'written once')
+  assert.ok(final.group.some(m=>m.kind==='reply'&&m.run===newRun&&m.text==='CHECKED109-'+tag))
+  console.log('Single reviewed recovery OK',target?'different member':'same member')
+}
 try{
   await install()
   await boot()
@@ -368,6 +430,13 @@ try{
     await api('save',{profile:{...profile,...options}})
   }
   if(parallel)await concurrent105()
+  else if(remaining109){
+    await recover109('WRITE')
+    await recover109('TRANSFER109',receiver109)
+    await recover109('DRIFT',receiver109)
+    await recover109('STALE109')
+    console.log('No replay after drift before or after viewing the checkpoint')
+  }
   else if(process.argv.includes('--checkpoints')){
     await run('REPORT','report')
     await run('WRITE','write')

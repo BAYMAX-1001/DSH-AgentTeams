@@ -3,9 +3,9 @@ import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
 import {assessReport} from './group-quality.js'
-import {informational,sensitive} from './completion-policy.js'
+import {informational,loginExplanation,sensitive} from './completion-policy.js'
 import {dshMode} from './group-dispatch.js'
-import {gapsFor,recheckText} from './leader-coordination.js'
+import {conflictsFor,gapsFor,recheckText} from './leader-coordination.js'
 import {mainModel} from './group-model.js'
 
 const stale='回执、原请求或分工已变化，请按当前结果向用户说明。'
@@ -83,10 +83,17 @@ export class GroupReview{
       WHERE d.session=? AND d.anchor=? AND r.action IN ('accept','review','relay') ORDER BY d.rowid`,sid,batch[0].anchor)
     const result=[]
     for(const {run} of rows){
+      if(batch.some(r=>r.run===run))continue
       const row=this.group.control.row(sid,run)
       if(row?.status!=='done'||row.team!==snap.id||row.sender!==snap.leader||row.anchor!==batch[0].anchor)continue
+      const input=this.input(row)
+      if(!input||!this.group.workflow.replay.unchanged(sid,'m:'+input.seq))continue
       const data=this.group.dispatch.result(row,snap,Math.floor(12000/rows.length))
-      if(data.status==='done')result.push(data)
+      if(data.status==='done'&&this.group.workflow.replay.unchanged(sid,data.source)){
+        const checks=this.checks(row,data,this.spec(run))
+        if(checks.length)data.checks=checks
+        result.push(data)
+      }
     }
     return result
   }
@@ -141,7 +148,7 @@ export class GroupReview{
     const restricted=sensitive.test(output)
     // A reference to deployment in prose is not an instruction. A fully
     // checked report may be closed, never forwarded or used to launch work.
-    if(restricted&&(spec.cycle||!checks.length||sensitive.test(output.replace(/部署|上线/g,''))))return choices
+    if(restricted&&(spec.cycle||!loginExplanation(request,output)&&(!checks.length||sensitive.test(output.replace(/部署|上线/g,'')))))return choices
     // Recheck references on both sides of the asynchronous model/attachment
     // lookups. A user may have removed or replaced A while B reviewed it.
     if(spec.refs?.length){
@@ -151,13 +158,14 @@ export class GroupReview{
     const verified=result.status==='done'&&checks.every(c=>c.passed===true)
     if(verified)choices.unshift('accept')
     if(restricted)return choices
+    const {binding}=this.db.get('SELECT binding FROM group_dispatches WHERE run=?',run)
+    const grant=this.db.get('SELECT mode FROM group_receipt_grants WHERE run=?',run)
+    const session=this.group.ctx.agents.get(sid)?.session
+    if(!session||!grant||grant.mode!==dshMode(this.group.ctx,session)||spec.stepwise)return choices
     if(spec.cycle){
-      const {binding}=this.db.get('SELECT binding FROM group_dispatches WHERE run=?',run)
-      const grant=this.db.get('SELECT mode FROM group_receipt_grants WHERE run=?',run)
-      const session=this.group.ctx.agents.get(sid)?.session
       const source=spec.userRepair||spec.userRegression||spec.userImpact||anchor
       const entry=this.db.get('SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=? AND anchor=? AND source=?',sid,binding,anchor,source)
-      if(!session||!grant||grant.mode!==dshMode(this.group.ctx,session)||!entry||
+      if(!entry||
         !workflow.replay.unchanged(sid,source)||!this.group.followups.automatic(sid,binding,snap)||
         (['diagnose','inspect'].includes(spec.cycle)?entry.state!=='pending':this.group.followups.regressionStopped(entry))||
         spec.userImpact&&(entry.kind!=='investigate'||entry.state!=='started'||entry.nextRun!==run))return choices
@@ -286,12 +294,22 @@ export class GroupReview{
       // A new or withdrawn human supplement invalidates the old proposal.
       // This runs again inside reservation after async catalog/media lookups.
       const events=this.group.ctx.agents.get(sid).session.snapshotEvents()
-      const live=this.group.followups.current(sid,binding,anchor,events).filter(f=>f.source!==anchor)
-      need(!decisions.some(d=>d.action==='relay')||!this.group.followups.continuationHeld(live),
-        '用户已暂停或取消后续操作，不得另行接力。')
+      const live=this.group.followups.current(sid,binding,anchor,events,true).filter(f=>f.source!==anchor)
+      need(!this.group.followups.continuationHeld(live,sid,binding,anchor,events),
+        '用户已暂停或取消后续操作，不得继续派发。')
       const reviewed=notice.source.followups||[]
       need(live.length===reviewed.length&&live.every(f=>reviewed.includes(f.source)),
         '用户已更改补充要求，请先核对受影响的分工，未提交后续任务。')
+      if(decisions.some(d=>d.action==='relay')){
+        const results=decisions.map(({run})=>{
+          const row=control.row(sid,run)
+          return {run,checks:this.checks(row,dispatch.result(row,snap,0),this.spec(run))}
+        })
+        const conflicts=conflictsFor(results,this.prior(results.map(r=>({...r,anchor})),snap,sid))
+        const disputed=new Set(conflicts.flatMap(c=>[...c.passed,...c.failed].map(r=>r.run)))
+        need(!decisions.some(d=>d.action==='relay'&&disputed.has(d.run)),
+          '同一验收条件的结论相互矛盾，请核对双方依据后处理争议项，暂不能接力。')
+      }
     }
     const tasks=[]
     for(const {run,action,member:name,reason} of decisions){

@@ -56,6 +56,10 @@ const revisionSQL=`SELECT
   (SELECT sum(revision) FROM group_user_acceptance WHERE session=?1 AND binding=?3 AND team=?2) accepted,
   (SELECT sum(version) FROM group_marks WHERE session=?1) marks,
   (SELECT sum(revision) FROM group_holds WHERE session=?1) holds,
+  (SELECT max(updatedAt) FROM group_intents WHERE session=?1 AND binding=?3) intent,
+  (SELECT json_group_array(json_array(e.run,e.id))
+     FROM team_session_runs s JOIN workspace_tool_events e ON e.run=s.run
+     WHERE s.session=?1 AND s.team=?2 AND s.kind='group' AND e.ended IS NULL) outstanding,
   (SELECT json_group_array(json_array(state,nextRun)) FROM group_addenda WHERE session=?1 AND binding=?3) follow`
 function revision(room,session,team,binding){
   const row=room.db.get(revisionSQL,{'?1':session,'?2':team,'?3':binding})

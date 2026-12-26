@@ -106,7 +106,7 @@ test('generic delivery names follow their human question and withdrawal, never t
   const [file]=(await refs('q')).items
   assert.equal(file.version,'第 1 版')
   assert.equal(file.reason,'原问题匹配')
-  assert.equal(file.read,true)
+  assert.ok(file.provided&&!file.read)
   await g.mark({...identity,key:first.key,op:'delete',version:first.version,confirmed:true})
   assert.doesNotMatch(prompt(),/净额|通行证|设计文档\.md/)
   assert.equal((await refs('q')).items[0].status,'unavailable')

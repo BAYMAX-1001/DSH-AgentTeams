@@ -3,7 +3,6 @@ import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
 import {cycleIntent,cyclePlan,explicitRepair,impactIntent,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
-import {receiptTasks} from './leader-tasks.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
@@ -243,13 +242,19 @@ export class GroupFollowups{
     return m&&digestOf(m)===row.digest&&this.group.workflow.replay.unchanged(row.session,row.source)&&
       (!row.anchor||inputs.has(row.anchor)&&this.group.workflow.replay.unchanged(row.session,row.anchor))
   }
-  current(sid,binding,anchor,events){
+  current(sid,binding,anchor,events,includeQuestions=false){
     const inputs=humanInputs(events)
-    return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)&&
+    return this.rows(sid,binding,anchor).filter(r=>this.valid(r,inputs)&&
+      (r.state==='pending'||includeQuestions&&r.kind==='repair'&&['started','regression-cancelled'].includes(r.state)&&
+        intentOf(r,inputs.get(r.source))?.question)&&
       (!['repair','investigate'].includes(r.kind)||intentOf(r,inputs.get(r.source))?.kind===r.kind)).map(r=>{
       const text=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
+      // Starting a fix consumes its authorization, not the accompanying
+      // question. Only the question survives into later review notices.
+      if(r.state!=='pending')return {source:r.source,kind:'question',text,question:true}
       const attachmentCount=mediaOf(inputs.get(r.source)).length
       return {source:r.source,kind:r.kind,text,...attachmentCount?{attachmentCount}:{},question:intent?.question||undefined,regression:intent?.regression,
+        ...intent?.regressionOnly?{regressionOnly:true}:{},
         ...impactFields(intent),
         ...intent?.regression&&this.regressionStopped(r)?{regressionCancelled:true}:{}}
     })
@@ -347,8 +352,15 @@ export class GroupFollowups{
   }
   // A free-form continuation cannot replace a cancelled user instruction.
   // A later explicit repair/check still follows its own source and grant.
-  continuationHeld(items){
-    const latest=items.findLast(i=>['hold','cancel','repair','investigate'].includes(i.kind))
+  continuationHeld(items,sid,binding,anchor,events){
+    // A stop with several possible targets must also hold ordinary review
+    // branches. A regression-only cancellation leaves its upstream fix alone.
+    const inputs=humanInputs(events)
+    for(const row of this.rows(sid,binding)){
+      if(row.state!=='choose'||!['hold','cancel'].includes(row.kind)||!JSON.parse(row.choices).includes(anchor))continue
+      if(this.valid(row,inputs)&&!followOf(inputs.get(row.source))?.regressionOnly)return true
+    }
+    const latest=items.findLast(i=>!i.regressionOnly&&['hold','cancel','repair','investigate'].includes(i.kind))
     return latest?.kind==='hold'||latest?.kind==='cancel'
   }
   decorate(payload,sid,binding,events,snap){
@@ -359,7 +371,7 @@ export class GroupFollowups{
       const member=snap.agents.find(a=>a.id===regression.tester&&a.enabled&&a.policy!=='none')
       payload.regression={source:regression.source,member:member?.name,eligible:valid&&!!member&&this.automatic(sid,binding,snap)}
     }
-    const items=this.current(sid,binding,payload.anchor,events)
+    const items=this.current(sid,binding,payload.anchor,events,true)
     const extras=items.filter(r=>r.source!==anchor)
     if(extras.length)payload.followups=extras
     const pending=items.find(r=>r.kind==='investigate'&&r.impact)
@@ -396,9 +408,12 @@ export class GroupFollowups{
       payload.leaderPlan={stage:'review',title:'核对未完成分工',
         next:'逐项验收，保留已通过交付。缺证据退回原成员补齐，仅符合安全重试条件的临时失败可重试一次。'}
     }
-    if(this.continuationHeld(extras))for(const result of results)
-      result.actions=result.actions.filter(a=>a!=='relay')
-    payload.leaderTasks=receiptTasks(payload)
+    if(this.continuationHeld(extras,sid,binding,anchor,events)){
+      payload.held=true
+      for(const result of results)result.actions=result.actions.filter(a=>a==='accept'||a==='ask')
+      for(const step of [payload.regression,payload.repair,payload.impact])if(step)step.eligible=false
+      if(payload.leaderPlan)payload.leaderPlan.next='用户已暂停或取消后续操作，只核对已有交付。'
+    }
   }
   // Same live check for the notice, admission, and the final reservation.
   reviewedImpact({sid,binding,anchor,notice,actor,snap},decisions,session){

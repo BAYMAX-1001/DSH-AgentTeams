@@ -1,28 +1,33 @@
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
-import {finishWithoutReview} from './completion-policy.js'
+import {completionDecision} from './completion-policy.js'
+import {deliveryOperations} from './task-evidence.js'
 
 const stale='交付或团队已变化，请重新核对本次结果'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 // User acceptance belongs to a specific set of delivered runs, not a member,
 // an entire session or a file name. Superseding a run invalidates the badge.
-export function attachAcceptance(db,data){
+export function attachAcceptance(db,data,events=[]){
   const {sessionId:sid,bindingId:binding,team,group,projects}=data
   if(!binding||!group)return
   const saved=new Map(db.all('SELECT * FROM group_user_acceptance WHERE session=? AND binding=? AND team=?',sid,binding,team).map(e=>[e.anchor,e]))
-  const messages=new Map(group.map(m=>[m.key,m]))
+  const messages=new Map()
+  for(const m of group)messages.set(m.key,messages.has(m.key)?null:m)
   const rows=new Map(),plans=new Set((data.workflows||[]).map(w=>w.anchor))
   for(const p of projects){
     if(!p.anchor?.startsWith('u:')||p.kind!=='group'||plans.has(p.anchor))continue
     if(!rows.has(p.anchor))rows.set(p.anchor,[])
     rows.get(p.anchor).push(p)
   }
+  if(!rows.size)return
+  const operations=deliveryOperations(db,sid,team)
   const summaries=new Map(),blocked=new Set(),byRun=new Map(),additions=new Map()
+  const uncertain=leaderActions(events)
   for(const m of group){
-    if(m.run&&m.kind==='user')byRun.set(m.run,{input:m})
+    if(m.run&&m.kind==='user')byRun.set(m.run,byRun.has(m.run)?null:{input:m})
+    if(m.replyTo&&m.key.startsWith('a:')&&m.text?.trim())summaries.set(m.replyTo,messages.get(m.key))
     if(m.deleted)continue
-    if(m.replyTo&&m.key.startsWith('a:')&&m.text?.trim())summaries.set(m.replyTo,m)
     const f=m.followup
     if(m.mine&&f?.anchor&&!['cancelled','choose'].includes(f.state)){
       if(!additions.has(f.anchor))additions.set(f.anchor,[])
@@ -32,26 +37,60 @@ export function attachAcceptance(db,data){
   }
   for(const [anchor,items] of rows){
     const prompt=messages.get(anchor),answer=summaries.get(anchor)
-    if(!answer||!prompt?.mine||prompt.deleted||prompt.edited||blocked.has(anchor)||prompt.leaderPlan&&!prompt.leaderPlan.accepted)continue
+    if(!answer||answer.deleted||!prompt?.mine||prompt.deleted||prompt.edited||blocked.has(anchor)||prompt.leaderPlan&&!prompt.leaderPlan.accepted)continue
     const live=items.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
     if(!live.length||!live.some(p=>p.dispatchState==='done'))continue
+    if(prompt.leaderTasks?.items.some(i=>['blocked','waiting','paused'].includes(i.state)))continue
     const receipts=[]
     for(const p of live){
-      const r=p.receipt,reply=messages.get('m:'+r?.replySeq)
-      if(p.status!=='done'||p.waiting||p.summaryGap||p.quality?.status==='failed'||p.execution?.leaderReview?.action==='ask'||
+      const r=p.receipt,reply=messages.get('m:'+r?.replySeq),task=byRun.get(p.run)
+      if(p.status!=='done'||p.waiting||p.summaryGap||p.quality&&p.quality.status!=='passed'||p.execution?.leaderReview?.action==='ask'||
         p.dispatchState&&p.dispatchState!=='done'||!r?.accepted||r.state!=='done'||r.paused||r.op==='verify'||
-        !reply||reply.deleted||reply.run!==p.run||reply.agent!==p.member||reply.kind!=='reply'||!reply.text?.trim())break
-      if(byRun.has(p.run))byRun.get(p.run).reply=reply
+        !reply||reply.deleted||reply.run!==p.run||reply.agent!==p.member||reply.kind!=='reply'||!reply.text?.trim()||
+        reply.thread!==p.thread||reply.anchor!==anchor||!task||task.input.thread!==p.thread||task.input.anchor!==anchor||
+        p.dispatchState==='done'&&!answer.replySources?.includes(reply.key))break
+      task.reply=reply
       receipts.push([p.run,r.replySeq,reply.edited?reply.text:null,reply.fileVersions])
     }
     if(receipts.length!==live.length)continue
     const version=digest([anchor,prompt.text,answer.key,answer.text,answer.fileVersions,receipts.sort(([a],[b])=>a.localeCompare(b))])
     const record=saved.get(anchor),closed=!!(record?.closedAt&&record.version===version)
     // A human reopening or a superseded accepted version always wins.
-    const automatic=!record&&finishWithoutReview(prompt,answer,live,byRun,additions.get(anchor))
+    const decision=completionDecision(prompt,answer,live,byRun,additions.get(anchor),operations)
+    const priorRisk=items.some(p=>{
+      const op=operations.get(p.run)
+      return (p.receipt?.nextRun||p.execution?.leaderReview?.nextRun)&&
+        (op?.unknown||op?.written!=null||op?.tested!=null||op?.documents||p.receipt.toolCount>(op?.total||0))
+    })
+    const check=priorRisk||uncertain.has(anchor)
+    const automatic=!record&&!check&&decision.automatic
+    const reopened=record&&!record.closedAt&&record.version===version
+    const state=closed?'accepted':automatic?'automatic':reopened?'reopened':'review'
+    const reason=closed?'你已确认本次交付。':reopened?'你已重新打开本次交付。':record?'交付版本已变化，请重新核对。':
+      check?'请核对主会话或前序分工中的实际操作。':decision.reason
     prompt.delivery80={version,revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
-      ...automatic?{automatic:true}:{}}
+      kind:decision.kind,state,reason,...automatic?{automatic:true}:{}}
   }
+}
+
+// Side-branch receipts cannot attest to actions taken by the leader. Look
+// only at operation names on this turn, never tool arguments or output.
+const ordinary=new Set(['read','read_image','grep','glob','web_search','web_fetch','todo_write',
+  'group_mention','group_review','group_intent','group_history','group_read_attachment','group_knowledge',
+  'group_project','group_status','group_permissions','group_inbox'])
+function leaderActions(events){
+  const uncertain=new Set()
+  let anchor
+  for(const {type,data} of events){
+    if(type==='turn/start'||type==='turn/end')anchor=null
+    if(type==='user/message'){
+      if(data.source?.kind==='user')anchor='u:'+data.id
+      if(data.source?.kind==='agentteams-group-result')anchor=data.source.anchor
+    }
+    if(anchor&&(type==='tool/call'&&!ordinary.has(data.name)||type==='tool/result'&&(data.error||data.message?.isError)))
+      uncertain.add(anchor)
+  }
+  return uncertain
 }
 
 export async function confirmDelivery(group,p){

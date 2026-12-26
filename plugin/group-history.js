@@ -36,6 +36,36 @@ export function readHistory(items,args,anchor){
   return {messages}
 }
 
+// Keep verbatim passages, including a result or a blocker buried in the
+// middle of a long delivery. This is only a window into the original. Never
+// construct a verdict by combining words from different passages.
+export function deliveryExcerpt(text,size){
+  if(text.length<=size)return text
+  if(size<80)return text.slice(0,startOfPair(text,size))
+  const head=startOfPair(text,Math.floor(size*.38))
+  const tail=startOfPair(text,text.length-Math.floor(size*.28))
+  const room=size-head-(text.length-tail)-6
+  let fence='',gap='',result=''
+  for(const raw of text.split(/\r?\n/)){
+    const marker=/^\s*(\x60{3,}|~{3,})/u.exec(raw)?.[1]
+    if(marker){
+      if(!fence)fence=marker
+      else if(marker.startsWith(fence)&&raw.trim()===marker)fence=''
+      continue
+    }
+    if(fence||/^(?: {4}|\t|\s*>)/u.test(raw))continue
+    const line=raw.trim()
+    if(!line||line.length>room||text.slice(0,head).includes(line)||text.slice(tail).includes(line))continue
+    if(/^(?:阻塞|缺口|未完成|待确认|未覆盖|风险|限制|验收\s*\d+\s*[：:]\s*未通过)/u.test(line))gap=line
+    else if(/^(?:结论|核对结果|验证结果|交付|最终结果|测试结果|依据)[：:]/u.test(line))result=line
+  }
+  const middle=gap&&result&&gap.length+result.length+3<=room?gap+'\n…\n'+result:gap||result
+  const rest=size-(middle?middle.length+6:3)
+  const start=startOfPair(text,Math.ceil(rest*.55))
+  const end=text.length-(rest-start)
+  return [text.slice(0,start),middle,text.slice(end+Number(/[\uDC00-\uDFFF]/.test(text[end])))].filter(Boolean).join('\n…\n')
+}
+
 // Keep the dependency edge but avoid copying whole reports into every successor.
 export function prerequisite(answer,count,canRead=true){
   const text=answer.text
@@ -43,5 +73,5 @@ export function prerequisite(answer,count,canRead=true){
   // dependency budget for them, never a copy of the wider conversation.
   const size=Math.min(1200,Math.floor(3600/count))*(canRead?1:10)
   if(text.length<=size)return {text}
-  return {text:text.slice(0,startOfPair(text,size)),partial:true,...(canRead?{source:'m:'+answer.seq}:{})}
+  return {text:canRead&&text.includes('\n')?deliveryExcerpt(text,size):text.slice(0,startOfPair(text,size)),partial:true,...(canRead?{source:'m:'+answer.seq}:{})}
 }

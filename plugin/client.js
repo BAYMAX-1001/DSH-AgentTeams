@@ -1285,6 +1285,8 @@ window.__ModuleLoader__.load({
     const reviewTime=n=>Number.isFinite(n)?elapsed(n):'未知'
     const reviewTokens=n=>Number.isFinite(n)?(n>0&&n<100?'<0.01':Number((n/10000).toFixed(2)))+' 万 Token':'未上报'
     const reviewFee=n=>Number.isFinite(n)?'¥'+n.toFixed(5):'未知'
+    const closure110={automatic:'已自动收尾',accepted:'用户已验收',review:'等待用户验收',reopened:'已重新打开'}
+    const costGap110={usage:'用量不完整',price:'缺少计价记录',unmatched:'用量与账单无法逐笔核对'}
     const repeatHint60=h=>h&&[h.reads?'同一请求重复读取相同版本及范围 '+h.reads+' 次':'',
       h.dispatches?'同一成员收到相同任务文本 '+h.dispatches+' 次重复委派':'',
       '建议核对是否需要再次读取或独立复核。'].filter(Boolean).join(' · ')
@@ -1292,7 +1294,7 @@ window.__ModuleLoader__.load({
       r.workers?'成员 '+reviewTokens(r.workerTokens):null,r.summaryTokens!=null?'汇总 '+reviewTokens(r.summaryTokens):null,
       r.usage&&'输入 '+reviewTokens(r.usage.input)+'（含缓存读取 '+reviewTokens(r.usage.cacheRead)+'）',
       r.usage&&'输出 '+reviewTokens(r.usage.output),
-      '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次','估算费用 '+reviewFee(r.fee)].filter(Boolean).join(' · ')
+      '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次',(r.estimated?'含现价补估 ':'计价费用 ')+reviewFee(r.fee)+(costGap110[r.costGap]?'（'+costGap110[r.costGap]+'）':'')].filter(Boolean).join(' · ')
     function reviewCompare105(data){
       if(!data||!data.single.total&&!data.team.total)return null
       const ratio=(n,d)=>d?Math.round(n/d*1000)/10+'%（'+n+'/'+d+'）':'暂无样本'
@@ -1313,6 +1315,7 @@ window.__ModuleLoader__.load({
         hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
     }
     function ProjectReview59({profiles}){
+      const [estimate,estimateAtCurrent]=useState(false)
       const [page,turnPage]=useState(0),size=20
       const [open,toggle]=useState(false),[sessions,list]=useState([]),[selected,select]=useState('')
       const [result,show]=useState(null),[loading,load]=useState(false),[error,report]=useState('')
@@ -1325,7 +1328,7 @@ window.__ModuleLoader__.load({
         load(true);report('');show(null);inspect(false);turnPage(0)
         const op=current?'read':'list'
         api('projectReview',{op,...current&&{session:current.session,workspaceId:current.workspaceId,
-          team:current.team,bindingId:current.bindingId,details}},ctrl?.signal).then(r=>{
+          team:current.team,bindingId:current.bindingId,details,estimate}},ctrl?.signal).then(r=>{
           if(!active)return
           if(current){
             const ua=globalThis.navigator?.userAgent||''
@@ -1335,8 +1338,8 @@ window.__ModuleLoader__.load({
           else list(r.sessions)
         }).catch(e=>{if(active)report(e.message||'复盘暂时不可用')}).finally(()=>{if(active)load(false)})
         return ()=>{active=false;ctrl?.abort()}
-      },[open,current,details,rev])
-      const reset=()=>{show(null);inspect(false);report('');detail(false)}
+      },[open,current,details,rev,estimate])
+      const reset=()=>{show(null);inspect(false);report('');detail(false);estimateAtCurrent(false)}
       const json=preview&&result?JSON.stringify(result.preview,null,2):''
       function save(){
         if(!json)return
@@ -1358,25 +1361,31 @@ window.__ModuleLoader__.load({
           loading&&h('div',{role:'status'},'正在核对本机会话记录…'),
           error&&h('div',{className:'at-error',role:'alert'},error),
           !loading&&!error&&!sessions.length&&hint('暂无可复盘的团队会话。'),
+          current&&h('div',{className:'at-stack at110-pricing'},
+            check('用当前模型单价补估历史未计价请求',estimate,v=>{show(null);inspect(false);estimateAtCurrent(v)}),
+            estimate&&hint('只补估可逐笔核对的请求，缓存按输入计。保留已有费用，不改历史账本和预算。')),
           result&&box('at-stack',
+            result.rows.some(r=>r.costGap==='price')&&hint(estimate?'仍缺少单价，请在下方「模型计价与累计预算」补全后刷新。':'存在未计价请求。可在下方「模型计价与累计预算」填写单价后开启补估。'),
+            result.rows.some(r=>r.estimated)&&hint('本次复盘及导出费用含现价补估，共 '+result.rows.filter(r=>r.estimated).length+' 项需求。'),
             line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
             reviewCompare105(result.preview.comparison),
             ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
               line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
               hint('已完成 '+g.states.done+' 项 · 中位耗时 '+reviewTime(g.medianMs)+'（'+g.finishedSamples+' 项可计时） · 验收通过 '+g.passed+' 项 · 未通过 '+g.failed+' 项'),
+              g.closures&&Object.values(g.closures).some(Boolean)&&hint(Object.entries(g.closures).filter(([,n])=>n).map(([k,n])=>closure110[k]+' '+n+' 项').join(' · ')),
               hint('重试 '+g.retries+' 次 · 续跑 '+g.resumes+' 次 · 已恢复 '+g.recovered+' 项分工 · 当前告警 '+g.alerts+' 项'),
               (g.repeatReads>0||g.repeatDispatches>0)&&hint('可核对 · 重复读取 '+g.repeatReads+' 次 · 同文委派 '+g.repeatDispatches+' 次'),
               hint('每项合格交付成本 '+reviewFee(g.costPerPass)+' · '+g.unpriced+' 项费用未知'))),
-            hint('只统计明确的验收结论。缺少价格、漏报或无法归属时不推算单价。未关联的外部验收和人工耗时不计。'),
+            hint('自动收尾不计为人工验收。缺少价格、漏报或无法归属时费用显示未知。未关联的外部验收和人工耗时不计。'),
             result.rows.length>size&&line(btn('上一页',()=>turnPage(n=>n-1),'border',page===0),
               hint('需求明细 · 第 '+(page+1)+' / '+Math.ceil(result.rows.length/size)+' 页'),
               btn('下一页',()=>turnPage(n=>n+1),'border',(page+1)*size>=result.rows.length)),
             ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
-              h('summary',null,reviewStates[r.state]+(r.reworked?' · 有返工':'')+' · '+r.title),
+              h('summary',null,(closure110[r.closure]||reviewStates[r.state])+(r.reworked?' · 有返工':'')+' · '+r.title),
               hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
               hint('首次结果 '+reviewTime(r.firstMs)+' · 总耗时 '+reviewTime(r.elapsedMs)),
               r.workers>0&&hint('成员交付 '+reviewTime(r.workerMs)+' · 交付至汇总 '+reviewTime(r.summaryMs)),
-              hint(reviewTotals(r)),r.hints&&hint(repeatHint60(r.hints)),hint('验收 · '+({passed:'已通过',failed:'未通过',unknown:'无明确结论'}[r.verdict])))),
+              hint(reviewTotals(r)),r.hints&&hint(repeatHint60(r.hints)),hint(closure110[r.closure]||'验收 · '+({passed:'已通过',failed:'未通过',unknown:'无明确结论'}[r.verdict])))),
             result.rows.length>0&&line(check('附带匿名逐项数据',details,v=>{inspect(false);show(null);detail(v)}),
               btn(preview?'关闭预览':'预览脱敏报告',()=>inspect(!preview),'border at59-preview')),
             preview&&box('at-stack',hint('下方是将要保存的完整 JSON。仅下载到本机，不会上传。'),
@@ -2018,6 +2027,11 @@ window.__ModuleLoader__.load({
       .at84-checkpoint{margin-block:5px;padding-block:5px;border-block:1px solid color-mix(in srgb,currentColor 14%,transparent);font-size:12.5px;line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
       .at84-checkpoint .at55-times{color:inherit;font-size:inherit}
       .at84-checkpoint b{font-weight:600}
+      .at109-review{display:grid;gap:5px;background:var(--at9-wash);padding:9px 11px;border-radius:8px;
+        overflow-wrap:anywhere;line-height:1.6;font-size:13px;min-width:0}
+      .at109-review ol{padding-inline-start:20px;margin:0;max-height:26dvh;overflow:auto}
+      .at109-review select{min-width:0;max-width:100%}
+      .at109-review .at9-link{justify-self:start}
       .at9 .at55-log .at9-link{padding:2px 0;font-size:12.5px}
       .at9 .at55-log .at9-link:hover{text-decoration:underline;text-underline-offset:3px}
       .at55-head .ico{width:13px;height:13px}
@@ -2050,6 +2064,8 @@ window.__ModuleLoader__.load({
       .at55-activity .at55-stage{font-weight:600}
       .at55-activity .at55-quiet,.at55-activity .at55-report:not([data-state=done])[data-state]{color:light-dark(#905908,#ffc669)}
       .at55-activity :is(.at55-reports,.at55-steps){padding-block:5px}
+      .at55-activity .at107-receipts{display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 8px;padding-block:3px}
+      .at55-activity .at55-reports{max-height:min(42dvh,360px);overflow:auto;scrollbar-width:thin}
       .at55-activity .at55-report{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;margin-top:3px}
       .at55-activity time{font-size:12px;color:var(--at9-dim);font-variant-numeric:tabular-nums}
       .at55-reports .at55-report{padding:5px 8px;border-radius:6px;background:var(--at9-wash);white-space:pre-wrap}
@@ -2330,6 +2346,8 @@ window.__ModuleLoader__.load({
       .at78-member .at78-current{display:block;color:var(--at9-sea);font-weight:600;font-variant-numeric:tabular-nums}
       .at78-member .at78-update{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--at9-dim);font-size:13px}
       .at78-member .at78-quiet{display:block;font-size:12px;color:light-dark(#905908,#ffc669)}
+      .at78-member .at107-receipts{display:flex;flex-wrap:wrap;gap:1px 8px;align-items:baseline;font-size:13px}
+      .at78-member .at107-receipts time{font-size:12px;color:var(--at9-dim);font-variant-numeric:tabular-nums}
       .at78-member .at101-focus{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:650;line-height:1.5}
       .at78-member .at101-focus[data-blocked=true]{color:light-dark(#905908,#ffc669)}
       .at78-member .at101-focus+.at78-current{font-size:13px;font-weight:500}
@@ -5216,7 +5234,7 @@ window.__ModuleLoader__.load({
           const key=prompt?owner.anchor:plan?plan.anchor:'file:'+item.key
           if(!folders.has(key)){
             const ack=prompt?.delivery80
-            const folder={key,prompt,title:prompt?.text||plan?.goal||'',closed:ack?.closed===true,
+            const folder={key,prompt,title:prompt?.text||plan?.goal||'',closed:ack?.closed===true&&!ack.automatic,automatic:!!ack?.automatic,
               pending:ack?.closed===false,time:prompt?.time||item.time,closedAt:ack?.closedAt}
             folders.set(key,{folder,files:new Map(),time:0})
           }
@@ -5594,7 +5612,7 @@ window.__ModuleLoader__.load({
         const section=([folder,rows])=>h('section',{className:'at82-request',key:folder.key},
           box('at82-heading',
             h('strong',null,folder.title?roundExcerpt37(folder.title):'独立附件'),
-            box('at9-row',span('at9-subtle at9-fill',(folder.closed?'已归档':folder.pending?'待验收':'未归档')+' · '+format(folder.closedAt||folder.time)),
+            box('at9-row',span('at9-subtle at9-fill',(folder.automatic?'已自动结束':folder.closed?'已归档':folder.pending?'待验收':'未归档')+' · '+format(folder.closedAt||folder.time)),
               folder.prompt&&btn('定位需求',()=>locate43(sid,data,folder.prompt.key),'at9-link'))),
           ...rows.map(card))
         return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
@@ -6206,12 +6224,12 @@ window.__ModuleLoader__.load({
           !active&&(alert||['blocked','interrupted','failed','rejected'].includes(p.status))?
             risk?'已有工具调用，请先核对文件、外发或提交结果。未确认前不要重复执行。':monitor?.advice||'先核对执行日志和原会话，再决定是否继续。':
           alert?monitor.advice||'检查最近一次有效进展。':null
-        const last=monitor?.lastProgressAt,deadline=monitor?.deadlineAt
+        const last=monitor?.activity?.lastEffectiveAt,deadline=monitor?.deadlineAt
         return box('at59-worker',
           box('at9-row',h('strong',null,p.name||'成员'),p.execution?.label||receipt?.label||statusName(p.status),
             p.status==='approval'&&btn('处理审批',()=>openRun(sid,p),'at9-link'),
             p.sessionId&&btn('原会话 ↗',()=>viewRun(sid,p),'at9-link')),
-          box('',[monitor?.lastSuccess?'最后成功 · '+monitor.lastSuccess:null,last?'最近进展 '+tick(last):null,
+          box('',[monitor?.lastSuccess?'最后成功 · '+monitor.lastSuccess:null,last?'最近有效操作 '+tick(last):null,
             active&&deadline?(deadline>Date.now()?'剩余 '+elapsed(deadline-Date.now()):'已到预计时限，等待状态更新'):null,
             active&&!last&&!monitor?.lastSuccess?'等待进展，具体原因未知':null].filter(Boolean).join(' · ')),
           receipt?.checkpoint&&box('at9-subtle','上次中断前 · '+receipt.checkpoint.steps+' 步 · '+receipt.checkpoint.reads+' 次工具调用'),
@@ -6234,7 +6252,7 @@ window.__ModuleLoader__.load({
         const r=record
         return h('details',{className:'at59-summary',onToggle:e=>expand(e.currentTarget.open)},
           h('summary',{className:r.alerts||['attention','summaryFailed','approval'].includes(r.state)?'at59-warn':''},
-            ['执行摘要',reviewStates[r.state],r.alerts?r.alerts+' 项告警':null,r.elapsedMs!=null?elapsed(r.elapsedMs):null,
+            ['执行摘要',closure110[r.closure]||reviewStates[r.state],r.alerts?r.alerts+' 项告警':null,r.elapsedMs!=null?elapsed(r.elapsedMs):null,
             reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].filter(Boolean).join(' · ')),
           expanded&&h(React.Fragment,null,
             box('',reviewTotals(r)),
@@ -6497,7 +6515,7 @@ window.__ModuleLoader__.load({
           const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.agent===p.member&&m.text?.trim()&&index.owners.get(m.key)===round)
           const visible=p.execution?.task!==null&&!done
           const snapshot=p.execution?.task!==null&&p.progress?.at(-1)
-          const report=visible&&(latest||snapshot)
+          const report=visible&&(snapshot||latest)
           const structured=snapshot&&(snapshot.steps?.length||snapshot.blocker)&&snapshot
           const working=['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
             !['paused','stopping','replaced','stopped'].includes(p.receipt?.state)
@@ -6506,10 +6524,13 @@ window.__ModuleLoader__.load({
           const focusText=working&&structured&&progressFocus101(structured)
           const last=live&&activity.recent?.at(-1)
           const now=Date.now(),since=live&&activity.since&&now-activity.since
-          const silent=live&&activity.lastSignalAt&&now-activity.lastSignalAt
+          const silent=live&&!activity.operations&&activity.lastSignalAt&&now-activity.lastSignalAt
+          const receipts=activity?.operations&&workerReceipts107(activity)
+          const advice=live&&activity.notice&&workerAdvice107(activity,now)
+          const when=t=>t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
           const progress=live?activity.action:visible&&!activity&&(report?.text||monitor?.detail)
-          const update=live&&(report?.text?'上次汇报 · '+roundExcerpt37(report.text):
-            last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
+          const update=live&&(report?.text?'上次汇报 '+when(report.time)+' · '+roundExcerpt37(report.text):
+            !receipts&&last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
           const label=p.receipt?.label||p.execution?.label||statusName(p.status)
           const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
           const rows=trails.get(p.run)||[]
@@ -6528,13 +6549,16 @@ window.__ModuleLoader__.load({
           const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
           return h('div',{key:id,className:'at78-member'},
             h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-              'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
+              'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
               onClick:toggle},
               face(actor||{name},23),h('strong',null,name),
               span('at78-label',hint&&span('at78-task',hint),
                 live&&activity.stage&&span('at78-task',activity.stage),
-                focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},focusText),
+                focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},'成员汇报 · '+focusText),
                 live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
+                receipts&&span('at107-receipts',span('','工具回执 · '+receipts),
+                  activity.lastReceiptAt>0&&h('time',{title:format(activity.lastReceiptAt)},'更新于 '+when(activity.lastReceiptAt))),
+                advice&&span('at78-quiet',advice),
                 silent>=30000&&span('at78-quiet',elapsed(silent)+' 未收到新进展'),
                 update&&span('at78-update',update)),
               !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
@@ -6790,7 +6814,7 @@ window.__ModuleLoader__.load({
               Number.isInteger(m.attempt)&&m.attempt>0&&span('','第 '+m.attempt+' 次尝试'),
               m.activity?.steps>0&&h('span',{title:'DSH 记录的执行步数，与整体计划分开计数'},'模型执行 '+m.activity.steps+' 步'),
               clock(m.startedAt)&&span('','开始 '+clock(m.startedAt)),
-              clock(m.lastProgressAt)&&span('','最近进展 '+clock(m.lastProgressAt)),
+              clock(m.lastProgressAt)&&span('','最近进展 · 操作成功 '+clock(m.lastProgressAt)),
               !deadlineTarget(sid,data,p)&&clock(m.deadlineAt)&&span('','本次截止 '+clock(m.deadlineAt))),
             events.length>0?h('div',{className:'at55-history',role:'list','aria-label':'执行事件，最近在前',tabIndex:0},
               ...events.map((event,i)=>h('div',{className:'at55-event',role:'listitem',
@@ -6807,24 +6831,28 @@ window.__ModuleLoader__.load({
       // the persisted diagnostics, so removing a message removes its log preview.
       function workerActivity(p,m,open,clock,inMember=false){
         const a=m.activity
-        const reports=Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()).slice(-5):[]
+        const reports=open&&Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()):[]
         if(!a&&!reports.length)return null
         const now=Date.now()
         const live=a?.action&&['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
           !['paused','stopping','stopped','replaced'].includes(p.receipt?.state)
         const last=a?.recent?.at(-1)
         const since=live&&a.since&&now-a.since
-        const silent=live&&a.lastSignalAt&&now-a.lastSignalAt
-        const status={done:'完成',failed:'未成功',denied:'未获授权'}
+        const silent=live&&!a.operations&&a.lastSignalAt&&now-a.lastSignalAt
+        const receipts=a?.operations&&workerReceipts107(a)
+        const status={done:'完成',failed:'未成功',denied:'未获授权',unconfirmed:'待核对'}
         if(!open&&!live)return null
         return h('div',{className:'at55-activity','aria-label':'分工进展'},
           a?.stage&&box('at55-stage',a.stage),
           live&&box('at55-current',h('strong',null,a.action),since>=1000&&span('',' · '+elapsed(since))),
+          receipts&&box('at107-receipts',h('b',null,'工具回执'),span('',receipts),
+            clock(a.lastReceiptAt)&&h('time',{title:format(a.lastReceiptAt)},'更新于 '+clock(a.lastReceiptAt))),
+          live&&a.notice&&box('at55-quiet',workerAdvice107(a,now)),
           live&&silent>=30000&&silent<now&&box('at55-quiet','已有 '+elapsed(silent)+' 未收到新进展，尚不能确认是否卡住。'),
           !open&&last&&box('at55-note','上次操作 · '+last.label+' · '+status[last.state]),
-          open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报'),
-            ...reports.reverse().map((r,i)=>h('div',{key:i},
-              box('at55-report',h('time',null,clock(r.time)),span('',r.text)),
+          open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报 · '+reports.length+' 次'),
+            ...reports.reverse().map((r,i)=>h('div',{key:reports.length-i},
+              box('at55-report',h('time',{title:format(r.time)},clock(r.time)),span('',r.text)),
               (r.steps?.length||r.blocker)?i===0&&!inMember?workerSteps101(r,live):
                 i>0&&h('details',{className:'at101-previous'},h('summary',null,'本次汇报的步骤'),workerSteps101(r,false)):null))),
           open&&a?.recent?.length>0&&box('at55-steps',h('strong',null,'最近的工具回执'),
@@ -6855,6 +6883,23 @@ window.__ModuleLoader__.load({
           steps.length>0&&h('ol',null,...steps.map((s,i)=>h('li',{className:'at101-step','data-state':s.state,key:i},
             span('at101-state',working&&i===next?'下一步':labels[s.state]),
             span('at101-title',s.title,s.note&&s.note!==r.blocker&&h('small',null,s.note))))))
+      }
+      // A tool receipt counts executions only. Neither a shell exit nor the
+      // member's description of a milestone is an acceptance decision.
+      function workerReceipts107(a){
+        const parts=[]
+        for(const item of a.operations){
+          const counts=[]
+          for(const [key,state] of [['done','成功'],['failed','失败'],['denied','未获授权']]){
+            if(Number.isSafeInteger(item[key])&&item[key]>0)counts.push(state+' '+item[key]+' 次')
+          }
+          if(counts.length)parts.push(item.label+counts.join('，'))
+        }
+        return parts.join(' · ')
+      }
+      function workerAdvice107(a,now){
+        const wait=a.stalledSince&&now>a.stalledSince?'已有 '+elapsed(now-a.stalledSince)+' 未收到新的成功回执。':''
+        return (wait&&!a.failureStreak&&!a.blocked?wait:a.notice+'。'+wait)+(a.advice||'')
       }
       function workerCheckpoint(m){
         const {phase,completedTools,remaining,lastSuccessAt,verified,writes,reason,completed,next,at}=m.checkpoint
@@ -6992,6 +7037,7 @@ window.__ModuleLoader__.load({
           !warning&&m.advice&&box('',m.advice),
           warning&&deadlineAction(sid,data,p),
           box('at80-row',
+            r?.recovery?.allowed&&data.canPost&&btn('核对剩余工作',()=>openRun(sid,p),'at9-link at109-open'),
             btn(match?'收起核对':m.checkResults||r?.mayVerify?'核对修改':'查看执行日志',()=>setCheck(match?null:{run:p.run,version:r?.version}),'at9-link'),
             p.sessionId&&btn('查看成员会话',()=>viewRun(sid,p),'at9-link')),
           match&&box('at80-inspect',
@@ -7014,7 +7060,7 @@ window.__ModuleLoader__.load({
             const live=latest(sid)
             const proof=live?.group?.find(m=>m.key===round.anchor&&!m.deleted)?.delivery80
             if(!live?.canPost||live.team!==data.team||live.bindingId!==data.bindingId||!proof||
-              proof.revision!==ack.revision||proof.version!==ack.version)throw Error('交付已变化，请重新核对。')
+              proof.revision!==ack.revision||proof.version!==ack.version||proof.state!==ack.state)throw Error('交付已变化，请重新核对。')
             const scope={session:sid,team:data.team,bindingId:data.bindingId,op,confirmed:true}
             if(op==='rework'){
               if(!selected||ack.closed&&!ack.automatic||draft.version!==selected.receipt.version||draft.proof!==ack.version||!draft.text.trim())
@@ -7027,10 +7073,11 @@ window.__ModuleLoader__.load({
         }
         const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,text:draft?.text||''})
         return box('at80-close',box('at80-row',
-          ack.automatic?h('strong',null,'已自动结束'):ack.closed?h('strong',null,'已确认归档'):h('strong',null,'待你验收'),
+          h('strong',null,ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
           ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
             !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
           (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
+          ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
           draft&&(!ack.closed||ack.automatic)&&box('at80-feedback',
             h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},
               ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),
@@ -8661,7 +8708,7 @@ window.__ModuleLoader__.load({
         const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
           blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
           plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
-        const label=item.delivery80?(item.delivery80.automatic?'已完成':item.delivery80.closed?'已确认归档':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+        const label=item.delivery80?(item.delivery80.automatic?'已自动结束':item.delivery80.closed?'已确认归档':item.delivery80.state==='reopened'?'已重新打开':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
           confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
         const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
           review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
@@ -8685,7 +8732,8 @@ window.__ModuleLoader__.load({
             h('strong',null,taskStates97[t.state]),
             box('at9-fill',
               t.owner&&h('b',null,t.owner+' · '),t.title||'核对分工',
-              t.reason&&t.reason!==taskStates97[t.state]&&t.reason!==t.title&&box('at9-subtle',t.reason)),
+              t.reason&&t.reason!==taskStates97[t.state]&&t.reason!==t.title&&box('at9-subtle',t.reason),
+              t.next&&t.next!==t.reason&&box('at9-subtle','下一步 · '+t.next)),
             job&&box('at97-links',
               btn('查看分工',()=>inspect(job,t.id),'at9-link at97-inspect'),
               reply&&btn('查看交付',()=>locate(reply),'at9-link at93-delivery')))
@@ -9402,7 +9450,7 @@ window.__ModuleLoader__.load({
         name:'conversation.input.dock',id:'local-agent-teams',order:-20,inject:sid=>({sid})
       },Dock)
       const groupOps={supplement:'补充要求',pause:'暂停后续',continue:'继续执行',stop:'停止执行',
-        retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
+        remaining:'仅继续剩余工作',retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
       function WorkControls({sid,data,anchor,inline=false}){
         const [form,edit]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
         const work=data.workControls?.find(w=>w.anchor===anchor)
@@ -9483,6 +9531,9 @@ window.__ModuleLoader__.load({
         const [form,edit]=useState(null),[busy,working]=useState(false),[error,report]=useState('')
         const op=form?.op,lock=useRef(false)
         const candidates=replacementMembers(data,p)
+        const remaining=op==='remaining',review=r.recovery
+        const reportSteps=p.execution?.task!==null&&p.progress?.at(-1)?.steps||[]
+        const pending=reportSteps.filter(s=>s.state!=='done')
         useEffect(()=>{
           if(!command||command.run!==p.run||!data.canPost||lock.current)return
           if(command.version!==r.version||!r.actions?.includes(command.op)||!Object.hasOwn(groupOps,command.op)){
@@ -9511,31 +9562,46 @@ window.__ModuleLoader__.load({
           if(['continue','pause'].includes(op))return run({op,version:r.version})
           edit({op,version:r.version})
         }
-        const stale=form&&form.version!==r.version
+        const stale=form&&(form.version!==r.version||remaining&&!review?.allowed)
         return box('at26-fields at26-controls',
           box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
           r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
           ...(r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
           error&&box('at9-error',error),
+          !op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
           !op&&deadlineAction(sid,data,p),
           data.canPost&&!op&&box('at9-links',...(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&(a!=='reassign'||candidates.length)).map(a=>
             h('button',{key:a,type:'button',className:'at9-action at26-'+a,disabled:busy,onClick:()=>begin(a)},groupOps[a]))),
           op&&box('at26-fields',
             h('strong',null,groupOps[op]+' · '+p.name),
+            remaining&&review&&box('at109-review',
+              box('',h('b',null,'已确认'), ' · '+review.confirmed+' 次操作，其中读取文件 '+review.reads+' 次、写入 '+review.writes+' 次。'),
+              workerWrites104(p.execution?.monitor?.checkpoint?.writes),
+              box('',h('b',null,'未确认'),' · '+review.unknown+' 次操作。成员自报的步骤仍需核对。'),
+              box('',h('b',null,'剩余步骤'),' · '+(pending.length?'按成员上次汇报列出，请自行核对范围。':'缺少未完成步骤清单，请对照原会话填写。')),
+              pending.length>0&&h('ol',null,...pending.map((item,i)=>h('li',{key:i},item.title,' · ',
+                ({active:'中断前进行中',next:'待执行',blocked:'受阻'})[item.state]))),
+              p.sessionId&&btn('查看原成员会话',()=>viewRun(sid,p),'at9-link'),
+              opts([[p.member,p.name+' · 原成员'],...candidates.map(a=>[a.id,a.name+' · 接手'])],form.target||p.member,
+                target=>edit({...form,target,reviewed:false}),'继续执行的成员')),
             op==='reassign'&&opts([['','选择接手人'],...candidates.map(a=>[a.id,a.name+' · '+a.model])],form.target||'',
               target=>edit({...form,target}),'选择接手人'),
             !['stop','pause','continue'].includes(op)&&h('textarea',{rows:3,maxLength:4000,value:form.text||'',disabled:busy,
-              'aria-label':groupOps[op],placeholder:op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
-              onChange:e=>edit({...form,text:e.target.value})}),
+              'aria-label':groupOps[op],placeholder:remaining?'只填写尚未完成的工作及交付要求（必填）':op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
+              onChange:e=>edit({...form,text:e.target.value,...remaining&&{reviewed:false}})}),
             op==='stop'?box('at9-subtle','停止此分支。已执行的工具操作和文件修改将保留。'):
               op==='pause'?box('at9-subtle','暂停本分工的后续执行。'):
               op==='continue'?box('at9-subtle','恢复本分工的后续执行。'):
               op==='supplement'?box('at9-subtle','在当前分支的下一步送达。如果本轮已结束，成员会在原分支继续处理。'):
+              remaining?box('at26-fields',
+                box('at9-subtle','确认后新建分支，保留原分工。仅转交本次填写的范围和已核验交付快照，不转发原指令或附件。新分支不能执行命令、外发或转派。'),
+                h('label',null,h('input',{type:'checkbox',checked:!!form.reviewed,disabled:busy||stale||!form.text?.trim(),
+                  onChange:e=>edit({...form,reviewed:e.target.checked})}),'我已核对回执和文件，只继续上述剩余工作。')):
               box('at9-subtle',r.warning||'请先核对原会话。确认后会发起新的模型请求，并保留原分支。'),
             stale&&box('at9-error','执行状态已变化，请取消并重新选择。'),
             box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
               btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',busy||stale||
-                op==='reassign'&&!form.target||['supplement','rework'].includes(op)&&!form.text?.trim()))))
+                op==='reassign'&&!form.target||remaining&&!form.reviewed||['supplement','rework','remaining'].includes(op)&&!form.text?.trim()))))
       }
       function ExecutionDetails({sid,data,p}){
         const [ask,confirm]=useState(null),[notice,report]=useState(''),[working,wait]=useState(false)
@@ -11149,14 +11215,17 @@ window.__ModuleLoader__.load({
         }
         if(report){
           lines.push('## 阶段资料与代码关联',report.partial?'仅展示最近 200 条引用。':'共 '+report.items.length+' 条引用。')
-          for(const x of report.items)lines.push(quote([x.source,x.name,x.version,x.status==='current'?x.read?'已读':'仅定位':
+          for(const x of report.items)lines.push(quote([x.source,x.name,x.version,x.status==='current'?x.read?'已读':x.provided?'已提供':'仅定位':
             x.status==='changed'?'已变为 '+x.current:'不可用'].filter(Boolean).join(' · ')))
           for(const e of report.edges)lines.push(quote(e.from+' → '+e.to+' · '+e.kind+' · '+e.confidence))
         }
         for(const c of w.focus.changes||[]){
-          lines.push('## 变更 #'+c.seq+' · '+c.from,quote(c.note),'登记时涉及 '+c.impact.join('、'))
+          lines.push('## 用户变更 #'+c.seq+' · '+c.from,quote(c.note),'登记时涉及 '+c.impact.join('、'))
           if(c.deliverable)lines.push('预期交付物',quote(c.deliverable))
           if(c.condition)lines.push('补充验收条件',quote(c.condition))
+        }
+        for(const item of w.focus.changeImpact||[]){
+          if(item.evidence)lines.push(quote('变更 #'+item.seq+' · '+item.id+' · '+(item.state==='kept'?'核对后沿用':'待核对')+' · '+item.evidence))
         }
         lines.push('## 补充与公开回复')
         if(!items.length)lines.push('暂无公开记录。')
@@ -11181,6 +11250,7 @@ window.__ModuleLoader__.load({
         const [reviewed,markReviewed]=useState(null),[stepOption,chooseStepwise]=useState(null)
         const [feedback,advise]=useState(''),[proposal,propose]=useState(null),[sample,chooseSample]=useState(null)
         const [materials,showMaterials]=useState(null),[draftChange,changeStage]=useState(null)
+        const [assessment,assess]=useState(null)
         const stageRequest=useRef(0)
         const [previewNode,selectPreview]=useState(null)
         const previewBox=useRef(null)
@@ -11206,11 +11276,12 @@ window.__ModuleLoader__.load({
         },[focus,nav,w?.id])
         const act=async body=>{
           if(lock.current)return
-          const stepCommand=['stageChange','followStep','pauseStep','acceptStep','backStep','advanceStep','finishStep'].includes(body.op)
+          const stepCommand=['stageChange','stageCheck','notifyStage','followStep','pauseStep','acceptStep','backStep','advanceStep','finishStep'].includes(body.op)
           lock.current=true;wait(true);report('')
           try{
             const result=await api('groupWorkflow',{...body,session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
             if(body.op==='stageChange')changeStage(null)
+            if(['stageCheck','notifyStage','stageChange'].includes(body.op))assess(null)
             if(body.op==='rerun'&&(result.id!==body.id||!(result.version>body.version)))
               throw Error('未能确认重跑结果，请刷新计划查看当前进度。')
             if(stepCommand){
@@ -11635,6 +11706,71 @@ window.__ModuleLoader__.load({
             span('at9-role',count?'共 '+count+' 轮':w.archived?'未执行':'尚未开始')),
             ...roundList(rounds),historyNote))
         const stepAction=(op,extra={})=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp,...extra})
+        const requirements=()=>{
+          const history=w.requirements
+          if(!history)return null
+          const source=history.original&&data.group.find(m=>m.key===history.original&&m.mine&&!m.deleted&&!m.edited)
+          return h('details',{className:'at63-graph','data-requirement-history':''},
+            h('summary',null,'需求记录 · 用户变更 '+history.changes.length+' · 负责人建议 '+history.advice.length),
+            box('at26-fields',
+              h('strong',null,'原要求 · 计划版本 '+history.version),
+              source?box('at9-plain',source.text):box('at9-plain',w.goal),
+              ...history.tasks.map(t=>h('div',{className:'at9-subtle',key:t.id},t.id+' · '+t.task,
+                t.acceptance?.length?' · 验收条件 '+t.acceptance.join('、'):'')),
+              ...history.changes.map(c=>h('div',{className:'at63-prior',key:c.seq},
+                h('strong',null,'用户变更 #'+c.seq+' · '+c.phase+(c.planVersion?' · 计划版本 '+c.planVersion:'')),
+                box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.join('、')),
+                box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
+                c.condition&&box('at9-plain','补充验收条件 '+c.condition))),
+              history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),
+              ...history.advice.map((a,n)=>h('div',{className:'at63-prior',key:n},
+                h('strong',null,'负责人建议 · 版本 '+a.version+' · '+(a.applied?'已应用到版本 '+a.applied:'未应用')),
+                box('at9-subtle',format(a.at)+' · 调整意见 '+a.feedback),box('at9-plain',a.summary||'已生成分工预览。')))))
+        }
+        const impactView=f=>{
+          if(!f.changeImpact?.length)return null
+          const labels={recheck:'已交付，需重新核对',notify:'执行中，可提醒成员',kept:'核对后沿用',adjust:'需要调整',
+            pending:'未派发，按新要求核对',included:'变更后已派发',unaffected:'不受影响',blocked:'请先核对分工状态'}
+          const notice={queued:'提醒已排队',sent:'提醒已提交',delivered:'提醒已送达',done:'补充已处理',cancelled:'提醒已取消'}
+          const row=it=>{
+            const t=w.tasks.find(t=>t.id===it.id),p=t&&projectOf(t,it.run)
+            const version=p?.receipt?.version
+            const change=f.changes.find(c=>c.seq===it.seq)
+            const key=JSON.stringify([w.id,w.version,f.revision,f.stamp,it.id,it.run,it.seq,version])
+            const chosen=key===assessment?.key&&assessment
+            const choose=choice=>assess({key,choice,evidence:''})
+            const send=()=>stepAction('notifyStage',{seq:it.seq,node:it.id,run:it.run,member:t.member,thread:t.thread,receiptVersion:version})
+            const check=()=>stepAction('stageCheck',{seq:it.seq,node:it.id,run:it.run,choice:chosen.choice,evidence:chosen.evidence})
+            const canEdit=f.following&&!w.held&&!w.draft.length&&f.notice!=='已归档'
+            const available=canEdit&&['recheck','adjust'].includes(it.state)
+            const remind=canEdit&&it.state==='notify'&&!it.notice&&change&&version&&p.member===t.member&&p.receipt.actions.includes('supplement')
+            return h('div',{key:it.id,className:'at63-prior','data-change-phase':it.phase,'data-change-state':it.state},
+              h('strong',null,it.id+' · '+(t.phaseTitle||t.task)),
+              box('at9-subtle',[it.seq&&'变更 #'+it.seq,who(t.member),it.notice&&it.state==='notify'?'执行中':labels[it.state],
+                it.notice&&(notice[it.notice]||'提醒状态待核对')].filter(Boolean).join(' · ')),
+              it.staleProof&&box('at9-error','交付依据有变化，请核对最新版本。'),
+              it.evidence&&box('at9-plain',it.evidence),
+              box('at9-links',p&&claim('查看分工',()=>openRun(sid,p),true),
+                !chosen&&available&&h('button',{type:'button','data-change-keep':'',className:'at9-link',disabled:pending,onClick:()=>choose('kept')},'核对后沿用'),
+                !chosen&&available&&it.state==='recheck'&&claim('标记需调整',()=>choose('adjust'),true),
+                !chosen&&remind&&claim('提醒成员',()=>choose('notify'),true),
+                !chosen&&canRevise&&it.state==='adjust'&&claim('带入调整意见',()=>{
+                  advise([change.note,change.deliverable,change.condition,it.id+' · '+it.evidence].filter(Boolean).join('\n'))
+                  propose(null)
+                  requestAnimationFrame(()=>root.current?.querySelector('.at66-proposal textarea')?.focus())
+                },true)),
+              chosen&&box('at26-fields',
+                chosen.choice==='notify'?box('at9-plain','将以下变更补充到 '+who(t.member)+' 的原分工，可能产生后续调用。无需重派。\n',
+                  [change.note,change.deliverable,change.condition].filter(Boolean).join('\n')):
+                  area('核对依据',chosen.evidence,evidence=>assess({...chosen,evidence}),300,2),
+                box('at9-links',claim('取消',()=>assess(null),true),
+                  chosen.choice==='notify'?claim('确认提醒',send):claim(chosen.choice==='kept'?'确认沿用':'确认需调整',check,false,!chosen.evidence.trim()))))
+          }
+          return h('div',{className:'at26-fields','data-change-impact':''},
+            h('strong',null,'变更影响'),box('at9-subtle','按步骤依赖核对。沿用记录不代替验收，标记需调整后须核对解决才能确认本步骤。'),
+            ...f.changeImpact.map(row))
+        }
+        const pendingCheck=f=>f.changeImpact?.some(it=>it.state==='adjust'||it.staleProof)
         const stageControl=()=>{
           const f=w.focus
           if(!data.canPost||!f?.following||w.held==='本次工作已停止')return null
@@ -11642,7 +11778,7 @@ window.__ModuleLoader__.load({
           const move=(op,target)=>act({...action(op),phase:f.phase,revision:f.revision,stamp:f.stamp,...(target?{target}:{})})
           const ids=[...new Set(w.tasks.map(t=>t.phase||t.stageId||t.id))]
           const last=w.state==='done'&&!f.returning&&!f.next.length
-          const status=f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':'等待交付'
+          const status=f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
           return box('at97-stage',
             box('at9-row',h('strong',{className:'at9-fill'},'第 '+(ids.indexOf(f.phase)+1)+' / '+ids.length+' 步 · '+f.stage),
               span('at9-role',status)),
@@ -11685,9 +11821,9 @@ window.__ModuleLoader__.load({
           const editing=draftChange?.id===w.id&&draftChange.phase===f.phase?draftChange:null
           const set=(key,value)=>changeStage({...editing,[key]:value})
           const impact=f.impact?.slice(1)||[]
-          const status=!f.following?'已暂停归入':f.accepted?'已验收':f.ready?'待验收':'等待交付'
+          const status=!f.following?'已暂停归入':f.accepted?'已验收':f.ready?'待验收':pendingCheck(f)?'需核对变更':'等待交付'
           const hint=!f.following?'新消息暂不归入，已启动的任务继续执行。后续步骤仍需验收并明确推进。':
-            f.accepted?followHint:!f.ready?'暂停归入只影响新消息，不会启动后续步骤。':
+            f.accepted?followHint:pendingCheck(f)?'请在下方变更影响中逐项核对需调整或已变化的交付。':!f.ready?'暂停归入只影响新消息，不会启动后续步骤。':
             seen?'确认交付后，可在本页推进或通过主会话发出指令。':'请展开验收单，核对后再确认最新交付。'
           return box('at26-fields at-step-review',
             box('at9-row',h('strong',{className:'at9-fill'},'验收文件 · '+status),
@@ -11709,15 +11845,16 @@ window.__ModuleLoader__.load({
                 summary.drift&&box('at9-error','与上次验收时的资料不一致，请核对受影响的步骤。'),
                 summary.partial&&box('at9-error','仅列出最近 200 条引用，其余请在分工资料中核对。'),
                 ...summary.items.map(x=>h('div',{key:x.id,className:'at9-plain'},x.name,' · ',x.version,
-                  x.status==='changed'?' → '+x.current:x.status==='current'?x.read?' · 已读':' · 仅定位':'')),
+                  x.status==='changed'?' → '+x.current:x.status==='current'?x.read?' · 已读':x.provided?' · 已提供':' · 仅定位':'')),
                 ...summary.edges.map((e,i)=>h('div',{key:i,className:'at9-subtle'},e.from,' → ',e.to,' · ',e.kind,' · ',e.confidence))),
               f.changes?.length>0&&h('details',null,h('summary',null,'需求变更 · '+f.changes.length),
                 ...f.changes.map(c=>h('div',{className:'at9-plain',key:c.seq},'#'+c.seq+' · '+c.from+' · '+format(c.at)+'\n'+
                   [c.note,c.deliverable&&'交付 '+c.deliverable,c.condition&&'核对 '+c.condition].filter(Boolean).join('\n')))),
+              impactView(f),
               editing&&box('at26-fields',area('变更内容与原因',editing.note,v=>set('note',v),600),
                 input('预期交付物（可选）',editing.deliverable,v=>set('deliverable',v),180),
                 area('补充验收条件（可选）',editing.condition,v=>set('condition',v),300,2),
-                box('at9-subtle','保存后需重新验收，后续相关分工会收到变更。已派任务不自动重跑。'),
+                box('at9-subtle','保存后需重新验收，后续相关分工按权限获取变更。已派任务不会重跑，可单独提醒执行中的成员。'),
                 box('at9-links',claim('取消变更',()=>changeStage(null),true),
                   claim('保存变更',()=>stepAction('stageChange',{note:editing.note,condition:editing.condition,deliverable:editing.deliverable}),false,!editing.note.trim())))),
             ...files.map(item=>h(DeliveryFiles,{key:item.key,sid,data,item})),
@@ -11833,7 +11970,7 @@ window.__ModuleLoader__.load({
               proposal&&claim('放弃预览',()=>propose(null),true)),
             stale&&box('at9-error','原计划已变化，请重新生成。'),
             revised&&box('at26-fields',
-              h('strong',null,proposal.goal),proposal.summary&&box('at9-plain',proposal.summary),
+              h('strong',null,'负责人建议 · 尚未应用'),box('at9-plain',proposal.goal),proposal.summary&&box('at9-plain',proposal.summary),
               box('at9-subtle','保留 '+retained.length+' 项已启动或受保护的分工，待执行部分调整为 '+proposal.draft.length+' 项。点选步骤查看分工。'),
               revised.stages.has(sample)?box('at26-fields',
                 claim('返回调整后总图',()=>{chooseSample(null);selectPreview(null)},true),
@@ -11857,6 +11994,7 @@ window.__ModuleLoader__.load({
           box('at9-subtle',tasks.length?'未执行的历史草案，仅供查阅。':'未执行的历史草案，旧记录没有保存步骤快照。'),execution())
         const selectedPlan=w&&box('at26-fields at42-flow',
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+          requirements(),
           !previewing&&stageControl(),
           w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
           started&&h('div',{className:'at9-subtle',role:'status'},started),
@@ -12245,7 +12383,7 @@ window.__ModuleLoader__.load({
           return ()=>cancelAnimationFrame(id)
         },[selected,match?.key,nav,open,command,jumpVisible])
         const leader=people.get(data.leader)
-        const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',retry:'重试',verify:'只读核对',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
+        const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',remaining:'继续剩余工作',retry:'重试',verify:'只读核对',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
         const state=p=>p.status==='running'?
           (p.stats?.attempt>1?'重试中':p.accepted||p.stats?.state==='running'?'执行中':'等待接单'):
           ({blocked:'受阻',interrupted:'已中断',failed:'失败',history:'历史记录'}[p.status]||statusName(p.status))
@@ -12605,6 +12743,18 @@ window.__ModuleLoader__.load({
         }
         for(const item of data.group){
           if(item.deleted||index.messages.get(item.key)!==item)continue
+          // A completed dispatch can still have concrete missing evidence. Show
+          // that obligation without offering to accept an incomplete delivery.
+          if(!item.delivery80&&item.leaderTasks?.items){
+            const card=cards.get(item.key)
+            if(card?.round?.prompt===item&&!card.plans.length)for(const task of item.leaderTasks.items){
+              if(!task.run||!visibleRuns.has(task.run)||!['blocked','waiting','paused'].includes(task.state))continue
+              const p=index.runs.get(task.run)
+              if(p?.anchor!==item.key||p.dispatchState!=='done'||p.status!=='done'||card.rows.some(row=>row.p===p))continue
+              card.attention=true
+              card.rows.push({p,label:'交付待核对',reason:task.reason,action:'查看分工',attention:true})
+            }
+          }
           if(item.delivery80&&!item.delivery80.closed){
             const card=get(item.key)
             if(card?.round?.prompt===item){
@@ -13493,8 +13643,8 @@ window.__ModuleLoader__.load({
       // Measured input size is separate from usage reported by the model provider.
       function referenceSummary85(info){
         if(!info)return
-        const {beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,lean,filtered=0,deferred=0,excerptBudget=0}=info
-        if(![beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,filtered,deferred,excerptBudget].every(n=>Number.isSafeInteger(n)&&n>=0)||
+        const {beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,lean,filtered=0,deferred=0,excerptBudget=0,reused=0}=info
+        if(![beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,filtered,deferred,excerptBudget,reused].every(n=>Number.isSafeInteger(n)&&n>=0)||
           !beforeChars||beforeChars-afterChars!==savedChars)return
         const label=savedChars?'本次资料减少 '+savedChars+' 字符':'本次资料 '+afterChars+' 字符'
         const detail=[
@@ -13504,11 +13654,14 @@ window.__ModuleLoader__.load({
           deferred?'保留索引、按需读取 '+deferred+' 项正文':'',
           deferred&&excerptBudget?'自动摘录上限 '+excerptBudget+' 字符':'',
           duplicates?'合并 '+duplicates+' 处重复摘录':'',
+          reused?'同一分工沿用 '+reused+' 处已提供摘录':'',
           cacheHits+cacheMisses?'检索缓存命中 '+cacheHits+' / '+(cacheHits+cacheMisses):''
         ].filter(Boolean).join(' · ')
         if(detail)return {label,detail}
       }
       const scope72=(sid,data)=>({session:sid,bindingId:data.bindingId,team:data.team})
+      const referenceLabel110=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':
+        v.cited?'已引用':v.read?v.partial?'已读节选':'已读取':v.provided?'已提供摘录':v.legacy?'旧版记录，读取方式不明':'已匹配'
       function ProjectReferences({sid,data,run,anchor}){
         const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
         const [refresh,reload]=useState(0),seq=useRef(0),rows=useRef(new Map())
@@ -13538,7 +13691,7 @@ window.__ModuleLoader__.load({
           try{
             const {detail}=await api('projectReferences',{...query,id:item.id})
             if(seq.current!==request)return
-            if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.read||detail.preview===false){
+            if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.preview){
               reload(i=>i+1)
               return
             }
@@ -13558,22 +13711,31 @@ window.__ModuleLoader__.load({
         const items=state?.items||[],reports=state?.reports||[]
         const metrics=items.some(v=>v.status==='current')&&referenceSummary85(state?.optimization)
         const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
-        const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
+        const current=items.filter(v=>v.status==='current')
+        const count=key=>current.filter(v=>v[key]).length
         if(!items.length&&!reports.length&&!error)return null
         return h('details',{className:'at72-references',onToggle:e=>{if(e.target===e.currentTarget&&e.currentTarget.open)reload(i=>i+1)}},
-          h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
+          h('summary',null,(run?'分工':'负责人')+'资料 · 匹配 '+current.length+' · 已提供 '+count('provided')+' · 已读 '+count('read')+' · 已引用 '+count('cited')+
+            (items.length>current.length?' · 变化或失效 '+(items.length-current.length):'')+
+            (count('conflict')?' · 同名差异 '+count('conflict'):'')+
             (reports.length?' · 验收 '+reports.length+' 次':'')),
           error&&box('at9-error',error),
+          !!items.length&&box('at9-subtle','已提供指自动附带摘录。已读指工具返回正文，已引用指答复标明该版本的来源。各项可重叠。'),
           metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
             box('at9-subtle',metrics.detail)),
           state?.graph&&h(ProjectGraph94,{key:scope,model:state.graph,loading,jump,refresh:()=>reload(i=>i+1)}),
           ...items.map(v=>h('div',{key:v.id,className:'at72-reference','data-id':v.id,tabIndex:-1,
             ref:node=>{if(node)rows.current.set(v.id,node);else rows.current.delete(v.id)}},
-            box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
+            box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',referenceLabel110(v))),
             box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
-            v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
-              btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading)),
-            detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
+            v.conflict&&box('at9-error',v.conflict),
+            v.status==='current'&&v.read&&v.chars&&box('at9-subtle',[v.partial?'最近读取节选':'最近读取正文',
+              Number.isInteger(v.offset)?'偏移 '+v.offset:'',v.chars+' 字符',
+              v.repeats?'相同范围连续重读 '+v.repeats+' 次':''].filter(Boolean).join(' · ')),
+            v.status==='current'&&(v.preview?
+              btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading):
+              v.read&&span('at9-subtle','仅记录来源，未保存摘录')),
+            detail?.id===v.id&&v.status==='current'&&v.preview&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
           ...reports.map(v=>box('at9-subtle','历史交付 · '+[v.status,v.note,v.diagnosis].filter(Boolean).join(' · '))),
           btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
       }
@@ -13654,7 +13816,7 @@ window.__ModuleLoader__.load({
             h('div',{className:'at94-focus','data-id':item.id,tabIndex:-1,ref:focus,'aria-live':'polite'},
               box('at9-row',h('strong',{className:'at9-fill'},layer+' · '+item.name),
                 btn('跳转资料',()=>jump(item.id),'at9-link at94-jump')),
-              box('at9-subtle',[item.source,item.version,item.read?'已读取':'已定位'].filter(Boolean).join(' · ')),
+              box('at9-subtle',[item.source,item.version,referenceLabel110(item)].filter(Boolean).join(' · ')),
               span('at94-count','上游 '+up.length+' · 下游 '+down.length+(related.length?' · 名称线索 '+related.length:''))),
             links.length?box('at94-branches',...links.slice(index*size,index*size+size).map(show)):
               box('at9-subtle','当前资料暂无可见关联。'),
@@ -13840,7 +14002,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.105.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.110.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

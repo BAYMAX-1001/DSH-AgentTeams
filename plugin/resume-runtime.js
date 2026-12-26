@@ -143,7 +143,7 @@ export function resumeReceipt(session,events,requestId,a,options){
           m.isError!==false||m.source?.kind!=='tool'||m.source.callId!==m.toolCallId||
           event.sourceEventSeqs?.length!==1||event.sourceEventSeqs[0]!==call.started)return
         if(call.block.name==='group_progress'){
-          if(reports.has(m.toolCallId)||reports.size>=5||options.progress(call.block)!==true)return
+          if(reports.has(m.toolCallId)||options.progress(call.block)!==true)return
           reports.add(m.toolCallId)
         }
         calls.delete(m.toolCallId)

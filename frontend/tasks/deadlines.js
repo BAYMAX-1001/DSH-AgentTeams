@@ -35,7 +35,7 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         Number.isInteger(m.attempt)&&m.attempt>0&&span('','第 '+m.attempt+' 次尝试'),
         m.activity?.steps>0&&h('span',{title:'DSH 记录的执行步数，与整体计划分开计数'},'模型执行 '+m.activity.steps+' 步'),
         clock(m.startedAt)&&span('','开始 '+clock(m.startedAt)),
-        clock(m.lastProgressAt)&&span('','最近进展 '+clock(m.lastProgressAt)),
+        clock(m.lastProgressAt)&&span('','最近进展 · 操作成功 '+clock(m.lastProgressAt)),
         !deadlineTarget(sid,data,p)&&clock(m.deadlineAt)&&span('','本次截止 '+clock(m.deadlineAt))),
       events.length>0?h('div',{className:'at55-history',role:'list','aria-label':'执行事件，最近在前',tabIndex:0},
         ...events.map((event,i)=>h('div',{className:'at55-event',role:'listitem',
@@ -52,24 +52,28 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
 // the persisted diagnostics, so removing a message removes its log preview.
 function workerActivity(p,m,open,clock,inMember=false){
   const a=m.activity
-  const reports=Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()).slice(-5):[]
+  const reports=open&&Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()):[]
   if(!a&&!reports.length)return null
   const now=Date.now()
   const live=a?.action&&['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
     !['paused','stopping','stopped','replaced'].includes(p.receipt?.state)
   const last=a?.recent?.at(-1)
   const since=live&&a.since&&now-a.since
-  const silent=live&&a.lastSignalAt&&now-a.lastSignalAt
-  const status={done:'完成',failed:'未成功',denied:'未获授权'}
+  const silent=live&&!a.operations&&a.lastSignalAt&&now-a.lastSignalAt
+  const receipts=a?.operations&&workerReceipts107(a)
+  const status={done:'完成',failed:'未成功',denied:'未获授权',unconfirmed:'待核对'}
   if(!open&&!live)return null
   return h('div',{className:'at55-activity','aria-label':'分工进展'},
     a?.stage&&box('at55-stage',a.stage),
     live&&box('at55-current',h('strong',null,a.action),since>=1000&&span('',' · '+elapsed(since))),
+    receipts&&box('at107-receipts',h('b',null,'工具回执'),span('',receipts),
+      clock(a.lastReceiptAt)&&h('time',{title:format(a.lastReceiptAt)},'更新于 '+clock(a.lastReceiptAt))),
+    live&&a.notice&&box('at55-quiet',workerAdvice107(a,now)),
     live&&silent>=30000&&silent<now&&box('at55-quiet','已有 '+elapsed(silent)+' 未收到新进展，尚不能确认是否卡住。'),
     !open&&last&&box('at55-note','上次操作 · '+last.label+' · '+status[last.state]),
-    open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报'),
-      ...reports.reverse().map((r,i)=>h('div',{key:i},
-        box('at55-report',h('time',null,clock(r.time)),span('',r.text)),
+    open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报 · '+reports.length+' 次'),
+      ...reports.reverse().map((r,i)=>h('div',{key:reports.length-i},
+        box('at55-report',h('time',{title:format(r.time)},clock(r.time)),span('',r.text)),
         (r.steps?.length||r.blocker)?i===0&&!inMember?workerSteps101(r,live):
           i>0&&h('details',{className:'at101-previous'},h('summary',null,'本次汇报的步骤'),workerSteps101(r,false)):null))),
     open&&a?.recent?.length>0&&box('at55-steps',h('strong',null,'最近的工具回执'),
@@ -100,6 +104,23 @@ function workerSteps101(r,working){
     steps.length>0&&h('ol',null,...steps.map((s,i)=>h('li',{className:'at101-step','data-state':s.state,key:i},
       span('at101-state',working&&i===next?'下一步':labels[s.state]),
       span('at101-title',s.title,s.note&&s.note!==r.blocker&&h('small',null,s.note))))))
+}
+// A tool receipt counts executions only. Neither a shell exit nor the
+// member's description of a milestone is an acceptance decision.
+function workerReceipts107(a){
+  const parts=[]
+  for(const item of a.operations){
+    const counts=[]
+    for(const [key,state] of [['done','成功'],['failed','失败'],['denied','未获授权']]){
+      if(Number.isSafeInteger(item[key])&&item[key]>0)counts.push(state+' '+item[key]+' 次')
+    }
+    if(counts.length)parts.push(item.label+counts.join('，'))
+  }
+  return parts.join(' · ')
+}
+function workerAdvice107(a,now){
+  const wait=a.stalledSince&&now>a.stalledSince?'已有 '+elapsed(now-a.stalledSince)+' 未收到新的成功回执。':''
+  return (wait&&!a.failureStreak&&!a.blocked?wait:a.notice+'。'+wait)+(a.advice||'')
 }
 function workerCheckpoint(m){
   const {phase,completedTools,remaining,lastSuccessAt,verified,writes,reason,completed,next,at}=m.checkpoint

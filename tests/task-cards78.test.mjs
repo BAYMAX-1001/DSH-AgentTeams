@@ -294,3 +294,21 @@ test('member steps only expand for the selected run and never invent a progress 
   p.execution.task=null
   assert.doesNotMatch(text(render().body),/等待只读权限|更新于/)
 })
+
+test('counts, receipt time and advice stay with their worker even without a model report',()=>{
+  const {data,render}=fixture()
+  const [p]=data.projects,now=Date.now()
+  data.group=data.group.filter(m=>m.kind!=='progress'||m.run!==p.run)
+  p.execution.monitor.activity={action:'等待模型响应',lastReceiptAt:now,notice:'连续 2 次操作未成功',
+    operations:[{label:'读取',done:12,raw:'PRIVATE'},{label:'验证命令',failed:2}],advice:'请查看执行日志。'}
+  const rows=()=>by(render().body,'at78-person')
+  assert.match(text(rows()[0]),/工具回执.*读取成功 12 次.*验证命令失败 2 次.*更新于.*连续 2 次.*请查看执行日志/)
+  assert.doesNotMatch(text(rows()[0]),/PRIVATE|上次汇报/)
+  assert.doesNotMatch(text(rows()[1]),/请查看执行日志|验证命令失败/)
+  p.progress=[{text:'准备补充资料',time:now}]
+  assert.match(text(rows()[0]),/读取成功 12 次.*上次汇报.*准备补充资料/)
+  p.receipt.paused=true
+  assert.doesNotMatch(text(rows()[0]),/请查看执行日志|等待模型响应/)
+  p.execution.task=null
+  assert.doesNotMatch(text(rows()[0]),/读取成功|验证命令失败|准备补充资料/)
+})

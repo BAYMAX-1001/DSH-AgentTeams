@@ -31,11 +31,11 @@ export class TeamRoom {
   unbindWorkspace(p){return this.workspace.unbind(p)}
   openWorkspace(p){return this.workspace.open(p)}
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
-  async sessionInfo(session,run,reviewWorkspace){
+  async sessionInfo(session,run,reviewWorkspace,estimate=false){
     const result=await this.sessions.info(session,run)
     if(!run){
       const stamp=activityRevision(this,result)
-      await this.group.decorate(result,reviewWorkspace)
+      await this.group.decorate(result,reviewWorkspace,estimate)
       if(stamp)rememberActivity(this,result,stamp)
     }
     return result

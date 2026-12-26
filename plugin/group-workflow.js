@@ -329,6 +329,7 @@ export class GroupWorkflow{
     const catalog=['draft','edit','append','use','confirm','rerun','skip','suggest','applyRevision'].includes(p.op)?await this.room.runtime.catalog():null
     const {session}=await this.room.sessions.check(sid,team)
     if(!source&&p.op==='suggest')return this.revisions.suggest(p,catalog,session,signal)
+    if(!source&&p.op==='notifyStage')return this.focus.stage.notify(p,session)
     if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog)
     const result=this.db.tx(()=>{
       const r=this.group.current(sid,binding),snap=this.db.snapshot(team)
@@ -372,7 +373,7 @@ export class GroupWorkflow{
       if(!fresh)need(old?.session===sid&&old.team===team&&old.binding===binding&&old.version===p.version&&old.state!=='discarded',stale)
       if(!source&&p.op==='history')return this.revisions.history(old,p.phase)
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
-      if(!source&&['stageReport','stageChange','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
+      if(!source&&['stageReport','stageChange','stageCheck','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
         need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
         return this.focus.act(old,p,session)
       }
@@ -816,10 +817,14 @@ export class GroupWorkflow{
   decorate(data){
     data.workflows=this.list(data.sessionId,data.team)
     this.turns.decorate(data)
+    const current=new Set(this.db.all('SELECT id FROM group_workflows WHERE session=? AND team=? AND binding=?',
+      data.sessionId,data.team,data.bindingId||'').map(w=>w.id))
     for(const w of data.workflows){
       if(!w.tasks.length&&data.dispatchPolicy?.stepwise)w.stepwiseDefault=true
       const focus=this.focus.get({...w,session:data.sessionId,binding:data.bindingId||'',team:data.team})
       if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[])
+      const requirements=current.has(w.id)&&this.focus.stage.history(w,data.group||[])
+      if(requirements)w.requirements=requirements
     }
     data.workflowTemplates=this.templates(data.team)
     if(!data.workflows.length)return

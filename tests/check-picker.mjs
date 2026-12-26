@@ -161,6 +161,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             assert.equal(user.leaderTasks.items.filter(i=>i.id.includes(':point:')).length,2)
           }else assert.equal(live.group.filter(m=>m.text==='SUMMARY41-A').length,1)
           assert.ok(user.delivery80)
+          const review=await api('projectReview',{op:'read',session:to,team:child.team,bindingId:child.bindingId,workspaceId:live.workspaceId})
+          const found=review.rows.find(r=>r.key===user.key)
+          assert.equal(found.closure,user.delivery80.state)
+          assert.equal(found.verdict,found.closure==='accepted'?'passed':'unknown')
+          assert.equal(review.preview.comparison.team.accepted,Number(found.closure==='accepted'))
           if(process.argv.includes('--screenshots')){
             await read(card+".scrollIntoView({block:'center',behavior:'instant'})")
             await wait(200)
@@ -356,9 +361,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         return
       }
       const {finishFirst41}=await import('./mock.mjs')
-      for(const model of ['coder','vision'])await api('price',{provider:'lab',model,inRate:1,outRate:1})
+      const estimate110=process.argv.includes('--estimate110')
+      const rates110=async()=>{for(const model of ['coder','vision'])await api('price',{provider:'lab',model,inRate:1,outRate:1})}
+      if(!estimate110)await rates110()
       const post=tag=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
-        text:'请让报告作者执行 ASK41-'+tag+(tag==='A'&&process.argv.includes('--inbox-layout')?
+        text:'请让报告作者执行 ASK41-'+tag+(estimate110?'，查询并说明订单导出规则，只分析不修改。':tag==='A'&&process.argv.includes('--inbox-layout')?
           '，核对订单系统的网络配置、服务启动顺序以及前端筛选逻辑，并补充订单导出缺失的原因与复测报告。':''),
         requestId:'async58-'+tag})
       const waitFor=async text=>{
@@ -388,7 +395,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             await read(el+".scrollIntoView({block:'center',behavior:'instant'})")
             await wait(200)
             const clip=await read("(()=>{const b="+el+".getBoundingClientRect();return {x:b.x-8,y:b.y,width:b.width+16,height:b.height,scale:1.3}})()")
-            await writeFile('.sandbox/worker-live-'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+            await writeFile((estimate110?'.sandbox/v110-':'.sandbox/worker-live-')+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
           }
           await until(member+"?.innerText.includes('已核对知识库')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('等待模型响应')")
@@ -402,6 +409,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until(merged+"[0]?.querySelector('.at101-progress')?.innerText.includes('回归验证')")
           const steps=merged+"[0].querySelector('.at101-progress')"
           assert.equal(await read(steps+".querySelectorAll('.at101-step').length"),3)
+          await until(log+"?.querySelector('.at107-receipts')?.innerText.includes('成功 1 次')")
+          const run107=(await api('sessionInfo',{session:to})).projects.find(p=>p.status==='running')
+          const activity107=run107.execution.monitor.activity
+          assert.deepEqual(activity107.operations.map(o=>[o.kind,o.done]),[['query',1]])
+          assert.ok(activity107.lastEffectiveAt>0&&activity107.lastReportAt>0)
           await snapshot('steps',steps)
           await snapshot('log',log)
           assert.equal(await read(log+".querySelector('.at55-technical').open"),false)
@@ -410,7 +422,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await panelView('calls')
           await until("document.querySelector('.at19-live-list .at65-action')?.innerText.includes('等待模型响应')")
           finishFirst41()
-          await waitFor('SUMMARY41-A')
+          const settled107=await waitFor('SUMMARY41-A')
+          if(estimate110){
+            const ack=settled107.group.find(m=>m.mine&&m.text?.includes('ASK41-A')&&m.key.startsWith('u:')).delivery80
+            assert.equal(ack?.automatic,true,JSON.stringify(ack))
+          }
           await until("!document.querySelector('.at19-live-list .at19-root')")
           await until("!document.querySelector('.at78-member .at78-current')")
           console.log('Member progress, current model wait, confirmed tool history, privacy and completion OK')
@@ -427,6 +443,15 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             await read('(()=>{const el='+select+';el.value='+JSON.stringify(to)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
             const comp="document.querySelector('.at105-compare')"
             await until(comp+"?.clientWidth>0")
+            const pricing="document.querySelector('.at110-pricing input')"
+            if(estimate110){
+              await until("document.querySelector('.at59-review').innerText.includes('存在未计价请求')")
+              assert.equal(await read(pricing+'.checked'),false)
+              await rates110()
+              await click(pricing)
+              await until("document.querySelector('.at59-review').innerText.includes('本次复盘及导出费用含现价补估')")
+              await until(comp+"?.clientWidth>0")
+            }
             await click(comp+".querySelector('summary')")
             await until(comp+"?.innerText.includes('执行完成率')")
             await snapshot('compare',comp)
@@ -438,6 +463,17 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               assert.ok(item.averageTokens>0&&item.averageFee>0)
             }
             assert.doesNotMatch(JSON.stringify(report),/SOLO105|DIRECT105|ASK41|WORK41|PRIVATE-LOOKUP|订单导出/)
+            if(estimate110){
+              assert.equal(report.pricing,'fillMissingAtCurrentRates')
+              assert.equal(report.groups.reduce((n,g)=>n+g.estimated,0),2)
+              await click(pricing)
+              await until(comp+"?.clientWidth>0")
+              await click("document.querySelector('.at59-preview')")
+              const raw=JSON.parse(await read("document.querySelector('.at59-json').textContent"))
+              assert.equal(raw.pricing,'recorded')
+              for(const item of Object.values(raw.comparison))assert.equal(item.averageFee,null)
+              console.log('Historical estimates are opt-in and original bills remain untouched')
+            }
             console.log('Team cost comparison and anonymous preview OK')
           }
           return
@@ -1364,10 +1400,15 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const notes=refs.items.filter(v=>v.kind==='knowledge')
       console.log('Member context',refs.items.map(v=>[v.name,v.status]),refs.optimization)
       assert.deepEqual(notes.map(v=>v.name).sort(),['库存预警说明','库存预警规范'].sort())
-      assert.ok(notes.every(v=>v.read&&v.reason))
+      assert.ok(notes.every(v=>v.provided===true&&v.read===false&&v.reason))
       assert.ok(refs.optimization.duplicates>=1&&refs.optimization.savedChars>0)
       await panelView('calls')
       const chain="[...document.querySelectorAll('.at19-chain')].find(c=>c.innerText.includes('SEARCH-BUNDLE'))"
+      if(!await read('!!'+chain)){
+        await until("document.querySelector('.at19-history .at9-count')?.textContent==='1'")
+        await click("document.querySelector('.at19-history')")
+      }
+      await until(chain+"?.querySelector('.at19-root')?.clientWidth>0")
       if(await read(chain+"?.querySelector('.at19-root')?.getAttribute('aria-expanded')==='false'"))
         await click(chain+".querySelector('.at19-root')")
       const note=chain+"?.querySelector('.at65-detail .at72-references')"
@@ -1376,6 +1417,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(note+".querySelector('summary')")
       await until(note+"?.querySelector('.at85-stats')?.offsetHeight>0")
       assert.ok(await read(note+".innerText.includes('库存预警规范')"))
+      const counts=await read(note+".querySelector('summary').innerText")
+      assert.match(counts,/已提供 [1-9]/)
+      assert.match(counts,/已读 0/)
+      assert.match(counts,/已引用 0/)
       if(process.argv.includes('--screenshots')){
         await read(note+".scrollIntoView({block:'center',behavior:'instant'})")
         await writeFile('.sandbox/context85.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))

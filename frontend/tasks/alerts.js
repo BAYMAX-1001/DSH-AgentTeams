@@ -30,6 +30,7 @@ function RunAlert80({sid,data,p}){
     !warning&&m.advice&&box('',m.advice),
     warning&&deadlineAction(sid,data,p),
     box('at80-row',
+      r?.recovery?.allowed&&data.canPost&&btn('核对剩余工作',()=>openRun(sid,p),'at9-link at109-open'),
       btn(match?'收起核对':m.checkResults||r?.mayVerify?'核对修改':'查看执行日志',()=>setCheck(match?null:{run:p.run,version:r?.version}),'at9-link'),
       p.sessionId&&btn('查看成员会话',()=>viewRun(sid,p),'at9-link')),
     match&&box('at80-inspect',

@@ -36,11 +36,11 @@ export function contextOptimization(db,r,actor,topic,{anchor,run,lean}){
       return result
     }
   }
-  function report(before,after,duplicates,budget){
+  function report(before,after,duplicates,budget,reused=0){
     if(!anchor)return
     const beforeChars=chars(before),afterChars=chars(after)
     put(stats,task(r,anchor,run),{beforeChars,afterChars,savedChars:beforeChars-afterChars,
-      duplicates,cacheHits,cacheMisses,lean:!!lean,...budget?.stats()},128)
+      duplicates,cacheHits,cacheMisses,lean:!!lean,...reused&&{reused},...budget?.stats()},128)
   }
   return {memo,report}
 }
