@@ -29,27 +29,6 @@ function MentionCard({sid,node,renderFactorySlot}){
   const [issue,report]=useState('')
   // The leader's real DSH user turn and answer already render in this chat.
   if(outcome?.kind==='success'&&receipt?.mainSession===sid)return null
-  // A tester mention reserves a proposal, not a parallel member job.
-  // Keep the command prompt and bind only its own acceptance progress,
-  // including after reloading or starting another acceptance later.
-  if(outcome?.kind==='success'&&receipt?.qaAnchor&&receipt.qaId){
-    if(node.commandId&&receipt.qaAnchor!=='c:'+node.commandId)return null
-    const valid=data?.sessionId===sid&&receipt.team===data.team&&(!args?.target||args.target===receipt.target)
-    const progress=valid&&qaProgressFor(data,receipt.qaAnchor)
-    const pending=valid&&(data.qaDiscovery?.anchor===receipt.qaAnchor||data.qaDiscovery?.id===receipt.qaId)
-    const label=receipt.name||'测试工程师'
-    const submitted=valid&&!pending&&(progress?.submitted||!progress)
-    return h('article',{className:'at9 at9-message at-qa-request notranslate',lang:'zh-CN',translate:'no','aria-label':'验收请求 '+label},
-      box('at9-question',span('at9-prompt',args?.text?h(React.Fragment,null,h('b',null,'@'+label+' '),args.text):
-        node.args?.trim()||'@'+label)),
-      submitted&&h(QaSubmission,{key:JSON.stringify([sid,data.bindingId,receipt.qaAnchor,receipt.target,progress?.id]),
-        sid,data,receipt,original:args?.text,progress}),
-      progress?h(QaProgressCard,{sid,data,progress}):
-      pending?box('at9-row',span('at9-fill','等待确认验收范围与资料'),
-        btn('选择验收资料',()=>changes.dispatchEvent(new CustomEvent('qa-open',{detail:sid})),'at9-action')):
-      view.error?box('at9-error',view.error):!submitted&&box('at9-subtle',data?'此请求暂无进度记录，可在「测试与验收」查看历史报告。':'正在核对验收进度…'),
-      progress&&progress.id===data.qaDraft?.id&&h(QaReviewSlot,{sid,id:progress.id}))
-  }
   // The intervention already appears under the selected member's work.
   if(args?.op==='supplement'){
     if(outcome?.kind==='success'&&receipt?.noteId)return null

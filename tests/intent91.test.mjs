@@ -20,7 +20,7 @@ const count=f=>f.db.get('SELECT count(*) n FROM group_intents').n
 test('colloquial commands require a complete imperative and distinguish an independent test from local verification',()=>{
   assert.deepEqual(cycleIntent(problem),{kind:'repair',topic:'订单导出漏数据',regression:false})
   assert.deepEqual(cycleIntent(order),{kind:'repair',topic:'导出少了哪些订单',regression:false})
-  assert.equal(cycleIntent('订单导出漏数据，查清楚以后直接改好再让测试工程师跑回归')?.regression,true)
+  assert.equal(cycleIntent('订单导出漏数据，查清楚以后直接改好再让另一名成员跑回归')?.regression,true)
   assert.equal(followIntent(extra)?.kind,'repair')
   assert.equal(followIntent('请你查到原因后直接修复并验证。')?.kind,'repair')
   assert.equal(followIntent('查清楚以后直接改好再跑回归')?.kind,'repair')

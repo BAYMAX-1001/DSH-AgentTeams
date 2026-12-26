@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {repositoryBinding} from '../plugin/repository-binding.js'
+import {projectContext} from '../plugin/project-context.js'
 import {sessionActivity} from '../plugin/session-activity.js'
 import {fixture} from './dispatch-fixture.mjs'
 
@@ -426,4 +428,81 @@ test('automatic repair and its review share a new round, leaving the rejected ru
   assert.equal(rounds[1].tasks[0].quality.status,'failed')
   assert.equal(rounds[0].tasks[2].quality.status,'passed')
   assert.equal((await history('B')).rounds.length,1)
+})
+
+test('phase change invalidates a signature and reaches only dependent duties',async t=>{
+  const {f,plan,act,change,finish,focus,accept}=followScenario(t)
+  const draft=await act('draft',{goal:'导出',tasks:[action('one',f.a),action('two',f.b,'B',['one']),
+    action('three',f.a,'C',['two']),action('other',f.b,'D')]})
+  await act('confirm',{...draft,stepwise:true})
+  await finish(['one'])
+  await accept(await focus())
+  const first=await focus()
+  assert.deepEqual(first.impact.map(i=>i.id),['A','B','C'])
+  const record={phase:'A',revision:first.revision,stamp:first.stamp,note:'增加地区列',condition:'逐行核对',deliverable:'订单.csv'}
+  await change('stageChange',record)
+  await assert.rejects(change('stageChange',record))
+  const again=await focus()
+  assert.equal(again.accepted,false)
+  assert.notEqual(again.stamp,first.stamp)
+  assert.equal(again.changes[0].condition,record.condition)
+  const stage=f.room.group.workflow.focus.stage
+  assert.match(stage.prompt(plan(),'C'),/增加地区列/)
+  assert.equal(stage.prompt(plan(),'D'),'')
+  assert.equal((await change('stageReport',again)).stamp,'')
+  await accept(again)
+  const accepted=await focus()
+  await change('advanceStep',{phase:accepted.phase,revision:accepted.revision,stamp:accepted.stamp,target:'B'})
+  assert.equal((await focus()).phase,'B')
+  assert.equal((await focus()).changes[0].deliverable,'订单.csv')
+  assert.ok(plan().tasks.find(t=>t.id==='two').run)
+})
+
+test('repository drift invalidates both the preview and the last signature before a dependent launch',async t=>{
+  const {f,plan,act,change,finish,focus}=followScenario(t)
+  const g=f.room.group,r=g.current('main'),path=join(f.path,'src')
+  mkdirSync(path)
+  const identity={session:r.session,team:r.team,bindingId:r.bindingId}
+  const {revision}=await repositoryBinding(f.room,{...identity,op:'status'})
+  await repositoryBinding(f.room,{...identity,op:'save',confirmed:true,scope:'session',revision,path})
+  const file=join(path,'RefundDesign.md'),topic='查阅退款设计文档'
+  writeFileSync(file,'退款设计第一次')
+  const draft=await act('draft',{goal:topic,tasks:[action('analyse',f.a),action('code',f.b,'B',['analyse'])]})
+  await act('confirm',{...draft,stepwise:true})
+  f.ctx.permissionPresets={current:()=>'danger-full-access'}
+  const leader=f.db.snapshot(f.team).agents.find(a=>a.id===f.leader)
+  assert.match(projectContext(g,r,leader,topic,{session:f.main.session,anchor:plan().anchor}),/RefundDesign/)
+  await finish(['analyse'])
+  const first=await focus()
+  const before=await change('stageReport',first)
+  assert.ok(before.items.some(i=>i.name==='RefundDesign.md'&&i.read&&i.status==='current'))
+  writeFileSync(file,'退款设计第二次更新')
+  await assert.rejects(change('acceptStep',{...first,materialStamp:before.stamp}),/资料版本/)
+  const reviewed=await change('stageReport',first)
+  assert.ok(reviewed.items.some(i=>i.status==='changed'&&i.current!==i.version))
+  await change('acceptStep',{...first,materialStamp:reviewed.stamp})
+  const accepted=await focus()
+  assert.equal(accepted.accepted,true)
+  writeFileSync(file,'第三次修改，与前两次不同')
+  await change('advanceStep',{...accepted,target:'B'})
+  assert.equal((await focus()).phase,'A')
+  assert.equal((await focus()).accepted,false)
+  assert.equal(plan().tasks[1].run,undefined)
+})
+
+test('direct downstream worker receives the public parent file and no unrelated project output',async t=>{
+  const {f,plan,act,finish,focus,accept,change}=followScenario(t)
+  const draft=await act('draft',{goal:'核对订单设计文档',tasks:[action('design',f.a),action('code',f.b,'B',['design'])]})
+  await act('confirm',{...draft,stepwise:true})
+  const [task]=plan().tasks
+  const dir=join(f.db.base,'workspaces','teams',f.team,task.thread,'deliverables')
+  mkdirSync(dir,{recursive:true})
+  writeFileSync(join(dir,'scope.md'),'逐行校验订单明细')
+  await f.deliver(task,'验收文件 deliverables/scope.md')
+  const source=await focus(),report=await change('stageReport',source)
+  await change('acceptStep',{...source,materialStamp:report.stamp})
+  await change('advanceStep',{...await focus(),target:'B'})
+  await f.pending(2)
+  assert.match(f.calls[1].prompt,/逐行校验订单明细/)
+  await finish(['code'])
 })

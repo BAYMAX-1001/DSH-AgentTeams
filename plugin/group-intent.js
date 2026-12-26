@@ -49,7 +49,7 @@ function parsed(rule){
   const repair=rule.kind==='repair'
   return {kind:rule.kind,goal:labels[rule.kind],scope:rule.topic?[rule.topic]:[],regression:!!rule.regression,
     acceptance:repair?['核实根因与复现依据','提供实际修复和验证证据']:[],prohibitions:[],
-    next:repair?['定位根因','修复并验证',...rule.regression?['测试成员独立回归']:[]]:[]}
+    next:repair?['定位根因','修复并验证',...rule.regression?['执行成员独立回归']:[]]:[]}
 }
 
 // Independent of group_addenda, the only source of repair grants. A model can

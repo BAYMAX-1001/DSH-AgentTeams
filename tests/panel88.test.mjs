@@ -68,7 +68,7 @@ test('only the latest live request suggests tools and unrelated late replies can
   const file={key:'a:2',originKey:now.key,time:3,deliveries:[{name:'本轮'}]}
   const late={key:'a:1',originKey:old.key,time:4,deliveries:[{name:'旧轮'}]}
   const first=context({...room(),group:[old]})
-  assert.ok(first.browser&&first.repo&&first.notes)
+  assert.ok(!first.browser&&first.repo&&first.notes)
   const group=[old,now,file,late,{...old,key:'u:3',deleted:true}]
   const next=context({...room(),group})
   assert.equal(next.last,file)
@@ -86,7 +86,7 @@ test('current approvals, live plans, active acceptance and unread alerts survive
   assert.ok(!context({...data,workflows:[{id:'p',anchor:'w:p',draft:[{}],archived:true}]}).calls)
   for(const qa of [{qaProgress:{active:true}},{qaProgress:{tone:'hold'}},{qaDiscovery:{}},{qaDraft:{}}]){
     const view=context({...data,...qa,unread:2})
-    assert.ok(view.browser&&view.calls&&view.attention)
+    assert.ok(!view.browser&&!view.calls&&view.attention)
   }
 })
 
@@ -122,7 +122,7 @@ test('tab navigation isolates the selected view without moving focus or scrollin
   assert.equal(find(view,'data-action','overview').props['aria-pressed'],true)
   action('tools')
   view=f.pane(data)
-  assert.ok(find(view,'data-action','browser')&&find(view,'data-action','attention'))
+  assert.ok(!find(view,'data-action','browser')&&find(view,'data-action','attention'))
   assert.ok(nodes(view).some(n=>n.type==='GroupOverview'&&!n.props.active))
   action('members')
   view=f.pane(data)

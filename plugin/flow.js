@@ -357,7 +357,7 @@ export class Flow {
       let request=previous?.request||randomUUID(), attempt=previous?.attempt||0
       const inspect=!!task.inspectOnly
       if(inspect)need(groupControl&&previous?.state==='running'&&previous.request,'原任务无法确认，请核对成员会话')
-      const limits=groupControl?deadlineLimits(cfg,snap,task.acceptanceLoad):deadlineLimits({timeout:cfg.timeout},{timeout:snap.timeout})
+      const limits=groupControl?deadlineLimits(cfg,snap):deadlineLimits({timeout:cfg.timeout},{timeout:snap.timeout})
       // A supplement has its own slot, but still belongs to the original
       // assignment. Persisted work times also cover recovery after restart.
       let first=groupControl?db.get('SELECT min(started) ts FROM work_times WHERE run=?',run).ts:null

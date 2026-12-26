@@ -3,7 +3,6 @@ import {accessSync,constants,realpathSync,statSync} from 'node:fs'
 import {basename,isAbsolute,parse,relative} from 'node:path'
 import {field,need,Notice} from './store.js'
 import {homeKey} from './workspace-knowledge.js'
-import {validateTarget} from './browser-journey.js'
 
 // Preferences belong to the workspace. Execution authorization remains tied
 // to a separate, reviewed plan and cannot be edited by saving this form.
@@ -17,7 +16,11 @@ export function initLocations(db){
 export function homepage(value,optional=false){
   const url=field(value,500,optional)
   if(!url&&optional)return ''
-  try{validateTarget(url,'/home')}catch{throw new Notice('请填写本机或 HTTPS 项目首页，地址不带凭据、参数或片段。')}
+  try{
+    const u=new URL(url)
+    if(u.username||u.password||u.search||u.hash||!/^\/[a-zA-Z0-9_/-]*$/.test(u.pathname)||
+       !(u.protocol==='https:'||u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)))throw Error()
+  }catch{throw new Notice('请填写本机或 HTTPS 项目首页，地址不带凭据、参数或片段。')}
   return url
 }
 export function directory(input){
@@ -153,8 +156,6 @@ export function saveLocation(room,r,p,project){
   if(p.op==='removeLocation'){
     const id=field(p.repo,128)
     need(row.folders.some(x=>x.id===id),'仅可移除本工作区保存的本地目录')
-    need(!room.db.get("SELECT 1 FROM browser_projects WHERE json_extract(content,'$.approved.ai.repo')=? OR json_extract(content,'$.scanRepo')=?",id,id),
-      '该目录仍供已授权的验收使用，请先取消授权或确认其他项目')
     need(!room.db.get('SELECT 1 FROM session_repositories WHERE home=? AND repo=?',homeKey(r),id),'仍有会话绑定此目录，请先解除会话绑定')
     need(!room.db.get("SELECT 1 FROM workspace_resources w,json_each(w.content,'$.repos') m WHERE w.home=? AND json_extract(m.value,'$.id')=?",homeKey(r),id),
       '项目资源仍在使用此目录，请先移除仓库绑定')

@@ -1145,31 +1145,6 @@ test('ordinary chats and non-root branches never expose the team composer or pol
   assert.equal(calls.some(c=>c.action==='sessionInfo'),false)
 })
 
-test('one live exact retest mention consumes the matching receipt once, never on history render or mismatched reply',async t=>{
-  const {sid,sourceOfMention,sessionContext,calls,identity,command,remote,replies,slot}=fixture(t)
-  Object.assign(identity,{kind:'team',bindingId:'bind1',workspaceId:'ws'})
-  const claim=await sourceOfMention.matchClaim({sessionId:sid},'@小鱼 ')
-  const text='按上次已批准的用例复测'
-  let mismatch=true
-  const body=()=>JSON.parse(remote.at(-1)[1].slice(remote.at(-1)[1].indexOf(' ')))
-  Object.defineProperty(command,'outcome',{get:()=>({kind:'success',text:JSON.stringify({
-    team:'a',target:'writer',qaId:'qa1',qaAnchor:'c:test',qaIntent:'rerun',qaQuick:'live',
-    requestId:mismatch?'prior':body().requestId
-  })})})
-  replies.browserCheck=()=>({action:'execute'})
-  const actions=()=>calls.filter(c=>c.op==='quickRetest')
-  await claim.submit(text,sessionContext,[])
-  mismatch=false
-  await claim.submit('请再次测试任务列表',sessionContext,[])
-  assert.equal(actions().length,0)
-  await claim.submit(text,sessionContext,[])
-  assert.deepEqual(actions(),[{action:'browserCheck',session:sid,team:'a',bindingId:'bind1',
-    op:'quickRetest',id:'qa1',anchor:'c:test',token:'live',requestId:body().requestId}])
-  const card=slot('conversation.chat.commandview:agentteams-mention',{node:{...command,args:JSON.stringify(body())}})
-  await flush();card.render()
-  assert.equal(actions().length,1)
-})
-
 test('native @ submits exactly one command, preserves failed drafts and never opens the workbench',async t=>{
   const {sid,sourceOfMention,remote,ctx,sessionContext,calls,command}=fixture(t)
   const claim=await sourceOfMention.matchClaim({sessionId:sid},'@小鱼 ')
@@ -1188,34 +1163,6 @@ test('native @ submits exactly one command, preserves failed drafts and never op
   assert.equal(remote[0][2],files)
   assert.ok(!calls.some(c=>['teamchat','sessionPost','team','start'].includes(c.action)))
   assert.equal(ctx.sidebarRight.active(),undefined)
-})
-
-test('tester command shows the form, progress and history only on the originating message',async t=>{
-  const f=fixture(t),{slot,feed,command,calls}=f
-  const receipt={team:'a',target:'writer',name:'小鱼',qaAnchor:'c:test',qaId:'proposal'}
-  const node={...command,commandId:'test',args:JSON.stringify({target:'writer',text:'测试订单导出'}),
-    outcome:{kind:'success',text:JSON.stringify(receipt)}}
-  const render=cmd=>slot('conversation.chat.commandview:agentteams-mention',{node:cmd})
-  feed.qaDiscovery={anchor:'c:test',id:'new-proposal'}
-  const view=render(node)
-  await flush()
-  assert.match(view.render(),/@小鱼 测试订单导出.*选择验收资料/)
-  assert.doesNotMatch(view.scope.text,/没有匹配的任务记录/)
-  assert.equal(render({...node,commandId:'retry'}).render(),'')
-  feed.qaDiscovery=undefined
-  const own={anchor:'c:test',id:'qa-job',name:'小鱼',stage:'generate',plan:true,label:'正在生成',percent:51}
-  feed.qaProgress=own
-  view.render()
-  const progress=childView(f,view,'QaProgressCard')
-  const text=progress.render()
-  for(const expected of [/正在生成/,/51%/,/查看验收计划/])assert.match(text,expected)
-  feed.qaProgress={anchor:'c:later',label:'其他任务',history:[{...own,label:'已取消'}]}
-  view.render()
-  assert.match(childView(f,view,'QaProgressCard').render(),/已取消/)
-  feed.team='another-team'
-  view.render()
-  assert.equal(view.scope.nodes.some(n=>n.type?.name==='QaProgressCard'),false)
-  assert.ok(calls.every(c=>c.action==='sessionInfo'))
 })
 
 test('one shared native replay reads only the bound team, thread, run and speaker',async t=>{
@@ -1549,26 +1496,14 @@ test('a mention renumbers pasted pictures after deletion without modifying surro
   assert.equal(remote.length,1)
 })
 
-test('private requirement review requires an owner selection, prefills only an empty draft and never sends',async t=>{
+test('legacy review data can no longer inject an automated reviewer or send a message',async t=>{
   const f=workspaceFixture(t)
   const review={id:'owner',anchor:'u:1',leader:'负责人',subject:'核对范围',state:'risk',count:1,
     risks:[{step:'A',issue:'范围扩大',basis:'仅核查',suggestion:'先告知'}]}
-  f.ctx.conversation.input.for=()=>({state:{getSnapshot:()=>f.input},focus(){},
-    insertText:text=>{f.input.draft=text;return true}})
   Object.assign(f.feed,{group:[],groupDelegate:true,requirementReviews:[review]})
-  f.replies.requirementReview=()=>({text:'核对建议'})
-  const inbox=childView(f,childView(f,await f.dock(),'GroupRows'),'ReviewInbox')
-  const card=childView(f,inbox,'RequirementCard')
-  assert.match(card.scope.text,/需求审查智能体.*仅你可见.*范围扩大/)
-  assert.ok(card.find('at9-action').props.disabled)
-  card.scope.nodes.find(n=>n.type==='input').props.onChange({target:{checked:true}})
-  card.render()
-  f.input.draft='保留原文'
-  await press(card,'at9-action')
-  assert.equal(f.input.draft,'保留原文')
-  f.input.draft=''
-  await press(card,'at9-action')
-  assert.equal(f.input.draft,'核对建议')
+  const rows=childView(f,await f.dock(),'GroupRows')
+  assert.ok(!rows.scope.nodes.some(n=>n.type?.name==='ReviewInbox'))
+  assert.doesNotMatch(rows.scope.text,/需求审查智能体|范围扩大/)
   assert.equal(f.remote.length,0)
 })
 

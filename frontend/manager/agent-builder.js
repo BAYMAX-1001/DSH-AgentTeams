@@ -68,7 +68,7 @@ function AgentBuilder({models,value,update,preview,cancel}){
         placeholder:'还可以补充示例、语气、限制或交付格式',onChange:e=>change({extra:e.target.value})}))):
       box('at-stack',
         field('你希望智能体做什么？',h('textarea',{className:'at54-request',rows:6,maxLength:4000,value:requirement,
-          disabled:busy,placeholder:'例如，做一个能读设计文档和源码的测试工程师，帮我找出遗漏的测试场景。',
+          disabled:busy,placeholder:'例如，阅读会议纪要，按负责人和截止日期整理行动项。',
           onChange:e=>change({requirement:e.target.value})})),
         line(requirement.trim()?hint('可以描述工作目标、限制和希望得到的结果。'):row(hint('试试这些示例'),...agentExamples.map(([name,prompt])=>
           btn(name,()=>change({requirement:prompt}),'border',busy))),hint(requirement.length+' / 4000')),

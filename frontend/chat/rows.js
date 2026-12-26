@@ -49,10 +49,6 @@ function GroupRows({sid,root,data}){
   return h(React.Fragment,null,
     controls&&createPortal(controls,header),
     view&&stepReminder(sid,data),
-    !!data.requirementReviews?.length&&h(ReviewInbox,{sid,data}),
-    data.qaProgress&&!data.qaProgress.anchor?.startsWith('c:')&&!data.qaDraft&&
-      (data.qaProgress.active||data.qaProgress.tone==='hold'&&data.qaProgress.phase!=='cancel')&&
-      h(QaProgressCard,{sid,data,progress:data.qaProgress}),
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
       record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
         h(React.Fragment,null,span('at9-ell',preview?.loading?'正在查找历史消息…':preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),

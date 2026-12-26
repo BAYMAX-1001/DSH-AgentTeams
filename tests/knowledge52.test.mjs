@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
-import {BrowserChecks} from '../plugin/browser-check.js'
-import {readControls} from '../plugin/workspace-knowledge.js'
-import {extractDocument} from '../plugin/browser-inputs.js'
+import {extractDocument} from '../plugin/document-text.js'
+import {locations,saveLocation} from '../plugin/browser-locations.js'
 
 function fake(f,callback){
   f.ctx.llm={async *stream(input){
@@ -83,13 +82,11 @@ test('main session meter replaces repeated usage, counts true retries and omits 
 })
 test('external repository and single homepage survive restart and reject stale or invalid changes',async t=>{
   const {f,identity}=setup(t)
-  const open=()=>{
-    f.room.workspace.info=()=>({workspaces:[]})
-    return new BrowserChecks(f.room)
+  const call=async(op,p={})=>{
+    const r=f.room.group.current('main')
+    if(op!=='status')f.db.tx(()=>saveLocation(f.room,r,{...p,op}))
+    return locations(f.room,r)
   }
-  let checks=open()
-  t.after(()=>checks.close())
-  const call=(op,p={})=>checks.handle({...identity,op,...p})
   const path=join(f.path,'外部 仓库')
   mkdirSync(path)
   const params={locationVersion:'',confirmed:true,path,url:'http://localhost:4181/'}
@@ -102,9 +99,7 @@ test('external repository and single homepage survive restart and reject stale o
   const second=await call('saveLocation',{...params,url,locationVersion:first.locationVersion})
   assert.equal(second.repo,first.repo)
   assert.equal(second.repos.filter(x=>x.local).length,1)
-  await checks.close()
   await f.restart()
-  checks=open()
   const current=await call('status')
   assert.equal(current.repo,first.repo)
   assert.equal(current.homeUrl,url)
@@ -219,101 +214,4 @@ test('invalid and duplicate batches never leave partial knowledge entries',async
   await assert.rejects(act('importFiles',{files:[upload('其他.md','第二份'),ok]}),/重复/)
   assert.equal(list().length,1)
   assert.equal(f.db.get('SELECT count(*) n FROM group_documents').n,1)
-})
-test('select delivery and multi-upload inputs, model progress, immutable preview and execution, workspace controls',async t=>{
-  const {f,g,r,identity,list}=setup(t)
-  const repo=join(f.path,'app')
-  mkdirSync(repo)
-  writeFileSync(join(repo,'index.html'),'<button>首页</button><script>fetch("/api/cards")</script>')
-  writeFileSync(join(repo,'old.feature'),'Scenario: 旧回归')
-  writeFileSync(join(repo,'design.md'),'# 旧版仓库设计')
-  writeFileSync(join(repo,'unselected.test.js'),'secret unselected test')
-  f.room.workspace.info=()=>({workspaces:[{id:'repo2',name:'项目',path:repo}]})
-  g.feed=async()=>[1,2].map(n=>({key:'m:'+n,kind:'reply',run:'task-'+n,version:0,text:'',media:[{name:'设计说明.md',index:0,bytes:30}],fileVersions:[n]}))
-  g.media.download=async p=>{
-    assert.equal(p.key,'m:2')
-    assert.equal(p.run,'task-2')
-    return upload('设计说明.md','卡片设计 password=shouldBeHidden')
-  }
-  let material
-  fake(f,input=>{
-    material=input
-    return {cases:[{id:'API-1',title:'读取卡片',field:'count',steps:['打开列表']},{id:'UI-2',title:'检查主页',visible:'首页'}]}
-  })
-  const calls=[]
-  const checks=new BrowserChecks(f.room,async(config,emit)=>{
-    calls.push(config)
-    emit({root:'/api/cards',layer:'API',label:'获取列表',key:'api-list',ok:true,requests:[]})
-    emit({root:'/api/cards',layer:'UI',key:'open',label:'页面打开',ok:true,requests:[],actions:[{mode:calls.length>1?'recovered':'learned',key:'nav0',locator:{label:'菜单'}}]})
-    return {failure:'',remaining:[]}
-  })
-  t.after(()=>checks.close())
-  const call=(op,p={})=>checks.handle({...identity,op,...p})
-  await assert.rejects(call('sources',{repo:'C:/bad'}))
-  const {choices}=await call('sources',{repo:'repo2'})
-  const suggested=choices.filter(x=>x.suggested)
-  assert.equal(suggested.length,1)
-  assert.equal(suggested[0].ordinal,2)
-  const params={repo:'repo2',design:[suggested[0],upload('a.md','文档甲'),upload('b.txt','文档乙')],
-    tests:[choices.find(x=>x.name==='old.feature'),upload('data.csv','分页,正确')]}
-  const job=await call('generate',params)
-  assert.equal(job.percent,10)
-  const wait=()=>Promise.all([...checks.generations.jobs.values()].map(j=>j.done))
-  await wait()
-  const response=await call('generation',job)
-  assert.equal(response.percent,100,response.error)
-  const {plan,id}=response
-  assert.equal(plan.design.docs.length,3)
-  assert.equal(plan.design.tests.length,2)
-  assert.equal(material.documents.length,5)
-  assert.doesNotMatch(JSON.stringify(material),/shouldBeHidden|旧版仓库设计|unselected/)
-  assert.match(response.cases,/读取卡片.*打开列表.*count/s)
-  assert.deepEqual(calls,[])
-  const config={...(await call('status')).config,url:'http://localhost:4181/',auto:false}
-  const save={version:'',confirmed:true,id,hash:plan.hash,config}
-  await assert.rejects(call('save',{...save,hash:'bad'}))
-  writeFileSync(join(repo,'file.js'),'app.get("/api/new",fn)')
-  await assert.rejects(call('save',save))
-  const next=await call('generate',params)
-  await wait()
-  const ready=await call('generation',next)
-  assert.equal(ready.percent,100,ready.error)
-  const {version}=await call('save',{...save,id:next.id,hash:ready.plan.hash})
-  assert.deepEqual((await call('approved')).plan.design.cases,ready.plan.design.cases)
-  for(let i=0;i<2;i++){
-    await call('run',{version})
-    await Promise.all([...checks.jobs.values()].map(j=>j.done))
-    assert.equal((await call('status')).history[0].status,'通过')
-  }
-  assert.deepEqual(calls[0].suite[0].keys,['count'])
-  assert.deepEqual(calls[0].suite[0].texts,['首页'])
-  assert.equal(calls[1].memory['/api/cards'].nav0.label,'菜单')
-  assert.ok(list().some(x=>x.path.includes('browser/controls')))
-  assert.ok(list().some(x=>x.path.includes('browser/reviews')&&x.text.includes('旧定位失效')))
-  assert.deepEqual(readControls(f.db,{...r,workspaceId:'other'},config),{})
-  await call('forget',{version})
-  assert.deepEqual(readControls(f.db,r,config),{})
-  const active=await call('status')
-  const reuse={version:active.version,locationVersion:active.locationVersion,confirmed:true,reuse:true,hash:ready.plan.hash,
-    config:{...active.config,profile:{access:'read',pageVersion:'v2'}}}
-  await assert.rejects(call('save',{...reuse,config:{...reuse.config,url:'http://localhost:4182/'}}))
-  const updated=await call('save',reuse)
-  assert.equal(updated.config.profile.access,'read')
-  assert.deepEqual((await call('approved')).plan.design.cases,ready.plan.design.cases)
-})
-test('malformed uploads fail; source-only drafts still require a working leader model',async t=>{
-  for(const [name,content] of [['a.md',' '],['b.exe','bad'],['c.docx','bad'],['d.xlsx','bad'],['e.md','a'.repeat(2097153)]]){
-    assert.throws(()=>extractDocument(name,Buffer.from(content)))
-  }
-  const {f,identity}=setup(t)
-  writeFileSync(join(f.path,'app.js'),'app.get("/api/list",fn)')
-  const checks=new BrowserChecks(f.room)
-  t.after(()=>checks.close())
-  for(const design of [[],[upload('doc.md','设计')]]){
-    const {id}=await checks.handle({...identity,op:'generate',repo:'work',design})
-    await Promise.all([...checks.generations.jobs.values()].map(j=>j.done))
-    const result=await checks.handle({...identity,id,op:'generation'})
-    assert.match(result.error,/模型服务不可用/)
-    assert.ok(!result.plan)
-  }
 })

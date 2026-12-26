@@ -119,8 +119,7 @@ export class LeaderScheduler{
     try{
       const {snap}=this.group.scope(agent,null)
       const read=cycle.kind==='investigate'
-      const candidates=snap.agents.filter(m=>m.enabled&&!m.acceptance&&m.id!==snap.leader&&!gate(this.db,snap,m)&&
-        !/^(?:专职)?(?:测试|需求审[查核]|验收|质检|QA\b)/i.test(m.duty||m.name)&&
+      const candidates=snap.agents.filter(m=>m.enabled&&m.id!==snap.leader&&!gate(this.db,snap,m)&&
         (read?!veto(m,'read',{})||!veto(m,'group_project',{}):!veto(m,'write',{})||!veto(m,'edit',{})))
       const dev=candidates.filter(m=>/开发|程序员|软件工程师|研发|developer/i.test(m.duty||m.name))
       const busy=this.group.workflow.busy(claim.sid).members

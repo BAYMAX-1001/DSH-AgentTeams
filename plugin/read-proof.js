@@ -33,7 +33,17 @@ export function unchangedReads(db,run,root,events,guard){
     LEFT JOIN workspace_read_proofs p ON p.event=e.id
     WHERE e.run=? AND e.name IN ('read','read_image') AND e.state='done'`,run)
   if(!rows.length)return true
-  if(rows.length>64||rows.some(x=>!x.stamp))return false
+  if(rows.length>512||rows.some(x=>!x.stamp))return false
+  const proof=(request,name,stamp)=>JSON.stringify([request,name,stamp])
+  const counts=new Map()
+  for(const r of rows){
+    const key=proof(r.request,r.name,r.stamp)
+    counts.set(key,(counts.get(key)||0)+1)
+  }
+  // Long tasks often revisit a small set of sources. Bound total IO and
+  // reuse digests only during this check, with a fresh stat on every hit.
+  const receipts=new Map()
+  let bytes=0
   const required=new Set(rows.map(x=>x.request))
   let request
   for(const e of events){
@@ -42,12 +52,23 @@ export function unchangedReads(db,run,root,events,guard){
     if(e.type!=='tool/call'||!required.has(request)||!['read','read_image'].includes(e.data.name))continue
     let args
     try{args=JSON.parse(e.data.arguments)}catch{return false}
-    const stamp=readStamp(root,args,guard)
-    const index=rows.findIndex(r=>r.request===request&&r.name===e.data.name&&r.stamp===stamp)
-    if(index<0)return false
-    rows.splice(index,1)
+    const metadata=readStamp(root,args,guard,true)
+    if(!metadata)return false
+    const key=JSON.stringify([metadata,args])
+    let stamp=receipts.get(key)
+    if(!stamp){
+      bytes+=Number(metadata.split(':').at(-1))
+      if(bytes>128*1024*1024)return false
+      stamp=readStamp(root,args,guard)
+      if(!stamp||metadata!==readStamp(root,args,guard,true))return false
+      receipts.set(key,stamp)
+    }
+    const id=proof(request,e.data.name,stamp),count=counts.get(id)
+    if(!count)return false
+    if(count===1)counts.delete(id)
+    else counts.set(id,count-1)
   }
-  return !rows.length
+  return !counts.size
 }
 
 export function readRepeats(db,data){

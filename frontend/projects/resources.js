@@ -56,7 +56,7 @@ function WorkspaceResources({sid,data,onSaved}){
   }
   const save=()=>run('save',{confirmed:true,version:form.version,locationVersion:form.locationVersion,
     environments:form.environments.filter(x=>x.url.trim()),repos:form.repos,include:form.include,exclude:form.exclude},state=>{
-    apply(state);tell('已保存到当前工作区。请重新生成测试用例。');onSaved?.(state)
+    apply(state);tell('已保存到当前工作区。后续分工会使用新设置。');onSaved?.(state)
   })
   const entries=[...(form?.deliveries||[]),...(form?.knowledge||[]),...(files?.files||[])]
   const key=x=>x.kind+':'+x.id
@@ -128,13 +128,13 @@ function WorkspaceResources({sid,data,onSaved}){
           box('at9-links',(ctx.uiWorkspace?.pickDirectory||ctx.uiWorkspace?.listDirectory)&&btn('选择目录',()=>browse(),'at9-link',busy),
             btn('登记并加入',register,'at9-action',busy||!path.trim()))),
         h('details',{},h('summary',{},'环境网址 · '+form.environments.filter(x=>x.url).length),
-          span('at9-subtle','保存网址供验收选择。执行前仍需确认测试环境。'),
+          span('at9-subtle','记录项目服务地址，保存后不会访问网站。'),
           ...Object.entries(environments).map(([id,name])=>h('label',{className:'at-qa-field',key:id},name,
             h('input',{type:'url',value:form.environments.find(x=>x.id===id)?.url||'',disabled:busy,
               placeholder:'例如 http://localhost:4179/',onChange:e=>change({environments:[...form.environments.filter(x=>x.id!==id),{id,url:e.target.value}]})})))),
         h('article',{className:'at53-location'},
           h('strong',{},'资料范围'),
-          span('at9-subtle','生成用例时会向所选模型发送已启用的源码节选、指定资料和用例仓节选。用例仓未指定文件时自动纳入全部可读用例。知识仅按指定引用，交付文件沿用会话权限。排除项不参与分析。'),
+          span('at9-subtle','成员按本次任务和权限查阅源码、文档、知识和交付文件。排除项不参与分析。'),
           h('input',{type:'search',value:query,'aria-label':'查找项目资料',placeholder:'查找文件、分类或知识',onChange:e=>{filter(e.target.value);show(40)}}),
           form.warning&&span('at9-subtle',form.warning),
           files&&!files.complete&&span('at9-subtle','该目录部分文件不可读，请检查项目索引。'),

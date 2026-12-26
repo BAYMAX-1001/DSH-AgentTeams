@@ -6,7 +6,7 @@ import {agentPresetId} from '../plugin/presets.js'
 import {cycleIntent} from '../plugin/leader-cycle.js'
 
 const order='排查订单导出数据缺失的问题，找到原因后修复并测试'
-const independent='排查订单导出数据缺失的问题，找到原因后修复，再让测试工程师做回归测试。'
+const independent='排查订单导出数据缺失的问题，找到原因后修复，再让另一名成员做回归测试。'
 const cause='验收1：通过 | 已复现仅导出第一页，138 条只返回 100 条'
 const fix='验收1：通过 | 修正分页结束条件\n验收2：通过 | 用 138 条样本核对导出结果一致'
 const check='验收1：通过 | 本地核对 138 条订单\n验收2：通过 | 总数和订单号一致'
@@ -210,8 +210,9 @@ test('an in-flight review rechecks cancellation after the asynchronous catalog l
   assert.equal((await pending).receipts.length,0)
   assert.equal(f.calls.length,1)
 })
-test('approval remains mandatory on both stages and missing tester cannot silently complete the order',async t=>{
+test('approval remains mandatory on both stages and no eligible second worker cannot silently complete the order',async t=>{
   const f=fixture(t,{approval:true})
+  f.db.save({...f.db.profiles().find(a=>a.id===f.b),policy:'none'},f.models)
   f.user('A',independent)
   const [r]=await f.send([item('排查')])
   await f.end('等待审批')
@@ -232,7 +233,7 @@ test('approval remains mandatory on both stages and missing tester cannot silent
   assert.equal((await review(f,job)).receipts.length,0)
   await f.end('缺少测试角色')
   const state=await info(f)
-  assert.match(state.followup.blockedReason,/测试成员/)
+  assert.match(state.followup.blockedReason,/其他成员/)
   assert.equal(state.delivery80,undefined)
 })
 test('no worker text can enable the cycle without a matching human instruction or local grant',async t=>{

@@ -97,7 +97,6 @@ export class GroupDispatch{
       return decide(tasks=>this.reserve(from,tasks,catalog,launches))
     })
     for(const {task,input} of launches)room.flow.launch(task,input)
-    if(launches.length&&snap.reviewEnabled)group.requirements?.schedule(sid,binding,snap.id,anchor)
     return receipts
   }
   reserve({sid,binding,anchor,snap,actor,notice},tasks,catalog,launches){
@@ -493,10 +492,10 @@ export class GroupDispatch{
         '上一轮仅回复了文字，'+(payload.regression?'回归':'修复')+'尚未启动。请提交验收判断，证据不足用 ask 说明具体阻塞。'
       const guide=(payload.followups?'followups 是已核实的本题用户追加，请逐一回答追问和补充，不照搬其他问题。':'')+
         (payload.leaderPlan?cycleGuide:
-        (payload.regression?payload.regression.eligible?'用户已要求测试工程师回归。请用 group_review 核对修复证据，通过用 accept，调度器将自动交给已授权测试成员。无法核实用 ask。不要另派、重复询问或提前宣称通过。':
+        (payload.regression?payload.regression.eligible?'用户已要求已授权成员回归。请用 group_review 核对修复证据，通过用 accept，调度器将自动交给已授权执行成员。无法核实用 ask。不要另派、重复询问或提前宣称通过。':
           '修复未核实或测试授权已变化，不得启动回归，请说明阻塞。':
         payload.repair?.eligible?'用户已明确要求查明后直接修复。必须使用 group_review，确认根因且证据充分时对每项用 accept，系统会自动提交给原成员修复并验证，取得新回执才可宣称已提交。不要重复询问是否修复。证据不足用 ask 说明缺口。'+
-          (payload.repair.regression?(payload.repair.tester?'修复验收通过后自动派给测试工程师独立回归。':'缺少唯一可执行独立回归的测试成员，请说明此限制。'):''):
+          (payload.repair.regression?(payload.repair.tester?'修复验收通过后自动派给已授权成员独立回归。':'缺少唯一可执行独立回归的执行成员，请说明此限制。'):''):
         payload.repair?'本批不满足自动修复条件，请说明具体阻塞和下一步。':payload.followups?'无需另行派单。':'可直接答复，或按每项 actions 用 group_review 一次提交判断。'))
       const coverage=points.length?'对照 points 逐条汇总。按 n 的顺序，每项单独一行，以“1. ”“2. ”等开头写出实际结论或具体缺口。编号仅用于核对回答，不能推断验收通过。':''
       const instructions=gaps.length?'上次未定位到第 '+gaps.join('、')+' 项说明。仅使用已有交付补齐整份汇总，禁止重派、重试或变更任何状态。':guide

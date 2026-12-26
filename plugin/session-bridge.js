@@ -5,7 +5,6 @@ import {checkedFileName,upload} from './files.js'
 import {access,gate,signature,veto} from './policy.js'
 import {mainModel} from './group-model.js'
 import {teamPresetId} from './presets.js'
-import {acceptanceIntent,requestAcceptance} from './acceptance-mention.js'
 import {field,need,Notice,route as modelRoute} from './store.js'
 
 const commandName='agentteams-mention'
@@ -216,7 +215,6 @@ export class SessionBridge {
       const branch=lead?sessionId:task?latest.get(route.thread+'/'+a.id):latestProject?.sessionId
       const running=branch&&this.ctx.agents?.get?.(branch)?.status==='running'
       return {id:a.id,revision:a.revision,name:a.name,avatar:this.db.portrait(a.id),model:a.model,provider:a.provider,
-        ...a.acceptance&&a.policy!=='none'&&{acceptance:true},
         enabled:canPost&&a.enabled&&!!liveTeam.agents.find(m=>m.id===a.id)?.enabled,isLeader:lead,duty:a.duty,session:branch||null,
         state:running?'running':busy?.status||'idle',updated:latestProject?.updated||null}
     }):[]
@@ -376,10 +374,6 @@ export class SessionBridge {
     }
     need(work?!member:!!member,work?'团队协作项目不能同时指定个人':'请用 @ 点名一位团队成员')
     const actor=member||snap.agents.find(a=>a.id===snap.leader)
-    if(invocation&&route?.kind==='team'&&!p.quote&&!leaderPlan&&member?.acceptance&&member.policy!=='none'){
-      const intent=acceptanceIntent(text)
-      if(intent)return requestAcceptance(this.room,route,member,text,p,invocation,intent)
-    }
     let parts=invocation?await readAttachments(this.ctx.get?.('attachments'),invocation.attachments,invocation.signal):
       {image:p.image,file:p.file}
     if(p.quote?.indices!=null){

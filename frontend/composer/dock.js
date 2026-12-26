@@ -146,8 +146,6 @@ function Dock({sid,input,session,useAccess}){
     showBar&&h(MainDelivery96,{key:'delivery:'+JSON.stringify([sid,team,data.bindingId,data.leader]),sid,data,input,useAccess}),
     showBar&&h(TaskBar,{key:JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess}),
     showBar&&h(TopicDock79,{key:'topic:'+JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess,bar}),
-    showBar&&data.qaDiscovery&&h(QaProject,{key:data.qaDiscovery.id,sid,data,id:data.qaDiscovery.id}),
-    showBar&&data.qaDraft&&h(QaApproval,{key:data.qaDraft.id,sid,data,id:data.qaDraft.id}),
     canInput&&h(BusyTeamInput,{sid,data,input,useAccess,running:session.running,hasBar:showBar&&projects.some(ongoing43b)}),
     notice&&box('at9-subtle',notice),
     (issue||error)&&box('at9-error',issue||error,btn('关闭',()=>{report('');if(error)refresh(sid,true)},'at9-link')),

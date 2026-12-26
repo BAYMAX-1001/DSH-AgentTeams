@@ -1,8 +1,6 @@
 // The host persists tab parameters. Keep only document references there,
 // never model output, uploaded material, report HTML or unsaved edits.
 const qaDocuments={
-  cases:['测试用例.md','本次用例'],design:['设计依据.md','本次用例'],previous:['验收用例-上一稿.md','上一稿'],
-  brief:['本轮设计.md','编辑中的设计稿'],handbook:['测试工程师验收手册.md','验收手册'],
   'cases.md':['测试用例','验收报告'],'report.md':['测试结果','验收报告'],'report.html':['图文报告','验收报告'],
   'design.md':['设计依据','验收报告'],'evidence.json':['执行证据','验收报告']
 }
@@ -11,22 +9,12 @@ const qaName=({doc,qaId})=>qaReport(doc)?qaId.slice(0,8)+'-'+doc:qaDocuments[doc
 function validQaScope(data,scope){
   if(!data||data.sessionId!==scope.sid||data.team!==scope.team||data.bindingId!==scope.bindingId||
     !data.active||!data.canPost||typeof scope.qaId!=='string'||!scope.qaId)return false
-  if(qaReport(scope.doc))return true
-  const draft=data.qaDraft
-  return ['cases','design','previous'].includes(scope.doc)&&draft?.id===scope.qaId&&
-    !!scope.qaHash&&(!draft.hash||draft.hash===scope.qaHash)&&!draft.revising
+  return qaReport(scope.doc)
 }
 async function qaRead(scope,signal){
-  const {sid,team,bindingId,doc,qaId:id,qaHash}=scope
-  const params={session:sid,team,bindingId,id}
-  let text
-  if(doc==='handbook')text=(await api('acceptanceHandbook',{},signal)).text
-  else if(qaReport(doc))text=(await api('browserCheck',{...params,op:'report',name:doc},signal)).text
-  else if(['cases','design','previous'].includes(doc)){
-    const result=await api('browserCheck',{...params,op:'generation'},signal)
-    if(!result.plan||result.plan.hash!==qaHash)throw Error('用例版本已变化，请回到主会话重新选择。')
-    text=doc==='previous'?result.review?.markdown:result[doc]
-  }
+  const {sid,team,bindingId,doc,qaId:id}=scope
+  if(!qaReport(doc))throw Error('请选择历史报告文件')
+  const {text}=await api('acceptanceLibrary',{session:sid,team,bindingId,id,name:doc},signal)
   if(typeof text!=='string')throw Error('文档已不可用，请重新选择。')
   return text
 }

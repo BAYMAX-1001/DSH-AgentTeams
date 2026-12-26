@@ -17,7 +17,7 @@ export function extendDeadline(run,request,revision,minutes){
   return clock.extend(revision,minutes)
 }
 
-export function deadlineLimits(member,team,acceptance){
+export function deadlineLimits(member,team){
   const bound=(a,b)=>Math.min(a||Infinity,b||Infinity)
   const optional=key=>{
     const limit=bound(member[key],team[key])
@@ -25,14 +25,6 @@ export function deadlineLimits(member,team,acceptance){
   }
   const limits={timeout:Math.min(member.timeout||900,team.timeout||900),
     idleTimeout:optional('idleTimeout'),totalTimeout:optional('totalTimeout')}
-  if(acceptance&&member.acceptance){
-    // Only a submitted, approved suite can supply the counts. Renew the
-    // normal step on real progress, respecting explicit idle / hard limits.
-    const seconds=900+30*acceptance.cases+60*acceptance.resources
-    const budget=Math.min(14400,Math.max(1800,seconds*acceptance.rounds))
-    if(!limits.totalTimeout)limits.totalTimeout=Math.max(limits.timeout,budget)
-    if(!limits.idleTimeout)limits.idleTimeout=Math.min(900,limits.timeout)
-  }
   return limits
 }
 

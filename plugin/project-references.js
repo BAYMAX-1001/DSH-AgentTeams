@@ -150,7 +150,7 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
     }}
 }
 
-function state(group,r,actor,selection,entry,repos,attachments){
+function state(group,r,actor,selection,entry,repos,attachments,observe){
   if(veto(actor,'group_history',{}))return 'unavailable'
   const {kind,name,key,index,stamp}=entry
   let current
@@ -168,6 +168,7 @@ function state(group,r,actor,selection,entry,repos,attachments){
     if(!repo||!allowedSource(selection,'file',repo,name,stamp))return 'unavailable'
     current=sourceFile(repo.path,name)?.stamp
   }
+  observe?.(current)
   return current==null?'unavailable':current===stamp?'current':'changed'
 }
 
@@ -223,4 +224,36 @@ export async function projectReferences(room,p){
     graph=graphResult(nodes,edges,true)
   }
   return {items,...detail&&{detail},...optimization&&{optimization},...graph&&{graph}}
+}
+
+// Revalidate only on explicit stage review and transition, never on every UI poll.
+// No body, path from withdrawn resources or caller-supplied run is returned.
+export function stageReferences(group,r,runs,anchors,attachments){
+  const db=group.db
+  const rows=db.all(`SELECT id,actor,entry,read,run FROM project_references WHERE scope=? AND
+    (run IN (SELECT value FROM json_each(?)) OR (run='' AND anchor IN (SELECT value FROM json_each(?))))
+    ORDER BY at DESC,rowid DESC LIMIT 201`,scope(r),JSON.stringify(runs),JSON.stringify(anchors))
+  if(!rows.length)return {items:[],edges:[],stamp:'',partial:false}
+  const selection=resourcesFor(group.room,r)||empty,repos=sourceRepos(group.room,r,selection)
+  const snap=db.snapshot(r.team),agents=snap.agents
+  const versions=[],live=new Map(),items=[]
+  for(const row of rows.slice(0,200)){
+    const entry=JSON.parse(row.entry),actor=agents.find(a=>a.id===row.actor)
+    let current
+    const status=!actor?.enabled||gate(db,snap,actor)?'unavailable':
+      state(group,r,actor,selection,entry,repos,attachments,value=>{current=value})
+    const visible=status!=='unavailable'
+    const item={id:row.id,status,read:!!row.read,run:row.run,kind:entry.kind,
+      name:visible?entry.name:'资料已不可用',version:visible?versionLabel(entry.stamp):'',
+      current:visible?versionLabel(current):'',source:visible?entry.source:''}
+    items.push(item)
+    if(status==='current')live.set(row.id,item)
+    versions.push([row.id,status,current,row.read])
+  }
+  const ids=JSON.stringify([...live.keys()])
+  const edges=db.all(`SELECT src,dst,kind,confidence FROM project_reference_edges
+    WHERE src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))
+    AND kind!='topic' ORDER BY src,dst LIMIT 40`,ids,ids).map(e=>({
+      from:live.get(e.src).name,to:live.get(e.dst).name,kind:e.kind,confidence:e.confidence}))
+  return {items,edges,stamp:fingerprint(versions),partial:rows.length>200}
 }

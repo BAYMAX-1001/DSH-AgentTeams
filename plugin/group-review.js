@@ -231,7 +231,7 @@ export class GroupReview{
       const rows=this.sources(task,spec),read=!veto(actor,'group_history',{})
       const refs=rows.map(({id,answer,task:original})=>({member:answer.name,task:original,source:'m:'+answer.seq,
         ...prerequisite(answer,rows.length,read),...this.group.media.delivery(task.parentSession,id,answer.seq)}))
-      lines.push((spec.userRegression?'用户要求测试工程师独立回归。仅在已授权测试范围内验证原问题和相关功能。禁止修改被测代码、部署或转派。未获授权、没有实际执行或证据不足时明确写未通过。':
+      lines.push((spec.userRegression?'用户要求另一位成员独立回归。仅在授权范围内验证原问题和相关功能。禁止修改被测代码、部署或转派。未获授权、没有实际执行或证据不足时明确写未通过。':
         spec.userRepair?veto(actor,'write',{})&&veto(actor,'edit',{})?'本次仅可提供修复建议，禁止修改。未执行的修复和验证必须标为未通过。':
           '用户已明确要求修复。先复现并核对根因，仅在当前授权范围修复并验证，不得发布、部署或转派。':
         '只执行本次分工，禁止转派、联系他人、执行命令或重复外部操作。不能核实时列明缺失资料。')+
@@ -310,8 +310,8 @@ export class GroupReview{
       const target=revision?subject:row
       if(spec.reviewOf)need(dispatch.result(subject,snap,0).status==='done',stale)
       const member=name?snap.agents.find(a=>a.name===name):snap.agents.find(a=>a.id===(repair?.testing?repair.tester:target.member))
-      if(repair?.testing)need(member?.acceptance&&member.policy!=='none'&&member.id!==row.member,blocked)
-      if(spec.cycle&&repair&&!repair.testing&&!repair.impact)need(member&&!member.acceptance&&(!veto(member,'write',{})||!veto(member,'edit',{})),blocked)
+      if(repair?.testing)need(member?.enabled&&member.policy!=='none'&&member.id!==row.member,blocked)
+      if(spec.cycle&&repair&&!repair.testing&&!repair.impact)need(member&&(!veto(member,'write',{})||!veto(member,'edit',{})),blocked)
       need(member?.enabled&&member.id!==snap.leader&&(!name||member.id!==row.member&&member.id!==subject.member),
         '请指定另一位已启用的本群固定成员')
       const original=JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=? AND run=?',target.thread,target.run).snapshot)
@@ -361,7 +361,7 @@ export class GroupReview{
           if(!repair.regressionCancelled)next.tester=repair.tester
           next.refs=decisions.map(d=>d.run)
         }
-        next.acceptance=['已复现原问题，给出根因和修改范围',next.tester?'已修复并提供自测证据，独立回归由测试工程师负责':'验证修复并提供测试结果，未验证项明确标记']
+        next.acceptance=['已复现原问题，给出根因和修改范围',next.tester?'已修复并提供自测证据，独立回归由另一名成员负责':'验证修复并提供测试结果，未验证项明确标记']
       }
       const requestLabel=spec.cycle?'按原问题要求，':'按用户追加要求，'
       const text=repair?.impact?'只读核查'+(repair.similar?'「'+repair.target+'」是否存在与原问题相同或类似的问题':'原问题是否影响「'+repair.target+'」')+

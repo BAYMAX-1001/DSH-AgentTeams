@@ -4,7 +4,7 @@ import {mkdirSync,readFileSync,writeFileSync,renameSync,realpathSync} from 'node
 import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {fixture,item} from './dispatch-fixture.mjs'
-import {BrowserChecks} from '../plugin/browser-check.js'
+import {locations,saveLocation} from '../plugin/browser-locations.js'
 import {repositoryBinding,repositoryHint} from '../plugin/repository-binding.js'
 import {gitAddress,repository,rememberCheckout} from '../plugin/browser-locations.js'
 import {gitRun,syncRepository} from '../plugin/repository-git.js'
@@ -31,9 +31,11 @@ function setup(t){
 test('chat > workspace > git, shared homepage and no cross-chat promotion on save or restart',async t=>{
   const {f,read,save,target,route}=setup(t)
   const a=folder(f,'本地 A'),b=folder(f,'工作区 B')
-  const checks=new BrowserChecks(f.room)
-  t.after(()=>checks.close())
-  const call=(op,p)=>checks.handle({...target(),op,...p})
+  const call=async(op,p)=>{
+    const r=f.room.group.current('main')
+    f.db.tx(()=>saveLocation(f.room,r,{...p,op}))
+    return locations(f.room,r)
+  }
   assert.equal((await read()).source,'none')
   assert.equal((await save('workspace',{git,repo:''})).source,'git')
   assert.throws(()=>repository(f.room,route()),/Git/)
@@ -50,7 +52,6 @@ test('chat > workspace > git, shared homepage and no cross-chat promotion on sav
   assert.equal(state.workspaceRepo,selected.workspaceRepo)
   assert.equal((await read('other')).homeUrl,url)
   await assert.rejects(call('removeLocation',{locationVersion:state.locationVersion,repo:selected.repo,confirmed:true}),/会话绑定/)
-  await checks.close()
   await f.restart()
   assert.equal((await read()).current.path,a)
   assert.equal((await read('other')).current.path,b)

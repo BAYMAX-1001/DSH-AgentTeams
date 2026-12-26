@@ -37,7 +37,6 @@ function check(){
   if(same)console.log('当前目录就是加载目录。若需对照原始文件，请在另一份全新解压的 Web 包内运行检查。')
   else{
     const files=readdirSync(source).filter(f=>/\.(js|json|yml|svg)$/.test(f))
-    if(existsSync(join(source,'TEST_ENGINEER.md')))files.push('TEST_ENGINEER.md')
     for(const f of readdirSync(join(source,'locale')))if(f.endsWith('.json'))files.push(join('locale',f))
     for(const file of files){
       const a=read(join(source,file)),b=read(join(installed,file))

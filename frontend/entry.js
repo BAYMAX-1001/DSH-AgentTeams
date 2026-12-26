@@ -9,11 +9,9 @@ window.__ModuleLoader__.load({
       const resp = await fetch('/plugins/dsh-agent-teams-local/api',{method:'POST',
         headers:{'Content-Type':'application/json','X-Dsh-Teams':'1'},body:JSON.stringify({action,...params}),signal})
       const data = await resp.json().catch(() => ({}))
-      const generationFailed=action==='browserCheck'&&params.op==='generation'&&data.diagnostic
-      if (!resp.ok || data.error&&!generationFailed) throw new Error(data.error || '无法连接团队服务（'+resp.status+'）')
+      if(!resp.ok||data.error)throw new Error(data.error||'无法连接团队服务（'+resp.status+'）')
       return data
     }
-    let QaHandbookControl
     function downloadQa(name,text){
       const a=document.createElement('a')
       a.href=URL.createObjectURL(new Blob([text],{type:'text/markdown;charset=utf-8'}));a.download=name
@@ -137,7 +135,6 @@ window.__ModuleLoader__.load({
       // @part workflow/plan.js
       // @part panel/sections.js
       // @part workflow/dispatch.js
-      // @part acceptance/progress.js
       // @part workflow/call-tree.js
       // @part panel/display-mode.js
       // @part panel/inbox-model.mjs
@@ -148,9 +145,6 @@ window.__ModuleLoader__.load({
       // @part projects/resources.js
       // @part projects/metrics.mjs
       // @part acceptance/references.js
-      // @part acceptance/panel.js
-      // @part acceptance/project.js
-      // @part acceptance/approval.js
       // @part panel/usage.js
       // @part panel/team.js
       ctx.inject(['uiSession'],child=>child.effect(()=>{
@@ -221,7 +215,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.99.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.100.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

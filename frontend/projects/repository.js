@@ -75,7 +75,7 @@ function ProjectIndex({project,invoke,busy,changed,lock,qa=false,onDirty}){
 }
 function RepositoryIndex({sid,data}){
   const [project,set]=useState(null),[issue,warn]=useState(''),[busy,lock]=useState(false)
-  const call=(op,p)=>api('browserCheck',{session:sid,bindingId:data.bindingId,team:data.team,op,...p})
+  const call=(op,p)=>api('projectLookup',{session:sid,bindingId:data.bindingId,team:data.team,op,...p})
   const seq=useRef(0)
   useEffect(()=>{
     const reset=()=>{seq.current++;set(null);warn('');lock(false)}

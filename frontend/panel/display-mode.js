@@ -1,4 +1,4 @@
-const shortcuts60={calls:'任务进度',members:'固定成员',repo:'代码仓库与项目资源',browser:'测试与验收',files:'交付中心',notes:'知识库',usage:'成员用量',attention:'待处理中心'}
+const shortcuts60={calls:'任务进度',members:'固定成员',repo:'代码仓库与项目资源',files:'交付中心',notes:'知识库',usage:'成员用量',attention:'待处理中心'}
 function useOverviewPins60(id){
   const key='agentteams.panel60.'+id
   function read(){
@@ -36,15 +36,13 @@ function ContextMode60({sid,data}){
 }
 // Hints affect visibility only. Never use message text to select a run,
 // approve an operation or attach a delivery to a different question.
-function overviewContext88(data,qa){
+function overviewContext88(data){
   const index=teamRounds37(data)
   const prompt=data.group.findLast(m=>m.mine&&!m.deleted&&(m.kind==='user'||m.key?.startsWith('u:')))
   const owner=index.owners.get(prompt?.key)
   const text=owner?.prompt.delivery80?.closed?'':prompt?.text||''
   const {pending,tracking}=leaderInbox80(data,index,currentRun)
   const calls=[...pending,...tracking].some(card=>card.rows.length||card.plans.length)
-  const acceptance=!!(qa?.open||data.qaDiscovery||data.qaDraft||data.qaProgress?.active||
-    ['hold','error'].includes(data.qaProgress?.tone)&&data.qaProgress.phase!=='cancel')
   let last
   for(const item of data.group){
     if(item.deleted||last&&item.time<=last.time)continue
@@ -52,8 +50,7 @@ function overviewContext88(data,qa){
     if(round?.prompt.delivery80?.closed||prompt&&(round?round!==owner:item.time<prompt.time))continue
     if(deliveryEntries(item)?.length)last=item
   }
-  return {last,calls:calls||acceptance||/调用链|任务进度|分步计划|分配任务|并行分工/.test(text),
-    browser:acceptance||/测试与验收|浏览器验收|自动化验收|页面验收|端到端测试|测试用例|回归测试|完整测试|\be2e\b/i.test(text),
+  return {last,calls:calls||/调用链|任务进度|分步计划|分配任务|并行分工/.test(text),
     repo:/代码仓库|项目索引|项目资源|源码|源代码|代码库|\b(?:git|repo)\b/i.test(text),
     files:!!last||/交付文件|交付中心|附件|文件版本|下载文件/.test(text),
     notes:/知识库|记入知识|沉淀经验|保存经验/.test(text),

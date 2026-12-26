@@ -25,7 +25,7 @@ function fixture(){
   const f=runInNewContext(part('function GroupFeed(','function NativeGroupActions(')+
     part('function taskLayers(','function taskLayout(')+
     part('function workflowRelations(','function WorkflowPanel(')+
-    part('function ProjectReferences(','function BrowserPanel(')+
+    part('function ProjectReferences(','function QaDeliveries(')+
     part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
       ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
       useRef:()=>({}),useEffect:noop,onLayout:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,

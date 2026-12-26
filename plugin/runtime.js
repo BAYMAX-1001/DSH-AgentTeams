@@ -30,16 +30,24 @@ function ownsTurn(agent,request){
 export class DshRuntime {
   constructor(ctx, db, presets = null) { this.ctx = ctx; this.db = db; this.presets = presets; this.branches=new Branches(ctx,db) }
   async catalog() {
+    // Coalesce only overlapping lookups. A subsequent dispatch must always
+    // observe provider edits, revocation and updated capabilities.
+    if(!this.lookup)this.lookup=this.readCatalog().finally(()=>{this.lookup=null})
+    return (await this.lookup).map(row=>({...row,efforts:row.efforts.map(e=>({...e}))}))
+  }
+  async readCatalog(){
     const { llm } = this.ctx
-    const groups = await Promise.all(llm.listProviders().map(async p => {
+    const list=raw=>Array.isArray(raw)?raw:Array.isArray(raw?.items)?raw.items:[]
+    const providers=list(await llm.listProviders())
+    const groups = await Promise.all(providers.filter(p=>typeof p?.id==='string'&&p.id).map(async p => {
       try {
-        const entries = await llm.listModels(p.id)
+        const entries = list(await llm.listModels(p.id)).filter(m=>typeof m?.id==='string'&&m.id)
         return await Promise.all(entries.map(async m => {
           try {
             const info = await llm.resolveModelInfo(p.id, m.id)
             return {provider:p.id, providerName:p.name || p.id, model:m.id, name:m.name || m.id,
               image:!!info.inputModalities?.includes('image'),
-              efforts:(info.reasoning?.efforts ?? []).map(x => ({id:x.id,name:x.name || x.id}))}
+              efforts:list(info.reasoning?.efforts).map(x=>typeof x==='string'?{id:x,name:x}:{id:x?.id,name:x?.name||x?.id}).filter(x=>x.id)}
           } catch { return null }
         }))
       } catch { return [] }
@@ -50,7 +58,7 @@ export class DshRuntime {
     let skills=[], tools=[]
     try {skills=(await this.ctx.skills.list({cwd:process.cwd()})).filter(s=>s.invocation?.modelInvocable!==false).map(s=>s.name)}catch{}
     try {tools=this.ctx.tools.getAll().map(t=>t.name).sort()}catch{}
-    return {skills,tools,bridge:!!this.ctx.bail(this.ctx,'agent-teams/qq-ready')}
+    return {skills,tools,bridge:!!this.ctx.bail?.(this.ctx,'agent-teams/qq-ready')}
   }
   // DSH's workspace tree excludes side conversations. Create a fresh, unseeded
   // branch so a worker never inherits the leader's messages, model or tools.

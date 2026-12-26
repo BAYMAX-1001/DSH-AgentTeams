@@ -25,23 +25,18 @@ import {MemberHealth} from './member-health.js'
 import {generateAgent} from './agent-draft.js'
 import {Attention} from './attention.js'
 import {GroupAutomation} from './group-automation.js'
-import {BrowserChecks} from './browser-check.js'
+import {acceptanceLibrary,projectLookup} from './report-archive.js'
 import {workspaceResources} from './workspace-resources.js'
 import {projectReferences} from './project-references.js'
-import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
-import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
-import {acceptanceSettings} from './acceptance-settings.js'
 import {teamSettings} from './team-settings.js'
 import {deliveryAction} from './main-delivery.js'
-import {RequirementReview} from './requirement-review.js'
-import {qaProgress} from './acceptance-progress.js'
 import {repositoryBinding} from './repository-binding.js'
 import {listActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
 import {installTeamTool} from './team-tool.js'
-import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX,setTeamsState,getTeamsState} from './state.js'
+import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX,setTeamsState,getTeamsState,activeTeamsVersion} from './state.js'
 
 const path = '/plugins/dsh-agent-teams-local/api'
 export const inject = ['webServer','llm','sessionController','sessions','tools','skills','workingDirectory','agents','agentPresets','workspaceRegistry','sessionQuery']
@@ -80,12 +75,9 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
   }
   switch (p.action) {
     case 'generateAgent': return generateAgent(runtime,p,signal)
-    case 'acceptanceHandbook': return {text:handbook}
-    case 'browserCheck': return env.browser.handle(p)
-    case 'acceptanceSettings': return acceptanceSettings(env.team,p)
+    case 'projectLookup': return projectLookup(env.team,p)
     case 'teamSettings': return teamSettings(env.team,p,afterSave)
     case 'groupDelivery': return deliveryAction(env.team.group,p)
-    case 'requirementReview': return env.team.group.requirements.act(p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
@@ -182,18 +174,6 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
     case 'sessionInfo': {
       const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
-      if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
-        const scope={session:p.session,bindingId:data.bindingId,team:data.team}
-        if(!p.run&&!data.denied&&!data.pending&&env.team.group?.requirements&&db.snapshot(data.team).reviewEnabled){
-          data.requirementReviews=env.team.group.requirements.list(scope)
-          data.requirementReviewPending=[...env.team.group.requirements.tasks.values()].some(t=>t.sid===p.session)
-        }
-        const job=draftFor(env.browser,scope),proposal=proposalFor(env.browser,scope)
-        data.qaProgress=qaProgress(env.browser,scope)
-        if(proposal)data.qaDiscovery={id:proposal.id,anchor:proposal.anchor,requested:proposal.requested,name:proposal.name}
-        if(job)data.qaDraft={id:job.id,hash:job.plan?.hash,percent:job.revising?.state.percent??job.state.percent,failed:!!job.state.error,
-          revising:!!job.revising,automatic:!!job.launch.autoExecute}
-      }
       if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
         data.unread=flow.attention.badge(p.session)
       if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
@@ -278,11 +258,11 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(['browserCheck','acceptanceSettings','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+      if(['projectLookup','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
-          params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
+          params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
       if(params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
@@ -305,7 +285,7 @@ export function handler(call) {
 export function apply(ctx) {
   // DSH can resolve the same bundle under another entry id or install path.
   // The shared state also exists in older versions. Never replace a live owner.
-  const active=getTeamsState()
+  const active=activeTeamsVersion()
   if(active){
     ctx.logger?.warn?.('智能体与团队已加载（'+(active.version||'旧版本')+'），跳过重复启动。请检查 Web 配置，升级后完整重启服务。')
     return
@@ -325,18 +305,13 @@ export function apply(ctx) {
   flow.windows=new TaskWindows(flow,team.workspace)
   flow.attention=new Attention(flow.windows)
   flow.automation=new GroupAutomation(team)
-  const browser=new BrowserChecks(team)
-  installAcceptance(team,browser)
-  team.group.requirements=new RequirementReview(team.group)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
   ctx.effect(() => async () => {
     serve=undefined
-    team.group.requirements.close()
     try{
       flow.automation.close()
-      await browser.close()
       team.group.dispatch.close()
       await flow.health.close()
       team.group.monitor.close()
@@ -370,7 +345,6 @@ export function apply(ctx) {
     // DSH can immediately claim another queued turn without ever going idle.
     // select() already queued the new model outside this event callback.
     if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))
-    if(event.type==='turn/end')team.group.requirements.flush(session.id)
     team.group.monitor.observe(session,event)
   },{global:true})
   ctx.on('agent/assistant-stream',event=>team.group.monitor.stream(event),{global:true})
@@ -488,8 +462,7 @@ export function apply(ctx) {
       for(const agent of ctx.agents.list?.()||[])installed.get(agent)?.release()
     }
   },'teams.recovery')
-  const env={ctx,presets,team,browser}
-  browser.start()
+  const env={ctx,presets,team}
   serve=(p,signal)=>dispatch(db,flow,runtime,p,env,signal)
   ctx.effect(()=>{
     try{return ctx.webServer.register({kind:'exact',path:checkPath,auth:'required',handler:uiCheck})}

@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
-import {BrowserChecks} from '../plugin/browser-check.js'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
@@ -111,83 +110,6 @@ function fixture(t){
   }
   return f
 }
-
-test('browser check reworks only the pinned member twice and preserves evidence for every attempt',async t=>{
-  const f=fixture(t),root=await f.bind()
-  const task=await f.room.sessionPost(root.session,{text:'@设计 支持查询',requestId:'dev'})
-  await f.wait(task.thread)
-  writeFileSync(join(f.root,'alpha','page.html'),'<input data-testid="query">')
-  writeFileSync(join(f.root,'alpha','api.js'),"app.get('/api/tasks',list);app.post('/api/tasks',create);app.delete('/api/tasks/:id',remove)")
-  const checks=new BrowserChecks(f.room,async(config,emit)=>{
-    const title=config.tag+'-0-api'
-    emit({root:'/api/tasks',layer:'API',key:'api-create',label:'创建',ok:true,
-      requests:[{method:'POST',path:'/api/tasks',status:201,input:{title},output:{id:1,title}}]})
-    emit({root:'/api/tasks',layer:'API',key:'api-search',label:'查询',ok:false,error:'查询未命中本轮数据',
-      requests:[{method:'GET',path:'/api/tasks',status:200,output:{items:[]}}]})
-    return {failure:'api-search',remaining:[],uncertain:false}
-  })
-  checks.ready=async()=>true
-  const call=(op,p)=>checks.handle({session:root.session,team:f.team,bindingId:root.bindingId,op,...p})
-  try{
-    const state=await call('status'),{plan}=await call('scan',{requirement:'支持查询'})
-    const config={...state.config,requirement:'支持查询',repairRun:task.run,url:'http://localhost:8090/',api:'/api/tasks'}
-    const saved=await call('save',{version:'',config,confirmed:true,hash:plan.hash})
-    await call('run',{version:saved.version})
-    await Promise.all([...checks.jobs.values()].map(j=>j.done))
-    const status=await call('status'),row=status.history[0]
-    assert.equal(row.rounds,3,row.note)
-    assert.equal(status.paused,true)
-    writeFileSync(join(f.root,'alpha','page.html'),'<button data-testid="search">查询</button>')
-    await checks.tick();await checks.tick()
-    assert.equal(checks.jobs.size,0)
-    assert.equal(row.status,'未通过')
-    assert.equal(f.calls.length,3)
-    assert.ok(f.calls.every(x=>x.agent===f.member))
-    const report=JSON.parse((await call('report',{name:'evidence.json',id:row.id})).text)
-    assert.equal(new Set(report.rounds.map(r=>r.developmentRun)).size,3)
-    assert.equal(report.rounds.at(-1).developmentRun,status.config.repairRun)
-    assert.match(row.note,/负责人/)
-  }finally{await checks.close()}
-})
-
-test('browser check waits for code and server readiness, schedules once per day, revokes on rebind',async t=>{
-  const f=fixture(t),root=await f.bind()
-  const path=join(f.root,'alpha','index.html')
-  writeFileSync(path,'<input data-testid="query">')
-  let online=false
-  const checks=new BrowserChecks(f.room,async(config,emit)=>{
-    emit({key:'create',label:'创建',ok:true,requests:[]})
-    return {failure:'',remaining:[]}
-  })
-  checks.ready=async()=>online
-  const call=(op,p)=>checks.handle({session:root.session,team:f.team,bindingId:root.bindingId,op,...p})
-  const tick=async(time='11:30')=>{
-    await checks.tick(new Date('2026-12-22T'+time+':00'))
-    await Promise.all([...checks.jobs.values()].map(j=>j.done))
-  }
-  try{
-    const {plan}=await call('scan'),{config}=await call('status')
-    Object.assign(config,{url:'http://localhost:8090/',api:'/api/tasks',daily:'17:00'})
-    await assert.rejects(call('save',{version:'',config,hash:plan.hash}),/核对/)
-    await call('save',{version:'',config,hash:plan.hash,confirmed:true})
-    await tick();await tick()
-    assert.equal((await call('status')).history.length,0)
-    online=true
-    await tick();await tick()
-    assert.equal((await call('status')).history.length,1)
-    writeFileSync(path,'<input data-testid="query"><button data-testid="search">查询</button>')
-    await tick();await tick()
-    assert.equal((await call('status')).history.length,2)
-    online=false
-    await tick('17:00')
-    assert.equal((await call('status')).history.length,2)
-    online=true
-    await tick('17:02');await tick('17:03')
-    assert.equal((await call('status')).history.length,3)
-    await f.bind('alpha',f.other,1)
-    await assert.rejects(call('status'))
-  }finally{await checks.close()}
-})
 
 test('addressing the leader stays on the native root, deduplicates and respects personal handling',async t=>{
   const f=fixture(t)

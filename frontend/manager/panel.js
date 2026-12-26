@@ -194,14 +194,6 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
     return box('at-box at-stack',h('h3',null,'工具和技能权限'),
       opts([['none','仅对话和图片'],['read','基础只读工具'],['custom','自定义工具清单'],['inherit','沿用 DSH 工具权限']],a.policy||'read',policy=>change({policy}),'工具权限'),
       check('担任负责人时允许委派成员',a.policy!=='none'&&(a.allowDelegate??(a.policy==='inherit')),allowDelegate=>change({allowDelegate}),a.policy==='none'),
-      check('允许作为测试智能体执行已授权验收',a.policy!=='none'&&!!a.acceptance,acceptance=>change({acceptance}),a.policy==='none'),
-      a.policy!=='none'&&a.acceptance&&box('at-stack',hint('接单时自动读取验收手册，按确认的范围执行并核对证据。'),
-        QaHandbookControl?h(QaHandbookControl,{doc:'handbook',disabled:busy}):btn('下载测试工程师验收手册',()=>action(async()=>{
-          const {text}=await api('acceptanceHandbook')
-          if(!text)throw Error('缺少 TEST_ENGINEER.md，请修复插件安装。')
-          downloadQa('测试工程师验收手册.md',text)
-        }),'border',busy)),
-      a.acceptance&&a.policy!=='none'&&hint('需在团队主会话选定此成员并确认用例。验收可单独授权本轮测试数据的写入，不能自行切换网址或扩大范围。'),
       hint('团队委派会生成独立任务。托管会话禁用原生 QQ 发送工具，外发文字须在 Web 预览确认。'),
       hint('权限实时生效。只读模式允许读取任务文件、搜索和项目内成员问答。开放终端或继承 DSH 时，工具可能访问任务目录外的文件。'),
       a.policy==='custom'&&tokens('tools','允许的工具','工具名，用逗号分隔',[...new Set(['read','read_image','glob','grep','edit','write','pwsh','bash','web_search','web_fetch','team_send','team_inbox','team_reply','group_send','group_inbox','group_reply',...(data.tools||[]).filter(t=>!t.startsWith('mcp__')&&t!=='skill'&&t!=='run_code')])]),
@@ -248,8 +240,6 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
       return seconds!==0&&(!Number.isInteger(seconds)||seconds<15||seconds>86400)
     })
     const roster=team?a.members:[]
-    const testers=team?agents.filter(p=>p.enabled&&p.acceptance&&p.policy!=='none'&&roster.some(m=>m.id===p.id)):[]
-    const testing=!!(testers.length||a.provisionTester)&&a.testerEnabled!==false
     const affected=profiles.filter(p=>p.members?.some(m=>m.id===a.id))
     const led=affected.filter(t=>t.leader===a.id)
     const others=confirm?affected.filter(t=>t.leader!==a.id):[]
@@ -299,13 +289,6 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
           led.length>0&&a.enabled&&!confirm&&hint('停用或删除时，需为每个负责的团队指定接任者。'),
           affected.length>0&&hint('所在团队：'+affected.map(p=>p.name).join('、'))),
       team?box('at-stack',
-        box('at-box',h('h2',null,'内置角色'),
-          check('需求审查智能体',a.reviewEnabled===true,reviewEnabled=>change({reviewEnabled})),
-          hint('负责人派单或提交总计划后自动送审。审查独立使用负责人模型，只向你提示风险，不会暂停执行或自行改计划。'),
-          check('测试智能体',testing,on=>change({testerEnabled:on,provisionTester:on&&!testers.length})),
-          hint(testers.length?(testing?'使用团队成员 · ':'已暂停本团队验收 · ')+testers.map(p=>p.name).join('、'):
-            testing?'保存后加入专职测试工程师，初始模型沿用负责人。':'开启后自动配备测试工程师，无需手动创建。'),
-          hint('在团队会话的「测试与验收」中按工作区设置浏览器和数据权限。关闭测试角色保留成员与历史报告。')),
         check('自动多步计划',a.autoPlan!==false,autoPlan=>change({autoPlan})),
         a.autoPlan!==false&&field('计划委派方式',opts([['direct','直接委派'],['confirm','委派前确认']],a.dispatchMode||'direct',
           dispatchMode=>change({dispatchMode}),'计划委派方式')),
@@ -428,9 +411,6 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
         btn('加载检查',()=>window.open('/plugins/dsh-agent-teams-local/diagnostics','_blank','noopener'),'border'),
         btn('刷新',()=>action(reload),'border',busy),
         view==='agent'&&btn('AI 创建智能体',build,'at-green',busy||!ready),
-        view==='agent'&&btn('测试工程师模板',()=>edit({kind:'agent',name:'测试工程师',provider:'',model:'',effort:'',enabled:true,
-          policy:'read',channel:'web',allowDelegate:false,acceptance:true,
-          role:'根据已批准的测试用例执行浏览器与接口验收。核对测试范围，给出步骤证据、覆盖缺口和待修复项，遇到环境或授权问题先报告。'}),'border',busy||!ready),
         ['agent','team'].includes(view)&&btn(addText,add,'primary',busy||!ready)),
       box('at-nav',box('at-nav-tabs',...Object.entries(modes).map(([key,name])=>btn(name+(key==='usage'?'':' '+(key==='log'?threads.length:profiles.filter(a=>a.kind===key).length)),()=>back(key),view===key?'on':'',busy))),
         h(SelfAvatar,{place:'home',size:34})),

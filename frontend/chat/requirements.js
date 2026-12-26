@@ -14,45 +14,6 @@ function FlowRecord75({sid,data,record,preview,actions}){
       h('summary',null,roundExcerpt37(message)),
       box('at9-plain',message),h(DeliveryFiles,{sid,data,item:record})))
 }
-function RequirementCard({sid,data,review:r,inbox=false}){
-  const [selected,tick]=useState([]),[busy,lock]=useState(false),[error,warn]=useState(''),[note,tell]=useState('')
-  const act=async op=>{
-    if(busy)return
-    lock(true);warn('');tell('')
-    try{
-      const reply=await api('requirementReview',{...scope72(sid,data),id:r.id,anchor:r.anchor,op,indices:selected})
-      if(op==='draft'){
-        const input=facade(sid),draft=input?.state.getSnapshot()
-        if(draft?.phase!=='plain'||draft.draft||!input.insertText(reply.text,{start:0,end:0,draftRev:draft.draftRev}))
-          throw Error('请先处理输入框已有的草稿，再转交意见。')
-        input.focus();tell('已填入主会话，核对后发送给负责人。')
-      }else await refresh(sid,true)
-    }catch(e){warn(e.message)}
-    finally{lock(false)}
-  }
-  const label={running:'审查中',risk:r.risks?.length+' 项风险',seen:'已知悉',error:'审查未完成',clear:'未发现明显偏离'}[r.state]
-  return h('details',{className:'at9 at75-guide at-review notranslate',open:inbox||['risk','error'].includes(r.state)},
-    h('summary',null,r.leader+' → ',h('strong',null,'@需求审查智能体'),' · 总计划 '+r.count+' 项 · ',
-      span(['error','risk'].includes(r.state)?'at-review-risk':'',label)),
-    box('at9-subtle',r.subject,' · 仅你可见 · 不阻塞执行'),
-    r.error&&box('at9-error',r.error),
-    r.risks?.map((risk,i)=>h('label',{key:i},
-      r.state==='risk'&&h('input',{type:'checkbox',checked:selected.includes(i),disabled:busy,
-        onChange:e=>tick(e.target.checked?[...selected,i]:selected.filter(n=>n!==i))}),
-      box('',h('strong',null,(risk.step?risk.step+' · ':'')+risk.issue),box('at9-subtle','依据 · '+risk.basis),box('','建议 · '+risk.suggestion)))),
-    r.state==='risk'&&box('at9-row',btn('请负责人调整 · 写入草稿',()=>act('draft'),'at9-action',busy||!selected.length),
-      btn('我已知悉',()=>act('dismiss'),'at9-link',busy)),
-    r.state==='error'&&btn('重新审查',()=>act('retry'),'at9-link',busy),
-    error&&box('at9-error',error),note&&box('at9-subtle',note))
-}
-function ReviewInbox({sid,data}){
-  const rows=data.requirementReviews
-  const pending=rows.filter(r=>['risk','error'].includes(r.state))
-  if(!pending.length&&!rows.some(r=>!r.anchor.startsWith('u:')))return null
-  return h('details',{className:'at9 at-review at-review-inbox'},
-    h('summary',null,span(pending.length?'at-review-risk':'',pending.length?'需求审查 · '+pending.length+' 份待查看':'需求审查记录')),
-    ...rows.map(review=>h(RequirementCard,{key:review.id,sid,data,review,inbox:pending.includes(review)})))
-}
 const followingStep=w=>w.focus?.following&&!w.archived&&w.focus.notice!=='已归档'&&w.held!=='本次工作已停止'
 function advanceHint(w,brief=false){
   const next=w.focus.next||[]

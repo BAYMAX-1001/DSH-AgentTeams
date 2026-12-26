@@ -69,7 +69,6 @@ export class TeamRoom {
     const roster=project?JSON.parse(project.snapshot):current
     const members=roster.agents.map(a=>({
       id:a.id,name:a.name,enabled:a.enabled&&!!current.agents.find(m=>m.id===a.id)?.enabled,model:a.model,
-      ...a.acceptance&&a.policy!=='none'&&{acceptance:true},
       isLeader:a.id===roster.leader,avatar:this.db.portrait(a.id)
     }))
     const liveSession=this.ctx.agents?.get?.(session)?.session||this.ctx.sessions?.get?.(session)

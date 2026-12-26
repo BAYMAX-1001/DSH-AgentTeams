@@ -50,25 +50,6 @@ const claim=(session,team,member)=>{
       if(!outcome)throw Error('当前会话没有点名命令，请从左侧团队入口打开。')
       if(outcome.kind!=='success')return {kind:'error',text:outcome.text||'提交失败，请检查团队设置。'}
       retry=null
-      // Only the live owner's send callback may consume a short-lived proposal.
-      // A command card can render again on reconnect and must never start work.
-      if(identity.kind==='team'&&identity.bindingId&&!attachments.length&&text==='按上次已批准的用例复测'){
-        const receipt=parseObject(outcome.text)
-        if(receipt?.qaQuick&&receipt.qaIntent==='rerun'&&receipt.qaId&&receipt.qaAnchor&&
-          receipt.requestId===body.requestId&&receipt.team===team&&receipt.target===member.id&&
-          ctx.sessions.binding(session)?.ctx===actx){
-          let result
-          try{
-            result=await api('browserCheck',{session,bindingId:identity.bindingId,team,op:'quickRetest',
-              id:receipt.qaId,token:receipt.qaQuick,anchor:receipt.qaAnchor,requestId:body.requestId})
-          }catch{
-            // The command was already delivered. Never retry the launch on an
-            // ambiguous network result. Reconcile with the persisted card.
-          }
-          if(result?.action==='choose'&&result.id===receipt.qaId&&ctx.sessions.binding(session)?.ctx===actx)
-            changes.dispatchEvent(new CustomEvent('qa-open',{detail:session}))
-        }
-      }
       refresh(session,true)
       return {kind:'success'}
     }

@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
-import {runJourney} from './browser-journey.js'
+import {setTimeout as sleep} from 'node:timers/promises'
 
 export function chromePath(){
   return [process.env.CHROME_BIN,...[process.env.ProgramFiles,process.env['ProgramFiles(x86)'],process.env.LOCALAPPDATA]
@@ -12,11 +12,7 @@ export function chromePath(){
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium'].find(p=>p&&existsSync(p))
 }
 // No open debugging port or user profile. Only the child process gets the pipe.
-export async function isolated(config,emit,signal){
-  signal.throwIfAborted()
-  return withChrome(driver=>runJourney(driver,config,emit,signal))
-}
-export async function withChrome(test){
+export async function withChrome(test,visible=false){
   const exe=chromePath()
   if(!exe)throw Error('未找到 Chrome，请设置 CHROME_BIN')
   const profile=await mkdtemp(join(tmpdir(),'dsh-browser-test-'))
@@ -33,9 +29,9 @@ export async function withChrome(test){
     child.stdio[3].write(JSON.stringify({id,method,params,sessionId:sid||undefined})+'\0')
   })
   try{
-    child=spawn(exe,['--headless=new','--user-data-dir='+profile,'--remote-debugging-pipe','--no-first-run','--no-default-browser-check',
+    child=spawn(exe,[...(visible?[]:['--headless=new']),'--user-data-dir='+profile,'--remote-debugging-pipe','--no-first-run','--no-default-browser-check',
       '--disable-background-networking','--disable-sync','--window-size=1280,900','about:blank'],
-      {windowsHide:true,stdio:['ignore','ignore','ignore','pipe','pipe']})
+      {windowsHide:!visible,stdio:['ignore','ignore','ignore','pipe','pipe']})
     child.on('error',close).on('exit',close)
     child.stdio[3].on('error',close)
     child.stdio[4].on('error',close).setEncoding('utf8').on('data',chunk=>{

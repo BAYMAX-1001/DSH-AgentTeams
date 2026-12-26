@@ -7,12 +7,11 @@ const scopeInfo95={
   team:'适用于本团队的所有工作区。委派预设可在工作区和会话中单独设置。'
 }
 const limits95={timeout:'单步超时',idleTimeout:'无进展超时',totalTimeout:'分工总时限',retries:'重试与安全续跑次数'}
-const field95=(v,key,scope)=>key==='preset'?v[scope]:key.startsWith('qa.')?v.qa[key.slice(3)]:v[key]
+const field95=(v,key,scope)=>key==='preset'?v[scope]:v[key]
 function proposal95(draft){
   const patch={}
   for(const [key,value] of Object.entries(draft)){
-    if(key.startsWith('qa.'))(patch.qa??={})[key.slice(3)]=value
-    else if(key!=='preset')patch[key]=value
+    if(key!=='preset')patch[key]=value
   }
   return {...draft.preset&&{preset:draft.preset},...Object.keys(patch).length&&{patch}}
 }
@@ -50,7 +49,7 @@ function SettingsCenter90({sid,data,close}){
       const result=await api('teamSettings',params,controller.signal)
       if(request.current!==controller)return
       if(!matches())throw Error(stale)
-      if(!result?.version||!result.qa||!presetNames90[result.effective]||
+      if(!result?.version||!presetNames90[result.effective]||
         op!=='status'&&Object.entries(edits).some(([key,value])=>field95(result,key,layer)!==value)||
         op==='preview'&&result.version!==current.version)throw Error('无法核对配置，请刷新后重试。')
       if(op==='preview')setPreview(result)
@@ -112,8 +111,7 @@ function SettingsCenter90({sid,data,close}){
     reset()
     if(target==='refresh')return run('status')
     if(body.current)body.current.scrollTop=0
-    setScope(target==='enable'?'team':target)
-    if(target==='enable')return edit('tester',true,'team',scope==='team'&&!discard?draft:{})
+    setScope(target)
   }
   const directory=directoryName(data)
   const name=directory&&directory!==data.name?directory+' · '+data.name:data.name
@@ -146,8 +144,7 @@ function SettingsCenter90({sid,data,close}){
       h(DispatchControls95,{shown,current,scope,disabled,edit,preview}),
       shown.warnings?.length>0&&h('div',{className:'at90-warnings',role:'status'},
         box('at9-row',glyph('info'),h('strong',null,'冲突与提醒')),
-        h('ul',null,...shown.warnings.map(message=>h('li',{key:message},message))),
-        !shown.tester&&btn('启用测试角色',()=>scope==='team'?edit('tester',true):move('enable'),'at9-link at95-test',disabled))),
+        h('ul',null,...shown.warnings.map(message=>h('li',{key:message},message))))),
     shown&&error&&h('div',{className:'at9-error at95-error',role:'alert'},error),
     shown&&(ask?box('at95-confirm',
       h('div',{role:'alert'},h('strong',null,ask==='grant'?'请确认'+scopeNames90[scope]+'的权限与自动执行变更':
@@ -155,7 +152,7 @@ function SettingsCenter90({sid,data,close}){
         ask==='grant'&&h('ul',null,...preview.risks.map(message=>h('li',{key:message},message)))),
       box('at9-row',btn('继续编辑',()=>confirm(''),'at9-link at95-back',saving),
         ask==='grant'?btn(saving?'保存中…':'确认并保存',save,'at9-primary at95-grant',saving):
-          btn('放弃更改并'+({close:'关闭',refresh:'刷新',enable:'设置测试角色'}[ask]||'切换范围'),()=>move(ask,true),'at9-primary at95-discard',!!pending))):
+          btn('放弃更改并'+({close:'关闭',refresh:'刷新'}[ask]||'切换范围'),()=>move(ask,true),'at9-primary at95-discard',!!pending))):
     box('at90-foot',h('div',{className:'at9-fill',role:'status'},pending==='preview'?'正在预览…':
       pending==='status'?'正在刷新…':notice||(count?'尚未保存 · '+count+' 项更改':scopeNames90[scope]+' · 已同步')),
       count>0&&btn('撤销更改',reset,'at9-link at95-undo',!!pending),
@@ -190,23 +187,15 @@ function settingsFields95({shown,draft,edit,disabled}){
   const toggle=(key,label)=>h('label',{className:'at95-field'},span('at9-fill',label),
     h('input',{type:'checkbox',role:'switch','aria-label':label,'data-setting':key,checked:read(key),disabled,
       onChange:e=>edit(key,e.target.checked)}))
-  const select=(key,label,options)=>h('label',{className:'at95-field'},span('at9-fill',label),
-    h('select',{'aria-label':label,'data-setting':key,value:read(key),disabled,
-      onChange:e=>edit(key,key==='qa.maxRetests'?Number(e.target.value):e.target.value)},
-      ...options.map(([value,text])=>h('option',{key:value,value},text))))
-  return {read,toggle,select}
+  return {read,toggle}
 }
 
 function TeamControls95(props){
   const {read,toggle}=settingsFields95(props)
   return box('at95-fields',
-    h('strong',null,'团队审批与角色'),
+    h('strong',null,'分工与交付'),
     toggle('approval','团队审批'),
     box('at9-subtle','分工执行前和最终交付前由你审批。'),
-    toggle('review','需求审查智能体'),
-    box('at9-subtle','独立使用负责人模型提示需求风险，不会暂停执行或改动计划。'),
-    toggle('tester','测试角色'),
-    box('at9-subtle','优先复用已获授权的独立测试成员。没有合适成员时，保存后加入专职测试工程师。关闭后保留成员与历史报告。'),
     h('strong',{className:'at95-subhead'},'执行与恢复'),
     box('at95-grid',...Object.entries(limits95).map(([key,title])=>{
       const retry=key==='retries',label=title+(retry?'':'（秒）')
@@ -221,25 +210,8 @@ function TeamControls95(props){
 }
 
 function WorkspaceControls95(props){
-  const {read,toggle,select}=settingsFields95(props)
+  const {toggle}=settingsFields95(props)
   return box('at95-fields',
     toggle('lean','精简上下文'),
-    box('at9-subtle','精简后续分工带入的上下文，保留原始会话记录。'),
-    h('strong',{className:'at95-subhead'},'测试与验收'),
-    select('qa.mode','浏览器与登录态',[['isolated','隔离浏览器'],['paired','配对 Chrome']]),
-    box('at9-subtle',read('qa.mode')==='paired'?'使用配对 Chrome 的测试账号，还需在扩展内授权目标站点。':'隔离浏览器不会读取日常 Chrome 的登录信息。'),
-    box('at95-grid',
-      toggle('qa.reviewDocuments','前置文档人工审核'),toggle('qa.reviewCases','测试用例人工审核'),
-      toggle('qa.autoPlan','自动生成多步计划'),toggle('qa.autoLearn','自动沉淀测试经验'),
-      toggle('qa.autoRepair','失败自动委派修复'),
-      select('qa.maxRetests','最多自动复测',[[1,'1 次'],[2,'2 次']])),
-    box('at9-subtle','自动复测仅在自动修复开启且已确认原开发分工时生效。'),
-    box('at9-row',h('strong',{className:'at9-fill at95-subhead'},'验收权限'),
-      span('at9-subtle',read('qa.allowCreate')&&read('qa.allowDelete')?'仅本轮数据':'只读')),
-    box('at95-grid',
-      toggle('qa.allowCreate','新增本轮测试数据'),toggle('qa.allowEdit','修改本轮测试数据'),
-      toggle('qa.allowDelete','删除并清理本轮数据'),toggle('qa.allowServices','启动已确认的本地服务'),
-      toggle('qa.allowReports','写入报告和用例文件'),toggle('qa.allowScreenshots','关键步骤和失败时截图'),
-      toggle('qa.allowEvidence','保存脱敏接口证据')),
-    box('at9-subtle','关闭新增或删除时仅做只读检查。关闭报告写入时不截图。调整权限后旧授权可能失效，恢复开关也需重新确认。保存设置不会启动验收。'))
+    box('at9-subtle','精简后续分工带入的上下文，保留原始会话记录。'))
 }

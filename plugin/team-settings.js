@@ -3,7 +3,6 @@ import {audit,veto} from './policy.js'
 import {homeKey,fingerprint} from './workspace-knowledge.js'
 import {leanContext} from './workspace-efficiency.js'
 import {mainModel} from './group-model.js'
-import {settingsFor,validateQaPatch,writeQaSettings} from './acceptance-settings.js'
 
 // Planning preferences never change a grant, a running plan or an approval.
 // A workspace override is private to the team that configured it.
@@ -33,8 +32,8 @@ export function resolveDispatch(workflow,sid,binding,snap){
 // Only these fields can be edited at each layer. Never accept complete team
 // profiles, credential material, member permissions or an arbitrary QA grant.
 const editable={
-  team:['approval','review','tester','timeout','idleTimeout','totalTimeout','retries'],
-  workspace:['qa','lean'],
+  team:['approval','timeout','idleTimeout','totalTimeout','retries'],
+  workspace:['lean'],
   session:['answer']
 }
 function validate(p){
@@ -45,8 +44,7 @@ function validate(p){
     typeof preset==='string'&&(preset==='inherit'&&scope!=='team'||Object.hasOwn(presets,preset)),'请选择有效的预设或修改项')
   for(const [key,value] of Object.entries(patch)){
     need(editable[scope].includes(key),'当前范围不支持此设置')
-    if(key==='qa')validateQaPatch(value)
-    else if(key==='answer')need(['fast','auto','deep'].includes(value),'请选择有效的回答模式')
+    if(key==='answer')need(['fast','auto','deep'].includes(value),'请选择有效的回答模式')
     else if(key==='retries')need(Number.isInteger(value)&&value>=0&&value<=3,'重试次数应为 0 至 3 的整数')
     else if(['timeout','idleTimeout','totalTimeout'].includes(key))
       need(value===0&&key!=='timeout'||Number.isInteger(value)&&value>=15&&value<=86400,'超时应为 15 至 86400 的整数秒，无进展或总时限可填 0')
@@ -57,7 +55,7 @@ function validate(p){
 }
 
 function summarize(value,scope){
-  const {approval,delegated,tester,qa}=value
+  const {approval,delegated}=value
   const source=value.session!=='inherit'?'session':value.workspace!=='inherit'?'workspace':'team'
   const warnings=[]
   if(value.session!=='inherit'&&(value.workspace!=='inherit'||scope==='workspace'))
@@ -65,11 +63,7 @@ function summarize(value,scope){
   if(scope==='team'&&source!=='team')warnings.push('本会话优先使用会话或工作区委派预设，团队默认值不会覆盖它。')
   if(!delegated)warnings.push('负责人未获委派权限。请在智能体设置中核对授权。')
   if(approval)warnings.push('团队审批已开启。即使选择自动推进，分工与交付仍要经过审批。')
-  if(!tester)warnings.push('尚无可独立验收的测试成员，自动回归需要先启用测试角色。')
-  if(!qa.allowCreate||!qa.allowDelete)warnings.push('新增或清理权限已关闭，浏览器验收仅做只读检查。')
-  if(qa.mode==='paired'&&(!qa.allowScreenshots||!qa.allowReports))
-    warnings.push('配对 Chrome 需要报告和截图权限。请切换隔离浏览器，或核对验收授权。')
-  return {...value,source,effective:value[source],warnings,qa:{...qa,readOnly:!qa.allowCreate||!qa.allowDelete}}
+  return {...value,source,effective:value[source],warnings}
 }
 
 function describe(room,r,snap){
@@ -77,33 +71,19 @@ function describe(room,r,snap){
   const leader=snap.agents.find(a=>a.id===snap.leader)
   const answer=room.group.answer.view(r,leader)
   const model=mainModel(room,r.session,leader)
-  const qa=settingsFor(room,r),lean=leanContext(room.db,r)
-  const tester=snap.agents.some(a=>a.enabled&&a.acceptance&&a.policy!=='none'&&a.id!==snap.leader)
+  const lean=leanContext(room.db,r)
   const delegated=!!leader?.enabled&&!veto(leader,'team_dispatch',{})
-  const version=fingerprint([r.session,r.bindingId,homeKey(r),r.team,policy.version,lean,qa.version,answer,
+  const version=fingerprint([r.session,r.bindingId,homeKey(r),r.team,policy.version,lean,answer,
     model.provider,model.model,model.reasoningEffort,snap.agents.map(a=>[a.id,a.revision])])
   const {timeout,totalTimeout,idleTimeout,retries}=snap
-  return summarize({team,workspace,session,version,approval:!!snap.approval,delegated,lean,tester,
-    review:snap.reviewEnabled,qa,answer:answer.mode,timeout,totalTimeout,idleTimeout,retries})
+  return summarize({team,workspace,session,version,approval:!!snap.approval,delegated,lean,
+    answer:answer.mode,timeout,totalTimeout,idleTimeout,retries})
 }
 
-const grants={
-  allowServices:'启动已确认的本地服务',allowCreate:'新增测试数据',allowEdit:'修改测试数据',allowDelete:'删除测试数据',
-  allowReports:'写入用例和报告',allowScreenshots:'保存截图',allowEvidence:'保存脱敏接口证据',
-  autoPlan:'自动生成验收计划',autoRepair:'自动委派修复',autoLearn:'自动沉淀测试经验'
-}
 function propose(before,{scope,preset},patch){
-  const qa={...before.qa,...patch.qa}
-  const proposal=summarize({...before,...patch,qa,...preset&&{[scope]:preset}},scope)
+  const proposal=summarize({...before,...patch,...preset&&{[scope]:preset}},scope)
   const risks=[]
   if(before.approval&&!proposal.approval)risks.push('关闭分工与交付前的团队审批')
-  if(!before.tester&&proposal.tester)risks.push('启用团队测试角色。没有独立测试成员时将加入专职测试工程师，初始模型沿用负责人')
-  if(!before.review&&proposal.review)risks.push('自动调用负责人模型审查需求，可能增加用量')
-  if(before.qa.mode!==qa.mode&&qa.mode==='paired')risks.push('允许复用已配对 Chrome 的登录态')
-  for(const [k,label] of Object.entries(grants))if(!before.qa[k]&&qa[k])risks.push(label)
-  if(before.qa.reviewCases&&!qa.reviewCases)risks.push('跳过用例人工审核')
-  if(before.qa.reviewDocuments&&!qa.reviewDocuments)risks.push('跳过前置文档人工审核')
-  if(qa.maxRetests>before.qa.maxRetests)risks.push('提高自动复测次数上限')
   // Bind the second confirmation to this exact preview, including unrelated edits.
   if(risks.length)Object.assign(proposal,{risks,confirmation:fingerprint([scope,proposal])})
   return proposal
@@ -112,8 +92,6 @@ function propose(before,{scope,preset},patch){
 function teamPatch(before,next){
   const patch={}
   if(before.team!==next.team)Object.assign(patch,{dispatchMode:presets[next.team].mode,autoPlan:presets[next.team].autoPlan})
-  if(before.review!==next.review)patch.reviewEnabled=next.review
-  if(before.tester!==next.tester)Object.assign(patch,{testerEnabled:next.tester,provisionTester:next.tester})
   for(const key of ['approval','timeout','idleTimeout','totalTimeout','retries'])if(before[key]!==next[key])patch[key]=next[key]
   return patch
 }
@@ -145,7 +123,7 @@ export async function teamSettings(room,p,afterSave){
   if(p.scope==='team'){
     const {before,next}=preview(),changes=teamPatch(before,next)
     if(!Object.keys(changes).length)return before
-    const catalog=changes.provisionTester?await room.runtime.catalog():[]
+    const catalog=[]
     const profile=db.profiles().find(a=>a.id===team&&a.kind==='team')
     need(profile,stale)
     // Store.save owns the roster transaction and verifies the exact revision.
@@ -166,7 +144,6 @@ export async function teamSettings(room,p,afterSave){
         'preset=excluded.preset,revision=revision+1',homeKey(r),team,next.workspace)
       audit(db,'','用户','修改工作区委派设置',homeKey(r)+' '+team+' '+next.workspace)
     }
-    if(patch.qa)writeQaSettings(room,r,{version:before.qa.version,patch:patch.qa})
     if(before.lean!==next.lean)
       db.sql('INSERT OR REPLACE INTO team_context_preferences(home,lean) VALUES(?,?)',homeKey(r),Number(next.lean))
     if(before.answer!==next.answer)

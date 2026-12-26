@@ -21,7 +21,7 @@ function optionalTimeout(value){
   return seconds>0?Math.max(15,Math.round(seconds)):0
 }
 export function settings(p) {
-  return {...p.acceptance===true&&p.kind==='agent'&&p.policy!=='none'&&{acceptance:true},
+  return {
     allowDelegate:p.allowDelegate??(p.policy==='inherit'),budget:Math.floor(limit(p.budget)),costLimit:limit(p.costLimit),approval:!!p.approval,
     timeout:Math.round(Math.max(15,limit(p.timeout || 900,86400))),retries:Math.floor(limit(p.retries??1,3)),
     idleTimeout:optionalTimeout(p.idleTimeout),totalTimeout:optionalTimeout(p.totalTimeout),
@@ -162,7 +162,6 @@ export function veto(p,name,args) {
   if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
-  if(name==='group_acceptance')return p.acceptance===true?undefined:'未授予测试智能体验收能力'
   if(name==='group_repository'){
     if(args?.op==='status')return
     return p.policy==='inherit'||p.policy==='custom'&&p.tools?.includes(name)?undefined:'负责人未授权同步代码仓库'
@@ -269,7 +268,6 @@ function reviewVeto(ctx,db,link,exec){
     // delegation grant. Browser QA also checks the existing assignment.
     if(!exec.host&&!exec.parent?.host){
       if(['group_history','group_read_attachment','group_progress','group_project','group_knowledge'].includes(exec.name))return
-      if(cycle==='regression'&&exec.name==='group_acceptance')return
       if(['read','read_image','glob','grep'].includes(exec.name))
         return fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
       const path=exec.arguments?.file_path
@@ -360,7 +358,7 @@ function toolDenial(ctx,db,link,exec,switching){
       reason='中断核对仅允许本地只读检查，不能重复写入、执行命令或派发任务'
     else reason=reason||fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
   }
-  const groupTool=['group_intent','group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_acceptance','group_send','group_inbox','group_reply'].includes(exec.name)
+  const groupTool=['group_intent','group_plan','group_review','group_mention','group_history','group_progress','group_status','group_self_check','group_read_attachment','group_knowledge','group_project','group_send','group_inbox','group_reply'].includes(exec.name)
   if(exec.name==='group_intent'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||resultTurn(exec.agent.session)))
     reason='仅限团队主会话负责人登记当前用户指令'
   if(exec.name==='group_review'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||!resultTurn(exec.agent.session)))

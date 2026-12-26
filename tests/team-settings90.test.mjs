@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture} from './dispatch-fixture.mjs'
 import {teamSettings} from '../plugin/team-settings.js'
-import {acceptanceSettings} from '../plugin/acceptance-settings.js'
 
 function setup(t,opts){
   const f=fixture(t,opts)
@@ -66,14 +65,8 @@ test('concurrent saves and stale settings from another session cannot apply',asy
 
 test('changing workspace strategy never releases an existing draft or changes acceptance grants',async t=>{
   const {f,request,get,scope}=setup(t)
-  const args={...scope('main'),op:'status'}
-  const qa=await acceptanceSettings(f.room,args)
-  const stale=await get()
-  const changed=await acceptanceSettings(f.room,{...args,op:'save',version:qa.version,patch:{mode:'paired',allowScreenshots:false,allowCreate:false}})
-  await assert.rejects(request('confirm','workspace','main',{version:stale.version}),/已变化/)
   const state=await request('confirm','workspace')
-  assert.ok(state.qa.readOnly)
-  assert.ok(state.warnings.some(w=>w.includes('配对 Chrome')))
+  assert.equal(state.qa,undefined)
   f.user('plan','分阶段检查分页和确认')
   const plan=await f.call('group_plan',{op:'draft',goal:'检查分页',tasks:[
     {id:'A',member:'甲',task:'查明原因'},{id:'B',member:'乙',task:'验证边界',after:['A']}]})
@@ -82,7 +75,6 @@ test('changing workspace strategy never releases an existing draft or changes ac
   await request('auto','workspace')
   await f.room.group.workflow.wake('main')
   assert.equal(f.room.group.workflow.runs(plan.id).length,0)
-  assert.deepEqual(await acceptanceSettings(f.room,args),changed)
   assert.equal(f.calls.length,0)
 })
 

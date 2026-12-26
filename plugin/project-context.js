@@ -127,7 +127,7 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
       AND json_extract(m.data,'$.run')=s.run AND json_extract(m.data,'$.agentId')=s.member
       AND json_extract(m.data,'$.mailId') IS NULL AND NOT coalesce(json_extract(k.data,'$.deleted'),0)
       AND NOT EXISTS(SELECT 1 FROM group_replacements WHERE previousRun=f.run)
-    ORDER BY source IN (SELECT value FROM json_each(?)) DESC,f.seq DESC,f.idx LIMIT 100`,r.session,r.team,JSON.stringify(pins.map(f=>f.key)))
+    ORDER BY source IN (SELECT value FROM json_each(?)) DESC,f.seq DESC,f.idx LIMIT 100`,r.session,r.team,JSON.stringify([...pins.map(f=>f.key),...trace.parents]))
   const seen=new Set(),hits=[]
   let latest
   // A manually selected original can also be a direct message to a member.
@@ -164,7 +164,10 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
     const item={name,source,index:idx,version,pinned,digest:type==='file'?digest:null}
     latest??=item
     let {score:rank,reason}=trace.ranker.rank(name,'',pinned)
-    if(!pinned&&taskSources?.has(source)&&/交付|设计|附件|文档|验收/.test(text)){
+    if(trace.parents.has(source)){
+      rank+=140
+      reason='已确认的直接前置分工'
+    }else if(!pinned&&taskSources?.has(source)&&/交付|设计|附件|文档|验收/.test(text)){
       rank+=100
       reason='本题资料'
     }
@@ -297,7 +300,7 @@ function compose(notes,links,guide,member,lean){
     guide.join('')+checks+(member?'':'派单时带上必要的文件名、来源编号和检索词。')].filter(Boolean).join('\n')
 }
 
-export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,recordStats=true,session,anchor,run,taskSources}={}){
+export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,recordStats=true,session,anchor,run,taskSources,parents=new Set()}={}){
   if(!text?.trim()||!authority?.trim()||veto(actor,'group_history',{})||optOut.test(text)||optOut.test(authority))return ''
   // The immutable human question sets the topic. A narrow delegated step
   // can prioritize relevant layers but cannot introduce an unrelated topic.
@@ -309,6 +312,7 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   const lean=member&&!review&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)&&
     !verification.test(text)&&!verification.test(topic)
   const trace=traceSources(group,r,actor,{anchor,run})
+  trace.parents=parents
   trace.bodies=new Map()
   // Members without repository access still receive authorized workspace notes.
   // Only an auxiliary tool lookup must leave the original prompt totals intact.
@@ -345,7 +349,7 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   if(files.length){
     links.deliveries=files.map(file=>{
       const {name,source,index,version}=file
-      const body=!materialsOnly&&(coding||design||deliveryIntent.test(topic)||file.pinned)?publishedText(group,r,actor,file):undefined
+      const body=!materialsOnly&&(coding||design||deliveryIntent.test(topic)||file.pinned||parents.has(source))?publishedText(group,r,actor,file):undefined
       const full=body&&ranker.passage(body,500)
       const excerpt=body&&lean&&!file.pinned?ranker.passage(body,160):full
       if(excerpt){

@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import {fixture,item,parse} from './dispatch-fixture.mjs'
 import {followIntent} from '../plugin/group-followups.js'
 import {agentPresetId} from '../plugin/presets.js'
-import {installAcceptance} from '../plugin/acceptance-agent.js'
 
-const order='查明原因后直接修复，再让测试工程师做回归测试。'
+const order='查明原因后直接修复，再让另一名成员做回归测试。'
 const cause='订单服务提前结束，仅读取了第一页。'
 const fixed='验收1：通过 | 已复现 138 条仅导出 100 条的问题并修复分页\n验收2：通过 | 本地自测 138 条已全部导出'
 const tested='验收1：通过 | 测试环境导出 138 条订单\n验收2：通过 | 与页面列表总量和订单号核对一致'
@@ -19,10 +18,8 @@ async function data(f){
 }
 const follow=async f=>(await data(f)).find(m=>m.key==='u:extra')?.followup
 async function start(f,{tester=true,pair=false}={}){
-  if(tester){
-    const profile=f.db.profiles().find(p=>p.id===f.b)
-    f.db.save({...profile,acceptance:true},f.models)
-  }
+  const profile=f.db.profiles().find(p=>p.id===f.b)
+  f.db.save({...profile,policy:tester?'read':'none'},f.models)
   f.user('A','查一下订单导出的问题')
   const receipt=await f.send([item('定位根因'),...pair?[item('复现遗漏','乙')]:[]])
   await f.pending(receipt.length)
@@ -36,9 +33,9 @@ async function add(f,text=order,id='extra'){
 }
 test('independent regression requires a complete instruction and never an unanchored quotation',()=>{
   assert.equal(followIntent(order).regression,true)
-  assert.equal(followIntent('定位后修复，然后交给测试成员进行回归验证').regression,true)
-  for(const text of ['示例：'+order,order+'不用修复','新问题：'+order,'定位后修复，再让测试工程师做回归测试吗？',
-    '定位后修复，再让测试工程师做回归测试并部署','查明后直接修复，明天可以让测试工程师做回归吗？']){
+  assert.equal(followIntent('定位后修复，然后交给另一位成员进行回归验证').regression,true)
+  for(const text of ['示例：'+order,order+'不用修复','新问题：'+order,'定位后修复，再让另一名成员做回归测试吗？',
+    '定位后修复，再让另一名成员做回归测试并部署','查明后直接修复，明天可以让另一名成员做回归吗？']){
     assert.notEqual(followIntent(text)?.kind,'repair',text)
   }
 })
@@ -133,7 +130,7 @@ test('missing role, failed checks or withdrawn authorization never schedule inde
     if(reason==='checks'||reason==='permission')await assert.rejects(review(f,fix))
     else assert.equal((await review(f,fix)).receipts.length,0)
     if(reason==='role'){
-      assert.match((await follow(f)).blockedReason,/测试成员/)
+      assert.match((await follow(f)).blockedReason,/其他成员/)
       await action(f,'cancelRegression')
       assert.equal((await follow(f)).blockedReason,undefined)
     }
@@ -231,40 +228,6 @@ test('a read-only verification can never authorize repair, even with an explicit
     assert.equal(f.calls.length,2)
   }
 })
-test('a regression worker cannot reuse a browser assignment from another issue, tester, binding or version',async t=>{
-  const f=fixture(t),[r]=await start(f)
-  await add(f)
-  await f.deliver(r,cause)
-  const [fix]=(await review(f,r)).receipts
-  await f.pending(2)
-  await f.end('开始修复')
-  await f.deliver(fix,fixed)
-  await review(f,fix)
-  await f.pending(3)
-  const {branch,task,request,member,signal}=f.calls[2],tools=new Map()
-  const session={id:branch,header:{id:branch,origin:'side',parentSession:'main',agentPreset:agentPresetId(member.id)},
-    snapshotEvents:()=>[{type:'user/message',data:{source:{kind:'user',rpcId:request},content:[]}}]}
-  const agent={session,ctx:{tools:{register(tool){tools.set(tool.name,tool);return ()=>tools.delete(tool.name)}}}}
-  installAcceptance(f.room,{project:()=>({version:'v1'})})
-  t.after(f.room.group.install(agent,{task,request,signal}))
-  const tool=tools.get('group_acceptance')
-  assert.ok(tool)
-  assert.equal(tools.has('group_mention'),false)
-  const route=f.room.group.current('main'),key=JSON.stringify([route.workspaceId,route.workspace,route.team])
-  const restricted=/当前问题没有对应版本已授权的验收记录/
-  const call=op=>tool.execute({op,version:'v1'},{agent,signal})
-  await assert.rejects(call('run'),restricted)
-  for(const [anchor,actor,version,binding] of [
-    ['u:B',f.b,'v1',route.bindingId],['u:A',f.b,'old',route.bindingId],['u:A',f.a,'v1',route.bindingId],['u:A',f.b,'v1','old']
-  ]){
-    f.db.sql('INSERT INTO qa_assignments VALUES(?,?,?,?,?,?,?,?,?)',key,'main',binding,'prior',anchor,actor,version,'record',1)
-    await assert.rejects(call('run'),restricted)
-  }
-  f.db.sql('INSERT INTO qa_assignments VALUES(?,?,?,?,?,?,?,?,?)',key,'main',route.bindingId,'prior','u:A',f.b,'v1','record',1)
-  await assert.rejects(call('ask'),restricted)
-  await assert.rejects(call('history'),restricted)
-})
-
 test('a pinned upload is routed once to its original leader, never auto-repaired or copied to workers',async t=>{
   const f=fixture(t)
   await start(f,{pair:true})

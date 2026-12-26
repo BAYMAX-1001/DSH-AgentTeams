@@ -43,7 +43,7 @@ export function followIntent(raw){
   const compact=clauses[0]?.replace(/[\s，,]/g,'')||''
   // Only a complete imperative suffix grants a second hand-off. Do not
   // interpret a question, arbitrary assignee, or quoted example as approval.
-  const regression=/(?:修复|修好)(?:完成)?(?:后)?(?:并|然后|再|接着|并且)(?:交给|让|请|委派|安排|由)(?:测试工程师|测试智能体|测试成员)(?:进行|做|执行|跑一轮|跑)?回归(?:测试|验证)?$/u
+  const regression=/(?:修复|修好)(?:完成)?(?:后)?(?:并|然后|再|接着|并且)(?:交给|让|由)(?:另一名成员|另一位成员)(?:进行|做|执行|跑一轮|跑)?回归(?:测试|验证)?$/u
   const explicit=explicitRepair(clauses[0])
   const separate=regression.test(compact)||!!explicit?.regression
   const command=separate?compact.replace(regression,'修复'):compact
@@ -102,7 +102,7 @@ export class GroupFollowups{
     if(!autoPlan)return
     need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
     need(!this.group.workflow.focus.active(sid),'逐步验收正在进行，先确认当前步骤。')
-    need(tasks.length===1&&!tasks[0].member.acceptance&&!tasks[0].source,'只派一位成员只读排查原问题，核实后按授权接续。')
+    need(tasks.length===1&&!tasks[0].source,'只派一位成员只读排查原问题，核实后按授权接续。')
     const [task]=tasks
     if(intent.kind==='repair')need(!veto(task.member,'write',{})||!veto(task.member,'edit',{}),'该成员没有本地修复权限。请选择有权限的开发成员，或向用户说明限制。')
     need(!this.db.get('SELECT 1 FROM group_jobs g JOIN team_session_runs s ON g.run=s.run WHERE g.session=? AND g.anchor=? AND s.request<>?',sid,anchor,task.request),'此问题已登记排查，请等待原分工回执。')
@@ -217,9 +217,6 @@ export class GroupFollowups{
         this.valid(r,inputs)&&sameImpact(intentOf(r,inputs.get(r.source)),target))
       if(prior)this.started({sid,binding,anchor},source,prior.nextRun)
     }
-    if(this.group.requirements){
-      try{this.group.requirements.schedule(sid,binding,this.group.current(sid,binding).team,anchor)}catch{}
-    }
     if(kind!=='note')return
     const g=this.group,targets=db.all("SELECT run FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state='pending'",sid,binding,anchor)
     if(targets.length!==1)return
@@ -256,22 +253,23 @@ export class GroupFollowups{
   }
   // The original request remains immutable. Only genuine additional inputs
   // from this binding are supplied alongside it, separate from evidence.
-  // A user can have several investigators, including the tester reproducing
-  // the issue. Never guess which author should edit when two are plausible.
+  // A request for another reader only routes when both assignments are unambiguous.
   owners(sid,runs,snap,regression){
     const assigned=runs.map(run=>({run,id:this.group.control.row(sid,run)?.member}))
-    const testers=snap.agents.filter(a=>a.enabled&&a.id!==snap.leader&&a.acceptance&&a.policy!=='none')
-    const developer=assigned.filter(r=>!testers.some(t=>t.id===r.id))
-    const owner=assigned.length===1&&(!regression||developer.length===1)?assigned[0]:
-      regression&&testers.length===1&&developer.length===1?developer[0]:null
-    let tester=regression&&owner&&testers.length===1&&testers[0].id!==owner.id?testers[0]:null
+    const writers=assigned.filter(row=>{
+      const m=snap.agents.find(a=>a.id===row.id&&a.enabled)
+      return m&&(!veto(m,'write',{})||!veto(m,'edit',{}))
+    })
+    const owner=assigned.length===1?assigned[0]:regression&&writers.length===1?writers[0]:null
+    const others=regression&&owner?snap.agents.filter(a=>a.enabled&&a.id!==snap.leader&&a.id!==owner.id&&a.policy!=='none'):[]
+    let tester=others.length===1?others[0]:null
     if(tester){
       // Adding a tester or widening their role after the investigation
       // started does not retroactively authorize an independent test.
       const thread=this.group.control.row(sid,owner.run).thread
       const original=JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=? AND run=?',thread,owner.run).snapshot)
       const before=original.agents.find(a=>a.id===tester.id)
-      if(!before?.enabled||!before.acceptance||before.revision!==tester.revision||signature(snap,tester)!==signature(original,before))tester=null
+      if(!before?.enabled||before.revision!==tester.revision||signature(snap,tester)!==signature(original,before))tester=null
     }
     return {owner:owner?.run,tester}
   }
@@ -294,8 +292,8 @@ export class GroupFollowups{
     const next=review?.nextRun
     if(next&&this.group.review.spec(next)?.userRegression===row.source)return {regressionRun:next}
     if(this.regressionStopped(row))return {regressionCancelled:true}
-    const blockedReason=!fix.tester?'未找到唯一可执行独立回归的测试成员，请核对团队测试角色。':
-      fix.cycle&&review&&!next?'独立回归尚未派发，请核对修复验收、权限和测试成员。':undefined
+    const blockedReason=!fix.tester?'未找到唯一可独立回归的其他成员，请明确指定分工。':
+      fix.cycle&&review&&!next?'独立回归尚未派发，请核对修复验收、权限和执行成员。':undefined
     const active=!review&&this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND run=? AND state IN ('pending','sent')",
       row.session,row.binding,row.anchor,row.nextRun)
     return {blockedReason,canCancelRegression:!!(active||blockedReason)}
@@ -335,7 +333,7 @@ export class GroupFollowups{
     if(!next||!runs.every(run=>this.original(run)))return
     const workers=runs.filter(run=>{
       const member=this.group.control.row(sid,run)?.member
-      return snap.agents.some(m=>m.id===member&&m.enabled&&!m.acceptance&&m.policy!=='none')
+      return snap.agents.some(m=>m.id===member&&m.enabled&&m.policy!=='none')
     })
     const owner=workers.length===1&&workers[0]
     if(!owner||!this.automatic(sid,binding,snap))return
@@ -349,7 +347,7 @@ export class GroupFollowups{
     const valid=!sensitive.test(payload.request)&&results.every(r=>r.status==='done'&&r.actions.includes('relay')&&!r.reviewOf)
     const regression=results.length===1&&this.regression(sid,binding,anchor,events,results[0].run)
     if(regression){
-      const member=snap.agents.find(a=>a.id===regression.tester&&a.enabled&&a.acceptance&&a.policy!=='none')
+      const member=snap.agents.find(a=>a.id===regression.tester&&a.enabled&&a.policy!=='none')
       payload.regression={source:regression.source,member:member?.name,eligible:valid&&!!member&&this.automatic(sid,binding,snap)}
     }
     const items=this.current(sid,binding,payload.anchor,events)
@@ -368,7 +366,7 @@ export class GroupFollowups{
       // A legacy follow-up may request a proposed fix from its original
       // read-only author. It retains that profile. A staged local edit must
       // have a writable developer at admission and again upon review.
-      const eligible=valid&&!!member&&(!this.group.review.spec(owner)?.cycle||!member.acceptance&&!readOnly)&&
+      const eligible=valid&&!!member&&(!this.group.review.spec(owner)?.cycle||!readOnly)&&
         this.automatic(sid,binding,snap)&&results.every(r=>this.original(r.run))
       payload.repair={source:repair.source,eligible,owner,
         ...readOnly?{readOnly:true}:{},

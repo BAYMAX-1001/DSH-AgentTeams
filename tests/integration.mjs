@@ -61,8 +61,6 @@ async function api(action,p={}){
 }
 try {
   execFileSync(process.execPath,[cli,'plugin','--profile','web','add','./plugin','--offline','--ignore-scripts'],{env,windowsHide:true})
-  if(process.env.DSH_TEST_BROWSER_PLUGIN&&process.argv.includes('--picker'))
-    execFileSync(process.execPath,[cli,'plugin','--profile','web','add',resolve(process.env.DSH_TEST_BROWSER_PLUGIN),'--offline','--ignore-scripts'],{env,windowsHide:true})
   await boot()
   const save=async profile=>(await api('save',{profile})).id
   if(local&&process.argv.includes('--agent-draft')){
@@ -74,7 +72,7 @@ try {
   }else{
   const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model,
     ...(process.argv.includes('--delivery-search')||process.argv.includes('--delivery99'))&&name==='看图'&&{policy:'custom',tools:['read','write']},
-    ...(process.argv.includes('--picker')||process.argv.includes('--tester72'))&&name==='看图'&&{acceptance:true,policy:'read'}})
+    ...process.argv.includes('--picker')&&name==='看图'&&{policy:'read'}})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
   const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
   const caps=(await api('list')).native
@@ -90,21 +88,12 @@ try {
     console.log(d.status,d.stages.map(s=>[s.name,s.state,s.stats?.tokens,s.stats?.error]),d.messages.filter(m=>m.kind==='notice').map(m=>m.text))
     return d
   }
-  if(process.argv.includes('--tester72')){
-    const {checkTester}=await import('./check-tester72.mjs')
-    await checkTester({home,team,api,a})
-  }else if(process.argv.includes('--delivery99')){
+  if(process.argv.includes('--delivery99')){
     const {checkDelivery99}=await import('./check-delivery99.mjs')
     await checkDelivery99({api,save,a,lead,host,cookie,home})
-  }else if(process.argv.includes('--portal')){
-    const {checkPortal}=await import('./check-portal.mjs')
-    await checkPortal({home,team,api})
   }else if(['--picker','--delivery-search','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){
     const {checkPicker}=await import('./check-picker.mjs')
     await checkPicker({api,save,lead,a,team,host,cookie,home})
-  }else if(process.argv.includes('--browser')){
-    const {checkBrowser}=await import('./check-browser.mjs')
-    await checkBrowser({home,team,api})
   }else if(process.argv.includes('--workspace')){
     const {checkWorkspace}=await import('./check-workspace.mjs')
     await checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop})

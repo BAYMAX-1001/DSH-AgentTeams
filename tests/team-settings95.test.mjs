@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture} from './dispatch-fixture.mjs'
 import {teamSettings} from '../plugin/team-settings.js'
-import {approvalFor,permitsApproval,settingsFor} from '../plugin/acceptance-settings.js'
 import {deadlineLimits} from '../plugin/deadline.js'
 
 function setup(t,opts){
@@ -28,12 +27,12 @@ test('team default and controls use the actual profile, preserve member permissi
   const leader=f.db.profiles().find(a=>a.id===f.leader)
   f.db.save({...leader,acceptance:true},f.models)
   const original=f.db.profiles()
-  const patch={approval:false,review:true,tester:true,timeout:1200,idleTimeout:180,totalTimeout:2400,retries:0}
+  const patch={approval:false,timeout:1200,idleTimeout:180,totalTimeout:2400,retries:0}
   const {preview,save}=await draft('team',patch,'confirm')
   assert.equal(preview.source,'team')
   assert.equal(preview.effective,'confirm')
-  assert.equal(preview.risks.length,3)
-  assert.equal((await status()).tester,false)
+  assert.equal(preview.risks.length,1)
+  assert.equal((await status()).tester,undefined)
   assert.deepEqual(f.db.profiles(),original)
   await assert.rejects(save({confirmed:false}),/确认/)
   await assert.rejects(save({confirmation:null}),/确认/)
@@ -43,56 +42,27 @@ test('team default and controls use the actual profile, preserve member permissi
   assert.deepEqual(synced,[f.team])
   assert.equal(result.approval,false)
   const snap=f.db.snapshot(f.team)
-  assert.equal(snap.agents.length,4)
-  const tester=snap.agents.find(a=>a.acceptance&&a.id!==snap.leader)
-  assert.ok(tester&&tester.policy==='read'&&!tester.allowDelegate)
-  assert.deepEqual(deadlineLimits(tester,snap),{timeout:900,idleTimeout:180,totalTimeout:2400})
-  assert.ok(snap.reviewEnabled&&snap.testerEnabled&&!snap.approval)
+  assert.equal(snap.agents.length,3)
+  assert.deepEqual(deadlineLimits(snap.agents.find(a=>a.id===f.a),snap),{timeout:900,idleTimeout:180,totalTimeout:2400})
+  assert.ok(!snap.reviewEnabled&&!snap.testerEnabled&&!snap.approval)
   assert.equal(snap.retries,0)
   for(const profile of original.filter(a=>a.kind==='agent'))
     assert.deepEqual(f.db.profiles().find(a=>a.id===profile.id),profile)
   await f.restart()
   assert.equal((await f.room.sessionInfo('other')).dispatchPolicy.mode,'confirm')
-  assert.equal((await status()).tester,true)
-  const pause=await draft('team',{tester:false})
-  assert.equal((await pause.save()).tester,false)
-  const resume=await draft('team',{tester:true})
-  await resume.save()
-  assert.equal(f.db.snapshot(f.team).agents.length,4)
+  await assert.rejects(draft('team',{tester:true}))
+  await assert.rejects(draft('team',{review:true}))
+  assert.equal(f.db.snapshot(f.team).agents.length,3)
   assert.equal(f.calls.length,0)
 })
 
-test('workspace changes roll back as one unit, preserve revocations and never approve a run',async t=>{
-  const {f,status,draft}=setup(t)
-  const route=f.room.group.current('main')
-  const original={mode:'isolated',...approvalFor(f.room,route)}
-  const initial=await status()
-  const edit=await draft('workspace',{lean:true,qa:{allowEdit:false,allowCreate:false,autoLearn:false}},'simple')
-  assert.equal(edit.preview.qa.readOnly,true)
-  assert.deepEqual(await status(),initial)
-  const key=JSON.stringify([route.workspaceId,route.workspace,'another-team'])
-  f.room.browser={jobs:new Map([[key,{}]])}
-  await assert.rejects(edit.save(),/停止当前工作区验收/)
-  assert.deepEqual(await status(),initial)
-  assert.equal((await f.room.sessionInfo('other')).dispatchPolicy.autoPlan,true)
-  f.room.browser.jobs.clear()
+test('workspace context and delegation remain editable without a browser configuration',async t=>{
+  const {status,draft}=setup(t)
+  const edit=await draft('workspace',{lean:true},'simple')
+  assert.equal(edit.preview.qa,undefined)
   await edit.save()
-  const other=await status('other')
-  assert.equal(other.effective,'simple')
-  assert.equal(other.lean,true)
-  assert.equal(other.qa.allowEdit,false)
-  assert.equal(permitsApproval(f.room,route,original),false)
-  const restore=await draft('workspace',{qa:{allowEdit:true,allowCreate:true,reviewDocuments:false,reviewCases:false,
-    mode:'paired',autoRepair:true,maxRetests:1}})
-  assert.ok(restore.preview.risks.length>=6)
-  await assert.rejects(restore.save({confirmation:edit.preview.confirmation}),/确认/)
-  await restore.save()
-  assert.equal(permitsApproval(f.room,route,original),false)
-  assert.equal(settingsFor(f.room,route).maxRetests,1)
-  assert.equal(settingsFor(f.room,route).mode,'paired')
-  assert.equal(settingsFor(f.room,route).autoRepair,true)
-  assert.equal(f.calls.length,0)
-  delete f.room.browser
+  assert.equal((await status()).lean,true)
+  await assert.rejects(draft('workspace',{qa:{mode:'paired'}}))
 })
 
 test('busy leaders and changed snapshots cannot leave half-saved session or team edits',async t=>{
@@ -109,13 +79,9 @@ test('busy leaders and changed snapshots cannot leave half-saved session or team
   f.main.model.current=selected
   assert.equal((await edit.save()).answer,'deep')
   assert.equal((await f.room.sessionInfo('other')).answerMode.mode,'auto')
-  const stale=await draft('team',{tester:true,approval:true})
-  const resolve=f.room.runtime.catalog
-  f.room.runtime.catalog=async()=>{
-    const member=f.db.profiles().find(a=>a.id===f.a)
-    f.db.save({...member,acceptance:true},f.models)
-    return resolve()
-  }
+  const stale=await draft('team',{approval:true})
+  const member=f.db.profiles().find(a=>a.id===f.a)
+  f.db.save({...member,acceptance:true},f.models)
   await assert.rejects(stale.save(),/已变化/)
   const snap=f.db.snapshot(f.team)
   assert.equal(snap.approval,false)

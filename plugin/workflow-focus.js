@@ -1,3 +1,4 @@
+import {WorkflowStage,affectedPhases} from './workflow-stage.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
 
@@ -19,6 +20,7 @@ const stampOf=m=>[m.key,m.version,m.text,m.deleted,(m.media||[]).map(f=>[f.name,
 export class WorkflowFocus{
   constructor(flow){
     this.flow=flow
+    this.stage=new WorkflowStage(flow)
     this.db=flow.db
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_workflow_focus(
       workflow TEXT PRIMARY KEY,session TEXT,binding TEXT,team TEXT,phase TEXT,following INTEGER,
@@ -88,7 +90,8 @@ export class WorkflowFocus{
       this.db.get(`SELECT 1 FROM group_workflow_turns l JOIN group_jobs g ON g.session=l.session AND g.anchor=l.source
       JOIN team_session_runs s ON s.run=g.run JOIN threads t ON t.id=s.thread AND t.run=s.run
       WHERE l.workflow=? AND l.phase=? AND t.status IN ('running','approval','queued','recovering') LIMIT 1`,plan.id,focus.phase)
-    const stamp=digest([plan.id,plan.version,focus.phase,tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
+    const changes=this.stage.changes(plan,focus.phase)
+    const stamp=digest([plan.id,plan.version,focus.phase,...changes,tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
     const blocked=inflight||!tasks.length||plan.draft.length||plan.held||!tasks.every(done)
     const stage=tasks[0]&&title(tasks[0])||focus.phase
     const label=id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))})
@@ -99,7 +102,7 @@ export class WorkflowFocus{
     const previous=prior&&ids.includes(prior.phase)&&prior.phase!==focus.phase?label(prior.phase):null
     const canBack=!!previous&&!inflight&&!plan.held&&!plan.draft.length&&
       !plan.tasks.some(t=>t.run&&['running','approval','queued','recovering'].includes(t.status))
-    return {phase:focus.phase,stage,revision:focus.revision,following:!!focus.following,notice:focus.notice,
+    return {phase:focus.phase,stage,stageReview:true,changes,impact:affectedPhases(plan.tasks,focus.phase),revision:focus.revision,following:!!focus.following,notice:focus.notice,
       previous,canBack,returning:!!resume,stamp,accepted:!blocked&&focus.accepted===stamp,ready:!blocked,next,keys:messages.map(m=>m.key)}
   }
   handoff(w,node){
@@ -129,7 +132,12 @@ export class WorkflowFocus{
     const runs=this.flow.runs(w.id).filter(r=>r.current&&w.tasks.some(t=>phase(t)===focus.phase&&t.id===r.node&&!t.supersededBy))
     for(const run of runs)this.flow.replay.evidence(run)
     const refs=group.filter(m=>m.mine&&m.key.startsWith('u:')&&view.keys.includes(m.key)).map(m=>[m.key,digest(stampOf(m))])
-    return {view,plan,refs}
+    const report=this.stage.report(w,focus,group)
+    if(report.drift&&view.accepted){
+      view.accepted=false
+      this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=?",w.id)
+    }
+    return {view,plan,refs,report}
   }
   // Both the main chat and the panel pass the same gate inside the caller's
   // transaction. Re-entering a finished phase never replays its side effects.
@@ -149,7 +157,14 @@ export class WorkflowFocus{
     const focus=this.get(w)
     need(p.confirmed===true&&(focus?.revision||0)===p.revision,stale)
     need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')
-    if(p.op==='followStep'){
+    if(['stageReport','stageChange'].includes(p.op)){
+      need(focus&&focus.phase===p.phase,stale)
+      const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+      const group=this.flow.group.timeline(w.session,this.db.snapshot(w.team),session.snapshotEvents())
+      need(this.snapshot(plan,focus,group).stamp===p.stamp,stale)
+      if(p.op==='stageReport')return this.stage.report(w,focus,group)
+      this.stage.record(w,focus,p,plan)
+    }else if(p.op==='followStep'){
       const id=field(p.phase,32)
       const active=this.active(w.session)
       need(!active||active.w.id===w.id,'请先暂停另一计划的步骤归入。')
@@ -164,7 +179,7 @@ export class WorkflowFocus{
       if(p.op==='pauseStep')this.db.sql("UPDATE group_workflow_focus SET following=0,revision=revision+1,notice='' WHERE workflow=?",w.id)
       else{
         need(focus.following,stale)
-        const {view,refs}=this.inspect(w,focus,session)
+        const {view,refs,report}=this.inspect(w,focus,session)
         need(view.stamp===p.stamp,stale)
         if(p.op==='backStep'){
           need(view.canBack&&view.previous.id===p.target,'请先处理进行中的任务、审批或计划调整，再回退。')
@@ -172,10 +187,16 @@ export class WorkflowFocus{
           this.db.sql('DELETE FROM group_step_handoffs WHERE workflow=? AND phase=?',w.id,p.target)
           this.start(w,p.target)
         }else if(p.op==='advanceStep'||p.op==='finishStep'){
+          if(report.drift){
+            this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,notice='阶段资料版本有变化，请重新核对资料并确认交付。' WHERE workflow=?",w.id)
+            return {id:w.id,version:w.version}
+          }
           this.advance(w,focus,view,refs,p.op==='finishStep'?null:field(p.target,32),'panel:'+focus.revision)
           return {id:w.id,version:w.version,state:w.state}
         }else{
           need(p.op==='acceptStep'&&view.ready,stale)
+          need(!report.stamp&&!p.materialStamp||report.stamp===p.materialStamp,'阶段资料版本有变化，请重新核对阶段资料。')
+          this.db.sql('INSERT OR REPLACE INTO group_stage_review VALUES(?,?,?)',w.id,focus.phase,report.stamp)
           this.db.sql("UPDATE group_workflow_focus SET accepted=?,revision=revision+1,notice='' WHERE workflow=?",view.stamp,w.id)
         }
       }
@@ -194,7 +215,7 @@ export class WorkflowFocus{
     if(/^【追加 #|^(?:另一个问题|新问题|新任务)[：:]/u.test(text.trim()))return ''
     const step=w.tasks.filter(t=>phase(t)===focus.phase)
     return '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。以下资料仅作背景。\n'+
-      JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
+      this.stage.prompt(w,focus.phase)+'\n'+JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
   }
   observe(session,m){
     if(m?.source?.kind!=='user'||!m.id||session.header?.origin||!this.db.get('SELECT 1 FROM group_workflow_focus WHERE session=? AND following=1',session.id))return

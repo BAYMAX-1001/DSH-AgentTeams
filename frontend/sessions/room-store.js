@@ -130,7 +130,7 @@ const refresh=async(sid,force=false)=>{
       st.last=Date.now()
       if(st.view!==previous)for(const notify of st.listeners)notify(st.view)
       const current=st.view.data
-      const active=current?.requirementReviewPending||current?.qaProgress?.active||current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
+      const active=current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
         currentRun(current?.currentTask?.status)||current?.currentTask?.validation?.state==='running'||current?.tasks?.some(t=>t.validation?.state==='running')
       const delay=st.again?0:st.view.error?Math.min(30000,3750*2**st.failures):active?1200:st.warm>Date.now()?1600:20000
       st.again=false

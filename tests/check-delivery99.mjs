@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {mkdir,readdir,readFile,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import {withChrome} from '../plugin/browser-chrome.js'
+import {withChrome} from './chrome.mjs'
 
 // Exercise the real host file menu, authorized reads and downloaded bytes.
 export async function checkDelivery99({api,save,a,lead,host,cookie,home}){

@@ -9,14 +9,6 @@ export function leader(room,r){
   need(agent?.provider&&agent.model,'请先为负责人配置可用模型')
   return agent
 }
-export function testDesigner(room,r,id){
-  if(!id)return leader(room,r)
-  const a=room.db.snapshot(r.team).agents.find(a=>a.id===id)
-  need(a?.enabled&&a.acceptance===true&&a.policy!=='none'&&a.provider&&a.model,'测试智能体已变更或未获授权，请重新选择')
-  return a
-}
-// Callers that can partition the work handle a cut reply separately from
-// malformed JSON. Never attach the untrusted partial response to the error.
 export class GenerationLimit extends Notice {
   constructor(){super('模型未完成本次输出')}
 }
@@ -70,16 +62,9 @@ export function unpack(text){
   if(first>=0&&last>first)try{return JSON.parse(raw.slice(first,last+1))}catch{}
 }
 export class ResponseFormatError extends Notice {}
-export async function generateJSON(room,r,prompt,data,signal,streaming,designer){
+export async function generateJSON(room,r,prompt,data,signal,streaming){
   const instruction=prompt+'\n只输出一个 JSON 对象。'
-  const text=designer?await generateModelText(room.ctx,designer,instruction,data,signal,streaming,'测试智能体模型',
-    Math.min(900000,300000+Math.floor(JSON.stringify(data).length/4000)*30000)):
-    await generateText(room,r,instruction,data,signal,streaming)
-  // Some adapters signal stop even when the JSON stream ends mid-array.
-  if(/^(?:\x60{3}(?:json)?\s*)?\{\s*"(?:cases|manual)"\s*:\s*\[/i.test(text)){
-    try{JSON.parse(text.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''))}
-    catch(e){if(/unexpected end|unterminated string/i.test(e.message))throw new GenerationLimit()}
-  }
+  const text=await generateText(room,r,instruction,data,signal,streaming)
   const result=unpack(text)
   if(result&&typeof result==='object'&&!Array.isArray(result))return result
   if(!text)throw new ResponseFormatError('模型未返回可见正文，请检查模型的输出设置')

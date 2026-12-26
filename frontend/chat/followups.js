@@ -26,7 +26,7 @@ function Followup62({sid,data,index,item}){
     test?'独立回归 · '+(test.status==='approval'?'待审批':test.receipt?.label||statusName(test.status)):
     task?(f.kind==='investigate'?'只读核查':f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
     repair&&f.regressionCancelled&&!missed?'已登记 · 查明后修复，已撤销后续回归':
-    repair&&f.regression&&!missed?'已登记 · 查明后修复，再交测试成员回归':
+    repair&&f.regression&&!missed?'已登记 · 查明后修复，再交执行成员回归':
     missed?'修复尚未启动，请查看回复':repair?'已登记 · 查明后修复并验证':
     waiting?f.label+' · 等待汇总':answer?'负责人已回复':'未收到汇总'
   return h('div',{className:'at9 at62-follow',role:'status','data-attention':!!(choosing||missed||asked||f.blockedReason||[test,task].some(p=>p?.status==='approval'))},

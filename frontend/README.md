@@ -26,7 +26,7 @@ node --test tests/*.test.mjs
 | 分步计划、轮次与调用链 | `workflow/` | `workflow.css`、`call-tree.css` |
 | 任务操作、告警与恢复 | `tasks/` | `worker-log.css`、`task-window.css` |
 | 文件版本、搜索与预览 | `delivery/` | `delivery.css` |
-| 浏览器验收 | `acceptance/` | `acceptance.css` |
+| 历史报告与资料引用 | `acceptance/` | `acceptance.css` |
 | 仓库、项目资料与知识库 | `projects/`、`knowledge/` | `repository.css`、`knowledge.css` |
 | 管理页与渠道 | `manager/` | `management.css`、`channels.css` |
 
