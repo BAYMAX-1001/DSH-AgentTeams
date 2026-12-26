@@ -31,12 +31,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/at90-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at61-toggle/.test(s)){
+      if(/at93-|at94-|at90-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at61-toggle/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
-        await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
+        await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
       }
-      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn,.at-qa-request')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
+      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn,.at-qa-request,.at93-contract')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
       for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
       await wait(370)
     }
@@ -129,7 +129,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(qaPrefs+"?.querySelectorAll(':scope > label [role=switch]').length===5")
       await click(qaPrefs+".querySelector('details summary')")
       await until(qaPrefs+"?.querySelectorAll('details [role=switch]').length===7")
-      const editPermission=qaPrefs+".querySelector('input[aria-label=修改本轮测试数据]')"
+      const editPermission=qaPrefs+"?.querySelector('input[aria-label=修改本轮测试数据]')"
       await click(editPermission)
       await until(editPermission+"?.checked===false")
       assert.equal((await api('acceptanceSettings',{session:to,bindingId:child.bindingId,team:child.team,op:'status'})).allowEdit,false)
@@ -940,11 +940,28 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
       const {bindingId,team}=await api('sessionInfo',{session})
       const scope={session,bindingId,team}
+      const graph94=process.argv.includes('--graph94')
+      if(graph94){
+        const path=resolve(home,'sample94')
+        await mkdir(path,{recursive:true})
+        await writeFile(resolve(path,'库存预警.ts'),"export const list = () => fetch('/api/stock')")
+        if(process.argv.includes('--static94')){
+          await writeFile(resolve(path,'StockController.java'),'class StockController { @GetMapping("/api/stock") StockService service; }')
+          await writeFile(resolve(path,'StockService.java'),'class StockService { String query = "SELECT amount FROM stock"; }')
+          await writeFile(resolve(path,'stock.sql'),'CREATE TABLE stock (amount INT);')
+        }
+        await writeFile(resolve(path,'库存预警设计.md'),'# 库存预警\n按门店区分')
+        await writeFile(resolve(path,'库存预警.spec.ts'),"import {list} from './库存预警'")
+        const {revision}=await api('repositoryBinding',{...scope,op:'status'})
+        await api('repositoryBinding',{...scope,op:'save',scope:'session',confirmed:true,path,revision})
+        const profiles=(await api('list')).profiles
+        await save({...profiles.find(p=>p.id===a),policy:'inherit'})
+      }
       for(const title of ['库存预警说明','库存预警规范','登录说明']){
         await api('groupMemory',{...scope,op:'save',confirmed:true,title,
           text:title==='登录说明'?'使用通行证登录。':'库存预警按门店区分，按周汇总缺货商品和补货天数，报告中保留每个门店的商品编号与统计周期。'.repeat(3)})
       }
-      const job=await api('sessionPost',{...scope,target:a,text:'SEARCH-BUNDLE 按知识库核对库存预警',requestId:'delivery-search-bundle',
+      const job=await api('sessionPost',{...scope,target:a,text:'SEARCH-BUNDLE 按知识库核对库存预警'+(graph94?'，检查库存预警.ts 的接口与测试用例':''),requestId:'delivery-search-bundle',
         file:{name:'门店简报.md',data:Buffer.from('原始草稿82').toString('base64')}})
       for(let n=0;n<60;n++){
         const info=await api('sessionInfo',{session})
@@ -1042,6 +1059,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await writeFile('.sandbox/context85.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       }
       console.log('Context, selection reasons, deduplication and savings in Chrome OK')
+      if(graph94){
+        const {checkGraph}=await import('./check-dependency-ui94.mjs')
+        await checkGraph({note,refs,send,read,click,until})
+      }
       return
     }
     if(process.argv.includes('--repositories')){

@@ -64,6 +64,7 @@ export class GroupDispatch{
       run TEXT PRIMARY KEY REFERENCES group_jobs(run), session TEXT NOT NULL, binding TEXT NOT NULL,
       anchor TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', message TEXT, attempts INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS group_dispatch_queue ON group_dispatches(session,state);
+      CREATE INDEX IF NOT EXISTS group_dispatch_origin ON group_dispatches(session,binding,anchor);
       CREATE INDEX IF NOT EXISTS group_dispatch_message ON group_dispatches(session,message);
       CREATE TABLE IF NOT EXISTS group_receipt_rechecks(
         run TEXT PRIMARY KEY REFERENCES group_dispatches(run),message TEXT NOT NULL);
@@ -72,10 +73,11 @@ export class GroupDispatch{
   }
   // Reserve the whole batch before launching any of it. A retry of a tool
   // call, including two identical calls racing each other, owns the same runs.
-  submit(from,tasks,catalog,cycle){
+  submit(from,tasks,catalog,cycle,scheduled=false){
     return this.transaction(from,catalog,reserve=>{
       const receipts=reserve(tasks)
       if(tasks[0].spec?.cycle&&!tasks[0].old)this.group.followups.register(from,cycle)
+      if(scheduled)this.group.scheduler.started(from,receipts[0].run)
       return receipts
     })
   }

@@ -410,6 +410,7 @@ export class GroupWorkflow{
       const automatic=!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
         (p.draftOnly==null||p.draftOnly===false)&&!draftRequest(now.userText)
       if(automatic){
+        this.group.intents.assertReady(now,session)
         need(!this.group.followups.reserved(sid,binding,now.anchor)&&this.replay.unchanged(sid,now.anchor),stale)
         need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,now.anchor),'本次请求已有分工，请勿重复派发')
         w.tasks=w.draft.map(t=>({...t,automatic:true}))

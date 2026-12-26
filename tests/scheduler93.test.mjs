@@ -98,6 +98,42 @@ for(const [mode,autoPlan] of [['confirm',true],['direct',false]]){
     assert.equal(f.calls.length,0)
   })
 }
+test('a pending clarification or a cancellation prevents late delegation and automatic planning',async t=>{
+  const f=setup(t)
+  f.user('A','只讨论订单分页，不要修改')
+  await f.call('group_intent',{...intent,kind:'unclear',question:'只需要排查吗？'})
+  await assert.rejects(f.send([item('修改分页')]),/确认/)
+  await assert.rejects(f.call('group_plan',{op:'draft',goal:'修改分页',tasks:[{id:'one',member:'甲',task:'处理分页'}]}),/确认/)
+  await f.room.group.intents.act({session:'main',bindingId:f.room.workspace.route('main').bindingId,
+    team:f.team,source:'u:A',op:'cancel',confirmed:true})
+  await assert.rejects(f.send([item('再次修改')]),/撤回/)
+  await f.end(ack)
+  assert.equal(f.calls.length,0)
+})
+test('a genuine assignment supersedes a passive note and cannot be withdrawn via the note control',async t=>{
+  const f=setup(t)
+  f.user('A','查一下订单分页')
+  await f.call('group_intent',{...intent,kind:'investigate',next:['排查原因']})
+  assert.equal((await original(f)).intent.state,'recorded')
+  await f.send([item('检查分页条件')])
+  await f.pending(1)
+  assert.equal((await original(f)).intent.state,'started')
+  await assert.rejects(f.room.group.intents.act({session:'main',bindingId:f.room.workspace.route('main').bindingId,
+    team:f.team,source:'u:A',op:'cancel',confirmed:true}))
+})
+test('the real reservation and its schedule survive restart without replaying a second diagnosis',async t=>{
+  const f=setup(t)
+  f.user('A',order)
+  await f.end(ack)
+  await f.pending(1)
+  const job=f.calls[0].task
+  await f.deliver({run:job.run,thread:job.id},'没有复现，等待新的样本。')
+  await f.end('需要补充样本。')
+  await f.restart()
+  f.dispatch.idle(f.main)
+  assert.equal((await original(f)).scheduler.run,job.run)
+  assert.equal(f.db.get('SELECT count(*) AS total FROM group_jobs').total,1)
+})
 for(const operation of ['cancel','permission','steer','replace','inbox']){
   test('revalidate after waiting for model catalogue: '+operation,async t=>{
     const f=setup(t),catalog=Promise.withResolvers()

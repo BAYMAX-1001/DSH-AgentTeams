@@ -146,7 +146,7 @@ export const mock=http.createServer(async(req,res)=>{
   // Real leader/worker turns. The fixture can only review a run that
   // actually reached the leader through the durable dispatch queue.
   if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
-    const k=input.messages.findLastIndex(m=>m.role==='user'&&/排查订单导出数据缺失|检查原问题的复现条件|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&/再处理一下之前的筛选条件|排查订单导出数据缺失|检查原问题的复现条件|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
     if(k>=0){
       const source=read(input.messages[k]),called=input.messages.slice(k+1).some(m=>m.role==='tool')
       invoke62=undefined
@@ -159,6 +159,9 @@ export const mock=http.createServer(async(req,res)=>{
         const fixed=source.includes('138 条全部导出')
         if(!called&&run)invoke62=['group_review',{decisions:[{run,action:'accept',reason:fixed?'已核实 138 条样例一致。':'复现缺行，根因是仅读取第一页。'}]}]
         reply41=fixed?'已修复并自测，138 条样例全部导出。':'已定位到分页问题，继续修复和自测。'
+      }else if(source.includes('再处理一下之前的筛选条件')){
+        if(!called)invoke62=['group_intent',{kind:'unclear',goal:'核对筛选条件',question:'需要调整哪个页面的筛选条件？',scope:[],acceptance:[],prohibitions:[],next:[]}]
+        reply41='需要调整哪个页面的筛选条件？'
       }else if(process.argv.includes('--cycle93')){
         if(!called)invoke62=['group_intent',{kind:'repair',goal:'恢复订单导出完整性',scope:['订单导出'],acceptance:['分页结果无遗漏'],prohibitions:[],next:['排查根因','本地修复和验证']}]
         reply41='明白，记下来了。'
@@ -288,7 +291,9 @@ export const mock=http.createServer(async(req,res)=>{
     return call('group_mention',{tasks:[{member:'报告作者',task}]})
   }
   if(bundle){
-    const n=input.messages.filter(m=>m.role==='tool').length
+    const analyze=process.argv.includes('--static94')
+    const n=input.messages.filter(m=>m.role==='tool').length-Number(analyze)
+    if(n<0)return call('group_project',{op:'impact',file:'库存预警.ts'})
     if(!n)return call('write',{file_path:'deliverables/门店简报.md',content:'# 门店简报'})
     if(n===1)return call('write',{file_path:'deliverables/销量.csv',content:'商品,数量\n书,2'})
   }

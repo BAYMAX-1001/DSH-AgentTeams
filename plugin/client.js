@@ -1998,6 +1998,33 @@ window.__ModuleLoader__.load({
       .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
       .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}
       .at62-follow select{max-width:100%;min-width:0;flex:1 1 200px;padding:5px;border:1px solid var(--at9-border);border-radius:7px;background:var(--at9-bg);color:inherit}
+      .at9.at93-contract{align-self:stretch;min-width:0;max-width:100%;margin-block:5px;text-align:start;
+        --at93-tone:var(--at9-sea);border-inline-start:2px solid color-mix(in srgb,var(--at93-tone) 45%,transparent)}
+      .at93-contract[data-attention=true]{--at93-tone:light-dark(#904605,#ffbf84);background:color-mix(in srgb,var(--at93-tone) 6%,transparent)}
+      .at9.at93-contract .at93-toggle,.at9.at93-contract :is(.at93-job,.at93-source){display:flex;min-width:0;width:100%;
+        justify-content:flex-start;gap:8px;font-size:13px;box-sizing:border-box;padding:4px 9px;color:inherit}
+      .at93-toggle:before{content:'';flex:none;width:6px;height:6px;border:solid var(--at93-tone);border-width:0 1.5px 1.5px 0;
+        transform:rotate(-45deg);margin-inline-end:2px}
+      .at93-toggle[aria-expanded=true]:before{transform:rotate(45deg)}
+      .at93-contract .at9-ell{flex:1 1 0;text-align:start}
+      .at93-contract .at93-toggle .at9-ell,.at93-field strong{color:var(--at9-dim)}
+      .at93-contract .at93-state,.at93-contract .at93-source strong,.at93-contract .at93-job strong{color:var(--at93-tone)}
+      .at93-contract .at93-state{font-weight:600}
+      .at93-contract .at93-body{padding:5px 12px 7px;display:grid;gap:4px;grid-template-columns:minmax(0,1fr)}
+      .at93-contract .at93-field{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:6px}
+      .at93-contract .at93-field strong{font-weight:500}
+      .at93-contract .at93-context{padding-top:5px;border-top:1px solid var(--at9-border);margin-top:4px}
+      .at93-contract .at93-step,.at93-contract .at93-actions{display:flex;align-items:center;gap:6px;min-width:0}
+      .at93-contract .at93-actions{flex-wrap:wrap}
+      .at93-contract .at93-job{flex:1}
+      .at93-contract .at93-job strong{max-width:35%}
+      .at93-contract .at93-delivery{flex:none}
+      @container (max-width:390px){
+        .at9.at93-contract .at93-toggle{flex-wrap:wrap;gap:2px 7px}
+        .at93-contract .at93-toggle .at9-ell{flex-basis:100%;padding-inline-start:17px}
+        .at93-contract .at93-step{flex-wrap:wrap;gap:0}
+        .at93-contract .at93-step .at93-job{flex-basis:100%}
+      }
       .at9 .at80-close,.at9 .at80-alert,.at9 .at80-item{margin-block:8px;padding:10px 12px;border-radius:10px;background:var(--at9-pale);font-size:14px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
       .at9 .at80-alert{color:light-dark(#83410c,#ffd29a);background:light-dark(#fff5e7,#3c2a19);border-inline-start:3px solid light-dark(#ce7a24,#ffc379)}
       .at9 .at80-alert .at9-link{color:inherit;text-decoration:underline;text-underline-offset:3px}
@@ -2381,6 +2408,36 @@ window.__ModuleLoader__.load({
       .at85-stats{display:grid;gap:3px;padding:7px 10px;margin:4px 0 8px;border-radius:7px;background:var(--at9-wash);font-variant-numeric:tabular-nums}
       .at85-stats strong{font-size:13px;color:var(--at9-sea);font-weight:600}
       .at72-reference,.at72-timeline{border-inline-start:2px solid var(--at9-border);margin:8px 0;padding:2px 10px}
+      .at72-reference[data-id]:focus{outline:none;border-color:var(--at9-sea);background:var(--at9-pale)}
+      .at94-graph{margin:6px 0;line-height:1.55;min-width:0;border:1px solid var(--at9-border);border-radius:10px;padding:4px 10px}
+      .at94-graph>summary{font-weight:550;font-variant-numeric:tabular-nums}
+      .at94-body{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:5px 0;container-type:inline-size}
+      .at94-picker{min-width:0;width:100%;box-sizing:border-box;color:inherit;background:light-dark(white,#252629);
+        font:inherit;padding:5px 7px;border:1px solid var(--at9-border);border-radius:7px;text-overflow:ellipsis}
+      .at94-focus{padding:7px 10px;border:1px solid var(--at9-sea);border-radius:8px;background:var(--at9-pale)}
+      .at94-focus .at9-row,.at94-pages{flex-wrap:wrap;gap:3px 8px}
+      .at94-focus strong{flex-basis:8em}
+      .at94-focus .at94-jump{white-space:normal}
+      .at94-count,.at94-name b{font-size:12px;color:var(--at9-sea);font-weight:550}
+      .at94-branches{margin:-7px 0 0 14px}
+      .at94-edge{display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;position:relative;padding-top:7px;--wire:var(--at9-sea)}
+      .at94-edge::before{position:absolute;content:"";border-left:1.5px solid var(--at9-sea);left:0;top:0;bottom:0}
+      .at94-edge:last-child::before{bottom:calc(50% - 3.5px)}
+      .at94-edge[data-kind=topic]{--wire:var(--at9-dim)}
+      .at94-graph .at94-edge svg.at94-wire{width:30px;height:16px;color:var(--wire);fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+      .at94-graph .at94-node{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 12px;cursor:pointer;
+        font:inherit;color:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;min-width:0;
+        padding:7px 10px;background:transparent;border:1px solid var(--at9-border);border-radius:8px}
+      .at94-edge[data-kind=topic] .at94-node{border-style:dashed}
+      .at94-edge[data-kind=topic] .at94-name b{color:inherit}
+      .at94-graph .at94-node:hover{background:var(--at9-wash);border-color:var(--at9-sea)}
+      .at94-graph :is(.at94-picker,.at94-node,.at94-focus):focus-visible{outline:2px solid var(--at9-sea);outline-offset:1px}
+      .at94-name,.at94-proof{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:1px}
+      .at94-proof,.at94-pages{font-size:12px}
+      .at94-evidence{color:var(--at9-dim)}
+      .at94-pages{justify-content:center}
+      .at94-pages button:disabled{opacity:.5;cursor:default}
+      @container (min-width:440px){.at94-graph .at94-node{grid-template-columns:repeat(2,minmax(0,1fr))}}
       .at72-trace{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden;margin-block:6px}
       .at72-heading{display:flex;text-align:start;align-items:center;width:100%;gap:8px;font-weight:600;color:var(--at9-sea);background:color-mix(in srgb,var(--at9-sea) 6%,transparent);padding:9px 12px}
       .at72-heading svg{width:16px;height:16px;flex-shrink:0}
@@ -4778,7 +4835,8 @@ window.__ModuleLoader__.load({
         const cached=roundCache37.get(data)
         if(cached&&cached.group===data.group&&cached.messages===data.group.length&&
           cached.projects===data.projects&&cached.jobs===data.projects.length&&
-          cached.workflows===data.workflows&&cached.plans===data.workflows?.length)return cached.index
+          cached.workflows===data.workflows&&cached.plans===data.workflows?.length&&
+          cached.contexts===data.taskContexts&&cached.count===data.taskContexts?.length)return cached.index
         const rounds=new Map(),tails=new Map(),roster=new Map(data.members.map(a=>[a.id,a]))
         const messages=new Map(),runs=new Map(),owners=new Map()
         // A feed can exist without a prompt, e.g. a standalone workflow.
@@ -4881,9 +4939,16 @@ window.__ModuleLoader__.load({
           owners.set(r.anchor,origin)
           for(const m of r.answers58||[])owners.set(m.key,origin)
         }
+        // Task memory is a projection of this snapshot. It does not reassign
+        // native message ownership, even for explicit workflow supplements.
+        for(const context of data.taskContexts||[]){
+          const r=rounds.get(context.anchor)
+          if(r)r.context93=r.context93===undefined?context:null
+        }
         const index={rounds,tails,owners,messages,runs,feeds,plans}
         roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
-          jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length})
+          jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length,
+          contexts:data.taskContexts,count:data.taskContexts?.length})
         return index
       }
       function roundTitle86(round){
@@ -6633,6 +6698,9 @@ window.__ModuleLoader__.load({
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
             mine&&!item.deleted&&data.requirementReviews?.filter(r=>r.anchor===key).map(review=>
               h(RequirementCard,{key:review.id,sid,data,review})),
+            mine&&origin===item&&!item.deleted&&!item.edited&&
+              (item.intent||item.scheduler||item.leaderPlan||!!teamRounds37(data).rounds.get(key)?.context93)&&
+              h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
             mine?h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
               h(DeliveryFiles,{sid,data,item,row}),
               data.reviewRows&&!item.deleted&&item.originKey&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))
@@ -7887,6 +7955,138 @@ window.__ModuleLoader__.load({
           f.canCancelRegression&&btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy),
           (choosing||repair&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':'撤销自动修复',()=>act('cancel'),'at9-link',busy),
           error&&span('at9-error',error))
+      }
+      // The contract is a read-only projection of one native user message. A
+      // proposed next step is never evidence that a worker has received it.
+      function contract93(data,item){
+        if(!item?.mine||item.deleted||item.edited||!item.key.startsWith('u:'))return
+        const index=teamRounds37(data),round=index.rounds.get(item.key)
+        if(!round||index.owners.get(item.key)!==round||index.messages.get(item.key)!==item||
+          item.followup&&item.followup.anchor!==item.key)return
+        const {intent:i,scheduler:s,leaderPlan:plan}=item,context=round.context93
+        if(i&&(i.source!==item.key||i.anchor!==item.key))return
+        if(!i&&!s&&!plan&&!context)return
+        const jobs=round.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&
+          p.receipt?.state!=='replaced'&&p.execution?.task!==null)
+        const issue=jobs.find(p=>!p.execution?.leaderReview?.nextRun&&runIssue86(p))
+        const review=issue?.execution?.leaderReview
+        const ended=['cancelled','held','expired','done'].includes(i?.state)
+        const confirm=!ended&&(i?.requiresConfirmation||i?.state==='confirm')
+        const blocked=!ended&&s?.state==='blocked'
+        const sent=s?.state==='started'||i?.state==='started'||jobs.length>0
+        const state=ended?i.state:confirm?'confirm':blocked?'blocked':sent?'started':
+          s?.state==='pending'||i?.state==='pending'?'pending':'recorded'
+        const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
+          blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
+          plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
+        const label=item.delivery80?(item.delivery80.closed?'已确认归档':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+          confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
+        const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
+          review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
+        const clarify=!ended&&(confirm||blocked||review?.action==='ask')
+        const cancel=!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
+        return {index,round,context,jobs,state,reason,label,next,clarify,cancel,
+          attention:!!(item.delivery80&&!item.delivery80.closed||clarify||issue||state==='expired'||state==='held')}
+      }
+
+      function delivery93(index,round,p){
+        if(p.receipt?.replySeq==null||p.status!=='done'||!p.receipt.accepted||p.receipt.state!=='done')return
+        const m=index.messages.get('m:'+p.receipt.replySeq)
+        if(m?.kind==='reply'&&!m.deleted&&!m.edited&&m.run===p.run&&m.agent===p.member&&
+          m.thread===p.thread&&index.owners.get(m.key)===round)return m
+      }
+      function context93(view,locate,inspect){
+        const {index,context,round,jobs}=view
+        const keys=new Set([round.anchor,...context?.sources||[]])
+        const sources=[]
+        for(const key of keys){
+          const m=index.messages.get(key)
+          if(!m?.mine||m.deleted||m.edited||!key.startsWith('u:')||
+            m.followup&&m.followup.anchor!==round.anchor)continue
+          sources.push(h('button',{key,type:'button',className:'at9-link at93-source',
+            'data-source':key,onClick:()=>locate(m)},
+            h('strong',null,key===round.anchor?'原问题':'追加'),span('at9-ell',roundExcerpt37(m.text||''))))
+        }
+        return h('div',{className:'at93-context'},context&&box('at9-subtle',
+          context.runs+' 项分工 · '+context.records+' 条记录 · '+context.deliveries+' 条交付 · '+context.checks+' 项验收条件'),
+          ...sources,...jobs.map(p=>{
+            const reply=delivery93(index,round,p)
+            const title=p.execution?.leaderPlan?.title||p.execution?.task||p.title||'查看分工'
+            return h('div',{className:'at93-step',key:p.run,'data-run':p.run},
+              h('button',{type:'button',className:'at9-link at93-job',onClick:()=>inspect(p)},
+                h('strong',null,[p.stage&&'第 '+p.stage+' 步',p.name||'成员'].filter(Boolean).join(' · ')),
+                span('at9-ell',roundExcerpt37(title)),span('',p.status==='approval'?'待审批':p.receipt?.label||statusName(p.status))),
+              reply&&h('button',{type:'button',className:'at9-link at93-delivery','data-source':reply.key,
+                onClick:()=>locate(reply)},'查看交付'))
+          }))
+      }
+
+      function TaskContract93({sid,data,item}){
+        const [open,toggle]=useState(false),[busy,lock]=useState(false),[error,report]=useState('')
+        const view=scope43(sid,data)&&contract93(data,item)
+        if(!view)return null
+        const {state,label,reason,next,attention,clarify,cancel,context}=view
+        const {intent:i,leaderPlan:plan}=item
+        const stale='任务已更新，请核对原问题后重试。'
+        const act=async fn=>{
+          if(busy)return
+          lock(true);report('')
+          try{
+            const live=activeFlow75(sid,data),m=live&&teamRounds37(live).messages.get(item.key)
+            const now=m&&contract93(live,m)
+            if(!now||m.version!==item.version||m.intent?.updatedAt!==i?.updatedAt)throw Error(stale)
+            await fn(live,now)
+          }catch(e){report(e.message||stale)}
+          finally{lock(false)}
+        }
+        const revoke=()=>act(async(live,now)=>{
+          if(!now.cancel)throw Error(stale)
+          await api('groupIntent',{op:'cancel',session:sid,team:live.team,bindingId:live.bindingId,source:item.key,confirmed:true})
+          await refresh(sid,true)
+        })
+        const supplement=()=>act((live,now)=>{
+          if(!now.clarify)throw Error(stale)
+          const input=facade(sid),draft=input?.state.getSnapshot()
+          if(draft?.phase!=='plain'||draft.draft||draft.attachmentIds?.length||draft.occurrences?.length||
+            input.draftSnapshot?.quotes?.length||input.editor?.isComposing?.())
+            throw Error('输入框已有草稿或正在编辑，请先处理，原内容已保留。')
+          if(topics79(sid,live).some(t=>t.key===item.key))return chooseTarget79(sid,item.key,live)
+          const prefix='关于'+format(item.time)+'的问题，我想补充，'
+          if(!input.insertText(prefix,{start:0,end:0,draftRev:draft.draftRev}))throw Error('草稿已变化，请重试。')
+          input.focus()
+        })
+        const locate=m=>act((live,now)=>{
+          const record=now.index.messages.get(m.key)
+          if(!record||record.deleted||record.edited||record.version!==m.version||
+             m.key!==item.key&&!(m.kind==='reply'?now.jobs.some(p=>p.run===m.run&&p.thread===m.thread&&
+               delivery93(now.index,now.round,p)===record):record.mine&&now.context?.sources.includes(m.key)))throw Error(stale)
+          locate43(sid,live,m.key,true)
+        })
+        const inspect=p=>act((live,now)=>{
+          const job=now.jobs.find(v=>v.run===p.run&&v.thread===p.thread)
+          if(!job)throw Error(stale)
+          openRun(sid,job)
+        })
+        const field=(name,value)=>value&&h('div',{className:'at93-field'},h('strong',null,name),span('',value))
+        const heading=i||plan||item.scheduler?'任务约定':'任务记录'
+        const hint=reason||next||i?.goal||(context&&context.runs+' 项分工 · '+context.deliveries+' 条交付')
+        return h('section',{className:'at9 at93-contract notranslate','data-source':item.key,'data-anchor':item.key,
+          'data-state':state,'data-attention':attention,'aria-label':heading},
+          h('button',{type:'button',className:'at9-link at93-toggle','aria-expanded':open,onClick:()=>toggle(!open)},
+            h('strong',null,heading),span('at93-state',label),hint&&span('at9-ell',hint)),
+          open&&box('at93-body',
+            reason&&field(attention?'需留意':'进展',reason),
+            field('目标',i?.goal),field('范围',i?.scope?.join('、')),
+            field('验收条件',i?.acceptance?.join('；')),field('禁止事项',i?.prohibitions?.join('；')),
+            field('计划步骤',i?.next?.length===1&&i.next[0]===next?null:i?.next?.join(' → ')),field('当前步骤',plan?.title),
+            field('下一步',next),
+            i&&box('at9-subtle at93-origin',i.origin==='leader'?'负责人整理':'系统按原话识别',
+              ' · 登记不会授予执行权限。',cancel&&'撤销登记不会停止已派发的分工。'),
+            (clarify||cancel)&&box('at93-actions',
+              clarify&&btn('补充说明 · 写入草稿',supplement,'at9-link at93-clarify',busy),
+              cancel&&btn('撤销登记',revoke,'at9-link at93-cancel',busy)),
+            error&&h('div',{className:'at9-error',role:'alert'},error),
+            context93(view,locate,inspect)))
       }
       // Keep only event IDs locally. A remount must neither drop an unread
       // result nor replay the entire room as new on the first visit.
@@ -12241,30 +12441,48 @@ window.__ModuleLoader__.load({
       const scope72=(sid,data)=>({session:sid,bindingId:data.bindingId,team:data.team})
       function ProjectReferences({sid,data,run,anchor}){
         const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
-        const [refresh,reload]=useState(0),seq=useRef(0)
+        const [refresh,reload]=useState(0),seq=useRef(0),rows=useRef(new Map())
+        const [loading,wait]=useState(false)
         const query={...scope72(sid,data),run,anchor}
         const access=!!(data.workspaceId&&data.canPost&&!data.denied&&!data.pending&&data.active!==false&&!data.archived)
         const scope=JSON.stringify([sid,data.workspaceId,data.team,data.bindingId,run,anchor])
-        const status=run?data.projects.find(p=>p.run===run)?.status:data.group?.length
+        const status=run?data.projects?.find(p=>p.run===run)?.status:data.group?.length
         useEffect(()=>{
           const request=++seq.current
           warn('');read(null)
           if(!access){set(null);return}
+          wait(true)
           Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
             .then(([v,reports])=>{
               if(request!==seq.current)return
-              set({scope,items:v.value?.items||[],optimization:v.value?.optimization,reports:reports.value?.items||[]})
+              const items=v.value?.items||[]
+              set({scope,items,graph:referenceGraph94(v.value?.graph,items),optimization:v.value?.optimization,reports:reports.value?.items||[]})
+              wait(false)
               if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
             })
           return ()=>{seq.current++}
         },[scope,access,status,refresh])
-        const preview=async id=>{
+        const preview=async item=>{
           const request=++seq.current
           warn('');read(null)
           try{
-            const result=await api('projectReferences',{...query,id})
-            if(seq.current===request)read(result.detail)
-          }catch(e){if(seq.current===request)warn(e.message)}
+            const {detail}=await api('projectReferences',{...query,id:item.id})
+            if(seq.current!==request)return
+            if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.read||detail.preview===false){
+              reload(i=>i+1)
+              return
+            }
+            read(detail)
+          }catch(e){
+            if(seq.current!==request)return
+            set(s=>({...s,graph:null}))
+            warn(e.message)
+          }
+        }
+        const jump=id=>{
+          const row=rows.current.get(id)
+          row?.focus({preventScroll:true})
+          row?.scrollIntoView({block:'center'})
         }
         if(!access||state&&state.scope!==scope)return null
         const items=state?.items||[],reports=state?.reports||[]
@@ -12272,20 +12490,110 @@ window.__ModuleLoader__.load({
         const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
         const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
         if(!items.length&&!reports.length&&!error)return null
-        return h('details',{className:'at72-references',onToggle:e=>{if(e.currentTarget.open)reload(i=>i+1)}},
+        return h('details',{className:'at72-references',onToggle:e=>{if(e.target===e.currentTarget&&e.currentTarget.open)reload(i=>i+1)}},
           h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
             (reports.length?' · 验收 '+reports.length+' 次':'')),
           error&&box('at9-error',error),
           metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
             box('at9-subtle',metrics.detail)),
-          ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
+          state?.graph&&h(ProjectGraph94,{key:scope,model:state.graph,loading,jump,refresh:()=>reload(i=>i+1)}),
+          ...items.map(v=>h('div',{key:v.id,className:'at72-reference','data-id':v.id,tabIndex:-1,
+            ref:node=>{if(node)rows.current.set(v.id,node);else rows.current.delete(v.id)}},
             box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
             box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
             v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
-              btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v.id),'at9-link')),
+              btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading)),
             detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
           ...reports.map(v=>h(QaTrace,{key:v.id,sid,data,row:v})),
           btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
+      }
+      // Both endpoints must still belong to the current, visible reference list.
+      // A title match is a clue only, never an incoming or outgoing dependency.
+      function referenceGraph94(graph,items){
+        if(!Array.isArray(graph?.nodes)||!Array.isArray(graph.edges))return null
+        const layers={frontend:'前端',backend:'后端',business:'业务',database:'数据库',test:'测试',doc:'文档',
+          config:'配置',code:'代码',knowledge:'知识',delivery:'交付'}
+        const kinds={import:'导入',package:'包引用',type:'类型引用',mapper:'映射',implementation:'实现类',http:'HTTP 接口',sql:'SQL 表',topic:'名称相似'}
+        const current=new Map(items.filter(v=>v.status==='current').map(v=>[v.id,v]))
+        const nodes=new Map()
+        for(const {id,layer,version} of graph.nodes){
+          const item=current.get(id)
+          if(!item||item.version!==version)continue
+          nodes.set(id,{item,layer:Object.hasOwn(layers,layer)?layers[layer]:'资料',up:[],down:[],topics:[]})
+        }
+        let count=0,topics=0
+        for(const edge of graph.edges){
+          const {from,to,kind}=edge,a=nodes.get(from),b=nodes.get(to)
+          if(!a||!b||a===b||!Object.hasOwn(kinds,kind))continue
+          if(kind==='topic'){
+            a.topics.push({id:to,edge})
+            b.topics.push({id:from,edge})
+            topics++
+          }else{
+            a.down.push({id:to,edge})
+            b.up.push({id:from,edge})
+            count++
+          }
+        }
+        // Start with a connected node, preferring static links over title clues.
+        let first,degree=-1
+        for(const node of nodes.values()){
+          const links=node.up.length+node.down.length
+          const score=links||Number(node.topics.length>0)*0.5
+          if(score>degree){first=node;degree=score}
+        }
+        const omitted=nodes.size!==graph.nodes.length||items.length!==current.size||count+topics!==graph.edges.length
+        const gaps=Array.isArray(graph.gaps)?graph.gaps.filter(s=>typeof s==='string'):[]
+        if(omitted)gaps.push('已隐藏版本变化、不可用或无法核对的资料及关联。')
+        return {nodes,kinds,first,count,topics,gaps,partial:graph.partial||omitted}
+      }
+      function ProjectGraph94({model,loading,jump,refresh}){
+        const [open,expand]=useState(false),[chosen,choose]=useState(''),[page,go]=useState(0)
+        const focus=useRef(null)
+        const {nodes,kinds,first,count,topics,gaps,partial}=model
+        const selected=nodes.get(chosen)||first
+        const select=id=>{choose(id);go(0)}
+        const heading='项目依赖关系图 · '+nodes.size+' 个节点 · '+count+' 条依赖'+
+          (topics?' · '+topics+' 条名称线索':'')+(partial?' · 部分可见':'')
+        const view=()=>{
+          if(loading)return box('at9-subtle','正在核对资料版本…')
+          const note=box('at9-subtle at94-gaps',gaps.join(' '),btn('刷新关系图',refresh,'at9-link'))
+          if(!selected)return box('at94-body','暂无可用节点。',note)
+          const {item,layer,up,down,topics:related}=selected
+          const links=[...up,...down,...related],size=5,pages=Math.ceil(links.length/size)
+          const index=Math.max(0,Math.min(page,pages-1))
+          const show=({id,edge},i)=>{
+            const neighbor=nodes.get(id),topic=edge.kind==='topic',incoming=edge.to===item.id
+            const direction=topic?'名称线索':incoming?'上游':'下游'
+            const level=topic?'low':edge.confidence
+            const confidence=level==='high'?'高':level==='medium'?'中':level==='low'?'低':'未知'
+            return h('div',{key:i,className:'at94-edge','data-kind':edge.kind,'data-confidence':level},
+              h('svg',{className:'at94-wire',viewBox:'0 0 30 16','aria-hidden':true},
+                h('path',{d:'M0 8 H29',strokeDasharray:topic?'3 3':undefined}),
+                !topic&&h('path',{d:incoming?'M7 3 L1 8 L7 13':'M23 3 L29 8 L23 13'})),
+              h('button',{type:'button',className:'at94-node','data-id':id,title:'查看此节点的关联',
+                onClick:()=>{select(id);focus.current?.focus()}},
+                span('at94-name',h('b',null,direction+' · '+neighbor.layer),neighbor.item.name),
+                span('at94-proof',span('',kinds[edge.kind]+' · 置信度'+confidence+(level!=='high'?' · 待核实':'')),
+                  span('at94-evidence',edge.evidence||'缺少证据，请核对原件'))))
+          }
+          return box('at94-body',
+            h('select',{className:'at94-picker','aria-label':'选择资料节点',value:item.id,onChange:e=>select(e.target.value)},
+              ...Array.from(nodes,([id,n])=>h('option',{key:id,value:id},[n.layer,n.item.name,n.item.source,n.item.version].filter(Boolean).join(' · ')))),
+            box('at9-subtle','箭头指向静态推断的依赖，点击相邻节点继续查看。'+(topics?' 虚线仅表示名称相似。':'')),
+            h('div',{className:'at94-focus','data-id':item.id,tabIndex:-1,ref:focus,'aria-live':'polite'},
+              box('at9-row',h('strong',{className:'at9-fill'},layer+' · '+item.name),
+                btn('跳转资料',()=>jump(item.id),'at9-link at94-jump')),
+              box('at9-subtle',[item.source,item.version,item.read?'已读取':'已定位'].filter(Boolean).join(' · ')),
+              span('at94-count','上游 '+up.length+' · 下游 '+down.length+(related.length?' · 名称线索 '+related.length:''))),
+            links.length?box('at94-branches',...links.slice(index*size,index*size+size).map(show)):
+              box('at9-subtle','当前资料暂无可见关联。'),
+            pages>1&&box('at9-row at94-pages',btn('上一页',()=>go(index-1),'at9-link',!index),
+              (index+1)+' / '+pages,btn('下一页',()=>go(index+1),'at9-link',index===pages-1)),
+            note)
+        }
+        return h('details',{className:'at94-graph',onToggle:e=>expand(e.currentTarget.open)},
+          h('summary',null,loading?'项目依赖关系图 · 核对中':heading),open&&view())
       }
       function QaTrace({sid,data,row,resume}){
         const [open,expand]=useState(false),[trace,show]=useState(null),[error,warn]=useState('')
@@ -13076,7 +13384,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.90.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.94.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

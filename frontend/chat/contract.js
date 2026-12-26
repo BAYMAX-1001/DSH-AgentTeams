@@ -21,14 +21,14 @@ function contract93(data,item){
   const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
     blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
     plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
-  const label={cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+  const label=item.delivery80?(item.delivery80.closed?'已确认归档':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
     confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
   const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
     review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
   const clarify=!ended&&(confirm||blocked||review?.action==='ask')
-  const cancel=!sent&&!item.followup&&['recorded','confirm'].includes(i?.state)
+  const cancel=!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
   return {index,round,context,jobs,state,reason,label,next,clarify,cancel,
-    attention:!!(clarify||issue||state==='expired'||state==='held')}
+    attention:!!(item.delivery80&&!item.delivery80.closed||clarify||issue||state==='expired'||state==='held')}
 }
 
 function delivery93(index,round,p){

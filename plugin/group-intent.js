@@ -126,10 +126,23 @@ export class GroupIntent{
     need(result&&result.state!=='expired'&&(result.state!=='cancelled'||result.kind==='cancel')&&result.origin==='leader',stale)
     const saved=this.db.get('SELECT proposal FROM group_intents WHERE session=? AND binding=? AND source=?',sid,binding,anchor)
     need(saved.proposal===JSON.stringify(proposal),'此消息已有不同的意图记录，请用 get 核对。')
-    return JSON.stringify({...result,result:result.requiresConfirmation?'先问用户确认，暂不执行。':'已记录，未派发任务。仍须按原话、权限和当前模式处理。'})
+    return JSON.stringify({...result,result:result.requiresConfirmation?'先问用户确认，暂不执行。':
+      ['started','done'].includes(result.state)?'已有分工，请核对任务进度，避免重复派发。':'已记录，未派发任务。仍须按原话、权限和当前模式处理。'})
+  }
+  assertReady({sid,binding,anchor},session){
+    const row=this.rows(sid,binding,anchor)[0]
+    if(!row||row.attached)return
+    const events=session.snapshotEvents()
+    const current=this.resolve(row,humans(events),'u:'+events.findLast(human)?.data.id)
+    need(current&&current.state!=='cancelled','这条指令已撤回，请等待新的用户要求。')
+    need(!current.requiresConfirmation&&!['expired','held'].includes(current.state)&&
+      !['cancel','hold','unclear'].includes(current.kind),'当前要求尚待确认或已暂停，先核对用户要求再继续。')
   }
   rows(sid,binding,source){
-    return this.db.all('SELECT i.*,a.anchor,a.state,a.nextRun,a.kind AS attached FROM group_intents i '+
+    return this.db.all('SELECT i.*,a.anchor,a.state,a.nextRun,a.kind AS attached,'+
+      'EXISTS(SELECT 1 FROM group_dispatches d WHERE d.session=i.session AND d.binding=i.binding AND d.anchor=i.source) AS sent,'+
+      "(SELECT w.state FROM group_workflows w WHERE w.session=i.session AND w.binding=i.binding AND w.anchor=i.source AND w.state!='discarded') AS plan "+
+      'FROM group_intents i '+
       'LEFT JOIN group_addenda a USING(session,binding,source) WHERE i.session=? AND i.binding=?'+(source?' AND i.source=?':''),
       sid,binding,...source?[source]:[])
   }
@@ -153,7 +166,13 @@ export class GroupIntent{
     }
     if(state==='confirm')reason=row.state==='choose'?'请选择这条追加指令所属的问题。':data.question||'请确认具体范围和是否需要执行。'
     if(state==='pending'&&['hold','cancel'].includes(row.attached))state=row.attached==='cancel'?'cancelled':'held'
-    if(state==='pending'||state==='started'){
+    // An ordinary assignment can also have an AI contract. Reconcile its
+    // state with real receipts, including a plan awaiting manual approval.
+    if(!row.attached&&!row.cancelled&&(row.sent||row.plan)){
+      state=row.sent||row.plan==='active'?'started':row.plan==='done'?'done':'confirm'
+      reason=state==='confirm'?'计划已生成，请在调用链中审阅后确认。':undefined
+    }
+    if(row.attached&&(state==='pending'||state==='started')){
       const last=this.db.get('SELECT d.state,d.run,r.action FROM group_dispatches d LEFT JOIN group_leader_reviews r ON r.run=d.run '+
         'WHERE d.session=? AND d.binding=? AND d.anchor=? ORDER BY d.rowid DESC LIMIT 1',sid,binding,anchor)
       if(last&&!['pending','sent'].includes(last.state)){
@@ -163,7 +182,7 @@ export class GroupIntent{
         if(state==='expired')reason='原任务已结束，后续动作未完成。'
       }
     }
-    return {source,anchor,origin:row.proposal?'leader':'rule',...data,explicitRepair,state,requiresConfirmation:state==='confirm',createdAt,updatedAt,reason}
+    return {source,anchor,origin:row.proposal?'leader':'rule',...data,explicitRepair,...row.plan&&{plan:row.plan},state,requiresConfirmation:state==='confirm',createdAt,updatedAt,reason}
   }
   current(sid,binding,source,events){
     const row=this.rows(sid,binding,source)[0]
@@ -191,7 +210,7 @@ export class GroupIntent{
     if(intent.state==='cancelled')return {ok:true}
     const row=this.rows(sid,binding,source)[0]
     if(row.attached)return this.group.followups.act(p)
-    need(['recorded','confirm'].includes(intent.state),stale)
+    need(!row.sent&&!row.plan&&['recorded','confirm'].includes(intent.state),stale)
     this.db.sql('UPDATE group_intents SET cancelled=1,updatedAt=? WHERE session=? AND binding=? AND source=?',Date.now(),sid,binding,source)
     return {ok:true}
   }

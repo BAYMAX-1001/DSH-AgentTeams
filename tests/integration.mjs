@@ -16,6 +16,12 @@ const patch=resolve(home,'fixture.yml')
 const nested=process.argv.includes('--nested')
 const local=process.argv.includes('--local')
 let config=readFileSync('tests/fixture.yml','utf8')
+// Test the full-access branch only in a disposable profile with a local
+// deterministic provider. Do not change the user's DSH configuration.
+if(process.argv.includes('--static94')){
+  assert.ok(!local&&!process.argv.includes('--ui')&&process.argv.includes('--delivery-search')&&process.argv.includes('--graph94'))
+  env.DSH_PERMISSION_MODE='danger-full-access'
+}
 if(process.argv.includes('--clipboard'))config=config.replace('input: [text]','input: [text, image]')
 if(local){
   const port=Number(process.env.DSH_TEST_MODEL_PORT)

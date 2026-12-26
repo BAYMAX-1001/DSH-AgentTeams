@@ -1,3 +1,4 @@
+import {need} from './store.js'
 import {cycleIntent} from './leader-cycle.js'
 import {dshMode} from './group-dispatch.js'
 import {gate,soloRequest,veto} from './policy.js'
@@ -66,10 +67,15 @@ export class LeaderScheduler{
     if(!acknowledged(events,anchor))return
     if(!db.sql("INSERT OR IGNORE INTO group_schedules VALUES(?,?,?,'pending','正在核对派发条件',NULL)",...keys).changes)return
     this.pending.add(id)
-    this.schedule(agent,session,claim).then(({run,reason})=>{
-      if(!group.dispatch.stopped)db.sql('UPDATE group_schedules SET state=?,reason=?,run=? WHERE session=? AND binding=? AND anchor=?',
-        run?'started':'blocked',reason,run??null,...keys)
+    this.schedule(agent,session,claim).then(reason=>{
+      if(!group.dispatch.stopped&&reason)db.sql("UPDATE group_schedules SET state='blocked',reason=? WHERE session=? AND binding=? AND anchor=? AND state='pending'",
+        reason,...keys)
     }).finally(()=>this.pending.delete(id)).catch(()=>{}) // A lost reservation stays visible as blocked.
+  }
+  // This update shares the transaction with the real work reservation.
+  started({sid,binding,anchor},run){
+    need(this.db.sql("UPDATE group_schedules SET state='started',reason=?,run=? WHERE session=? AND binding=? AND anchor=? AND state='pending'",
+      '已补派只读排查，修复与验证须先核实根因。',run,sid,binding,anchor).changes===1,changed)
   }
   ready(agent,session,{sid,binding,anchor,stamp,mode}){
     const {group,db}=this
@@ -77,7 +83,8 @@ export class LeaderScheduler{
       group.ctx.agents?.get?.(sid)!==agent||dshMode(group.ctx,session)!==mode||soloRequest(session,anchor))return false
     const intent=group.intents.current(sid,binding,anchor,session.snapshotEvents())
     if(!intent?.explicitRepair||intent.kind!=='repair'||intent.state!=='recorded'||intent.requiresConfirmation)return false
-    const from=group.scope(agent,null)
+    let from
+    try{from=group.scope(agent,null)}catch{return false}
     return !from.notice&&from.anchor===anchor&&from.binding===binding&&from.sid===sid&&revision(from.snap)===stamp&&
       !veto(from.actor,'team_dispatch',{})&&!veto(from.actor,'group_plan',{})&&group.followups.automatic(sid,binding,from.snap)&&
       !group.workflow.count(sid,anchor)&&!db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor)
@@ -86,18 +93,30 @@ export class LeaderScheduler{
     try{
       const {snap}=this.group.scope(agent,null)
       const candidates=snap.agents.filter(m=>m.enabled&&!m.acceptance&&m.id!==snap.leader&&!gate(this.db,snap,m)&&
+        !/^(?:专职)?(?:测试|需求审[查核]|验收|质检|QA\b)/i.test(m.duty||m.name)&&
         (!veto(m,'write',{})||!veto(m,'edit',{})))
-      const dev=candidates.filter(m=>/开发|程序员|工程师|developer/i.test(m.duty||m.name))
+      const dev=candidates.filter(m=>/开发|程序员|软件工程师|研发|developer/i.test(m.duty||m.name))
       const member=candidates.length===1?candidates[0]:dev.length===1?dev[0]:null
-      if(!member)return {reason:candidates.length?'有多名可执行成员，请指定由谁排查。':'缺少具备本地修复权限的开发成员，请核对成员授权。'}
+      if(!member)return candidates.length?'有多名可执行成员，请指定由谁排查。':'缺少具备本地修复权限的开发成员，请核对成员授权。'
       const tasks=[{member:member.name,task:'检查原问题的复现条件、实现路径和失败证据，给出影响范围及建议的验证方法。'}]
       const guard=()=>this.ready(agent,session,claim)&&acknowledged(session.snapshotEvents(),claim.anchor)
-      const receipts=await this.group.delegate(agent,null,{tasks},{callId:'schedule:'+claim.anchor},
-        AbortSignal.timeout(15000),false,undefined,guard)
-      const [{run}]=JSON.parse(receipts)
-      return {run,reason:'已补派只读排查，修复与验证须先核实根因。'}
+      const controller=new AbortController()
+      let timer
+      try{
+        // A provider catalogue may ignore abort. Publish a bounded status,
+        // and prevent a late resolution from starting a new job.
+        const timeout=new Promise(resolve=>{
+          timer=setTimeout(()=>{
+            controller.abort()
+            resolve('核对模型配置超时，未自动派发。请检查成员模型后继续。')
+          },15000)
+          timer.unref?.()
+        })
+        return await Promise.race([timeout,this.group.delegate(agent,null,{tasks},{callId:'schedule:'+claim.anchor},
+          controller.signal,false,undefined,guard).then(()=>undefined)])
+      }finally{clearTimeout(timer)}
     }catch{
-      return {reason:changed}
+      return changed
     }
   }
   view(data){

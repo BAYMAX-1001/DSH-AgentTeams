@@ -575,7 +575,10 @@ export class GroupChat{
     // A single read-only self check can cover all 19 workers in a full team.
     const limit=checking?Math.max(16,snap.agents.length-1):16
     need(n+tasks.filter(t=>!t.old).length<=limit,'已达到单条消息的接力上限，请用户确认后继续')
-    if(background)return JSON.stringify(this.dispatch.submit(now,tasks,catalog,cycle))
+    if(background){
+      this.intents.assertReady(now,agent.session)
+      return JSON.stringify(this.dispatch.submit(now,tasks,catalog,cycle,!!resume))
+    }
     const results=await Promise.all(tasks.map(async({member,text,request,old,parts,hash})=>{
       const id=old?.thread||this.room.flow.start({owner:snap.id,target:member.id,targetName:member.name,
         text,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,onBegin:task=>{
