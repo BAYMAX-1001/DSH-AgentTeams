@@ -85,6 +85,12 @@ export function readIntent(raw){
     !/[\p{Script=Han}]/u.test(topic))return
   return {kind:'investigate',topic,check:true}
 }
+// Strip only a complete prohibition at the end. The remainder must still
+// match a full repair order, with all of the usual safety checks.
+export function publicationLimit(text){
+  const tail=/(?:[，,。；;]\s*)?(?:但(?:是)?|并且|且)?(?:先|暂时?)?(?:不(?:要|得|准|许|用|可)?|禁止|别|勿)(?:直接|自动|正式|对外)?发布[。！!]?$/u.exec(text)
+  if(tail)return text.slice(0,tail.index).trim()
+}
 export function explicitRepair(text){
   if(!text||text.length>300||sensitive.test(text)||caution.test(text)||unsafe.test(text))return
   const match=diagnosisEnd.exec(text.trim().replace(/[。！!]$/u,''))
@@ -93,6 +99,13 @@ export function explicitRepair(text){
 }
 export function cycleIntent(text){
   if(!text||text.length>300||sensitive.test(text)||unsafe.test(text))return
+  const limited=publicationLimit(text)
+  if(limited!==undefined){
+    if(publicationLimit(limited)!==undefined)return
+    const action=cycleIntent(limited)
+    if(action?.kind==='repair')return {...action,noPublish:true}
+    return
+  }
   const impact=impactIntent(text)
   if(impact?.topic&&!reference.test(impact.topic))return impact
   if(caution.test(text))return

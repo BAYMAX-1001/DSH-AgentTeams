@@ -62,6 +62,7 @@ function NativeGroupActions({sid,messageId,mine}){
         h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
       mine?h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
         h(DeliveryFiles,{sid,data,item,row}),
+        questionAction(sid,data,item,origin),
         data.reviewRows&&!item.deleted&&item.originKey&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))
 }
 for(const [role,mine] of [['user',true],['assistant',false]]){

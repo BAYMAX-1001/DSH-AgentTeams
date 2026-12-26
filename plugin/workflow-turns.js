@@ -18,6 +18,10 @@ export class WorkflowTurns{
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_step_questions('+
       'session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,source TEXT NOT NULL,'+
       'workflow TEXT NOT NULL,phase TEXT NOT NULL,PRIMARY KEY(session,binding,team,source))')
+    // Older questions remain read-only. Never infer a new action for them
+    // by reclassifying text against a later revision of the plan.
+    if(!this.db.all('PRAGMA table_info(group_step_questions)').some(c=>c.name==='proposal'))
+      this.db.db.exec('ALTER TABLE group_step_questions ADD COLUMN proposal TEXT')
   }
   resolve(sid,binding,team,plans,messages){
     const rows=this.db.all('SELECT * FROM group_workflow_turns WHERE session=? AND binding=? AND team=?',sid,binding,team)
@@ -32,7 +36,8 @@ export class WorkflowTurns{
       const stored=manual.get(m.key),w=ids.get(stored?.workflow),id=stored?.phase
       if(!w||w.anchor===m.key||!valid(w,id))continue
       if(stored.discussion&&m.edited)continue
-      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...stored.discussion&&{discussion:true}})
+      const proposal=stored.proposal&&this.flow.focus.proposal(w,id,m)===stored.proposal
+      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...stored.discussion&&{discussion:true},...proposal&&{proposal:true}})
     }
     return links
   }

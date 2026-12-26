@@ -313,22 +313,30 @@ export async function projectReferences(room,p){
   return {items,...detail&&{detail},...optimization&&{optimization},...graph&&{graph}}
 }
 
-// Revalidate only on explicit stage review and transition, never on every UI poll.
+// Revalidate on explicit review and dependency transitions, never on UI polls.
 // No body, path from withdrawn resources or caller-supplied run is returned.
-export function stageReferences(group,r,runs,anchors,attachments,assignments){
+export function stageReferences(group,r,runs,anchors,attachments,assignments,dependencyAnchor){
   const db=group.db
+  const gateCheck=dependencyAnchor!=null
+  // The display limit must not hide an older tool read behind recent snippets.
+  const filter=gateCheck?"AND read=1 AND json_extract(entry,'$.readAt')>0 ORDER BY json_extract(entry,'$.readAt') DESC,rowid DESC":
+    (assignments?"AND ((read=1 AND json_extract(entry,'$.readAt')>0) OR json_extract(entry,'$.window') IS NOT NULL)":'')+
+    ' ORDER BY at DESC,rowid DESC LIMIT 201'
   const rows=db.all(`SELECT id,actor,entry,read,run,anchor FROM project_references WHERE scope=? AND
     (run IN (SELECT value FROM json_each(?)) OR (run='' AND anchor IN (SELECT value FROM json_each(?))))
-    ${assignments?"AND ((read=1 AND json_extract(entry,'$.readAt')>0) OR json_extract(entry,'$.window') IS NOT NULL)":''}
-    ORDER BY at DESC,rowid DESC LIMIT 201`,scope(r),JSON.stringify(runs),JSON.stringify(anchors))
+    ${filter}`,scope(r),JSON.stringify(runs),JSON.stringify(anchors))
   if(!rows.length)return {items:[],edges:[],stamp:'',partial:false}
   const selection=resourcesFor(group.room,r)||empty,repos=sourceRepos(group.room,r,selection)
   const snap=db.snapshot(r.team),agents=snap.agents
   const versions=[],live=new Map(),items=[],sources=new Map(),verified=new Map()
-  for(const row of rows.slice(0,200)){
+  for(const row of gateCheck?rows:rows.slice(0,200)){
     const task=assignments?.get(row.run)
-    if(assignments&&task?.member!==row.actor)continue
+    if(assignments&&task?.member!==row.actor||gateCheck&&row.anchor!==dependencyAnchor)continue
     const entry=JSON.parse(row.entry),actor=agents.find(a=>a.id===row.actor)
+    if(entry.kind==='delivery'&&!attachments){
+      const session=group.ctx.agents?.get?.(r.session)?.session||group.ctx.sessions?.get?.(r.session)
+      attachments=group.timeline(r.session,snap,session?.snapshotEvents?.()||[])
+    }
     let current
     let status=!actor?.enabled||gate(db,snap,actor)||!group.workflow.replay.unchanged(r.session,row.anchor)?'unavailable':
       state(group,r,actor,selection,entry,repos,attachments,value=>{current=value})
@@ -354,14 +362,15 @@ export function stageReferences(group,r,runs,anchors,attachments,assignments){
     if(task){
       item.node=task.node
       item.dependency=proof.read
-      if(visible){
+      if(visible||gateCheck){
         // Never merge namesakes from different repositories, messages or
         // attachment slots. Keep paths, raw stamps and private IDs server-side.
         const key=entry.kind==='knowledge'?['knowledge',entry.key]:entry.kind==='delivery'?
           ['delivery',entry.key,entry.index]:['file',entry.repo,entry.root,entry.name]
         const identity=JSON.stringify(key)
         if(!sources.has(identity))sources.set(identity,row.id)
-        item.material=sources.get(identity)
+        item.material=gateCheck?fingerprint(key):sources.get(identity)
+        if(gateCheck)item.proof=fingerprint([row.id,status,current,entry.fileDigest])
         if(origin){
           const ordinal=origin?.fileVersions?.[entry.index]
           if(Number.isSafeInteger(ordinal)&&ordinal>0){
@@ -375,7 +384,7 @@ export function stageReferences(group,r,runs,anchors,attachments,assignments){
     if(status==='current')live.set(row.id,item)
     versions.push([row.id,status,current,proof.read,proof.provided,...entry.fileDigest?[entry.fileDigest]:[]])
   }
-  if(assignments)return {items,partial:rows.length>200}
+  if(assignments)return {items,partial:!gateCheck&&rows.length>200}
   const ids=JSON.stringify([...live.keys()])
   const edges=db.all(`SELECT src,dst,kind,confidence FROM project_reference_edges
     WHERE src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))

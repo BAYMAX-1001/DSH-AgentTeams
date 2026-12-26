@@ -116,6 +116,7 @@ export class GroupControl{
     this.room.group.validateExecution(task,a)
     need(!this.isStopped(row.session,task.run),stale)
     checkRemainingSend(this,task,a)
+    this.room.group.review.beforeSend(task)
     need(this.db.sql('INSERT OR IGNORE INTO group_deliveries VALUES(?,?,?,?,NULL)',task.run,request,session.id,Date.now()).changes,
       '该成员请求已经发送，请核对原会话')
   }

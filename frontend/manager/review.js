@@ -40,6 +40,14 @@ function ReviewSegments115({data}){
   const rows=data.segments||[],ui=Object.entries(data.interfaceMs||{})
   if(!rows.length&&!ui.length)return null
   const latency=s=>s.n?s.median+' / '+s.p95+' 毫秒（'+s.n+' 项）':'未知'
+  const rate=s=>s.n?Math.round(s.rate*1000)/10+'%（'+s.count+'/'+s.n+'）':'暂无样本'
+  const quality=q=>!q?.tracked?hint('未记录本组的交付质量样本。'):box('at-stack',
+    hint('已跟踪 '+q.tracked+' 项原始需求 · 人工催办率 '+rate(q.reminders)+' · 返工率 '+rate(q.rework)),
+    hint('首次交付合格率 '+rate(q.firstPass)+' · 暂停或撤销后误派 '+
+      (q.stops==null?'未知':q.stops?q.misdispatches+' 次（'+q.stops+' 次暂停或撤销）':'暂无样本')),
+    hint('合格交付 '+q.passed+' 项 · 耗时 '+latency(q.elapsed)+' · 平均费用 '+(q.estimated?'含补估 ':'')+
+      reviewFee(q.meanFee)+'（可计价 '+q.priced+'/'+q.passed+' 项）'),
+    hint('原账单未计价率 '+rate(q.unpriced)))
   return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
     h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
     open&&box('at-stack',
@@ -50,9 +58,12 @@ function ReviewSegments115({data}){
         h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
         hint('完成 '+s.done+'/'+s.total+' 项 · 返工 '+s.reworked+' 项 · 人工操作 '+(s.actions==null?'未知':s.actions+' 次（记录 '+s.actionSamples+' 项）')),
         hint('首次结果 '+latency(s.first)+' · 完成 '+latency(s.elapsed)),
-        hint('完成项平均 '+reviewTokens(s.meanTokens)+' · '+(s.estimated?'含补估 ':'')+reviewFee(s.meanFee)))),
+        hint('完成项平均 '+reviewTokens(s.meanTokens)+' · '+(s.estimated?'含补估 ':'')+reviewFee(s.meanFee)),
+        quality(s.quality))),
       limit<rows.length&&btn('查看后续分组',()=>more(n=>n+10),'border'),
-      hint('任务类型和规模根据原始要求的关键词、长度和分项数估算。人工操作只计已关联的任务控制、加时、验收等界面操作，聊天提醒和页面浏览不计入。')))
+      hint('类型和规模按原始要求估算。人工操作只统计任务控制、加时、验收等界面操作。人工催办仅统计明确关联的催交或加急消息，同一需求计一次，普通追问除外。'),
+      hint('比率按已完成、需核对或汇总失败的可核对样本计算，括号内为命中项和样本数。误派按同一修复指令暂停或撤销后、恢复前新增的分工计数。'),
+      hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
 }
 function ProjectReview59({profiles}){
   const [estimate,estimateAtCurrent]=useState(false)

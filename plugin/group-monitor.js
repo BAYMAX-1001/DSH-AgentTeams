@@ -5,6 +5,7 @@ import {extendDeadline,markDeadlineProgress} from './deadline.js'
 import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
 import {mainModel} from './group-model.js'
+import {workSummary} from './group-work-summary.js'
 
 const stale='原群、分支或成员已变化，请回到原群刷新后核对'
 const unsupported='当前 DSH 未提供手动压缩服务，群历史保持不变'
@@ -234,6 +235,7 @@ export class GroupMonitor{
       if(activity&&phase&&phase.workflow===p.workflow&&phase.node===p.node){
         activity.stage='计划第 '+phase.position+' / '+phase.total+' 步'+(phase.title?' · '+phase.title:'')
       }
+      p.workStatus=workSummary(p,message,projects)
       // The compaction capability, version and branch ID are owner-only.
       p.compact=this.capability(p)
     }

@@ -16,6 +16,8 @@ async function outcome(f){
 }
 
 async function scenario(t,mode){
+  const multi=['mixed','subset','missing-part'].includes(mode)
+  const py='deliverables/orders.py',pySuite='deliverables/test_orders.py'
   const f=fixture(t)
   f.user('root','修复分页代码并由另一位成员独立测试。')
   const [a,b]=await f.send([item('修复分页代码'),item('核对甲的交付并测试','乙')])
@@ -35,7 +37,11 @@ async function scenario(t,mode){
       let result
       if(name==='write')writeFileSync(join(cwd,args.file_path),args.content)
       if(name==='group_read_attachment')result=JSON.parse(JSON.parse(await tools.get(name).execute(args,exec)).text).text
-      if(name==='pwsh'&&mode==='real'){
+      if(name==='pwsh'&&multi&&args.command.startsWith('python')&&process.env.AGENT_TEAMS_PYTHON){
+        const result=execFileSync(process.env.AGENT_TEAMS_PYTHON,args.command.split(' ').slice(1),{cwd,encoding:'utf8',env:{...process.env,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1'}})
+        assert.equal(result,'')
+      }
+      if(name==='pwsh'&&(mode==='real'||multi&&args.command.startsWith('node'))){
         const env={...process.env}
         delete env.NODE_TEST_CONTEXT
         const stdout=execFileSync(process.execPath,['--test',source,suite],{cwd,encoding:'utf8',env})
@@ -50,22 +56,28 @@ async function scenario(t,mode){
   const writer=branch(a),peer=branch(b)
   await writer.write(source,code)
   if(mode==='extra')await writer.write('elsewhere.cjs',code)
+  if(multi)await writer.write(py,'def page(n): return n + 1\n')
   writer.dispose()
-  await f.deliver(a,'已修复分页，交付 '+source+'。')
+  await f.deliver(a,'已修复分页，交付 '+source+(multi?' 和 '+py:'')+'。')
   const original=(await f.room.sessionInfo('main')).group.find(m=>m.run===a.run&&m.kind==='reply')
-  assert.equal(original.media[0].name,'orders.cjs')
-  const read=()=>peer.tool('group_read_attachment',{source:original.key,index:0})
+  const read=(name='orders.cjs')=>peer.tool('group_read_attachment',{source:original.key,index:original.media.findIndex(f=>f.name===name)})
+  const backend=multi&&await read('orders.py')
   const text=['no-read','late-read'].includes(mode)?code:await read()
   assert.equal(text,code)
   await peer.write(source,mode==='namesake'?code+'// changed':text)
   await peer.write(suite,cases)
+  if(multi){
+    await peer.write(py,backend)
+    await peer.write(pySuite,'import unittest\nfrom deliverables.orders import page\nclass Orders(unittest.TestCase):\n    def test_page(self): self.assertEqual(page(2),3)\n')
+  }
   if(mode==='late-read')await read()
   if(mode==='wrong-cwd')f.ctx.workingDirectory.get=()=>writer.cwd
   const command=mode==='generic'?'npm test':'node --test '+(mode==='suite-only'?'':source+' ')+suite
   if(mode!=='no-test')await peer.tool('pwsh',{command},mode==='failed')
+  if(multi&&mode!=='missing-part')await peer.tool('pwsh',{command:'python -m unittest '+(mode==='subset'?'':py+' ')+pySuite})
   peer.dispose()
   const report=mode==='no-result'?'已运行分页用例':mode==='negative'?'分页测试没有通过':'分页测试 1 项通过'
-  await f.deliver(b,report+'，测试文件 '+suite+'。')
+  await f.deliver(b,report+'，测试文件 '+suite+(multi?' 和 '+pySuite:'')+'。')
   if(mode!=='no-review')await f.call('group_review',{decisions:[a,b].map(({run})=>({run,action:'accept',reason:'分页和测试结果一致。'}))})
   await f.end('分页已修复，甲乙分别完成开发与验证，测试通过。')
   return {f,a,b,writer,peer}
@@ -134,4 +146,23 @@ test('114 acceptance is bound to both side branches, dispatch, source receipt an
   await check("UPDATE group_media_data SET data=X'00' WHERE digest IN (SELECT digest FROM group_media WHERE run=?)",a.run)
   f.db.save({...f.db.profiles().find(p=>p.id===f.b),policy:'read'},f.models)
   assert.notEqual((await outcome(f))?.state,'automatic')
+})
+
+test('118 separately tested frontend and backend require the complete same-version operand set, including suites',async t=>{
+  const {f,peer}=await scenario(t,'mixed')
+  const d=await outcome(f)
+  assert.equal(d.state,'automatic',JSON.stringify(d))
+  assert.equal(d.tests[0].matched,true)
+  assert.deepEqual(d.tests[0].suites,['Node','unittest'])
+  assert.doesNotMatch(JSON.stringify(f.db.all('SELECT * FROM workspace_test_scopes')),/deliverables|orders|python|unittest /)
+  await f.restart()
+  assert.equal((await outcome(f)).tests[0].matched,true)
+  writeFileSync(join(peer.cwd,'deliverables/orders.py'),'# changed')
+  assert.equal((await outcome(f)).state,'review')
+  for(const mode of ['subset','missing-part','generic']){
+    const other=await scenario(t,mode)
+    const ack=await outcome(other.f)
+    assert.equal(ack.state,'review',mode)
+    assert.equal(ack.tests[0].matched,false)
+  }
 })

@@ -79,11 +79,33 @@ export class WorkflowStage{
       workflow TEXT NOT NULL,token TEXT NOT NULL,version INTEGER NOT NULL,at INTEGER NOT NULL,
       feedback TEXT NOT NULL,summary TEXT NOT NULL,applied INTEGER,PRIMARY KEY(workflow,token))`)
   }
-  changes(w,id){
-    return this.db.all('SELECT * FROM group_stage_changes WHERE workflow=? ORDER BY seq',w.id)
-      .flatMap(({seq,at,phase:from,detail})=>{
+  // A promoted question is a reference, not a second copy of chat text.
+  // Only its original, still-linked public message can supply a requirement.
+  entries(w,group){
+    const rows=this.db.all('SELECT seq,phase,at,detail FROM group_stage_changes WHERE workflow=? ORDER BY seq',w.id)
+      .map(({seq,phase,at,detail})=>({seq,phase,at,...JSON.parse(detail)}))
+    if(!rows.some(c=>c.sourceKey))return rows
+    if(!group){
+      const {session:sid,team}=this.flow.read(w.id)
+      const ctx=this.flow.group.ctx,session=ctx.agents?.get?.(sid)?.session||ctx.sessions?.get?.(sid)
+      group=session?.snapshotEvents?this.flow.group.timeline(sid,this.db.snapshot(team),session.snapshotEvents(),[]):[]
+    }
+    const inputs=new Map(group.filter(m=>m.mine&&!m.deleted&&!m.edited).map(m=>[m.key,m]))
+    const links=new Map(this.db.all('SELECT source,proposal FROM group_workflow_turns JOIN group_step_questions '+
+      'USING(session,binding,team,workflow,phase,source) WHERE workflow=?',w.id).map(r=>[r.source,r.proposal]))
+    return rows.filter(c=>{
+      if(!c.sourceKey)return true
+      const m=inputs.get(c.sourceKey)
+      if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m))return false
+      c.note='用户已纳入本步的要求（原话）'+m.text
+      return true
+    })
+  }
+  changes(w,id,group){
+    return this.entries(w,group)
+      .flatMap(({seq,at,phase:from,...detail})=>{
         if(!w.tasks.some(t=>phase(t)===from)||!affectedPhases(w.tasks,from).some(a=>a.id===id))return []
-        return [{seq,at,from,...JSON.parse(detail)}]
+        return [{seq,at,from,...detail}]
       })
   }
   // A note applies through actual dependency edges. Preserve the run keys
@@ -127,8 +149,7 @@ export class WorkflowStage{
   // Owner view only. Never splice a proposed change into a worker prompt.
   history(w,group){
     const advice=this.db.all('SELECT version,at,feedback,summary,applied FROM group_plan_advice WHERE workflow=? ORDER BY rowid DESC LIMIT 8',w.id)
-    const changes=this.db.all('SELECT seq,phase,at,detail FROM group_stage_changes WHERE workflow=? ORDER BY seq DESC',w.id)
-      .map(({seq,phase,at,detail})=>({seq,phase,at,...JSON.parse(detail)}))
+    const changes=this.entries(w,group).reverse()
     if(!advice.length&&!changes.length&&!w.focus)return
     const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
     const base=this.db.get(`SELECT version,nodes FROM group_workflow_frames WHERE workflow=?
@@ -241,7 +262,7 @@ export class WorkflowStage{
     const previous=this.db.get('SELECT stamp FROM group_stage_review WHERE workflow=? AND phase=?',w.id,focus.phase)
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }
-  record(w,focus,p,view){
+  record(w,focus,p,view,sourceKey){
     const note=field(p.note,600).trim(),deliverable=field(p.deliverable||'',180,true).trim()
     const condition=field(p.condition||'',300,true).trim()
     need(note&&focus.following&&!w.draft.length&&!view.held,'请先填写变更原因，并确认本步骤正在跟进。')
@@ -250,7 +271,7 @@ export class WorkflowStage{
     const impact=affectedPhases(view.tasks,focus.phase).map(t=>t.id)
     const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)
     this.db.sql('INSERT INTO group_stage_changes VALUES(?,?,?,?,?)',w.id,focus.phase,seq,Date.now(),
-      JSON.stringify({note,deliverable,condition,impact,assigned,source:'user',planVersion:w.version}))
+      JSON.stringify({...sourceKey?{sourceKey}:{note},deliverable,condition,impact,assigned,source:'user',planVersion:w.version}))
     this.invalidate(w)
   }
   prompt(w,id){

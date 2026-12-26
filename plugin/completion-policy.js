@@ -1,4 +1,4 @@
-import {documentCheck,isDocument} from './delivery-check.js'
+import {documentCandidate,documentCheck,isDocument} from './delivery-check.js'
 
 // Guard obvious sensitive instructions before sharing anything with a new
 // member. Tool restrictions apply independently of this conservative check.
@@ -38,7 +38,8 @@ function actions(text){
 const risky=t=>manual.test(t)||sensitive.test(t)||restricted.test(t)||privateValue.test(t)
 function classify(text){
   const action=actions(text),doc=document.test(text)||caseDocument.test(text)||
-    /(?:交付|补交|创建|编写).{0,40}(?:清单|文档|手册|文件|报告|\.md\b)/iu.test(text)
+    /(?:交付|补交|创建|编写).{0,40}(?:清单|文档|手册|文件|报告|\.md\b)/iu.test(text)||
+    /^(?:请|麻烦|帮我|请帮我)?(?:生成|制作|交付|输出|导出|提供|创建).{0,32}\b(?:pdf|word|docx?|excel|xlsx?|[ct]sv|pptx?)\b/iu.test(text)
   if(change.test(action)||check.test(action))return 'development'
   if(investigate.test(action))return 'diagnosis'
   if(doc)return 'document'
@@ -59,8 +60,9 @@ export function loginExplanation(request,text){
     !privateValue.test(text)&&!sensitive.test(text.replace(/密码(?:校验|验证)|(?:校验|验证)密码/gu,''))
 }
 
-export const documentFiles=m=>m&&!m.deleted&&!m.edited?
-  m.media?.filter(f=>Number.isSafeInteger(m.fileVersions?.[f.index])&&m.fileVersions[f.index]>0&&isDocument(f))||[]:[]
+export const documentFiles=(m,includeEmpty=false)=>m&&!m.deleted&&!m.edited?
+  m.media?.filter(f=>Number.isSafeInteger(m.fileVersions?.[f.index])&&m.fileVersions[f.index]>0&&
+    (includeEmpty?documentCandidate(f):isDocument(f)))||[]:[]
 const incomplete=m=>!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text)||unresolved.test(m.text.trim())
 const waiting=m=>m.intent?.requiresConfirmation||['confirm','held','cancelled','expired'].includes(m.intent?.state)||
   m.scheduler?.state==='blocked'||m.followup?.blockedReason||m.followup?.restorable||m.followup?.canCancelRegression

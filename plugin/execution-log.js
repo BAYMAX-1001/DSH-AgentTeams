@@ -30,7 +30,7 @@ export function publicOperation(name,args){
   if(name==='bash'||name==='pwsh'){
     const cmd=typeof args?.command==='string'?args.command.trim():''
     if(cmd.length<=1024&&!/[|&;<>$`\r\n]/.test(cmd)){
-      if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest|python(?:3)?\s+-m\s+pytest|go\s+test|cargo\s+test|dotnet\s+test)(?:\s|$)/i.test(cmd))return '运行测试'
+      if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest|python(?:3)?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|dotnet\s+test)(?:\s|$)/i.test(cmd))return '运行测试'
       if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|dotnet\s+build|go\s+build|cargo\s+build)(?:\s|$)/i.test(cmd))return '构建项目'
       if(/^git\s+(diff|status|show|log)(?:\s|$)/i.test(cmd))return '检查 Git 记录'
     }
@@ -64,9 +64,10 @@ function operationViews(db,sid,team){
   for(const row of db.all(`SELECT e.run,e.name,h.kind,e.state,count(*) n,max(e.ended) at
     FROM team_session_runs r JOIN workspace_tool_events e ON e.run=r.run AND e.agent=r.member
     JOIN group_deliveries d ON d.run=e.run AND d.request=e.request AND d.accepted IS NOT NULL
+    JOIN links l ON l.thread=r.thread AND l.agent=r.member AND l.session=d.branch
     LEFT JOIN workspace_operation_hints h ON h.event=e.id
     WHERE r.session=? AND r.team=? AND e.state IN ('done','failed','denied') AND e.ended>=e.started
-    GROUP BY e.run,e.name,h.kind,e.state`,sid,team)){
+    GROUP BY e.run,e.name,h.kind,e.state ORDER BY at,max(e.id)`,sid,team)){
     const kind=category(row.name,row.kind)
     if(!kind)continue
     if(!runs.has(row.run))runs.set(row.run,{counts:new Map(),lastEffectiveAt:null,lastReceiptAt:null})
@@ -74,10 +75,13 @@ function operationViews(db,sid,team){
     if(!totals.counts.has(kind))totals.counts.set(kind,{kind,label:categories.get(kind),done:0,failed:0,denied:0})
     totals.counts.get(kind)[row.state]+=row.n
     totals.lastReceiptAt=Math.max(totals.lastReceiptAt||0,row.at)
-    if(row.state==='done')totals.lastEffectiveAt=Math.max(totals.lastEffectiveAt||0,row.at)
+    if(row.state==='done'){
+      totals.lastEffectiveAt=row.at
+      totals.lastOperation=categories.get(kind)
+    }
   }
-  for(const [run,{counts,lastEffectiveAt,lastReceiptAt}] of runs)
-    runs.set(run,{operations:[...categories.keys()].filter(k=>counts.has(k)).map(k=>counts.get(k)),lastEffectiveAt,lastReceiptAt})
+  for(const [run,{counts,lastEffectiveAt,lastReceiptAt,lastOperation}] of runs)
+    runs.set(run,{operations:[...categories.keys()].filter(k=>counts.has(k)).map(k=>counts.get(k)),lastEffectiveAt,lastReceiptAt,lastOperation})
   return runs
 }
 const reasons={idle:'无进展超时',total:'分工总时限已到',step:'单步超时'}
@@ -174,6 +178,7 @@ function activityView(log,execution,receipts,report){
   const lastSignalAt=live&&!waiting&&Math.max(log.lastProgressAt||0,log.waitingSince||0,log.startedAt||0)
   const a={action,since:since||null,lastSignalAt:lastSignalAt||null,steps:log.steps||0,recent:log.recent||[],
     operations:receipts?.operations||[],lastEffectiveAt:receipts?.lastEffectiveAt||null,
+    ...receipts?.lastOperation&&{lastOperation:receipts.lastOperation},
     lastReceiptAt:receipts?.lastReceiptAt||null,lastReportAt:report?.time||null,failureStreak:log.failureStreak||0}
   if(!live)return a
   const can=op=>execution.actions?.includes(op)

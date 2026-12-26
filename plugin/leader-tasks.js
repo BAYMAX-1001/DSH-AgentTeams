@@ -3,6 +3,7 @@ import {impactTitle,impactReason} from './leader-cycle.js'
 import {conflictsFor,gapReason,gapsFor} from './leader-coordination.js'
 import {activeQuestion,requirementPoints,trackedPoints} from './summary-check.js'
 import {documentCheck} from './delivery-check.js'
+import {deliveryFiles} from './delivery-evidence.js'
 
 // A task has a single source of truth. Rebuild the short checklist from
 // plans, committed addenda, public dispatches and review edges on each read.
@@ -84,22 +85,18 @@ export function documentGap(payload,db,sid){
     payload.impact||payload.leaderPlan||followups.some(f=>['cancel','hold'].includes(f.kind))||
     results.some(r=>r.status!=='done'||r.reviewOf||r.decision))return
   const deliveries=[...results,...priorResults]
-  let attachments=deliveries.flatMap(r=>r.attachments||[])
-  // Distinguish a second file from a renamed copy, just as the final
-  // completion check does. Never send internal file digests to the model.
-  if(db&&attachments.length>1)attachments=deliveries.flatMap(r=>(r.attachments||[]).map(f=>({...f,
-    digest:db.get('SELECT digest FROM group_media WHERE session=? AND run=? AND seq=? AND idx=? AND ref IS NULL',
-      sid,r.run,Number(r.source.slice(2)),f.index)?.digest})))
+  const files=new Map(deliveries.map(r=>[r,deliveryFiles(db,sid,r.run,r.source,r.attachments)]))
+  const attachments=deliveries.flatMap(r=>files.get(r))
   const gap=documentCheck([request,...followups.filter(f=>f.kind==='note').map(f=>f.text)],attachments)
   if(!gap?.missing.length)return
   let owners=results
   if(results.length>1)owners=results.filter(r=>{
-    const own=documentCheck(r.task,r.attachments||[])
-    return own?.missing.length&&gap.missing.every(label=>!label.includes('份独立文档附件')&&
+    const own=documentCheck(r.task,files.get(r))
+    return own?.missing.length&&gap.missing.every(label=>!label.endsWith('份独立文档附件')&&
       (own.missing.includes(label)||r.task.includes(label)))
   })
   const owner=owners.length===1?owners[0]:undefined
-  const target=owner?.actions?.includes('rework')&&!owner.checks?.some(c=>!c.passed)&&
+  const target=!gap.unverified&&owner?.actions?.includes('rework')&&!owner.checks?.some(c=>!c.passed)&&
     !payload.coordination?.conflicts?.length?owner:undefined
   const next=target?'确认原分工包含所缺文件后，仅退回该成员补交，保留已有成果。':
     '核对实际附件、分工和权限，说明缺口，不重复派发或宣称交付齐全。'
@@ -196,15 +193,18 @@ export function attachLeaderTasks(data,checks=new Map()){
     }
     const last=jobs.at(-1),targets=new Set()
     const settled=jobs.length&&jobs.every(p=>p.dispatchState==='done')&&items.every(i=>i.state==='done')
-    const points=settled?trackedPoints(m,answers.get(key),byKey):jobs.length?requirementPoints({
+    const points=settled?trackedPoints(m,answers.get(key),byKey):jobs.some(p=>!['cancelled','stopped','failed','denied'].includes(p.status))?requirementPoints({
       anchor:key,request:m.text,followups:additions.filter(a=>a.followup.state==='pending'||activeQuestion(a.followup))
         .map(a=>({source:a.key,text:a.text,kind:activeQuestion(a.followup)?'question':a.followup.kind}))}):[]
     const covered=new Set(points.map(p=>p.source))
     if(settled&&points.length){
-      for(const {n,source,title,found} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
-        title:short(n+'. '+title),...found?status('done','已定位对应说明'):blocked('未找到第 '+n+' 项的汇总说明','请对照原交付补齐结论或说明缺口，无需重派。')})
+      for(const {n,source,title,found,mismatch} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
+        title:short(n+'. '+title),...found?status('done','已定位对应说明'):mismatch?
+          blocked('第 '+n+' 项的'+mismatch.metric+'数字与成员交付不符','请按原始交付核对统计范围和单位，只需修正汇总。'):blocked('未找到第 '+n+' 项的汇总说明','请对照原交付补齐结论或说明缺口，无需重派。')})
       const gaps=points.filter(p=>!p.found)
-      if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)
+      const conflict=gaps.find(p=>p.mismatch)
+      if(conflict)last.summaryGap='第 '+conflict.n+' 项的'+conflict.mismatch.metric+'数字与成员交付不符，请核对原始依据。'
+      else if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)
     }else if(points.length){
       for(const {n,source,title} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
         title:short(n+'. '+title),...pending('等待负责人结合交付逐项核对')})

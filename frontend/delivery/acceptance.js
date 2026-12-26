@@ -31,6 +31,13 @@ function DeliveryClose80({sid,data,round}){
       !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
     (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
     ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
+    ack.tests?.length>0&&h('details',{className:'at9-subtle','data-test-scope':true},
+      h('summary',null,'验证范围 · '+ack.tests.reduce((n,t)=>n+t.count,0)+' 次执行 · '+
+        (ack.tests.every(t=>t.matched)?'跨成员版本一致':'已运行，版本未核对')),
+      ...ack.tests.map((t,i)=>h('div',{key:i},[round.projects.find(p=>p.member===t.member)?.name||'成员',
+        t.suites.join('、'),t.count+' 次',t.base&&'工作目录提交 '+t.base,
+        t.changed?'代码写入变化 '+t.changed+' 次':'',t.matched?'与交付版本一致':'未核对跨成员版本'].filter(Boolean).join(' · '))),
+      box('at9-small','记录工具回执。提交号不包含未提交的变化，执行成功不能证明覆盖全部业务场景。')),
     missing.length>0&&!ack.closed&&!ack.reason?.includes('尚缺')&&box('at9-subtle','尚缺 '+missing.join('、')),
     draft&&(!ack.closed||ack.automatic)&&box('at80-feedback',
       h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},

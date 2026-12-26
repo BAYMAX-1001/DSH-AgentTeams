@@ -17,9 +17,22 @@
 
 ## 适用范围
 
-- 适合小型、独立、能安全地直接交给测试工具的源码文件。支持 `node --test` 和 `pytest`、`python -m pytest`、`python3 -m pytest`。例如 Python 项目可以运行 `python -m pytest deliverables/orders.py deliverables/test_orders.py`。
+- 适合小型、独立、能安全地直接交给测试工具的源码文件。支持 `node --test` 和 `pytest`、`python -m pytest`、`python3 -m pytest`，也支持 `python -m unittest` 和 `python3 -m unittest`。例如 Python 项目可以运行 `python -m pytest deliverables/orders.py deliverables/test_orders.py`。
 - 文件直接放在 `deliverables/` 下。文件名用英文字母、数字、下划线、点和短横线，以字母、数字或下划线开头。支持 JS、CJS、MJS 和 Python 源文件，至少包括一个 `*.test.js`、`*.spec.cjs` 等测试文件，或 `test_*.py`、`*_test.py`。一条命令最多 16 个文件，长度不超过 512 个字符。甲交付的每份源码需要能在一次附件读取中完整返回，最多 16,000 个 UTF-16 编码单元。
 - 既有的通用分工、整体计划审批以及单人修改后自测的规则保持不变。独立测试适用于已分别委派的两个普通分工。执行权限受限的只读复核流程不能用于运行测试。
+
+## 前后端分开验证
+
+从 v0.118 起，乙可以在同一分工的最后一次代码写入后，分别验证前端与后端文件。下例要求两份源码都来自甲在同一问题中的交付，乙逐一读取原件，在自己的工作目录保存相同版本并提交测试文件。
+
+```sh
+node --test deliverables/orders.cjs deliverables/orders.test.cjs
+python -m unittest deliverables/orders.py deliverables/test_orders.py
+```
+
+两条命令的输入合起来必须覆盖全部已核对的源码和测试文件。缺少任一回执、测试期间文件变化、跨分工拼凑或版本不一致时，不会据此自动确认。每次最多核对 16 条命令和一共 16 个文件。工具仅使用用户原有授权。
+
+在交付卡中展开「验证范围」，可查看识别到的工具与项目范围。受支持的 npm、Maven 等命令可以留下执行记录。工作目录有本地 Git 提交且能在权限内读取时，可展示短提交号。不跟随其他 gitdir，不主动发起 Git 操作。提交号和写入变化次数无法证明所有未提交代码均被测试。无法确认跨成员同版时请检查原会话和实际结果。
 
 ## 为什么还需要我核对
 

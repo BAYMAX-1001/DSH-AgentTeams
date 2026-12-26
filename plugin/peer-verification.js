@@ -14,30 +14,33 @@ const simple=args=>Object.keys(args).every(k=>['command','timeout','description'
 // An ordinary test success says nothing about which other member's build
 // it verified. Bind only explicit file operands to the executing branch.
 // Never persist shell text, paths or copies of the test inputs here.
-function snapshot(root,paths,run){
+function snapshot(root,paths,run,record){
   const stamps=paths.map(path=>readStamp(root,{path},fileVeto))
-  if(stamps.every(Boolean))return digest(JSON.stringify([run,stamps.sort()]))
+  if(!stamps.every(Boolean))return
+  stamps.sort()
+  record?.(stamps)
+  return digest(JSON.stringify([run,stamps]))
 }
 export function beginVerification(exec,link,cwd){
   try{
     const cmd=exec.arguments.command
-    const match=/^(node --test|pytest|python3? -m pytest) (.+)$/.exec(cmd.trim())
+    const match=/^(node --test|pytest|python3? -m (?:pytest|unittest)) (.+)$/.exec(cmd.trim())
     if(!match||!simple(exec.arguments))return
     const paths=match[2].split(' ').map(s=>s.replace(/^\.\//,''))
     if(paths.length>maxFiles||new Set(paths).size!==paths.length||
       !paths.every(path=>direct.test(path)&&path.endsWith('.py')===(match[1]!=='node --test'))||
       !paths.some(path=>testFile.test(path.slice('deliverables/'.length))))return
-    const inspect=current=>{
+    const inspect=(current,record)=>{
       if(current.agent!==link.agent||current.root!==link.root||current.run!==link.run||
         current.project?.bindingId!==link.project.bindingId||!simple(exec.arguments)||exec.arguments.command!==cmd||
         exec.host||exec.parent?.host||exec.signal?.aborted||
         !permitted(current.who,['read',exec.name])||!permitted(current.a,['read',exec.name])||
         fileVeto(link.root,cwd(exec.agent.session),{}))return
-      return snapshot(link.root,paths,link.run)
+      return snapshot(link.root,paths,link.run,record)
     }
     const stamp=inspect(link)
-    if(stamp)return current=>{
-      try{if(inspect(current)===stamp)return stamp}catch{/* Leave unverified. */}
+    if(stamp)return (current,record)=>{
+      try{if(inspect(current,record)===stamp)return stamp}catch{/* Leave unverified. */}
     }
   }catch{/* Evidence collection must not affect the tool call. */}
 }
@@ -89,14 +92,20 @@ export function peerVerified(db,data,writer,peer,byRun,operations,references){
     !a?.changes||a.unknown||!b?.changes||b.unknown||!(a.lastWrite<b.firstWrite&&a.written<=b.firstWriteAt&&
       b.lastWrite<b.lastTest&&b.written<=b.tested))return false
   try{
-    const test=db.get(`SELECT e.name,e.ended,i.stamp FROM workspace_test_inputs i JOIN workspace_tool_events e ON i.event=e.id
-      WHERE i.event=? AND e.run=? AND e.agent=? AND e.state='done'`,b.lastTest,peer.run,peer.member)
+    const tests=db.all(`SELECT e.name,e.id,e.started,e.ended,i.stamp,s.inputs FROM workspace_tool_events e
+      JOIN workspace_delivery_operations o ON o.event=e.id AND o.kind='test'
+      LEFT JOIN workspace_test_inputs i ON i.event=e.id
+      LEFT JOIN workspace_test_scopes s ON s.event=e.id
+      WHERE e.run=? AND e.agent=? AND e.state='done' AND e.id>? ORDER BY e.id LIMIT ?`,
+      peer.run,peer.member,b.lastWrite,maxFiles+1)
+    const test=tests.at(-1)
     const original=byRun.get(writer.run).reply,report=byRun.get(peer.run).reply
-    if(!test||original.edited||report.edited||!(a.written<=original.time&&original.time<=b.firstWriteAt&&test.ended<=report.time)||
+    if(!test||test.id!==b.lastTest||tests.length>maxFiles||
+      tests.some(t=>!t.stamp||t.started<b.written||t.ended>report.time)||original.edited||report.edited||!(a.written<=original.time&&original.time<=b.firstWriteAt&&test.ended<=report.time)||
       !valid(db,data,writer)||!valid(db,data,peer))return false
     const team=db.snapshot(data.team)
     const member=p=>team.agents.find(m=>m.id===p.member)
-    if(!permitted(member(writer),['read','write'])||!permitted(member(peer),['read','write','group_read_attachment',test.name]))return false
+    if(!permitted(member(writer),['read','write'])||!permitted(member(peer),['read','write','group_read_attachment',...new Set(tests.map(t=>t.name))]))return false
     const source=publications(db,data.sessionId,writer,original)
     if(!source.length||!readByPeer(db,data.sessionId,peer,original,b,source,references()))return false
     // The verifier may supply an independent test harness. It too must be
@@ -110,6 +119,21 @@ export function peerVerified(db,data,writer,peer,byRun,operations,references){
       const copies=checkedOutputs(db,p.run,root(p),paths(all).map((path,i)=>({path,size:all[i].bytes})),fileVeto)
       return copies?.length===all.length&&copies.every((c,i)=>digest(c.data)===all[i].digest)
     }
-    return matches(writer,source)&&matches(peer,files)&&test.stamp===snapshot(root(peer),paths(files),peer.run)
+    if(!matches(writer,source)||!matches(peer,files))return false
+    // A frontend and a backend may have separate test runners. Validate
+    // every operand against a published, unchanged file and its own receipt.
+    // No new authority can be inferred from a suite name or a package script.
+    let current
+    const all=snapshot(root(peer),paths(files),peer.run,stamps=>{current=new Set(stamps)})
+    if(!all)return false
+    if(tests.length===1)return test.stamp===all
+    const covered=new Set()
+    for(const t of tests){
+      const parts=JSON.parse(t.inputs)
+      if(!Array.isArray(parts)||!parts.length||parts.length>maxFiles||
+        digest(JSON.stringify([peer.run,parts]))!==t.stamp||!parts.every(v=>current.has(v)))return false
+      for(const stamp of parts)covered.add(stamp)
+    }
+    return covered.size===files.length
   }catch{return false}
 }

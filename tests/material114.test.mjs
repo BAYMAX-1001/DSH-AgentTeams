@@ -91,8 +91,14 @@ test('owner-only check reads scoped run versions without dispatching, merging pa
   assert.equal(f.calls.length,2)
   await f.deliver(plan().tasks.find(t=>t.id==='other'),'独立任务完成')
   await f.deliver(plan().tasks.find(t=>t.id==='dev'),'已核对订单')
-  await f.pending(3)
-  assert.ok(plan().tasks.find(t=>t.id==='test').run)
+  // A withdrawn read is no longer a valid basis for automatic dispatch.
+  assert.equal(f.calls.length,2)
+  const next=plan().tasks.find(t=>t.id==='test')
+  assert.equal(next.run,undefined)
+  assert.match(next.reason,/已读资料已不可用/)
+  const blocked=await inspect()
+  assert.equal(blocked.reviews[0].unavailable,true)
+  assert.doesNotMatch(JSON.stringify(blocked),/RefundDesign|草案正文甲/)
 })
 
 test('manual review names only downstream tasks and keeps the original sign-off gate',async t=>{

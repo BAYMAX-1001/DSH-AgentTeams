@@ -1,0 +1,71 @@
+// Read-only measurements for a single owner, binding and team. Use existing
+// human-to-request links. Never guess an owner from recency or a task name.
+function reminder(raw){
+  if(typeof raw!=='string'||!raw||raw.length>180)return false
+  const text=raw.trim().replace(/^@\S+\s+/u,'').replace(/^【追加 #[a-f0-9]{10}】\s*/u,'')
+    .replace(/^(?:追问|补充要求)[：:]\s*/u,'').replace(/^(?:这个问题|刚才那个问题|这一步|这个任务|本次分工)[，, ]*/u,'')
+  if(/[“”「」"'‘’\x60]|比如|举例|示例|无需|不必|不用|不要催|别催|如何催|怎么催/u.test(text))return false
+  return /^(?:(?:麻烦|请|帮我|能不能|能否|可以|你们?|再|赶紧)\s*){0,4}(?:催(?:一下|一催|办|促|交|进度|下|一会)|赶快|抓紧|加快(?:进度|一点)|尽快(?:完成|给|提交|交付|处理|汇报|回复|出|推进|跟进)|快一?点|怎么还(?:不|没)|为什么还没|别再拖)/u.test(text)
+}
+
+export function reviewSignals(db,data,original){
+  const links=new Map(),nudged=new Set()
+  function link(source,anchor){
+    if(!anchor||anchor===source||!original.has(source)||!original.has(anchor))return
+    links.set(source,links.has(source)&&links.get(source)!==anchor?null:anchor)
+  }
+  for(const m of original.values())if(m.followup&&!['cancelled','choose'].includes(m.followup.state))link(m.key,m.followup.anchor)
+  for(const w of data.workflows||[])for(const t of w.turns||[])link(t.source,w.anchor)
+  for(const [source,anchor] of links)if(anchor&&reminder(original.get(source).text))nudged.add(anchor)
+  for(const p of data.projects||[])if(p.anchor&&p.receipt?.supplements?.some(n=>n.status!=='cancelled'&&reminder(n.text)))nudged.add(p.anchor)
+
+  // Transition order, not equal wall-clock milliseconds, determines which
+  // authorization was in force. A re-enable starts a new interval. A run
+  // that already existed at the stop must not be charged as a new issue.
+  const stopped=new Map(),seen=new Set(),totals=new Map()
+  const events=db.all("SELECT anchor,source,state,run FROM group_directive_events WHERE session=? AND binding=? "+
+    "AND kind='repair' AND anchor IS NOT NULL ORDER BY revision",data.sessionId,data.bindingId)
+  for(const {source,anchor,state,run} of events){
+    if(!original.has(anchor)||!original.has(source))continue
+    const blocked=stopped.get(source)===anchor
+    if(state==='held'||state==='cancelled'){
+      if(!totals.has(anchor))totals.set(anchor,{stops:0,misdispatches:0})
+      if(!blocked)totals.get(anchor).stops++
+      stopped.set(source,anchor)
+    }else if(state==='pending')stopped.delete(source)
+    else if(state==='started'&&blocked&&run&&!seen.has(run))totals.get(anchor).misdispatches++
+    if(run)seen.add(run)
+  }
+  return r=>links.has(r.key)?{}:{observed:true,...r.workers>0?{reminded:nudged.has(r.key)}:{},
+    ...(totals.get(r.key)||{stops:0,misdispatches:0})}
+}
+
+const number=n=>Number.isSafeInteger(n)&&n>=0
+export function safeSignals(r){
+  if(r.observed!==true)return {}
+  return {observed:true,reminded:typeof r.reminded==='boolean'?r.reminded:null,
+    stops:number(r.stops)?r.stops:null,misdispatches:number(r.misdispatches)?r.misdispatches:null,
+    firstVerdict:['passed','failed'].includes(r.firstVerdict)?r.firstVerdict:'unknown',
+    unpriced:r.unpriced===true||r.estimated===true||r.costGap==='price'?true:
+      Number.isFinite(r.fee)&&r.fee>=0&&r.partial===false?false:null}
+}
+
+function ratio(rows,match){
+  const n=rows.length,count=rows.filter(match).length
+  return {n,count,rate:n?count/n:null}
+}
+export function qualityStats(items,unassigned,latency){
+  const tracked=items.filter(r=>r.release&&r.observed)
+  const ended=tracked.filter(r=>['done','attention','summaryFailed'].includes(r.state))
+  const passed=ended.filter(r=>r.state==='done'&&r.verdict==='passed'&&(!r.closure||r.closure==='accepted'))
+  const priced=passed.filter(r=>Number.isFinite(r.fee)&&r.fee>=0&&!r.partial)
+  const events=tracked.filter(r=>number(r.stops)&&number(r.misdispatches))
+  const stops=events.reduce((n,r)=>n+r.stops,0)
+  return {tracked:tracked.length,
+    reminders:ratio(ended.filter(r=>typeof r.reminded==='boolean'),r=>r.reminded),
+    stops:events.length?stops:null,misdispatches:stops?events.reduce((n,r)=>n+r.misdispatches,0):null,
+    firstPass:ratio(ended.filter(r=>['passed','failed'].includes(r.firstVerdict)),r=>r.firstVerdict==='passed'),
+    rework:ratio(ended,r=>r.reworked),unpriced:ratio(ended.filter(r=>typeof r.unpriced==='boolean'),r=>r.unpriced),
+    passed:passed.length,elapsed:latency(passed,'elapsedMs'),priced:priced.length,estimated:priced.some(r=>r.estimated),
+    meanFee:!unassigned&&priced.length&&priced.length===passed.length?priced.reduce((n,r)=>n+r.fee,0)/priced.length:null}
+}

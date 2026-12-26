@@ -36,7 +36,7 @@ function extract(args){
   if(args.question)data.question=summary(args.question,300)
   return data
 }
-const labels={repair:'查明原因后修复并验证',question:'跟进追问',note:'补充排查要求',hold:'暂停后续操作',cancel:'取消后续操作'}
+const labels={repair:'查明原因后修复并验证',question:'跟进追问',note:'补充排查要求',hold:'暂停后续操作',cancel:'取消后续操作',limit:'禁止发布'}
 function parsed(rule){
   if(rule.check)return {kind:'investigate',check:true,goal:'只读核查'+rule.topic,scope:[rule.topic],
     acceptance:['给出结论、实际依据和未核实部分'],prohibitions:['不得修改或对外操作'],next:['只读核查'+rule.topic]}
@@ -48,7 +48,8 @@ function parsed(rule){
       ...rule.conditional?['有影响时确认处理范围']:[]]}
   const repair=rule.kind==='repair'
   return {kind:rule.kind,goal:labels[rule.kind],scope:rule.topic?[rule.topic]:[],regression:!!rule.regression,
-    acceptance:repair?['核实根因与复现依据','提供实际修复和验证证据']:[],prohibitions:[],
+    acceptance:repair?['核实根因与复现依据','提供实际修复和验证证据']:[],
+    prohibitions:[...rule.noPublish?['禁止发布']:[],...rule.confirmation?['未经确认不得修改']:[]],
     next:repair?['定位根因','修复并验证',...rule.regression?['执行成员独立回归']:[]]:[]}
 }
 
@@ -105,8 +106,8 @@ export class GroupIntent{
     if(!extra&&!follow?.pin&&!follow?.regressionOnly&&['cancel','hold'].includes(follow?.kind)){
       // A stop can arrive before the leader has even created the first job.
       // It must also suppress reminders for that still-unassigned request.
-      const previous=events.filter(human).at(-2)?.data.id
-      if(previous)this.db.sql("UPDATE group_intents SET cancelled=1,updatedAt=? WHERE session=? AND binding=? AND source=? AND (explicitRepair=1 OR json_extract(rule,'$.kind')='investigate') AND cancelled=0 "+
+      const prior=events.filter(human).at(-2)?.data,previous=prior?.id
+      if(previous&&(!follow.stopTopic||textOf(prior).replace(/\s/g,'').includes(follow.stopTopic)))this.db.sql("UPDATE group_intents SET cancelled=1,updatedAt=? WHERE session=? AND binding=? AND source=? AND (explicitRepair=1 OR json_extract(rule,'$.kind')='investigate') AND cancelled=0 "+
         'AND NOT EXISTS (SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=?)',
         Date.now(),sid,binding,'u:'+previous,sid,binding,'u:'+previous)
     }
@@ -163,6 +164,8 @@ export class GroupIntent{
        anchor&&anchor!==source&&(!inputs.has(anchor)||!this.group.workflow.replay.unchanged(sid,anchor)))return
     const rule=row.rule&&JSON.parse(row.rule)
     const data=row.proposal?JSON.parse(row.proposal):rule
+    if(row.proposal&&rule?.prohibitions?.length)
+      data.prohibitions=[...new Set([...rule.prohibitions,...data.prohibitions])]
     const text=textOf(input)
     const explicitRepair=!!row.explicitRepair
     const ambiguous=data.kind==='unclear'||data.question||row.state==='choose'||(!rule||row.proposal&&rule.kind==='investigate')&&

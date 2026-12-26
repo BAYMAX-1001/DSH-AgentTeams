@@ -6,6 +6,7 @@ import {GroupReplay} from './group-replay.js'
 import {WorkflowRevisions,joinPhases} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
+import {WorkflowMaterials} from './workflow-materials.js'
 import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
 
@@ -149,6 +150,7 @@ export class GroupWorkflow{
     this.revisions=new WorkflowRevisions(this,stepSpecs)
     this.turns=new WorkflowTurns(this)
     this.focus=new WorkflowFocus(this)
+    this.materials=new WorkflowMaterials(this)
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
   policy(sid,binding,snap){
@@ -374,10 +376,14 @@ export class GroupWorkflow{
       if(!source&&p.op==='history')return this.revisions.history(old,p.phase)
       if(!source&&p.op==='materialImpact'){
         const group=this.group.timeline(sid,snap,session.snapshotEvents())
-        return this.focus.stage.materialImpact(old,group)
+        return {...this.focus.stage.materialImpact(old,group),reviews:this.materials.reviews(old,group)}
+      }
+      if(!source&&p.op==='keepMaterial'){
+        this.verify(old)
+        return this.materials.keep(old,p)
       }
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
-      if(!source&&['stageReport','stageChange','stageCheck','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
+      if(!source&&['stageReport','stageChange','stageCheck','includeStepQuestion','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
         need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
         return this.focus.act(old,p,session)
       }
@@ -460,7 +466,7 @@ export class GroupWorkflow{
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
     })
-    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision'].includes(p.op))&&result.state==='active')await this.wake(sid)
+    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
   limit(w){
@@ -561,7 +567,11 @@ export class GroupWorkflow{
     const node=w.tasks.find(t=>t.id===step.node)
     need(step.current&&step.member===actor.id&&w.state==='active'&&
       node.eligible.includes(digest(snap,actor))&&this.eligible(snap,actor,{...node,member:actor.id}),stale)
-    this.results(w,node,this.runs(w.id))
+    const rows=this.runs(w.id)
+    this.results(w,node,rows)
+    // Approval may have waited since the claim. Recheck up to the actual
+    // first send without disrupting an already received task's own tools.
+    if(!this.db.get('SELECT 1 FROM group_deliveries WHERE run=?',run))this.materials.check(w,node,rows)
   }
   prompt(run,canRead=true){
     const step=this.step(run)
@@ -586,6 +596,7 @@ export class GroupWorkflow{
       '总目标：'+w.goal,node.phase&&'本步目标：'+node.phaseTitle,'当前动作：'+step.node+' · '+step.kind,
       node.stageId&&'多人协作步骤 '+node.stageId+'，各自交付。'+(node.duty?'只执行你的分工：'+node.duty:'独立处理共同要求，避免与其他成员重复写入。'),
       node.replay?.note&&'本次重跑说明：'+node.replay.note,
+      canRead&&this.materials.check(w,node,rows),
       canRead&&this.focus.handoff(w,node),
       canRead&&this.focus.stage.prompt(w,node.phase||node.stageId||node.id),
       this.replay.describeReference(node,rows,canRead),
@@ -606,6 +617,7 @@ export class GroupWorkflow{
     need(!busy.full&&!busy.members.has(member),'执行槽已满或成员仍在处理其他分工')
     need(!rows.some(r=>r.current&&w.tasks.find(t=>t.id===r.node)?.after.includes(step.node)),'后续步骤已启动，请追加修订步骤')
     this.results(w,node,rows)
+    this.materials.check(w,node,rows)
     return step
   }
   replace(run,newRun,newThread,member){
@@ -618,7 +630,9 @@ export class GroupWorkflow{
       newRun,newThread,member,w.session,w.team)&&step.current&&!this.hold(w),stale)
     const busy=this.busy(w.session,newRun)
     need(!busy.full&&!busy.members.has(member)&&this.eligible(snap,actor,{...node,member}),unavailable)
-    this.results(w,node,this.runs(w.id))
+    const rows=this.runs(w.id)
+    this.results(w,node,rows)
+    this.materials.check(w,node,rows)
     this.revisions.capture(w)
     need(this.db.sql('UPDATE group_workflow_runs SET current=0 WHERE run=? AND current=1',run).changes,stale)
     this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',newRun,w.id,node.id)
@@ -679,6 +693,7 @@ export class GroupWorkflow{
     need(!held,held)
     const snap=this.verify(w)
     this.results(w,node,rows)
+    this.materials.check(w,node,rows)
     const busy=this.busy(w.session)
     need(!busy.full,'等待并行名额')
     const candidates=snap.agents.filter(a=>(!node.replay||a.id===node.replay.member)&&this.canRunAs(snap,a,node,catalog))

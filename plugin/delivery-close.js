@@ -1,6 +1,8 @@
+import {observedTests} from './test-scope.js'
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {completionDecision,documentFiles} from './completion-policy.js'
+import {deliveryFiles} from './delivery-evidence.js'
 import {deliveryOperations} from './task-evidence.js'
 import {peerVerified} from './peer-verification.js'
 import {fingerprint,homeKey} from './workspace-knowledge.js'
@@ -24,16 +26,7 @@ function retainedFor(db,p,live,messages,answer,byRun){
 }
 
 function originals(db,sid,answer,replies){
-  const files=documentFiles(answer)
-  for(const m of replies){
-    for(const f of documentFiles(m))files.push({...f,run:m.run,seq:Number(m.key.slice(2))})
-  }
-  // Never expose the internal byte fingerprints on the wire. The lookup
-  // uses the group_media primary key and only runs on multi-file deliveries.
-  if(files.length>1)for(const file of files)if(file.run)
-    file.digest=db.get('SELECT digest FROM group_media WHERE session=? AND run=? AND seq=? AND idx=? AND ref IS NULL',
-      sid,file.run,file.seq,file.index)?.digest
-  return files
+  return [answer,...replies].flatMap(m=>deliveryFiles(db,sid,m.run,m.key,documentFiles(m,true)))
 }
 
 // User acceptance belongs to a specific set of delivered runs, not a member,
@@ -51,7 +44,7 @@ export function attachAcceptance(db,data,events=[]){
     rows.get(p.anchor).push(p)
   }
   if(!rows.size)return
-  const operations=deliveryOperations(db,sid,team)
+  const operations=deliveryOperations(db,sid,team),observed=observedTests(db,sid,team)
   let scope,selection
   const references=()=>({
     scope:scope??=fingerprint([homeKey(data),binding,team,sid]),
@@ -99,8 +92,21 @@ export function attachAcceptance(db,data,events=[]){
     const record=saved.get(anchor),closed=!!(record?.closedAt&&record.version===version)
     // A human reopening or a superseded accepted version always wins.
     const files=originals(db,sid,answer,[...live.map(p=>byRun.get(p.run).reply),...retained.values()])
+    const verified=new Set()
     const decision=completionDecision(prompt,answer,live,byRun,additions.get(anchor),operations,files,
-      writer=>live.some(peer=>peerVerified(db,data,writer,peer,byRun,operations,references)))
+      writer=>live.some(peer=>{
+        if(!peerVerified(db,data,writer,peer,byRun,operations,references))return false
+        verified.add(peer.run)
+        return true
+      }))
+    const tests=live.flatMap(p=>{
+      const list=observed.get(p.run)
+      if(!list?.length)return []
+      const bases=new Set(list.map(t=>t.base))
+      return [{member:p.member,count:list.length,changed:operations.get(p.run)?.changes||0,
+        suites:[...new Set(list.map(t=>[t.area,t.runner].filter(Boolean).join(' ')))],
+        base:bases.size===1?list[0].base:null,matched:verified.has(p.run)&&list.every(t=>t.pinned)}]
+    })
     const priorRisk=items.some(p=>{
       const op=operations.get(p.run)
       return (p.receipt?.nextRun||p.execution?.leaderReview?.nextRun)&&
@@ -112,7 +118,7 @@ export function attachAcceptance(db,data,events=[]){
     const state=closed?'accepted':automatic?'automatic':reopened?'reopened':'review'
     const reason=closed?'你已确认本次交付。':reopened?'你已重新打开本次交付。':record?'交付版本已变化，请重新核对。':
       check?'请核对主会话或前序分工中的实际操作。':decision.reason
-    prompt.delivery80={version,revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
+    prompt.delivery80={version,...tests.length?{tests}:{},revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
       kind:decision.kind,state,reason,...decision.documents&&{documents:decision.documents},...automatic?{automatic:true}:{}}
   }
 }

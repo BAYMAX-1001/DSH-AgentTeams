@@ -52,6 +52,17 @@ export class GroupReview{
     const row=this.db.get('SELECT data FROM group_dispatch_specs WHERE run=?',run)
     return row&&JSON.parse(row.data)
   }
+  beforeSend(task){
+    const spec=this.spec(task.run)
+    if(!spec?.round)return
+    const sid=task.parentSession
+    const grant=this.db.get('SELECT d.binding,d.anchor,g.mode FROM group_dispatches d JOIN group_receipt_grants g ON d.run=g.run '+
+      "WHERE d.session=? AND d.run=? AND d.state='pending'",sid,task.run)
+    const session=this.group.ctx.agents?.get(sid)?.session||this.group.ctx.sessions?.get(sid)
+    need(grant&&session?.snapshotEvents&&this.group.current(sid,grant.binding).team===task.snap.id&&
+      grant.mode===dshMode(this.group.ctx,session)&&this.group.workflow.replay.unchanged(sid,grant.anchor),stale)
+    this.group.followups.assertStart(task,spec,session,grant.binding,grant.anchor)
+  }
   decisions(sid,team){
     return this.db.all(`SELECT d.run,d.action,d.reason,d.nextRun FROM group_leader_reviews d
       JOIN team_session_runs s ON s.run=d.run WHERE s.session=? AND s.team=?`,sid,team)
@@ -180,9 +191,12 @@ export class GroupReview{
     if(spec.cycle){
       const source=spec.userRepair||spec.userRegression||spec.userImpact||anchor
       const entry=this.db.get('SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=? AND anchor=? AND source=?',sid,binding,anchor,source)
+      const diagnosis=['diagnose','inspect'].includes(spec.cycle)
+      const replaced=diagnosis&&entry?.kind==='repair'&&entry.state!=='pending'&&
+        this.group.followups.current(sid,binding,anchor,session.snapshotEvents()).some(i=>i.kind==='repair'&&i.source!==source)
       if(!entry||
         !workflow.replay.unchanged(sid,source)||!this.group.followups.automatic(sid,binding,snap)||
-        (['diagnose','inspect'].includes(spec.cycle)?entry.state!=='pending':this.group.followups.regressionStopped(entry))||
+        (diagnosis?entry.state!=='pending'&&!replaced:this.group.followups.regressionStopped(entry))||
         spec.userImpact&&(entry.kind!=='investigate'||entry.state!=='started'||entry.nextRun!==run))return choices
     }
     if(spec.round>=3||workflow.count(sid,anchor)||
@@ -248,6 +262,7 @@ export class GroupReview{
     const lines=[]
     if(spec.cycle)lines.push('只在本分支授权范围内操作，可用 group_project 查阅已授权项目。不能运行命令，无实际依据时明确标未通过。')
     if(spec.cycle==='repair')lines.push('修复成果限 source/ 或 deliverables/。')
+    if(spec.noPublish)lines.push('用户明确禁止发布。仅在已授权范围内修复和验证，未获准或未实际运行的测试要注明。')
     if(spec.cycle==='inspect')lines.push('仅只读核查原要求，禁止修改、转派或对外操作。缺少资料明确说明。')
     if(spec.cycle==='diagnose')lines.push('本阶段只读定位，禁止修改文件、执行命令、转派或对外操作。已知信息不足以确认根因时说明缺口。')
     if(spec.userImpact)lines.push('本阶段只读核查「'+spec.impact+'」'+(spec.similar?'是否存在与原问题相同或类似的问题':'是否受影响')+'。区分已证实、有待验证和不受影响的范围，说明样本与依据。不得修改代码、数据或对外操作。')
@@ -390,6 +405,10 @@ export class GroupReview{
           workflow.replay.unchanged(sid,result.source))next.retainDocuments=result.source
       }
       next.round=spec.round+1
+      if(!repair){
+        next.directiveSource=spec.directiveSource||spec.userRepair||spec.userImpact||spec.userRegression
+        next.noPublish=spec.noPublish
+      }
       if(spec.cycle){
         next.cycle=repair?.testing?'regression':repair?'repair':spec.cycle
         if(!repair)Object.assign(next,{userRepair:spec.userRepair,userRegression:spec.userRegression,tester:spec.tester,
@@ -409,6 +428,11 @@ export class GroupReview{
         next.acceptance=['给出实际执行的回归用例、环境和结果','说明原问题验证证据、失败项及覆盖缺口']
       }else if(repair){
         next.userRepair=repair.source
+        if(repair.noPublish){
+          next.noPublish=true
+          // Reuse the existing restricted local repair tool policy.
+          next.cycle='repair'
+        }
         if(spec.userImpact)next.refs=[run,...spec.refs.filter(id=>!this.db.get('SELECT 1 FROM group_replacements WHERE previousRun=?',id))]
         if(repair.regression){
           if(!repair.regressionCancelled)next.tester=repair.tester

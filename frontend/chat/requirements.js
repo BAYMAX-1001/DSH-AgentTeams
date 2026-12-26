@@ -32,7 +32,37 @@ function advanceHint(w,brief=false){
   if(brief&&next.length>1)return '有 '+next.length+' 个可选步骤，请查看步骤并选择下一项。'
   return '在主会话说「'+commands.join('」或「')+'」。'
 }
-const followHint='补充会自动归入本步骤的下一轮。临时另问请用「新问题：」开头。'
+const followHint='补充会自动归入本步骤的下一轮。询问进度不影响验收。临时另问可用「新问题：」开头。'
+// Only the last real answer to this exact question owns the action. Never
+// choose the nearest question when a late receipt arrives on another turn.
+function questionAction(sid,data,item,origin){
+  if(!origin||origin.deleted||origin.edited||origin.followup||item.deleted||item.edited||
+    item.originKey!==origin.key||item.replyTo||teamRounds37(data).tails.get(item.key)?.tail!==item.key)return null
+  const w=data.workflows?.find(followingStep),f=w?.focus
+  if(!f||!data.canPost||!data.bindingId||data.sessionId!==sid)return null
+  const source=origin.key
+  const included=f.changes?.find(c=>c.from===f.phase&&c.sourceKey===source)
+  if(included)return box('at9 at62-follow','已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'))
+  if(w.held||w.draft?.length||!w.turns?.some(q=>q.proposal&&q.phase===f.phase&&q.source===source))return null
+  return h(IncludeStepQuestion,{sid,data,w,source,key:JSON.stringify([sid,data.bindingId,w.id,f.phase,source])})
+}
+function IncludeStepQuestion({sid,data,w,source}){
+  const [busy,wait]=useState(false),[error,report]=useState('')
+  const {phase,revision,stamp,stage}=w.focus
+  const include=async()=>{
+    if(busy)return
+    wait(true);report('')
+    try{
+      await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,op:'includeStepQuestion',
+        id:w.id,version:w.version,phase,revision,stamp,source,confirmed:true})
+      await refresh(sid,true)
+    }catch(e){report(e.message||'步骤已变化，请刷新后核对。');refresh(sid,true)}
+    finally{wait(false)}
+  }
+  return h('div',{className:'at9 at62-follow',role:'status'},
+    h('strong',null,'当前计划保持原范围'),span('','纳入后需重新验收「'+stage+'」。'),
+    btn('纳入本步',include,'at9-link',busy),error&&span('at9-error',error))
+}
 function stepReminder(sid,data){
   const w=data.workflows?.find(followingStep)
   if(!w)return null

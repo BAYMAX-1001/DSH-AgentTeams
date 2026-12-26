@@ -23,14 +23,15 @@ function Followup62({sid,data,index,item}){
   const assignment=test||task
   const recipient=assignment?.name||(assignment?.member&&data.members?.find(m=>m.id===assignment.member)?.name)
   const pending=repair?(f.regressionCancelled?'查明后修复，已撤销后续回归':f.regression?'查明后修复，再交其他成员回归':'查明后修复并验证'):f.label
-  const canWithdraw=f.state==='pending'&&waiting&&!f.note&&
+  const canWithdraw=f.awaitingStart||f.state==='pending'&&waiting&&!f.note&&
     (continuation||['question','note'].includes(f.kind)&&active.every(p=>p.dispatchState==='pending'))
   const status=choosing?(f.choices?.length?'请选择要追加的问题':'原任务已结束或已变更，未追加，请重新选择任务'):
     f.regressionOnly&&f.kind==='cancel'?'已取消后续回归，保留已派发的修复':
     f.regressionOnly&&f.kind==='hold'?'已暂停后续回归，保留已派发的修复':
     cancelled?'已撤销':f.state==='held'?(repair?'自动修复已暂停':'自动追查已暂停'):
     f.state==='unmet'?'前提不成立，已跳过追查':f.state==='unknown'?'证据不足，已暂停追查':
-    f.kind==='cancel'?'已取消后续操作':f.kind==='hold'?'后续操作已暂停':
+    f.kind==='cancel'?'已取消后续操作':f.kind==='hold'?f.confirmation?'已暂停修改，等你确认':'后续操作已暂停':
+    f.kind==='limit'?'已登记禁止发布':
     f.note?'补充要求 · '+(noteStatus[f.note]||'待核实'):
     test?'独立回归 · '+(test.status==='approval'?'待审批':test.receipt?.label||statusName(test.status)):
     task?(f.kind==='investigate'?'只读 · '+f.label:f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
@@ -39,7 +40,11 @@ function Followup62({sid,data,index,item}){
     waiting?'已登记 · '+pending+' · '+(continuation?stage:'等待负责人汇总'):
     answer?'负责人已回复':'未收到汇总'
   return h('div',{className:'at9 at62-follow',role:'status','data-attention':!!(choosing||missed||asked||f.blockedReason||[test,task].some(p=>p?.status==='approval'))},
-    h('strong',null,status),recipient&&span('','执行成员 · '+recipient),repair&&f.question&&!cancelled&&span('',answer?'追问 · 查看回复':'追问 · 待核实'),
+    h('strong',null,f.supersededBy?'已被后续要求替代':status),
+    f.effective&&span('','当前要求 · '+f.effective),
+    f.supersededBy&&btn('查看生效要求',()=>locate43(sid,data,f.supersededBy),'at9-link'),
+    f.supersededBy&&task?.receipt?.accepted&&span('','成员已接单，请核对已执行的操作'),
+    recipient&&span('','执行成员 · '+recipient),repair&&f.question&&!cancelled&&span('',answer?'追问 · 查看回复':'追问 · 待核实'),
     f.blockedReason&&span('',f.blockedReason),
     choosing&&!!f.choices?.length&&h('select',{'aria-label':'选择原问题',disabled:busy,value:'',onChange:e=>{if(e.target.value)act('select',e.target.value)}},
       h('option',{value:''},'选择原问题…'),...f.choices.map(a=>{

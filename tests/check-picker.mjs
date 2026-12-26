@@ -135,7 +135,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const {checkSupplement99}=await import('./check-supplement99.mjs')
         return checkSupplement99({api,save,a,lead,child,to,send,click,read,until,edit58})
       }
-      if(process.argv.includes('--closure99')||process.argv.includes('--points99')){
+      const measures117=process.argv.includes('--measures117')
+      if(measures117||process.argv.includes('--closure99')||process.argv.includes('--points99')){
         const points=process.argv.includes('--points99')
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===a),name:'报告作者'})
@@ -145,7 +146,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const {finishFirst41}=await import('./mock.mjs')
         finishFirst41()
         await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,
-          text:'请让报告作者执行 ASK41-A，介绍一下订单系统的优缺点。'+(points?'\n1. 优势\n2. 局限':''),requestId:'closure99-info'})
+          text:measures117?'请解释订单导出原理，说明缺失的订单数量，并给出修复建议（请让报告作者执行 ASK41-A）。': '请让报告作者执行 ASK41-A，介绍一下订单系统的优缺点。'+(points?'\n1. 优势\n2. 局限':''),requestId:'closure99-info'})
         const card="document.querySelector('[data-at58-anchor] .at80-close')"
         const button99=label=>"[..."+card+".querySelectorAll('button')].find(b=>b.innerText==="+JSON.stringify(label)+")"
         const state=async label=>{
@@ -154,7 +155,16 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           const user=live.group.find(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('ASK41-A'))
           assert.equal(user.key,await read(card+".closest('[data-at58-anchor]').dataset.at58Anchor"))
           assert.equal(live.projects.filter(p=>p.anchor===user.key).length,1)
-          if(points){
+          if(measures117){
+            const answers=live.group.filter(m=>m.replyTo===user.key)
+            assert.equal(answers.length,2)
+            assert.match(answers[0].text,/420 笔/)
+            assert.match(answers[1].text,/42 笔/)
+            assert.equal(answers[0].summaryCheck.length,3,user.text)
+            assert.equal(answers[0].summaryCheck[1].mismatch.source,answers[1].replySources[0])
+            assert.equal(user.leaderTasks.state,'done')
+            assert.equal(user.leaderTasks.items.filter(i=>i.id.includes(':point:')).length,3)
+          }else if(points){
             const answers=live.group.filter(m=>m.replyTo===user.key)
             assert.deepEqual(answers.map(m=>m.text.trim()),['1. 支持分页。','1. 支持分页。\n2. 导出时需要等待。'])
             assert.equal(user.leaderTasks.state,'done')
@@ -177,6 +187,14 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const automatic=await state('已自动结束')
         assert.ok(automatic.automatic&&automatic.closed&&!automatic.closedAt)
         assert.equal(automatic.revision,0)
+        if(measures117){
+          await click("document.querySelector('.at62-latest')")
+          await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('42 笔')")
+          await wait(450)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/measures117.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          console.log('One DSH assignment, 420 corrected to 42 with a read-only summary and matching receipt OK')
+          return
+        }
         if(points){
           await click("document.querySelector('.at62-latest')")
           await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('导出时需要等待')")
@@ -260,6 +278,29 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--worker-live')||process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      if(process.argv.includes('--hold116')){
+        const {finishLookup62}=await import('./mock.mjs')
+        const say=async(text,requestId,ack)=>{
+          await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,text,requestId})
+          await until('document.body.innerText.includes('+JSON.stringify(ack)+')')
+        }
+        try{
+          await say('ASK62 排查订单漏导','look116','ACK62')
+          await say('定位到问题后直接修复，然后跑一遍测试','fix116','ADDED62')
+          await until("document.body.innerText.includes('撤销自动修复')")
+          await say('查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
+          await until("document.body.innerText.includes('当前要求 · 先汇报，等你确认后再改')")
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/hold116.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        }finally{finishLookup62()}
+        await until("document.body.innerText.includes('HOLD116')")
+        await wait(800)
+        const room=await api('sessionInfo',{session:to})
+        assert.equal(room.projects.length,1)
+        assert.equal(room.projects[0].status,'done')
+        assert.equal(room.group.find(m=>m.followup?.kind==='repair')?.followup.state,'held')
+        console.log('Late DSH delivery after user hold: only one diagnostic run, no new repair OK')
+        return
+      }
       if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
         const {checkCycle}=await import('./check-cycle87.mjs')
         return checkCycle({api,send,click,read,until,session:to,child,lead})
@@ -290,7 +331,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("document.querySelectorAll('.at18-native[data-group-message^=\"a:\"]').length>"+n)
           await wait(450)
         }
-        await act('confirm',{id:p.id,version:p.version,confirmed:true})
+        await act('confirm',{id:p.id,version:p.version,confirmed:true,stepwise:true})
         const first=await check(w=>w.focus?.ready)
         assert.equal(first.tasks[1].run,undefined)
         await say('开始开发')
@@ -339,6 +380,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await check(w=>w.focus.accepted)
         }
         await accept()
+        if(process.argv.includes('--include116')){
+          for(const q of ['这一步做到哪了','这一步做到哪了？','这一步能把退款金额也导出来吗？']){
+            await say(q)
+            assert.ok((await status()).focus.accepted,q)
+          }
+          const add="[...document.querySelectorAll('.at62-follow button')].find(b=>b.innerText==='纳入本步')"
+          await until(add+'!=null')
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/include116.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await click(add)
+          await check(w=>!w.focus.accepted&&w.focus.changes.some(c=>c.sourceKey))
+          await until("document.body.innerText.includes('已纳入本步')")
+          console.log('Status questions preserve acceptance, explicit adoption reopens only the current phase OK')
+          return
+        }
         await say('开始开发')
         const next100=await check(w=>w.focus.phase==='P1'&&w.focus.ready)
         assert.equal(next100.focus.changes[0].note,'增加退款口径')
@@ -401,6 +456,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('等待模型响应')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('秒')")
           await until(member+"?.querySelector('.at101-focus')?.innerText.includes('比对订单导出规则')")
+          if(process.argv.includes('--review120')){
+            await until(member+"?.innerText.includes('最近依据')&&"+member+"?.innerText.includes('下一步')")
+            assert.match(await read(member+'.innerText'),/目标/)
+            assert.doesNotMatch(await read(member+'.innerText'),/PRIVATE-LOOKUP/)
+          }
           await snapshot('card',merged+"[0].querySelector('.at78-card')")
           await click(member)
           await click(log+".querySelector('.at55-toggle')")
@@ -460,6 +520,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               await click(insights+".querySelector('summary')")
               await until(insights+"?.innerText.includes('人工操作 0 次')")
               assert.match(await read(insights+'.innerText'),/首次结果/)
+              if(process.argv.includes('--review120')){
+                const stats=await read(insights+'.innerText')
+                for(const k of ['首次交付合格率','人工催办率','误派','原账单未计价率'])assert.ok(stats.includes(k),k)
+              }
               await snapshot('review115',insights)
             }
             await click("document.querySelector('.at59-preview')")
@@ -467,6 +531,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             if(process.argv.includes('--review115')){
               assert.equal(report.segments.filter(s=>s.release&&s.actionSamples).length,2)
               assert.ok(!JSON.stringify(report).includes('SOLO105'))
+              if(process.argv.includes('--review120')){
+                assert.equal(report.segments.filter(s=>s.quality?.tracked).length,2)
+                console.log('Member business evidence and quality samples verified in Chrome')
+              }
               console.log('Versioned comparison and anonymized coverage of both task routes OK')
             }
             assert.equal(report.comparison.team.done,1)

@@ -4,7 +4,9 @@ export const continuation='上轮执行中断。请在原任务和授权范围�
 export const deadlineMarker=(requestId,reason)=>'agent-teams/'+
   (reason==='idle'?'idle-timeout':reason==='total'?'total-timeout':'timeout')+'/'+requestId
 
-const reads=new Set(['read','read_image','glob','grep','web_search','web_fetch',
+// A remote request can have effects even if its tool is labelled "read".
+// It requires a human check and cannot authorize a replay after a disconnect.
+const reads=new Set(['read','read_image','glob','grep',
   'group_history','group_status','group_read_attachment','group_knowledge','group_permissions'])
 export const resumeReadOnly=name=>reads.has(name)
 

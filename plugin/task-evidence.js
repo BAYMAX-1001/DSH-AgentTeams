@@ -1,3 +1,4 @@
+import {watchScope} from './test-scope.js'
 import {recordTool,publicOperation,operationHint} from './execution-log.js'
 import {beginWrite} from './write-proof.js'
 import {beginVerification} from './peer-verification.js'
@@ -21,6 +22,10 @@ export function installEvidence(db){
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,kind TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS workspace_test_scopes(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
+    runner TEXT NOT NULL,area TEXT NOT NULL,base TEXT,inputs TEXT
+  );
   CREATE TABLE IF NOT EXISTS workspace_test_inputs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS workspace_write_proofs(
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
@@ -45,7 +50,7 @@ function deliveryOperation(exec,write){
     const cmd=exec.arguments?.command
     // No shell combinations, redirections, substitutions or arbitrary flags.
     if(typeof cmd==='string'&&cmd.length<=512&&!cmd.includes('..')&&
-      /^(?:(?:npm|pnpm|yarn|bun)(?: run)? test|(?:node --test|pytest|python3? -m pytest|go test|cargo test|dotnet test)(?: (?:\.\/)?[\w][\w./-]*)*)$/u.test(cmd.trim()))return 'test'
+      /^(?:(?:npm|pnpm|yarn|bun)(?: run)? test|(?:node --test|pytest|python3? -m (?:pytest|unittest)|go test|cargo test|dotnet test)(?: (?:\.\/)?[\w][\w./-]*)*)$/u.test(cmd.trim()))return 'test'
   }
 }
 export function toolEvents(db,cwd){
@@ -68,6 +73,7 @@ export function toolEvents(db,cwd){
       if(!reason){
         const operation=link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write)
         active.set(exec,{...ref,probe,version:probe?.(true),operation,
+          scope:link.project.kind==='team'&&link.run===row.run?watchScope(exec,link,cwd):undefined,
           verification:operation==='test'?beginVerification(exec,link,cwd):undefined,
           written:write&&link.run===row.run&&beginWrite(db,row.run,write)})
       }
@@ -84,10 +90,14 @@ export function toolEvents(db,cwd){
       }
       if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes){
         if(failed===false&&ref.written)ref.written(ref.id,current)
-        if(ref.operation&&failed===false&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&exec.name===ref.name&&
+        if((ref.operation||ref.scope)&&failed===false&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&exec.name===ref.name&&
             (ref.operation!=='test'||deliveryOperation(exec)===ref.operation)){
-          db.sql('INSERT OR IGNORE INTO workspace_delivery_operations VALUES(?,?)',ref.id,ref.operation)
-          const stamp=ref.verification?.(current)
+          if(ref.operation)db.sql('INSERT OR IGNORE INTO workspace_delivery_operations VALUES(?,?)',ref.id,ref.operation)
+          let inputs
+          const stamp=ref.verification?.(current,parts=>{inputs=parts})
+          const scope=ref.scope?.(current)
+          if(scope)db.sql('INSERT OR IGNORE INTO workspace_test_scopes VALUES(?,?,?,?,?)',ref.id,scope.runner,scope.area,
+            scope.base??null,stamp&&inputs?JSON.stringify(inputs):null)
           if(stamp)db.sql('INSERT OR IGNORE INTO workspace_test_inputs VALUES(?,?)',ref.id,stamp)
         }
         recordTool(db,ref,state,at)

@@ -110,11 +110,15 @@ export class GroupReplay {
     const preserved=w.tasks.filter(t=>!work.some(r=>r.node===t.id)).map(t=>t.id)
     const approval=!!snap.approval||work.some(r=>this.approvals(r.run))||includeSource&&this.approvals(source.run)
     const result={id:w.id,version:w.version,run:source.run,source:selected,includeSource,affected,preserved,approval}
+    const materials=p.materialStamp!=null&&this.workflow.materials.revision(w,p)
+    if(materials)result.materialStamp=p.materialStamp
     const blocked=message=>({result:{...result,blocked:message}})
     if(this.workflow.hold(w))return blocked(this.workflow.hold(w))
     if(!this.unchanged(w.session,w.anchor))return blocked('原请求已编辑或撤回，请重新核对要求')
     if(w.draft.length)return blocked('请先确认或撤销待处理的计划草案')
-    if(w.tasks.some(t=>t.replay&&!current(t.id)))return blocked('上一轮仍有步骤等待调度，请先完成该轮')
+    // A missing re-read can itself be the reason the rest of a replay is
+    // waiting. Its unstarted descendants keep their approved slots.
+    if(w.tasks.some(t=>t.replay&&!current(t.id)&&!(materials&&reachable.has(t.id))))return blocked('上一轮仍有步骤等待调度，请先完成该轮')
     if(!work.length)return blocked('该版本没有已执行的下游，可勾选连本步一起重做')
     if(work.some(r=>ongoing.has(r.status)||this.workflow.room.flow.active.has(r.thread))||
        ongoing.has(current(source.node).status))return blocked('受影响的步骤仍在执行或等待审批，请处理后再重跑')
@@ -140,10 +144,10 @@ export class GroupReplay {
         prior:hash([input,notes]),evidence:r.status==='done'?this.evidence(r,false):null}
     })
     result.token=hash([w.session,w.binding,w.team,w.anchor,w.leader,result,stamp,refs])
-    return {result,refs,stamp}
+    return {result,refs,stamp,materials}
   }
   act(w,p,snap,catalog){
-    const {result,refs,stamp}=this.plan(w,p,snap)
+    const {result,refs,stamp,materials}=this.plan(w,p,snap)
     if(p.op==='previewRerun')return result
     need(p.op==='rerun'&&p.confirmed===true&&!result.blocked&&result.token&&result.token===p.token,result.blocked||changed)
     const note=field(p.note??'',2000,true)
@@ -160,6 +164,7 @@ export class GroupReplay {
       task.replay={previous:ref.previous,revision:w.version+1,member:ref.member,approval:ref.approval,
         source:result.run,ordinal:result.source.ordinal,stamp,note,external:ref.external,
         pin:!result.includeSource?result.source.id:null,revise:ref.id===result.source.id}
+      if(materials&&task.replay.revise)task.replay.materials=materials
       this.instruction(task,rows.find(r=>r.run===ref.basis))
       need(this.db.sql('UPDATE group_workflow_runs SET current=0 WHERE workflow=? AND node=? AND run=? AND current=1',
         w.id,ref.id,ref.previous).changes,changed)

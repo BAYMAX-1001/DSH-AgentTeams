@@ -838,13 +838,14 @@ function PlanMaterialVersions({sid,data,w,who}){
   return h('details',{className:'at63-graph','data-material-versions':'',onToggle:e=>{
     if(e.currentTarget.open)inspect()
     else{request.current++;show(null)}
-  }},h('summary',null,'资料版本与下游影响'),
+  }},h('summary',null,'资料版本与下游影响',w.tasks.some(t=>t.reason?.includes('资料版本与下游影响'))?' · 待核对':''),
   view?.loading&&h('div',{className:'at9-subtle',role:'status'},'正在核对资料版本…'),
   view?.error&&box('at9-error',view.error),
   view&&!view.loading&&box('at9-row',
     span('at9-fill',report?.affected.length?'建议核对分工 · '+report.affected.join('、'):'仅核对当前分工，不改变进度或验收结果。'),
     btn('重新核对',inspect,'at9-link')),
   report&&box('at26-fields',
+    ...(report.reviews||[]).map(review=>h(MaterialReview,{key:review.run+review.stamp,sid,data,w,review,inspect})),
     report.partial&&box('at9-error','仅列出最近 200 条使用记录，其他资料请在分工中核对。'),
     !report.sources.length?box('at9-subtle','当前分工还没有资料使用记录。'):
       box('at9-subtle','仅提供表示系统附带了资料。已读表示成员调用工具读取过内容。版本一致仍需按验收条件核对。'),
@@ -858,4 +859,48 @@ function PlanMaterialVersions({sid,data,w,who}){
         (u.status==='changed'?' · 已变化':''))),
       x.downstream.length>0&&box('at9-error','需核对的下游分工 · '+x.downstream.join('、')),
       x.aligned?.length>0&&box('at9-subtle','独立验证读取了相同版本 · '+x.aligned.join('、'))))))
+}
+function MaterialReview({sid,data,w,review,inspect}){
+  const [state,show]=useState(null)
+  const query={session:sid,bindingId:data.bindingId,team:data.team,id:w.id,version:w.version,run:review.run,
+    materialStamp:review.stamp}
+  const run=async op=>{
+    if(state?.busy)return
+    show({busy:true})
+    try{
+      const preview=op==='previewRerun',rerun=op==='rerun'
+      const result=await api('groupWorkflow',{...query,op,...(preview||rerun)&&{includeSource:true},
+        ...!preview&&{confirmed:true},...rerun&&{token:state.preview.token}})
+      if(preview){
+        if(result.id!==w.id||result.version!==w.version||result.run!==review.run||!result.includeSource||
+          result.materialStamp!==review.stamp||!result.blocked&&(!result.token||!result.affected?.some(t=>t.run===review.run)))
+          throw Error('无法核对重跑范围，请重新核对资料。')
+        show({preview:result})
+      }else{
+        await refresh(sid,true)
+        show(null)
+        if(!rerun)inspect()
+      }
+    }catch(e){show({error:e.message||'操作未完成，请重新核对资料。'})}
+  }
+  const preview=state?.preview,keep=state?.keep
+  const change=data.canPost&&data.groupDelegate&&!w.held&&!w.draft.length&&review.stamp&&!review.kept
+  return box('at63-prior at26-fields',
+    h('strong',null,review.node+' · '+(review.kept?'已沿用本次版本':review.unavailable?'资料已不可用':
+      review.unread?'新版资料尚未读取':'已读资料版本有变化')),
+    ...review.items.map((x,i)=>h('div',{className:'at9-plain',key:i},x.name,
+      x.status==='unavailable'?'':x.status==='unread'?' · 待读取 '+x.current:' · '+x.version+' → '+x.current)),
+    box('at9-subtle','相关下游 · '+review.targets.join('、')),
+    review.unavailable&&box('at9-error','请先核对资料、仓库绑定和读取权限，再重新检查待办。'),
+    state?.error&&box('at9-error',state.error),
+    change&&!keep&&!preview&&box('at9-links',
+      btn('按新版调整',()=>run('previewRerun'),'at9-action',state?.busy),
+      !review.unread&&btn('沿用本次版本',()=>show({keep:true}),'at9-link',state?.busy)),
+    change&&(preview||keep)&&box('at26-fields',
+      keep?box('at9-plain','确认原交付仍适用？相关分工将按原依赖和审批继续。资料再次变化时需重新核对。'):
+        box('at26-fields',box('at9-plain','重新读取新版并调整 · '+preview.affected.map(t=>t.id).join('、')),
+          box('at9-subtle','将产生新的模型调用，保留原有审批和历史交付。重跑不会撤销已经发生的操作。'),
+          preview.blocked&&box('at9-error',preview.blocked)),
+      box('at9-links',btn('取消',()=>show(null),'at9-link'),
+        btn(keep?'确认沿用':'确认按新版重跑',()=>run(keep?'keepMaterial':'rerun'),'at9-primary',!!preview?.blocked))))
 }

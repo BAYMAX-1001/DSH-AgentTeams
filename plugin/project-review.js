@@ -66,7 +66,10 @@ function mainSpans(events,rows,receipts,meter){
       summary=kind==='agentteams-group-result'
       const key=summary?receipts.get(d.id):kind==='user'?'u:'+d.id:null
       row=key&&rows.get(key)
-      if(row&&summary)row.summaryEnd=null
+      if(row&&summary){
+        row.summaryEnd=null
+        if(d.source.summaryOnly===true)row.corrected=true
+      }
       continue
     }
     if(e.type==='llm/retry-started'){
@@ -149,13 +152,18 @@ function finish(r){
     ack?.state==='reopened'?'reopened':ack?'review':null
   const verdict=latest.some(p=>p.quality?.status==='failed')?'failed':
     closure==='accepted'?'passed':closure?'unknown':
-    done&&latest.length&&latest.every(approved)?'passed':'unknown'
+    done&&latest.length&&latest.every(p=>approved(p)&&!p.summaryGap)?'passed':'unknown'
+  // Never infer a first pass from a later acceptance, automatic closure,
+  // retry, ambiguous history or a new version of a plan.
+  const changed=ack?.revision>1||replaced.size||workers.some(p=>['retry','reassign'].includes(p.receipt?.op))
+  const firstVerdict=reworked||r.corrected||verdict==='failed'?'failed':
+    !changed&&verdict==='passed'&&count(first)?'passed':'unknown'
   const costs=costTotal(known)
   const recovered=workers.filter(p=>p.execution?.monitor?.level==='recovered').length
   const alerts=latest.filter(p=>['warning','danger'].includes(p.execution?.monitor?.level)).length
   const resumes=sum(workers.map(p=>p.receipt?.resumes||0))
   const retries=r.retries+sum(workers.map(p=>p.execution?.llmRetry?.started||0))
-  return {key,kind,state,start,verdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
+  return {key,kind,state,start,verdict,firstVerdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
     elapsedMs:done?duration(start,end):null,firstMs:duration(start,first),
     workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
     mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
@@ -214,7 +222,9 @@ export function readReview(db,data,events,estimate=false){
     AND thread IN (SELECT thread FROM team_session_runs WHERE session=? AND team=?)) m
     ${estimate?'LEFT JOIN prices p ON p.provider=m.provider AND p.model=m.model':''}`,
     sid,data.team,data.team,sid,sid,data.team)
-  const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=?',sid,data.bindingId)
+  const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=? '+
+    'UNION ALL SELECT r.message,d.anchor FROM group_receipt_rechecks r JOIN group_dispatches d ON d.run=r.run WHERE d.session=? AND d.binding=?',
+    sid,data.bindingId,sid,data.bindingId)
   const result=deriveReview(data,events,bills,links)
   reviewSamples(db,data,result.rows)
   const hints=efficiencyHints(data,readRepeats(db,data))

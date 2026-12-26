@@ -32,14 +32,15 @@ export function remainingReview(control,row){
       JOIN links l ON l.session=d.branch AND l.thread=? AND l.agent=s.agent
       WHERE s.run=? AND s.agent=? AND s.state='failed' AND d.accepted IS NOT NULL`,thread,run,member))
     return refuse('缺少中断检查点或原成员接单回执，请先查看原会话。')
-  const ledger=db.all(`SELECT e.id,e.request,e.name,e.state,e.started,e.ended,e.agent,d.accepted,
+  const ledger=db.all(`SELECT e.id,e.request,e.name,e.state,e.started,e.ended,e.agent,d.accepted,l.session AS branch,
     r.stamp,w.target,w.prior,w.result FROM workspace_tool_events e
     LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request
+    LEFT JOIN links l ON l.thread=? AND l.agent=e.agent AND l.session=d.branch
     LEFT JOIN workspace_read_proofs r ON r.event=e.id LEFT JOIN workspace_write_proofs w ON w.event=e.id
-    WHERE e.run=? ORDER BY e.id LIMIT 513`,run)
+    WHERE e.run=? ORDER BY e.id LIMIT 513`,thread,run)
   if(ledger.length>512)return refuse('历史回执过多，请在原会话中分段核对。')
   for(const e of ledger){
-    if(e.agent!==member||!e.accepted||e.state!=='done'||!e.ended||e.ended<e.started||
+    if(e.agent!==member||!e.branch||!e.accepted||e.state!=='done'||!e.ended||e.ended<e.started||
       isRead(e.name)&&!e.stamp||isWrite(e.name)&&(!e.target||!e.prior||!e.result)||
       !isWrite(e.name)&&!polling.has(e.name)&&!resumeReadOnly(e.name)){out.unknown++;continue}
     if(!polling.has(e.name))out.confirmed++
@@ -50,13 +51,16 @@ export function remainingReview(control,row){
   out.unknown+=Math.max(0,audited-ledger.length)
   const writes=log.checkpoint.writes
   if(writes?.drifted||log.checkpoint.blocked==='readChanged')return refuse(drift)
-  if(out.unknown||log.unconfirmed||log.checkpoint.completedTools!==ledger.length||
+  if(out.unknown||log.unconfirmed||log.risky&&!out.writes||log.checkpoint.completedTools!==ledger.length||
     writes&&(writes.unconfirmed||writes.changed+writes.unchanged!==out.writes))return refuse(missing)
-  const reports=db.all(`SELECT c.request,c.ts,p.rowid id,m.version FROM group_progress_receipts c
+  const reports=db.all(`SELECT c.request,c.ts,p.rowid id,m.version,json_extract(d.details,'$.blocker') AS blocker FROM group_progress_receipts c
     JOIN group_progress p ON p.run=c.run AND p.request=c.source
+    LEFT JOIN group_progress_details d ON d.run=p.run AND d.request=p.request
     LEFT JOIN group_marks m ON m.session=? AND m.item='p:'||p.rowid WHERE c.run=? ORDER BY c.request`,session,run)
   if(reports.some(r=>r.version)||reports.length!==ledger.filter(e=>e.name==='group_progress').length||
     !out.confirmed&&!reports.length)return refuse('缺少可复核的操作或阶段汇报，请核对原会话。')
+  if(reports.length&&reports.reduce((last,r)=>r.id>last.id?r:last).blocker)
+    return refuse('成员最后一次汇报仍有阻塞，请先核对所需条件。')
   const input=control.room.group.review.input(row)
   const anchor=row.anchor||control.work.key(session,run)
   if(!input||!control.room.group.workflow.replay.unchanged(session,'m:'+input.seq)||
