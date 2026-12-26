@@ -8,17 +8,19 @@ import {installAcceptance} from '../plugin/acceptance-agent.js'
 import {acceptanceSettings} from '../plugin/acceptance-settings.js'
 import {proposalFor} from '../plugin/acceptance-launch.js'
 import {discoverProject} from '../plugin/acceptance-discovery.js'
+import {workspaceResources} from '../plugin/workspace-resources.js'
 import {agentPresetId} from '../plugin/presets.js'
 
 const phrase='按上次已批准的用例复测'
 const bridge=Symbol.for('dsh.browser.acceptance.v1')
-async function setup(t,{approved=true,approval=false,url='https://example.invalid/'}={}){
+async function setup(t,{approved=true,approval=false,leader=false,url='https://example.invalid/'}={}){
   const before=globalThis[bridge]
   globalThis[bridge]={run:()=>assert.fail('unexpected bridge'),ready:()=>true}
   t.after(()=>{if(before)globalThis[bridge]=before;else delete globalThis[bridge]})
   const f=fixture(t,{approval}),{room,db,main}=f
   const update=(id,patch)=>db.save({...db.profiles().find(a=>a.id===id),...patch},f.models)
-  for(const id of [f.a,f.b])update(id,{acceptance:true,policy:'read'})
+  const tester=leader?f.leader:f.a
+  for(const id of [tester,f.b])update(id,{acceptance:true,policy:'read'})
   db.base=join(f.path,'artifacts')
   mkdirSync(db.base)
   const write=(path,text)=>writeFileSync(join(f.path,path),text)
@@ -43,7 +45,7 @@ async function setup(t,{approved=true,approval=false,url='https://example.invali
   const send=async(text=phrase,body={},source={kind:'user'})=>{
     const commandId='cmd-'+(++n)
     const result=await cmd.handler({agent:main,commandId,source,attachments:[],signal:new AbortController().signal,
-      rawInput:JSON.stringify({target:f.a,text,requestId:'request-'+n,...body})})
+      rawInput:JSON.stringify({target:tester,text,requestId:'request-'+n,...body})})
     assert.equal(result.kind,'success',result.text)
     return JSON.parse(result.text)
   }
@@ -68,12 +70,12 @@ async function setup(t,{approved=true,approval=false,url='https://example.invali
     const initial=await call('status')
     const {options}=await discoverProject(room,r,initial)
     const design=options.find(row=>row.name==='design.md')
-    const {id}=await call('generate',{tester:f.a,repo:r.workspaceId,selection:[design],requirement:'订单列表'})
+    const {id}=await call('generate',{tester,repo:r.workspaceId,selection:[design],requirement:'订单列表'})
     await Promise.all([...browser.generations.jobs.values()].map(job=>job.done))
     const {plan,error}=await call('generation',{id})
     assert.ok(plan,error)
     await call('save',{confirmed:true,id,hash:plan.hash,version:initial.version,locationVersion:initial.locationVersion,
-      config:{...initial.config,tester:f.a,url,auto:false,requirement:'订单列表',profile:{access:'read'}}})
+      config:{...initial.config,tester,url,auto:false,requirement:'订单列表',profile:{access:'read'}}})
     await call('cancelGeneration',{id})
   }
   return {f,r,room,browser,call,send,redeem,update,settings,write,run,runs,url,state:await call('status')}
@@ -133,6 +135,13 @@ test('no original approval returns to project selection and cannot create a gran
   assert.equal(f.calls.length,0)
   assert.equal((await call('status')).version,'')
 })
+test('a leader inbox message cannot carry a scoped tester assignment',async t=>{
+  const {send,call,f}=await setup(t,{leader:true})
+  const result=await send()
+  assert.equal(result.qaQuick,undefined)
+  assert.match((await call('discovery',{id:result.qaId})).quickReason,/负责人/)
+  assert.equal(f.notices.length,0)
+})
 test('an expired, refreshed or dismissed receipt cannot be replayed',async t=>{
   const {call,send,redeem,f,r,browser}=await setup(t)
   const expired=await send()
@@ -186,4 +195,50 @@ test('the queued assignment cannot move to a replaced project or approval',async
   assert.notEqual(state.version,changed.version)
   await assert.rejects(run(changed.version),/复测授权/)
   assert.equal(runs.length,0)
+})
+test('a code change while the assignment is queued prevents even a compatible execution',async t=>{
+  const {send,redeem,write,state,run,runs}=await setup(t)
+  assert.equal((await redeem(await send())).action,'execute')
+  write('server.js',"app.get('/api/orders',list) // changed after dispatch")
+  const result=await run(state.version)
+  assert.match(result.last.note,/变化/)
+  assert.equal(runs.length,0)
+})
+test('a missing pinned resource returns to the picker without offering stale reuse',async t=>{
+  const {send,call,r,room,write,f}=await setup(t)
+  const resource=(op,fields)=>workspaceResources(room,{session:r.session,bindingId:r.bindingId,team:r.team,op,...fields})
+  const {files}=await resource('files',{repo:r.workspaceId})
+  await resource('save',{...await resource('status'),confirmed:true,include:[files.find(file=>file.name==='design.md')]})
+  write('design.md','较新的设计文档版本')
+  const result=await send()
+  assert.equal(result.qaQuick,undefined)
+  const card=await call('discovery',{id:result.qaId})
+  assert.match(card.quickReason,/版本变化/)
+  assert.equal(card.prior,undefined)
+  assert.equal(f.calls.length,0)
+})
+test('an unavailable local site never starts a service, even if the client sends commands',async t=>{
+  const {send,redeem,browser,f}=await setup(t,{url:'http://127.0.0.1:65533/'})
+  t.mock.method(globalThis,'fetch',async()=>{throw Error('offline')})
+  const result=await redeem(await send(),{services:['malicious'],command:'test',trusted:true})
+  assert.equal(result.action,'choose')
+  assert.match(result.quickReason,/服务/)
+  assert.equal(browser.services.size,0)
+  assert.equal(f.calls.length,0)
+})
+test('an offline browser and a revoked permission do not mint a quick receipt',async t=>{
+  const {send,call,f,settings}=await setup(t)
+  const original=globalThis[bridge]
+  delete globalThis[bridge]
+  const blocked=await send()
+  assert.equal(blocked.qaQuick,undefined)
+  assert.match((await call('discovery',{id:blocked.qaId})).quickReason,/浏览器助手/)
+  await call('dismissProject',{id:blocked.qaId})
+  globalThis[bridge]=original
+  const {version}=await settings({allowReports:false})
+  await settings({allowReports:true},version)
+  const revoked=await send()
+  assert.equal(revoked.qaQuick,undefined)
+  assert.match((await call('discovery',{id:revoked.qaId})).quickReason,/权限/)
+  assert.equal(f.calls.length,0)
 })

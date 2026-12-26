@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {need,Notice} from './store.js'
 import {locations} from './browser-locations.js'
-import {settingsFor} from './acceptance-settings.js'
+import {approvalFor,settingsFor} from './acceptance-settings.js'
 import {fingerprint} from './workspace-knowledge.js'
 import {workspaceResourceRevision} from './workspace-resources.js'
 import {scanApproved} from './browser-generation.js'
@@ -13,7 +13,9 @@ const expired='快速复测请求已过期，请重新确认。'
 // Do not depend on a command receipt for any execution parameters. The
 // durable stamp also protects a queued assignment after the UI has closed.
 export function retestStamp(room,r,project){
-  if(!project?.approved||project.session!==r.session||project.bindingId!==r.bindingId)return
+  // A leader mention is a native inbox message without a task id. It cannot
+  // carry the assignment lock, so keep it on the normal confirmation path.
+  if(!project?.approved||project.session!==r.session||project.bindingId!==r.bindingId||project.config.tester===r.leader)return
   const {repo,homeUrl,locationVersion}=locations(room,r,project)
   if(repo!==project.approved.ai.repo||homeUrl!==project.config.url)return
   return fingerprint([r.workspaceId,r.workspace,r.team,r.session,r.bindingId,r.bindingRevision,repo,homeUrl,
@@ -25,12 +27,15 @@ export function offerRetest(browser,r,proposal,state,blocked){
   const project=projectFor(browser,r)
   const source=fingerprint(mention.requestId)
   const stamp=retestStamp(browser.room,r,project)
+  const revisions=approvalFor(browser.room,r).permissionRevisions
   const reason=blocked||(state.foreign?'不能复用其他会话的授权。':
     !state.hasPlan?'本会话没有可复用的已批准用例。':
     state.config.tester!==tester?'上次批准的测试成员与本次点名不同。':
+    tester===r.leader?'负责人没有独立的测试分工，请在此确认验收范围。':
     state.paused?'上次验收已暂停，请先核对执行记录。':
     state.config.repairRun?'上次验收包含开发返工授权，请重新选择范围。':
-    !stamp||!prior||project.version!==state.version||project.approved.hash!==prior.hash?changed:
+    !stamp||!prior||project.version!==state.version||project.approved.hash!==prior.hash||
+      fingerprint(state.config.permissionRevisions??null)!==fingerprint(revisions)?changed:
     browser.db.get('SELECT 1 FROM qa_quick_retests WHERE session=? AND source=?',r.session,source)?'该条复测请求已处理，请查看原任务。':'')
   if(reason){proposal.quickReason=reason;return}
   proposal.requested=true

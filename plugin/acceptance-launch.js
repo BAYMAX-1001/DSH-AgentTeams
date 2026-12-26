@@ -4,7 +4,7 @@ import {scopeFor,leaderDesign} from './acceptance-scope.js'
 import {collect} from './browser-inputs.js'
 import {discoverProject} from './acceptance-discovery.js'
 import {loopback,siteReady,startServices,stopServices} from './acceptance-services.js'
-import {need,field,route} from './store.js'
+import {need,field,route,Notice} from './store.js'
 import {gate} from './policy.js'
 import {directory,repository,REMOTE,homepage} from './browser-locations.js'
 import {supported,limit} from './document-text.js'
@@ -243,10 +243,17 @@ export async function launchAction(browser,r,p,asking,quick){
       // A saved homepage and an old authorization are suggestions, never an
       // answer to what the owner wants to test on this new manual request.
       const anchor=asking?.anchor||proposal?.anchor
-      const discovery=local?await discoverProject(room,r,state,{refresh:refreshing,anchor,requirement:mention?.requirement}):{
-        sites:config.url?[{url:config.url,reason:'工作区首页'}]:[],questions:[],services:[],options:[],warnings:['请先绑定可读取的本地代码仓库。']}
+      let discovery,unavailable
+      if(local)try{
+        discovery=await discoverProject(room,r,state,{refresh:refreshing,anchor,requirement:mention?.requirement})
+      }catch(e){
+        if(!asking?.quick)throw e
+        unavailable=e instanceof Notice?e.message:'无法核实项目资料，请核对仓库和资料后重新识别。'
+      }
+      discovery??={sites:config.url?[{url:config.url,reason:'工作区首页'}]:[],questions:[],services:[],options:[],
+        warnings:[unavailable||'请先绑定可读取的本地代码仓库。']}
       let prior
-      if(local&&action==='execute'){
+      if(local&&!unavailable&&action==='execute'){
         const {plan}=await browser.handle({...who,op:'approved'})
         const last=state.history[0]
         const retry=last?.resumable&&last.hash===plan.hash?{id:last.id,roots:last.retryRoots}:null
@@ -262,7 +269,7 @@ export async function launchAction(browser,r,p,asking,quick){
         repo:local?state.repos.find(x=>x.id===state.repo):null,repos:resources.repos.map(({name,role})=>({name,role})),
         tester:target.id,settings,anchor,mention,repairChoices:settings.autoRepair&&!casesOnly?repairChoices(room,r,target.id):[],
         requested:!!asking&&!mention,prior,mode:config.mode,access:config.profile.access,requirement:mention?.requirement||''}
-      const qaQuick=asking?.quick&&offerRetest(browser,r,next,state,items.find(i=>i.level==='block')?.detail)
+      const qaQuick=asking?.quick&&offerRetest(browser,r,next,state,unavailable||items.find(i=>i.level==='block')?.detail)
       browser.proposals.set(key,next)
       return {action:'choose',name:target.name,id,...qaQuick&&{qaQuick}}
     }
