@@ -28,9 +28,12 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [showArchive,expand]=useState(false),[all,more]=useState(false)
   const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
   const [overview,showOverview]=useState(false)
+  const [center,showCenter]=useState(null)
+  const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
   const toolsButton=useRef(null),quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
+  useEffect(()=>{showCenter(null)},[centerKey])
   useEffect(()=>{
     showExtras(false)
     setTools(false)
@@ -163,6 +166,16 @@ function WorkspacePane({sid,data,options,nav,hide}){
   }
   const quickAction=(key,icon,label)=>h('button',{type:'button',className:'at9-link','data-action':key,
     onClick:()=>jump(key)},glyph(icon),label)
+  const leaveCenter=target=>{
+    showCenter(null)
+    if(target==='team')return openRecord(sid,{settings:true})
+    if(target==='browser')return jump('browser')
+    if(target==='context'||target==='answer'){
+      showExtras(true)
+      const selector=target==='context'?'.at60-lean':'.at55-answers button[aria-pressed=true]'
+      requestAnimationFrame(()=>toolsButton.current?.closest('.at9-sideTop')?.querySelector(selector)?.focus())
+    }else toolsButton.current?.focus()
+  }
   const quickTools=daily&&!extras&&h(React.Fragment,null,
     h('nav',{className:'at88-quick','aria-label':'常用操作'},
       quickAction('overview','grid','全部任务'),quickAction('calls','branch','调用链'),
@@ -197,6 +210,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
       extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
         box('at88-manage',
+          available&&extra('branch','配置中心',()=>showCenter(centerKey),'at90-open'),
           !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
           !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'),
           groupTools&&extra('grid','全部团队任务',openOverview,'at35-open'),
@@ -210,6 +224,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
           box('at60-pins',...Object.entries(shortcuts60).map(([k,label])=>h('label',{key:k},
             h('input',{type:'checkbox',checked:pref.pins.includes(k),onChange:e=>pref.change({pins:e.target.checked?[...pref.pins,k]:pref.pins.filter(x=>x!==k)})}),label)))),
         groupTools&&h(AnswerMode55,{key:sid,sid,data}))),
+    center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
     h('div',{className:'at9-scroll',ref:scroll},
       overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
       pref.temporary&&box('at9-subtle','当前浏览器仅本次记住视图。'),

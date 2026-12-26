@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       // @part styles/composer.css
       // @part styles/layout.css
       // @part styles/team-pane.css
+      // @part styles/settings-center.css
       // @part styles/task-window.css
     `
     const changes=new EventTarget()
@@ -137,6 +138,7 @@ window.__ModuleLoader__.load({
       // @part panel/display-mode.js
       // @part panel/inbox-model.mjs
       // @part panel/leader-inbox.js
+      // @part panel/settings-center.js
       // @part panel/workspace.js
       // @part projects/repository.js
       // @part projects/resources.js
