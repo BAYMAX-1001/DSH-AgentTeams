@@ -1,0 +1,63 @@
+function GroupRows({sid,root,data}){
+  const [targets,render]=useState([])
+  const {header}=useSeats(sid),view=useDisplay43(sid,data)
+  const index=view&&teamRounds37(data),round=index?.rounds.get(view.only)
+  const only=round&&!round.prompt.deleted?round.anchor:null
+  const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
+  const navigation=(view?.flowBack||preview)&&h(React.Fragment,null,
+    view?.flowBack&&btn('返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
+    h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
+      onClick:()=>change43(sid,data,{flowBack:null,flowPreview:null,jump:null})},'×'))
+  onLayout(()=>{
+    const host=root.current?.closest('[data-conversation-content]')
+    if(!view||host?.dataset.conversationSession!==sid)return
+    view.flowHost=host
+    return ()=>{
+      if(view.flowHost!==host)return
+      hoverFlowMessage(sid,data,view.hoverRun,false)
+      view.flowHost=null;view.flowBack=null;view.flowPreview=null
+    }
+  },[sid,root,view])
+  onLayout(()=>{
+    const host=root.current?.closest('[data-conversation-content]')
+    if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&(only||view.mode!=='detail')&&host?.dataset.conversationSession===sid){
+      try{return watchFilter43(host,sid,data,only,view.mode,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))}
+      catch{parts.timeline=false}
+    }
+  },[sid,root,data,only,view?.mode])
+  onLayout(()=>{
+    const host=root.current?.closest('[data-conversation-content]')
+    if(view?.jump&&host?.dataset.conversationSession===sid)return jump43(host,sid,data,view.jump)
+  },[sid,root,view?.jump])
+  useEffect(()=>()=>{
+    if(view){view.only=null;view.jump=null;view.reveal=null;view.folds.clear()}
+  },[view])
+  useEffect(()=>{
+    const host=root.current?.closest('[data-conversation-content]')
+    if(!host||host.dataset.conversationSession!==sid||!ctx.sessions.binding(sid))return
+    const chat=ctx.uiConversation?.binding?.(sid)?.target?.('chat')
+    if(chat)return watchGroupRows(host,sid,chat,render)
+  },[sid,root])
+  // A new conversation has no header. Never fall back to a separate row above the composer.
+  const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
+    h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
+      value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
+      h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
+        h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
+  return h(React.Fragment,null,
+    controls&&createPortal(controls,header),
+    view&&stepReminder(sid,data),
+    !!data.requirementReviews?.length&&h(ReviewInbox,{sid,data}),
+    data.qaProgress&&!data.qaProgress.anchor?.startsWith('c:')&&!data.qaDraft&&
+      (data.qaProgress.active||data.qaProgress.tone==='hold'&&data.qaProgress.phase!=='cancel')&&
+      h(QaProgressCard,{sid,data,progress:data.qaProgress}),
+    navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
+      record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
+        h(React.Fragment,null,span('at9-ell',preview?.loading?'正在加载历史消息…':preview?'原消息已移除或不可用':'已定位主会话消息'),navigation)),
+    view&&(view.mode!=='detail'||data.workflows?.length>0)&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+    view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
+    only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
+      btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
+    targets.map(([id,{seat,anchor}])=>createPortal(anchor?
+      h(GroupReceipt,{sid,data,anchor}):h(NativeGroupActions,{sid,messageId:id,mine:true}),seat,id)))
+}

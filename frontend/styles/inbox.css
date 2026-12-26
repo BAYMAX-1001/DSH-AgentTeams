@@ -1,0 +1,11 @@
+.at9 .at80-close,.at9 .at80-alert,.at9 .at80-item{margin-block:8px;padding:10px 12px;border-radius:10px;background:var(--at9-pale);font-size:14px;line-height:1.6;overflow-wrap:anywhere;min-width:0}
+.at9 .at80-alert{color:light-dark(#83410c,#ffd29a);background:light-dark(#fff5e7,#3c2a19);border-inline-start:3px solid light-dark(#ce7a24,#ffc379)}
+.at9 .at80-alert .at9-link{color:inherit;text-decoration:underline;text-underline-offset:3px}
+.at80-row{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;min-width:0}
+.at80-row>strong,.at80-row>b{flex:auto}
+.at80-row>svg{width:16px;height:16px;flex:none}
+.at80-inspect,.at80-feedback,.at80-confirm{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:8px}
+.at80-feedback select,.at80-feedback textarea{font:inherit;min-width:0;max-width:100%;padding:7px;border-radius:7px;border:1px solid var(--at9-border);background:var(--at9-bg);color:inherit;resize:vertical}
+.at80-confirm{border-top:1px solid var(--at9-border);padding-block-start:8px}
+.at80-inbox .at62-follow{margin:8px 0}
+.at80-inbox .at80-item .at80-close{padding:0;margin-bottom:0}

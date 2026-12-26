@@ -1,3 +1,4 @@
+// Generated from frontend/entry.js by node frontend/build.mjs. Edit the source files, not this bundle.
 try {
 window.__ModuleLoader__.load({
   id:'dsh-agent-teams-local',
@@ -4124,6 +4125,7 @@ window.__ModuleLoader__.load({
         if(!data||data.sessionId!==sid||data.kind!=='team'||!data.bindingId||!data.active||data.pending||!mayPost(data))return []
         if(topicCache79.has(data))return topicCache79.get(data)
         const jobs=new Map(),codes=new Map(),out=[]
+        const halted=new Set((data.workControls||[]).filter(w=>w.mode==='halt').map(w=>w.anchor))
         for(const p of data.projects||[]){
           if(!p.anchor?.startsWith('u:')||!['pending','sent'].includes(p.dispatchState))continue
           if(!jobs.has(p.anchor))jobs.set(p.anchor,[])
@@ -4132,7 +4134,7 @@ window.__ModuleLoader__.load({
         for(const m of data.group||[]){
           if(!jobs.has(m.key)||!/^[a-f0-9]{10}$/.test(m.issueCode||''))continue
           codes.set(m.issueCode,(codes.get(m.issueCode)||0)+1)
-          if(m.deleted||m.followup||data.workControls?.some(w=>w.anchor===m.key&&w.mode==='halt'))continue
+          if(m.deleted||m.followup||halted.has(m.key))continue
           const group=jobs.get(m.key)
           out.push({key:m.key,code:m.issueCode,label:roundExcerpt37(m.text||'')||'原问题',at:tick(m.time),
             names:[...new Set(group.map(p=>p.name||data.members?.find(a=>a.id===p.member)?.name).filter(Boolean))].join('、'),
@@ -4588,9 +4590,21 @@ window.__ModuleLoader__.load({
       // round. Delegations, progress, retries and late replies stay on their anchor.
       const roundCache37=new WeakMap()
       function teamRounds37(data){
-        if(roundCache37.has(data))return roundCache37.get(data)
+        // Normal updates replace the snapshot. Also tolerate a host appending
+        // receipts or replacing a collection before the next snapshot arrives.
+        const cached=roundCache37.get(data)
+        if(cached&&cached.group===data.group&&cached.messages===data.group.length&&
+          cached.projects===data.projects&&cached.jobs===data.projects.length&&
+          cached.workflows===data.workflows&&cached.plans===data.workflows?.length)return cached.index
         const rounds=new Map(),tails=new Map(),roster=new Map(data.members.map(a=>[a.id,a]))
         const messages=new Map(),runs=new Map(),owners=new Map()
+        // A feed can exist without a prompt, e.g. a standalone workflow.
+        // Keep it separate from round ownership and preserve the server order.
+        const feeds=new Map(),plans=new Map()
+        const feedFor=anchor=>{
+          if(!feeds.has(anchor))feeds.set(anchor,{items:[],projects:[]})
+          return feeds.get(anchor)
+        }
         const add=(anchor,prompt)=>{
           if(!rounds.has(anchor))rounds.set(anchor,{anchor,prompt,people:new Map(),projects:[]})
           return rounds.get(anchor)
@@ -4598,6 +4612,7 @@ window.__ModuleLoader__.load({
         for(const p of data.projects)runs.set(p.run,runs.has(p.run)?null:p)
         for(const m of data.group){
           messages.set(m.key,messages.has(m.key)?null:m)
+          if(m.anchor)feedFor(m.anchor).items.push(m)
           if(m.key?.startsWith('u:'))add(m.key,m)
           else if(m.mine&&m.kind==='user'&&m.run&&m.anchor==='r:'+m.run)add(m.anchor,m)
         }
@@ -4623,7 +4638,9 @@ window.__ModuleLoader__.load({
           if(owner&&messages.get(m.key)===m)owners.set(m.key,owner)
         }
         for(const p of data.projects){
-          const r=rounds.get(p.anchor||'r:'+p.run)
+          const anchor=p.anchor||'r:'+p.run
+          feedFor(anchor).projects.push(p)
+          const r=rounds.get(anchor)
           if(!r)continue
           r.projects.push(p)
           if(p.status!=='done'||p.waiting||p.quality?.status==='failed')r.protected=r.pending=true
@@ -4632,6 +4649,7 @@ window.__ModuleLoader__.load({
             reply.kind!=='reply'||reply.run!==p.run||owners.get(reply.key)!==r||!reply.text?.trim())r.pending=true
         }
         for(const w of data.workflows||[]){
+          if(!plans.has(w.anchor))plans.set(w.anchor,w)
           const r=rounds.get(w.anchor)
           if(r&&(w.state!=='done'||w.draft?.length||w.held))r.protected=r.pending=true
         }
@@ -4652,7 +4670,7 @@ window.__ModuleLoader__.load({
           const dispatch=r.projects.find(p=>p.kind==='group'&&p.dispatchState&&!p.parent&&p.sender&&p.sender!==p.member&&
             p.anchor===r.anchor&&runs.get(p.run)===p)
           if(data.bindingId&&dispatch&&r.anchor.startsWith('u:')&&!r.prompt.deleted&&owners.get(r.anchor)===r&&
-             !r.answers58?.some(m=>m.nativeAttachments)&&!data.workflows?.some(w=>w.anchor===r.anchor)&&
+             !r.answers58?.some(m=>m.nativeAttachments)&&!plans.has(r.anchor)&&
              (dispatch.sender===data.leader||r.answers58?.some(m=>m.agent===dispatch.sender&&m.formerLeader))){
             r.dispatch58=dispatch
             r.answers58=(r.answers58||[]).filter(m=>!m.deleted&&m.text?.trim()&&owners.get(m.key)===r&&
@@ -4669,8 +4687,9 @@ window.__ModuleLoader__.load({
           owners.set(r.anchor,origin)
           for(const m of r.answers58||[])owners.set(m.key,origin)
         }
-        const index={rounds,tails,owners,messages,runs}
-        roundCache37.set(data,index)
+        const index={rounds,tails,owners,messages,runs,feeds,plans}
+        roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
+          jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length})
         return index
       }
       function roundExcerpt37(text){
@@ -4833,6 +4852,16 @@ window.__ModuleLoader__.load({
         }
         return [...groups]
       }
+      // Only cache the source versions. Queries, selected files and downloads
+      // remain local to the user interface and never enter this cache.
+      const deliveryCache46=new WeakMap()
+      function deliveryIndex46(data){
+        const cached=deliveryCache46.get(data)
+        if(cached&&cached.group===data.group&&cached.count===data.group.length)return cached.versions
+        const versions=deliveryGroups46(data.group)
+        deliveryCache46.set(data,{group:data.group,count:data.group.length,versions})
+        return versions
+      }
       const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息'}
       function filterDeliveries46(all,query='',filter='all',field='auto'){
         const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(({item})=>test(item))])
@@ -4871,7 +4900,7 @@ window.__ModuleLoader__.load({
         const [field,setField]=useState(initial?.field||'auto')
         onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take}},[view,open,query,filter,field,picked,take])
         if(!scope43(sid,data))return null
-        const all=deliveryGroups46(data.group)
+        const all=deliveryIndex46(data)
         const filtered=!!query.trim()||filter!=='all'
         const {groups,matched}=filterDeliveries46(all,query,filter,field)
         const reset=()=>{more(8);select(null)}
@@ -5606,8 +5635,9 @@ window.__ModuleLoader__.load({
             h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
             btn('查看原消息',()=>raw(m.key),'at9-link'),h('time',{title:format(m.time)},tick(m.time))))
         const deliveries=new Set(finals.flatMap(m=>deliveryEntries(m)||[]).map(f=>f.key))
-        const attachments=data.group.filter(m=>m.anchor===anchor&&m.kind==='reply'&&!m.deleted&&m.media?.length&&!deliveries.has(m.key)&&
-          teamRounds37(data).owners.get(m.key)===round)
+        const index=teamRounds37(data)
+        const attachments=(index.feeds.get(anchor)?.items||[]).filter(m=>m.kind==='reply'&&!m.deleted&&m.media?.length&&
+          !deliveries.has(m.key)&&index.owners.get(m.key)===round)
         return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at58-anchor':anchor,
           'data-at43c-anchor':anchor,'aria-label':'团队委派与回复'},
           box('at9-speech at18-line',face(leader||{name:actor?.name||'负责人'},36),
@@ -5758,7 +5788,7 @@ window.__ModuleLoader__.load({
         const keep=new Set()
         // Never bury an independent instruction, file, leader message, or
         // recovery action in the folded trail, including in older plans.
-        for(const m of data.group)if(m.anchor===anchor&&!m.deleted&&(
+        for(const m of teamRounds37(data).feeds.get(anchor)?.items||[])if(!m.deleted&&(
           m.mine||m.kind==='intervention'||m.kind==='reply'&&(m.agent===data.leader||m.isLeader||m.media?.length)
         ))keep.add(m.key)
         return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at43c-anchor':anchor,
@@ -5778,9 +5808,11 @@ window.__ModuleLoader__.load({
         const index=display&&teamRounds37(data),round=index?.rounds.get(anchor)
         const detail=display?.mode==='detail',merged=!detail&&round?.dispatch58
         const folded=!merged&&collapsed43(round,display)
-        const items=data.group.filter(m=>m.anchor===anchor)
-        const projects=data.projects.filter(p=>p.anchor===anchor||!p.anchor&&p.run===direct)
-        const workflow=data.workflows?.find(w=>w.anchor===anchor&&anchor.startsWith('u:'))
+        const feed=index?.feeds.get(anchor)
+        const items=index?feed?.items??[]:data.group.filter(m=>m.anchor===anchor)
+        const projects=index?feed?.projects??[]:data.projects.filter(p=>p.anchor===anchor||!p.anchor&&p.run===direct)
+        const workflow=anchor.startsWith('u:')?
+          (index?index.plans.get(anchor):data.workflows?.find(w=>w.anchor===anchor)):undefined
         const planCard=!detail&&workflow&&round&&!round.prompt.deleted&&data.bindingId&&
           (workflow.tasks?.length||workflow.draft?.length)&&index.owners.get(anchor)===round
         if(round?.prompt.followup&&!round.prompt.deleted&&!items.length&&!workflow)
@@ -5818,8 +5850,12 @@ window.__ModuleLoader__.load({
         // A plan has a single visible question. Index receipts by run, never by
         // speaker or parent, so parallel work, handoffs and retries stay separate.
         const runs=new Map(projects.map(p=>[p.run,p]))
-        const replies=new Map(items.filter(m=>m.kind==='reply').map(m=>[m.key,m]))
-        const progress=new Map(items.filter(m=>m.kind==='progress'&&!m.deleted).map(m=>[m.run,m]))
+        const replies=new Map(),progress=new Map(),inputs=new Map()
+        for(const m of items){
+          if(m.kind==='reply')replies.set(m.key,m)
+          if(m.kind==='progress'&&!m.deleted)progress.set(m.run,m)
+          if(m.kind==='user'&&!inputs.has(m.run))inputs.set(m.run,m)
+        }
         const acknowledged=new Set(),completed=new Set()
         const timeline=[...items]
         for(const p of projects){
@@ -5829,7 +5865,7 @@ window.__ModuleLoader__.load({
           const done=p.status==='done'&&r.state==='done'&&reply?.run===p.run&&reply.agent===p.member&&!reply.deleted&&reply.text?.trim()
           if(done)completed.add(reply.key)
           if((p.isLeader??(p.member===data.leader||by(p.member)?.isLeader))||!(done||p.status==='running'&&r.state==='accepted'))continue
-          const input=items.find(m=>m.kind==='user'&&m.run===(p.plan&&!r.previousRun?p.plan.slice(2):p.run))
+          const input=inputs.get(p.plan&&!r.previousRun?p.plan.slice(2):p.run)
           if(!input||input.deleted)continue
           acknowledged.add(p.run)
           timeline.push({kind:'accepted',run:p.run,time:r.acceptedAt,key:'accepted:'+p.run})
@@ -10876,9 +10912,12 @@ window.__ModuleLoader__.load({
           last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})),
           !attention.length&&!running.length&&!last&&box('at9-subtle','暂无待处理分工。直接在主会话发送需求即可。'))
       }
-      function LeaderInbox80({sid,data}){
-        const [open,toggle]=useState(false)
-        const index=teamRounds37(data)
+      // Follow-ups, deliveries and execution issues are derived from a single
+      // immutable room. Never store interaction state in this selector.
+      const inboxCache80=new WeakMap()
+      function leaderInbox80(data,index,currentRun){
+        const cached=inboxCache80.get(data)
+        if(cached&&cached.index===index&&cached.currentRun===currentRun)return cached.result
         const follow=data.group.filter(item=>{
           const f=item.followup
           if(item.deleted||!f||index.messages.get(f.anchor)?.delivery80?.closed)return false
@@ -10890,6 +10929,14 @@ window.__ModuleLoader__.load({
           !['replaced','stopped'].includes(p.receipt?.state)&&!index.messages.get(p.anchor)?.delivery80?.closed&&
           (p.status==='approval'||p.execution?.task!==null&&['warning','danger'].includes(p.execution?.monitor?.level)))
         const total=follow.length+ready.length+issues.length
+        const result={follow,ready,issues,total}
+        inboxCache80.set(data,{index,currentRun,result})
+        return result
+      }
+      function LeaderInbox80({sid,data}){
+        const [open,toggle]=useState(false)
+        const index=teamRounds37(data)
+        const {follow,ready,issues,total}=leaderInbox80(data,index,currentRun)
         return box('at18-board at80-inbox',
           toolHeading('clock','负责人待办',open,()=>toggle(!open),'',span('at9-count',total)),
           open&&total===0&&box('at9-subtle','当前会话暂无待办。'),

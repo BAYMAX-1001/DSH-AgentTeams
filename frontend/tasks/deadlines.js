@@ -1,0 +1,118 @@
+// Only render the server's public event labels and summaries. Keep the
+// log attached to its run, even when this member is working in parallel.
+function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manageTime=false,hasAlert=false}){
+  const [open,toggle]=useState(initialOpen)
+  const m=p.execution?.monitor
+  if(!m||p.execution.task===null)return null
+  const text=v=>typeof v==='string'?v.trim():''
+  const level=v=>['warning','danger','recovered'].includes(v)?v:'info'
+  const tone=level(m.level),inCard=hasAlert&&(tone==='warning'||tone==='danger')
+  const alert=!inCard&&(tone==='warning'||tone==='danger')
+  const resuming=tone==='info'&&p.status==='running'&&p.receipt?.resumes>0&&p.receipt.label==='自动续跑中'
+  const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
+  const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
+  const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
+  const content=h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
+    box(actions&&!alert?'at55-head at66-actions':'at55-head',
+      !alert&&actions,
+      (alert||resuming)&&title&&h('strong',{role:chat&&alert?'status':undefined},title),
+      h('button',{type:'button',className:'at9-link at55-toggle','aria-expanded':open,
+        'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
+        open?'收起日志':'执行日志',glyph(open?'down':'chev')),
+      locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
+    (open||chat&&alert)&&detail&&detail!==title&&box('at55-detail',detail),
+    (open||chat&&!inCard&&tone==='danger')&&last&&box('at55-success','最后成功 · '+last),
+    (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
+    !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
+    open&&h(React.Fragment,null,
+      box('at55-times',
+        Number.isInteger(m.attempt)&&m.attempt>0&&span('','第 '+m.attempt+' 次尝试'),
+        clock(m.startedAt)&&span('','开始 '+clock(m.startedAt)),
+        clock(m.lastProgressAt)&&span('','最近进展 '+clock(m.lastProgressAt)),
+        !deadlineTarget(sid,data,p)&&clock(m.deadlineAt)&&span('','本次截止 '+clock(m.deadlineAt))),
+      events.length>0?h('div',{className:'at55-history',role:'list','aria-label':'执行事件，最近在前',tabIndex:0},
+        ...events.map((event,i)=>h('div',{className:'at55-event',role:'listitem',
+          'data-level':level(event.level),key:events.length-i},
+          h('time',{title:event.at?format(event.at):undefined},clock(event.at)||'—'),
+          box('',h('b',null,Number.isInteger(event.attempt)&&event.attempt>0&&m.attempt>1?'第 '+event.attempt+' 次 · ':'',text(event.label)),
+            text(event.detail)&&box('at55-note',text(event.detail))))),
+        m.truncated&&box('at55-note','更早的事件已省略。')):
+        box('at55-note','暂无可核对的执行事件。')))
+  return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
+}
+// A run can serve several requests. Only the current server-issued
+// request may be extended, even if a different request has the same run.
+function deadlineTarget(sid,data,p){
+  const target=p?.execution?.monitor?.extension
+  if(!target||!data?.canPost||data.sessionId!==sid||data.kind!=='team'||data.active===false||
+    data.denied||data.pending||data.archived||!data.bindingId||target.session!==sid||
+    target.team!==data.team||target.bindingId!==data.bindingId||target.run!==p.run||
+    !target.request||!Number.isSafeInteger(target.revision)||target.revision<0||
+    p.receipt?.request&&p.receipt.request!==target.request||p.status!=='running'||p.receipt?.nextRun||p.execution.task===null)return
+  return target
+}
+function deadlineAction(sid,data,p,visible=true){
+  const target=deadlineTarget(sid,data,p)
+  return target&&h(DeadlineControl,{key:target.request,sid,data,p,visible})
+}
+// Logs, the task bar and alerts share the same in-flight action.
+const deadlineUpdates=new Map()
+function DeadlineControl({sid,data,p,visible=true}){
+  const target=deadlineTarget(sid,data,p)
+  const key=JSON.stringify([sid,data.team,data.bindingId,p.run,target?.request])
+  const [,redraw]=useState(0),owner=useRef(null)
+  const update=deadlineUpdates.get(key),state=update?.owner===owner?update:null
+  useEffect(()=>{
+    const receive=e=>{if(e.detail===key)redraw(n=>n+1)}
+    changes.addEventListener('deadlineUpdate',receive)
+    return ()=>changes.removeEventListener('deadlineUpdate',receive)
+  },[key])
+  useEffect(()=>{
+    if(!visible||!target||state?.deadlineAt)return
+    const timer=setInterval(()=>redraw(n=>n+1),1000)
+    return ()=>clearInterval(timer)
+  },[key,visible,state?.deadlineAt])
+  if(!target||!visible&&!state)return null
+  const publish=value=>{
+    value.owner=owner
+    deadlineUpdates.set(key,value)
+    fire('deadlineUpdate',key)
+    if(!value.pending)setTimeout(()=>{
+      if(deadlineUpdates.get(key)!==value)return
+      deadlineUpdates.delete(key);fire('deadlineUpdate',key)
+    },10000)
+  }
+  const clock=t=>stamp(t)===stamp(Date.now())?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):format(t)
+  const success=(minutes,at)=>'已延长 '+minutes+' 分钟 · 新截止时间 '+clock(at)
+  const locked=s=>!!s?.pending||s?.previous===target.revision
+  const extend=async minutes=>{
+    if(locked(deadlineUpdates.get(key)))return
+    const live=latest(sid),row=live?.projects?.find(item=>item.run===p.run)
+    const current=deadlineTarget(sid,live,row)
+    if(!current||current.bindingId!==target.bindingId||current.team!==target.team||
+      current.request!==target.request||current.revision!==target.revision){
+      publish({error:'当前请求已变化，请核对最新截止时间。'})
+      return refresh(sid,true)
+    }
+    publish({pending:minutes})
+    try{
+      const result=await api('groupExtendDeadline',{...target,minutes})
+      if(!Number.isSafeInteger(result?.deadlineAt)||result.deadlineAt<=0||result.minutes!==minutes||
+        result.revision!==target.revision+1)throw Error('未能确认延期结果，请刷新后核对截止时间。')
+      publish({previous:target.revision,minutes,deadlineAt:result.deadlineAt})
+      // The warning card may disappear as soon as the clock is renewed.
+      if(right?.mounted.getSnapshot()===sid)try{deliveryMenus?.notify?.(p.name+' · '+success(minutes,result.deadlineAt),true)}catch{}
+    }catch(e){publish({error:e.message||'无法延长本次请求，请核对执行状态。'})}
+    finally{await refresh(sid,true)}
+  }
+  const at=update?.deadlineAt||p.execution.monitor.deadlineAt,left=at-Date.now()
+  const title='仅延长当前分工的本次请求，适用于单步、无进展和总时限。团队与成员配置保持不变，上游请求和模型服务仍可能独立超时。'
+  return h('div',{className:'at-deadline',role:'group',title,'aria-label':'延长本次请求 · '+p.name,'data-extend-run':p.run},
+    visible&&h('strong',{className:'at-deadline-time'},glyph('clock'),'延长本次请求'),
+    state?.deadlineAt?h('span',{role:'status'},success(state.minutes,at)):
+      visible&&Number.isFinite(at)&&span('','本次截止 '+clock(at)+(left>0?' · 剩余 '+elapsed(Math.ceil(left/1000)*1000):'')),
+    visible&&box('at-deadline-options',...[15,30,60].map(minutes=>h('button',{key:minutes,type:'button',className:'at9-action',title,
+      'data-extend-minutes':minutes,disabled:locked(update),onClick:()=>extend(minutes)},
+      update?.pending===minutes?'延长中…':'+'+minutes+' 分钟'))),
+    state?.error&&h('div',{className:'at9-error',role:'alert'},state.error))
+}

@@ -1,0 +1,19 @@
+[data-composer-chip="agentteams-image"]:has(.ati-draft){display:inline-block;vertical-align:middle;max-width:100%;line-height:1;margin:5px 2px;white-space:normal}
+[data-composer-chip="agentteams-image"]:has(.ati-draft)>:not(.ati-draft){display:none!important}
+.ati-draft{display:inline-flex;max-width:100%;position:relative;vertical-align:middle;border-radius:10px;overflow:hidden;background:color-mix(in srgb,currentColor 6%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,currentColor 12%,transparent);user-select:none}
+.ati-draft img{display:block;max-width:min(224px,50vw);max-height:144px;object-fit:contain;border-radius:9px}
+.ati-draft button{font:12px/1.3 system-ui;display:flex;align-items:center;justify-content:center;cursor:pointer;border:0;padding:0;background:none;color:inherit}
+.ati-draft button.ati-action{position:absolute;z-index:1;color:#fff;background:#15202cdb;border-radius:6px;padding:4px 7px;opacity:0;box-shadow:0 1px 4px #15202c26}
+.ati-draft:is(:hover,:focus-within) .ati-action,.ati-draft.ati-gone .ati-action{opacity:1}
+.ati-draft button.ati-action:hover{background:#147361}
+.ati-draft button.ati-move{bottom:5px;right:5px}
+.ati-draft button.ati-remove{font:17px/1 system-ui;right:5px;top:5px;width:23px;height:23px;border-radius:50%}
+.ati-gone{padding:10px 34px 10px 10px;font:12px/1.4 system-ui;color:#ba5c26}
+.ati-draft:has(.ati-move){min-width:94px;min-height:56px;justify-content:center}
+@media(hover:none){.ati-draft button.ati-action{opacity:1}}
+[data-composer-card] [data-ati-hidden],[data-message-attachments]:has(.ati-homed):not(:has(.ati-gallery:not(.ati-homed),[title])){display:none!important}
+.ati-homed,.ati-target:has(.ati-rendered)>.ati-fallback{display:none!important}
+.ati-gallery:not(.ati-homed){display:contents}
+.ati-rendered{display:inline-block;max-width:100%;vertical-align:middle;margin:5px 1px;line-height:normal;white-space:normal}
+.ati-rendered img{max-width:100%;height:auto}
+.ati-rendered button{max-width:100%}

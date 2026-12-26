@@ -1,0 +1,169 @@
+const parts=state.parts
+parts.navigate=typeof ctx.uiWorkspace?.openSession==='function'
+parts.editor=typeof ctx.conversation?.input?.for==='function'
+const hostSlot=(host,key,options,component)=>{
+  const fail=()=>{parts[key]=false;console.warn('[AgentTeams] 入口未注册',options.name)}
+  try{
+    host.slots.inject(options.name,()=>{
+      try{
+        const off=host.slots.register(options,component)
+        parts[key]=true
+        return ()=>{delete parts[key];off?.()}
+      }catch{fail()}
+    })
+  }catch{fail()}
+}
+const cache=new Map(),pending=new Map(),streams=new Map(),intents=new Map()
+// Native Chat intentionally ignores command-only activity. Contribute a
+// separate activity signal for our receipts, without a synthetic turn.
+const activity='local-team-receipts'
+if(ctx.uiConversation?.events?.register&&ctx.uiConversation?.views?.register){
+  ctx.uiConversation.events.register({kind:activity,target:activity,
+    match:e=>e.type==='command/run'&&e.data.name===mentionCommand?{role:'start',id:String(e.data.commandId)}:null,
+    start:()=>true,update:()=>true,
+    buildViewNode:c=>({key:c.key,id:c.id,kind:activity,target:activity,data:true})})
+  ctx.uiConversation.views.register({target:activity,isActive:v=>v===true,create:()=>{
+    let shown=false
+    return {empty:false,replace:({nodes})=>shown=nodes.length>0,apply:({upserts})=>shown=shown||upserts.length>0}
+  }})
+}
+let right=null,disposed=false,generation=0
+// The transcript is virtualized. Keep one scoped sheet while any team
+// surface is mounted, instead of copying it into every command record.
+let stylesheet,users=0
+function useStyles(visible=true){
+  const effect=React.useInsertionEffect||useEffect
+  effect(()=>{
+    if(!visible)return
+    if(!stylesheet){
+      stylesheet=document.createElement('style')
+      stylesheet.textContent=nativeStyle
+      document.head.append(stylesheet)
+    }
+    users++
+    return ()=>{if(--users===0){stylesheet.remove();stylesheet=null}}
+  },[visible])
+}
+const read=async session=>{
+  const current=cache.get(session)
+  if(current&&current.expires>Date.now())return current.data
+  if(pending.has(session))return pending.get(session)
+  const token=generation
+  const promise=api('identity',{session}).then(data=>{
+    if(!disposed&&token===generation){
+      if(cache.size>=48)cache.delete(cache.keys().next().value)
+      cache.set(session,{data,expires:Date.now()+(data.speaker?15000:1800)})
+    }
+    return data
+  }).finally(()=>{if(pending.get(session)===promise)pending.delete(session)})
+  pending.set(session,promise)
+  return promise
+}
+// A single snapshot and poller serves every command card, the dock and
+// the right pane. No per-message requests or subscriptions on plain chats.
+const streamFor=sid=>{
+  if(!streams.has(sid))streams.set(sid,{sid,listeners:new Set(),view:{sid},timer:0,last:0})
+  return streams.get(sid)
+}
+function unpack49(previous,packet){
+  const prior=previous.data
+  if(!packet.format)return packet
+  if(packet.format==='full')return packet.data
+  const invalid=()=>{throw Error('会话快照已失效，正在重新读取。')}
+  if(!prior||!previous.revision)return invalid()
+  if(packet.format==='same'&&previous.revision===packet.revision)return prior
+  if(packet.format!=='delta'||packet.base!==previous.revision||!packet.rest||
+    ['sessionId','team','bindingId'].some(k=>packet.rest[k]!==prior[k]))return invalid()
+  const data={...packet.rest}
+  for(const [key,rows] of Object.entries(packet.delta)){
+    if(!['group','projects','callChains','members','tasks','workflows','reviewRows'].includes(key)||!Array.isArray(rows))return invalid()
+    data[key]=rows.map((v,i)=>v===null?(prior[key]?.[i]??invalid()):v)
+  }
+  return data
+}
+const reviewPrefs=new Map()
+const reviewKey=id=>'agentteams.review59.'+id
+const enabled59=id=>{
+  if(!id)return false
+  if(reviewPrefs.has(id))return reviewPrefs.get(id)
+  try{return localStorage.getItem(reviewKey(id))==='1'}catch{return false}
+}
+const refresh=async(sid,force=false)=>{
+  const st=streams.get(sid)
+  if(!st||disposed||!st.listeners.size)return
+  if(st.loading){if(force)st.again=true;return}
+  clearTimeout(st.timer)
+  if(document.hidden&&!force)return
+  st.loading=true
+  const ctrl=st.controller=typeof AbortController==='undefined'?null:new AbortController()
+  const deadline=ctrl&&setTimeout(()=>ctrl.abort(),30000)
+  const previous=st.view
+  try{
+    const workspace=previous.data?.workspaceId
+    const reviewWorkspace=enabled59(workspace)?workspace:undefined
+    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,reviewWorkspace},ctrl?.signal)
+    const data=unpack49(previous,packet)
+    if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
+    if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
+    if(isWorkspace(data)&&data.kind==='task'){
+      const t=data.currentTask
+      if(!t?.thread||data.thread!==t.thread||t.session&&t.session!==sid)throw Error('找不到与当前窗口匹配的任务。')
+      const d=await api('detail',{session:sid,id:t.thread},ctrl?.signal)
+      if(d.id!==t.thread||d.owner!==data.team||!d.window||d.window.thread!==t.thread||
+        d.window.session&&d.window.session!==sid||d.window.bindingId!==data.bindingId||d.window.run!==d.run)
+        throw Error('任务窗口已变更，请重新打开。')
+      Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
+    }
+    if(packet.format!=='same')st.view={sid,data,revision:packet.format?packet.revision:undefined}
+    st.failures=0
+  }catch(e){
+    st.failures=Math.min((st.failures||0)+1,4)
+    st.view={sid,error:ctrl?.signal.aborted?'读取超时，将自动重试。':e.message||'无法读取团队会话。'}
+  }
+  finally{
+    clearTimeout(deadline)
+    st.loading=false;st.controller=null
+    if(!disposed&&streams.get(sid)===st&&st.listeners.size){
+      st.last=Date.now()
+      if(st.view!==previous)for(const notify of st.listeners)notify(st.view)
+      const current=st.view.data
+      const active=current?.requirementReviewPending||current?.qaProgress?.active||current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
+        currentRun(current?.currentTask?.status)||current?.currentTask?.validation?.state==='running'||current?.tasks?.some(t=>t.validation?.state==='running')
+      const delay=st.again?0:st.view.error?Math.min(30000,3750*2**st.failures):active?1200:st.warm>Date.now()?1600:20000
+      st.again=false
+      st.timer=setTimeout(()=>refresh(sid),delay)
+    }
+  }
+}
+function useRoom(sid){
+  const [view,setView]=useState(null)
+  useEffect(()=>{
+    if(!sid)return
+    const st=streamFor(sid)
+    st.listeners.add(setView);setView(st.view)
+    if(!st.last||Date.now()-st.last>3000)refresh(sid)
+    return ()=>{
+      st.listeners.delete(setView)
+      if(!st.listeners.size){clearTimeout(st.timer);st.controller?.abort();streams.delete(sid)}
+    }
+  },[sid])
+  return view?.sid===sid?view:{sid}
+}
+const invalidate=()=>{
+  generation++;cache.clear();pending.clear()
+  for(const sid of streams.keys())refresh(sid,true)
+}
+ctx.effect(()=>{
+  const visible=()=>{if(!document.hidden)for(const sid of streams.keys())refresh(sid)}
+  changes.addEventListener('profiles',invalidate)
+  changes.addEventListener('entered',invalidate)
+  document.addEventListener('visibilitychange',visible)
+  return ()=>{
+    disposed=true
+    changes.removeEventListener('profiles',invalidate)
+    changes.removeEventListener('entered',invalidate)
+    document.removeEventListener('visibilitychange',visible)
+    for(const st of streams.values()){clearTimeout(st.timer);st.controller?.abort()}
+    cache.clear();streams.clear();pending.clear();intents.clear()
+  }
+},'teams.sessionCache')

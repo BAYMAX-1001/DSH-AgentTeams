@@ -1,0 +1,38 @@
+function DeliveryClose80({sid,data,round}){
+  const [draft,setDraft]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
+  const ack=round.prompt.delivery80
+  if(!ack||!data.canPost||data.active===false||data.denied||data.archived)return null
+  const options=round.projects.filter(p=>p.receipt?.actions?.includes('rework')&&!p.receipt.nextRun&&!p.execution?.leaderReview?.nextRun)
+  const selected=options.find(p=>p.run===draft?.run)
+  const run=async(op)=>{
+    if(busy)return
+    lock(true);report('')
+    try{
+      const live=latest(sid)
+      const proof=live?.group?.find(m=>m.key===round.anchor&&!m.deleted)?.delivery80
+      if(!live?.canPost||live.team!==data.team||live.bindingId!==data.bindingId||!proof||
+        proof.revision!==ack.revision||proof.version!==ack.version)throw Error('交付已变化，请重新核对。')
+      const scope={session:sid,team:data.team,bindingId:data.bindingId,op,confirmed:true}
+      if(op==='rework'){
+        if(!selected||ack.closed||draft.version!==selected.receipt.version||draft.proof!==ack.version||!draft.text.trim())
+          throw Error('请重新选择最新交付并填写修改意见。')
+        await api('groupControl',{...scope,run:selected.run,thread:selected.thread,member:selected.member,version:draft.version,text:draft.text.trim()})
+      }else await api('confirmDelivery',{...scope,anchor:round.anchor,version:ack.version,revision:ack.revision})
+      setDraft(null);await refresh(sid,true)
+    }catch(e){report(e.message||'请核对最新交付后重试。')}
+    finally{lock(false)}
+  }
+  const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,text:draft?.text||''})
+  return box('at80-close',box('at80-row',
+    ack.closed?h('strong',null,'已确认归档'):h('strong',null,'待你验收'),
+    ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
+      !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
+    !ack.closed&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
+    draft&&!ack.closed&&box('at80-feedback',
+      h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},
+        ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),
+      h('textarea',{'aria-label':'修改意见',placeholder:'指出需要补充或调整的地方…',rows:3,maxLength:4000,value:draft.text,disabled:busy,onChange:e=>setDraft({...draft,text:e.target.value})}),
+      box('at9-subtle','只返工所选分工，保留旧交付。请先核对已执行的操作，避免重复修改。'),
+      box('at80-row',btn('确认交原成员修订',()=>run('rework'),'at9-link',busy||!selected||!draft.text.trim()),btn('取消',()=>setDraft(null),'at9-link',busy))),
+    error&&h('div',{className:'at9-error',role:'alert'},error))
+}

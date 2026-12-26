@@ -1,0 +1,142 @@
+function runMenu(p,expanded,toggle){
+  if(!p||!(p.receipt?.actions?.length||p.quality||p.status==='approval'||p.compact?.allowed||p.execution?.leaderReview||p.execution?.followupOf))return null
+  return h('button',{type:'button',className:'at9-link at37-actions',title:'分工操作','aria-label':p.name+' 的分工操作',
+    'aria-expanded':expanded,onClick:toggle},glyph('more'))
+}
+const phaseOf=t=>t.phase||t.stageId||t.id
+// A plan version also changes when editing a draft. Only executions can
+// start a round, and an action reused by a later round keeps its own run.
+const phaseRound=list=>list.some(t=>t.run||t.versions?.length)?
+  list.reduce((n,t)=>Math.max(n,t.phaseRound||0,t.round||(t.run?1:0)),0):0
+function runTarget(tasks,run){
+  if(!run)return null
+  const t=tasks.find(t=>t.run===run||t.versions?.some(v=>v.run===run))
+  if(!t)return null
+  const round=t.versions?.find(v=>v.run===run)?.round||(t.run===run?t.round:0)
+  return {phase:phaseOf(t),node:t.id,round,run}
+}
+function planGraphs(tasks,plan,who,projectOf){
+  const stages=new Map(),ids=new Map(tasks.map(t=>[t.id,t]))
+  const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
+  const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
+  const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+  for(const t of tasks){
+    const key=phaseOf(t)
+    if(!stages.has(key))stages.set(key,[])
+    stages.get(key).push(t)
+  }
+  const totals=Array.from(stages,([id,list])=>{
+    const states=list.map(state),has=key=>states.some(s=>s[0]===key)
+    const done=states.filter(s=>s[0]==='done'||s[0]==='review').length
+    const key=['error','running','hold','draft','wait'].find(has)||'done'
+    const displayState=list.length===1?states[0]:[key,({error:'需处理',running:'执行中',hold:'待处理',draft:'待确认',wait:'等待中',done:'已完成'})[key]]
+    const after=[...new Set(list.flatMap(t=>t.after.map(phase)).filter(k=>k!==id))]
+    const title=list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task
+    const current=list.find(t=>state(t)[0]==='running')
+    const round=phaseRound(list),totalRounds=round+(plan.turns||[]).filter(t=>t.phase===id).length
+    const count=totalRounds?'共 '+totalRounds+' 轮':plan.archived?'未执行':'尚未开始'
+    const base={id,after,task:title,displayState,current:!!current,phaseRound:round,totalRounds}
+    if(list.length===1)return {...list[0],...base,sourceNode:list[0].id,name:count+' · '+who(list[0].member),duty:'',activity:current&&current.task!==title?'当前 · '+current.task:''}
+    const receipts=list.map(t=>projectOf(t,t.run)?.receipt)
+    const starts=receipts.map(r=>r?.started).filter(x=>x>0)
+    const receipt={started:starts.length?Math.min(...starts):null,
+      ended:receipts.every(r=>r?.ended>0)?Math.max(...receipts.map(r=>r.ended)):null}
+    return {...base,name:count+' · '+done+' / '+list.length+' 项 · '+[...new Set(list.map(t=>who(t.member)))].join('、'),
+      activity:current?'当前 · '+list.filter(t=>state(t)[0]==='running').map(t=>t.duty||t.task).join('、'):'',
+      aggregate:{receipt},status:key}
+  })
+  function diagram(id){
+    const group=stages.get(id)||[],local=[],edges=new Set(),gates=new Map()
+    for(const t of group)if(t.acceptance?.length)gates.set(t.id,':check:'+t.id)
+    const output=[]
+    for(const t of group){
+      const after=t.after.map(parent=>{
+        if(phase(parent)===id&&ids.has(parent))return gates.get(parent)||parent
+        const k=':from:'+phase(parent)
+        const src=totals.find(n=>n.id===phase(parent))
+        if(!edges.has(k))local.push({id:k,boundary:true,caption:'前置 · '+phase(parent),after:[],name:'依赖步骤',
+          task:src?.task||inputs.get(parent)?.title||parent,displayState:src?.displayState||['wait','历史依赖']})
+        edges.add(k)
+        return k
+      })
+      const reused=t.round>0&&t.round<t.phaseRound
+      local.push({...t,after,displayState:state(t),...reused?{activity:'沿用第 '+t.round+' 轮的执行结果'}:{}})
+      if(gates.has(t.id)){
+        const tone=state(t)[0]
+        local.push({id:gates.get(t.id),after:[t.id],boundary:true,caption:'验收 · '+t.id,
+          task:t.acceptance.join('、'),name:t.acceptance.length+' 项标准',displayState:
+            tone==='done'?['done','已通过']:tone==='review'?['review','转复审']:tone==='error'?['error','需核对']:['wait','待验收']})
+      }
+      if(!group.some(n=>n.after.includes(t.id)))output.push(gates.get(t.id)||t.id)
+    }
+    const total=totals.find(t=>t.id===id)
+    const next=totals.filter(t=>t.after.includes(id)).map(t=>t.id)
+    local.push({id:':out',boundary:true,caption:'步骤 '+id,after:output,task:total.task,
+      name:next.length?'交付至 '+next.join('、'):'分工汇合',displayState:total.displayState[0]==='done'?['done','已完成']:
+        total.displayState[0]==='error'?['error','需处理']:['wait','待汇合']})
+    return local
+  }
+  // Pick an active branch deterministically. For completed plans the last
+  // sink is the handoff, even when steps aren't stored in topological order.
+  const active=totals.find(t=>t.id===plan.focus?.phase)||totals.find(t=>t.current)||totals.find(t=>['hold','error'].includes(t.displayState[0]))||
+    totals.find(t=>t.displayState[0]==='wait'&&t.after.every(id=>totals.some(p=>p.id===id&&['done','review'].includes(p.displayState[0]))))
+  if(active&&plan?.tasks?.length)active.current=true
+  const live=active||totals.findLast(t=>t.phaseRound&&!totals.some(next=>next.after.includes(t.id)&&next.phaseRound))||totals.at(-1)
+  return {stages,totals,diagram,live}
+}
+// Keep the host message key stable when a user adds an earlier turn.
+// Execution round IDs are intentionally unchanged for replay and deep links.
+function phaseTimeline(data,w,phase,current,prior){
+  const links=w?.turns?.filter(link=>link.phase===phase)||[]
+  const native=[current,...prior]
+  if(!links.length)return native.map(f=>({...f,number:f.round}))
+  const starts=new Map(w.phaseTimes?.filter(t=>t.phase===phase).map(t=>[t.round,t.created]))
+  const messages=new Map(data.group.map(m=>[m.key,m]))
+  const projects=new Map(data.projects.map(p=>[p.run,p]))
+  const records=Array.from({length:current.round},(_,i)=>{
+    const f=native.find(r=>r.round===i+1)
+    return {...f,round:i+1,created:starts.get(i+1)||f?.created||0}
+  })
+  for(const link of links){
+    const source=link.source,question=messages.get(source)
+    if(!question||question.deleted)continue
+    const child=data.workflows?.find(plan=>plan.anchor===source)
+    const steps=child?[...child.tasks,...child.draft]:[]
+    const calls=data.callChains?.find(c=>c.key===source)?.nodes||[]
+    const runs=new Set(calls.map(n=>n.run).filter(run=>projects.has(run)))
+    const requests=new Map(data.group.filter(m=>m.kind==='user'&&runs.has(m.run)).map(m=>[m.run,m]))
+    const tasks=steps.length?steps:calls.filter(n=>runs.has(n.run)).map(n=>{
+      const p=projects.get(n.run),m=requests.get(n.run)
+      const hidden=m?.deleted||p.execution?.task===null
+      return {id:n.run,run:n.run,member:p.member,name:p.name,status:p.status,quality:p.quality,hidden,
+        task:hidden?'此消息已移除':p.execution?.task||p.todo||m?.text||p.title||'成员分工',
+        after:(n.parents?.length?n.parents:[n.parent]).filter(id=>runs.has(id))}
+    })
+    const replies=data.group.filter(m=>!m.deleted&&!m.mine&&(m.originKey===source||m.replyTo===source)&&!m.run)
+    const title=question.text
+    const stopped=child?.held==='本次工作已停止'||data.workControls?.some(c=>c.anchor===source&&c.mode==='halt')
+    records.push({...link,child,tasks,question,title,replies,stopped,created:question.time||link.created})
+  }
+  const sorted=records.sort((a,b)=>a.created-b.created)
+  const timeline=sorted.map((f,i)=>({...f,number:i+1})).reverse().filter(f=>f.tasks)
+  if(!current.round)timeline.push({...current,number:0})
+  return timeline
+}
+function stepReviewText(w,items,who){
+  const {phase,stage}=w.focus
+  const quote=text=>'> '+String(text).replace(/\r?\n/g,'\n> ')
+  const lines=['# 步骤验收单 · '+phase+' · '+stage,'计划版本 '+w.version,quote(w.goal),'## 分工与验收条件']
+  for(const t of w.tasks.filter(t=>phaseOf(t)===phase)){
+    lines.push('### '+t.id+' · '+who(t.member)+' · '+workflowState(t)[1],quote(t.task))
+    if(t.duty)lines.push(quote(t.duty))
+    if(t.acceptance?.length)lines.push(t.acceptance.map(a=>'- '+a).join('\n'))
+    else lines.push('按任务要求核对交付。')
+  }
+  lines.push('## 补充与公开回复')
+  if(!items.length)lines.push('暂无公开记录。')
+  for(const m of items){
+    lines.push('### '+(m.mine?'我的补充':m.name||'成员')+(m.time?' · '+format(m.time):''),quote(messageText(m)))
+    if(m.media?.length)lines.push('附件 · '+m.media.map(f=>f.name).join('、'))
+  }
+  return lines.join('\n\n')+'\n'
+}

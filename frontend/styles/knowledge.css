@@ -1,0 +1,35 @@
+.at45-note{min-width:0;border-top:1px solid var(--at9-border);padding-top:7px}
+.at45-note summary{cursor:pointer;line-height:1.65}
+.at45-note .at9-plain,.at45-source .at9-plain{margin-top:6px;max-height:24dvh;overflow:auto;line-height:1.65}
+.at45-choice{display:grid;gap:6px;border-radius:10px;padding:10px;background:var(--at9-wash);min-width:0}
+.at45-choice .at9-links,.at45-note .at9-links{margin-top:0}
+.at45-choice .at9-action{justify-self:start}
+.at45-source summary{color:var(--at9-sea);cursor:pointer}
+.at45-actions{flex-wrap:wrap}
+.at45-actions button{white-space:nowrap}
+.at35-node{border-left:2px solid var(--at9-sea);padding:7px 0 7px 10px;min-width:0}
+.at35-node details>summary{cursor:pointer;color:var(--at9-sea);font-size:12px}
+.at35-node details[open]>summary{margin-bottom:5px}
+.at42-flow{--up:light-dark(#265caa,#9ac6ff);--down:light-dark(#914d04,#f4bd7d)}
+.at42-flow [data-relation=upstream]{--side:var(--up)}
+.at42-flow [data-relation=downstream]{--side:var(--down)}
+.at42-flow [data-relation=selected]{--side:var(--at9-sea)}
+.at42-flow [data-relation=other]{--side:var(--at9-dim)}
+.at42-flow .at42-badge{font-size:11px;color:var(--side);flex:none;font-weight:550}
+.at9 .at42-flow .at35-node:is([data-relation=upstream],[data-relation=downstream],[data-relation=selected]){
+  background:color-mix(in srgb,var(--side) 8%,var(--node-bg));border-color:var(--side)}
+.at9 .at42-flow .at35-node[data-relation=other]{border-color:var(--at9-border)}
+.at42-flow .at35-node{padding:9px 8px 9px 10px;border-radius:3px 9px 9px 3px;gap:5px}
+.at42-flow .at35-node .at9-links{margin-top:0}
+.at9 .at42-flow .at42-step{display:grid;gap:4px;width:100%;padding:0;user-select:text;justify-content:stretch;cursor:pointer}
+.at42-step .at9-row{flex-wrap:wrap}
+.at42-flow .at42-history{border-top:1px solid var(--at9-border);padding-top:5px}
+.at42-flow .at42-version{border-radius:8px;padding:8px;margin-top:5px;background:var(--at9-wash);gap:5px}
+.at42-flow .at42-version .at9-row,.at42-preview .at9-row{flex-wrap:wrap}
+.at42-flow .at42-version .at9-action{font-size:12px;padding:4px 7px}
+.at42-file{font-size:12px;overflow-wrap:anywhere;min-width:0}
+.at42-file code{font-size:11px;color:var(--at9-dim);user-select:all}
+.at42-preview{padding:10px;border:1px solid var(--at9-sea);border-radius:10px;background:var(--node-bg);scroll-margin:12px}
+.at42-preview .at42-affected{display:grid;gap:4px;font-size:12px;padding:6px 0;border-top:1px solid var(--at9-border)}
+.at42-preview .at9-error{margin:0}
+.at42-preview .at42-consequence{font-size:12px;color:var(--down)}

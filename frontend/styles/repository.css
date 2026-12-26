@@ -1,0 +1,22 @@
+.at56-repo{--sea:light-dark(#087463,#6ad6bf);--line:color-mix(in srgb,currentColor 14%,transparent);--muted:color-mix(in srgb,currentColor 68%,transparent);display:grid;grid-template-columns:minmax(0,1fr);gap:13px;font-size:13px;line-height:1.5;min-width:0;padding:10px 6px;overflow-wrap:anywhere}
+.at56-repo *{box-sizing:border-box;min-width:0}
+.at56-repo .summary56{border-left:3px solid var(--sea);padding:9px 11px;background:color-mix(in srgb,var(--sea) 7%,transparent);border-radius:3px 8px 8px 3px}
+.at56-repo .summary56 strong,.at56-repo .ok56{color:var(--sea)}
+.at56-repo .path56{font-family:ui-monospace,monospace;font-size:12px;user-select:text;white-space:normal}
+.at56-repo small{font-size:12px;color:var(--muted)}
+.at56-repo .row56{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.at56-repo .tabs56{display:flex;gap:3px;background:color-mix(in srgb,currentColor 5%,transparent);padding:3px;border-radius:9px}
+.at56-repo .tabs56 button{flex:1;border:0}
+.at56-repo button,.at56-dialog button{font:inherit;cursor:pointer;color:inherit;background:transparent;border:1px solid var(--line);border-radius:7px;padding:6px 10px;white-space:normal}
+.at56-repo button:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
+.at56-repo button[aria-pressed=true]{background:light-dark(#fff,#303332);color:var(--sea);font-weight:600;box-shadow:0 1px 4px #1111}
+.at56-repo button.commit56{background:#107763;color:#fff;border-color:transparent;font-weight:600}
+.at56-repo button:disabled{opacity:.52;cursor:default}
+.at56-repo label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;font-weight:550}
+.at56-repo :is(input,select){font:inherit;font-weight:400;color:inherit;background:color-mix(in srgb,currentColor 3%,transparent);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;text-overflow:ellipsis}
+.at56-repo .error56{color:light-dark(#b13d27,#ff9981)}
+.at56-repo .folders56{display:grid;max-height:150px;overflow:auto}
+.at56-repo .folders56 button{text-align:left;border:0}
+dialog.at56-dialog{background:Canvas;color:CanvasText;padding:18px;border:1px solid #8884;border-radius:16px;width:min(510px,94vw);margin:auto;max-height:90dvh;box-sizing:border-box;overflow:auto;box-shadow:0 12px 56px #0002}
+dialog.at56-dialog::backdrop{background:#16212455}
+.at56-dialog>header{display:flex;align-items:center;justify-content:space-between;padding-inline:6px;font-size:16px}

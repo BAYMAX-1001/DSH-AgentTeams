@@ -1,0 +1,23 @@
+.at47-page{--at47-ink:light-dark(#106958,#65dcc1);max-width:780px;margin:auto;padding:20px clamp(12px,3.6cqw,28px) 36px}
+.at47-page .at47-picker{display:flex;gap:8px;flex-wrap:wrap}
+.at47-picker button.at47-type{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border:1px solid var(--line);font-weight:550;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.at47-picker .at47-type[aria-pressed=true]{color:var(--at47-ink);border-color:currentColor;background:var(--pale)}
+.at47-dot{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.32}
+.at47-dot.ok{background:var(--at47-ink);opacity:1}
+.at47-page .at47-summary{border-block:1px solid var(--line);padding:15px 0;margin-top:4px}
+.at47-page .at47-title{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.at47-page .at47-status{color:var(--at47-ink);background:var(--pale);padding:3px 9px;border-radius:7px;font-size:13px}
+.at47-page .at47-target{background:var(--wash);padding:15px 16px;border-radius:12px;overflow-wrap:anywhere}
+.at47-page .at47-target .at-sub{margin-top:4px;font-family:ui-monospace,monospace}
+.at47-page .at47-options{max-height:238px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:3px}
+.at47-options button.at47-item{width:100%;text-align:left;display:flex;align-items:center;gap:10px;white-space:normal;padding:8px 10px}
+.at47-options button[aria-pressed=true]{color:var(--at47-ink);background:var(--pale)}
+.at47-options .at47-item>svg{width:18px;height:18px;flex:0 0 18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.at47-page .at47-note{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.at47-page .at47-note a{color:var(--at47-ink)}
+.at47-page .at47-guide{background:var(--wash);border-radius:12px;padding:14px 16px}
+.at47-guide a{color:var(--at47-ink);text-underline-offset:3px}
+.at47-guide textarea{width:100%;font:13px/1.6 ui-monospace,monospace;resize:vertical;white-space:pre-wrap}
+.at47-page button.at47-help{color:var(--at47-ink)}
+.at47-page .at47-check{color:var(--at47-ink);font-size:13px}
+@container(max-width:420px){.at47-page .at-box{padding:13px}.at47-page .at47-target{padding:12px}.at47-page .at47-picker{gap:6px}}

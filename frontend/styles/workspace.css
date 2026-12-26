@@ -1,0 +1,22 @@
+.at-home .at10-manager{padding:18px 20px;border:1px solid var(--line);border-radius:17px;margin:0 0 24px;background:linear-gradient(115deg,color-mix(in srgb,#159878 5%,transparent),transparent 68%)}
+.at-home .at10-top,.at-home .at10-buttons,.at-home .at10-bound,.at-home .at10-path,.at-home .at10-confirmRow{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.at-home .at10-top,.at-home .at10-bound,.at-home .at10-confirmRow{justify-content:space-between}
+.at-home .at10-top h2{font-size:17px;margin:0}
+.at-home .at10-head{font-size:16px;font-weight:600;margin:0 0 13px}
+.at-home .at10-form{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:13px 16px;margin:15px 0 0;padding:15px;border-radius:12px;border:1px solid var(--line);background:color-mix(in srgb,Canvas 90%,transparent)}
+.at-home .at10-form label{display:grid;gap:6px;min-width:0;font-size:13px}
+.at-home .at10-form select{width:100%;min-width:0}
+.at-home .at10-note,.at-home .at10-confirmRow,.at-home .at10-form .at10-switch{grid-column:1/-1}
+.at-home .at10-form .at10-switch{display:flex;align-items:flex-start;color:light-dark(#8d520d,#ecbb7c);gap:7px;cursor:pointer}
+.at-home .at10-switch input{width:15px;margin:3px 0;accent-color:#107960}
+.at-home .at10-bound{border-top:1px solid var(--line);padding:14px 0 0;margin:14px 0 0}
+.at-home .at10-path{gap:5px;color:var(--muted);font-size:12px;overflow-wrap:anywhere;line-height:1.6}
+.at-home .at10-path .ico,.at-home .at10-buttons .ico{display:block;flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.at-home .at10-note{padding:10px 13px;background:var(--wash);border-radius:10px;display:grid;gap:4px;overflow-wrap:anywhere;font-size:12.5px}
+.at-home .at10-path+.at10-path{margin-top:3px}
+.at-home .at10-bound .at-fill{min-width:155px}
+.at-home .at10-bound .at-tag{margin-inline-start:7px}
+.at-home .at10-quick{color:light-dark(#0d745f,#7edabe);font-size:12.5px}
+.at-home .at10-manager button{font-size:13px}
+.at-home .at10-summary{margin-top:12px;font-size:12.5px;color:var(--muted)}
+@media(max-width:740px){.at-home .at10-manager{padding:14px}.at-home .at10-form{grid-template-columns:minmax(0,1fr);padding:12px}.at-home .at10-buttons{gap:6px}.at-home .at10-buttons button{padding:6px 9px}}

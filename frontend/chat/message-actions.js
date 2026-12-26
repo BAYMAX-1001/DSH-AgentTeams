@@ -1,0 +1,69 @@
+function NativeGroupActions({sid,messageId,mine}){
+  const [group,enable]=useState(false),[row,setRow]=useState(null),slot=useRef(null)
+  const {data}=useRoom(group===sid?sid:null)
+  useEffect(()=>{
+    let live=true
+    read(sid).then(identity=>{if(live&&identity?.kind==='team'&&identity.canPost)enable(sid)}).catch(()=>{})
+    return ()=>{live=false}
+  },[sid])
+  useStyles(group===sid)
+  onLayout(()=>{
+    if(group!==sid||!slot.current)return
+    const container=slot.current.closest('[data-chat-flow-kind]')
+    if(!container||container.closest('[data-conversation-content]')?.dataset.conversationSession!==sid)return
+    setRow(container)
+    // An action slot may mount before the host has committed the turn.
+    const st=streamFor(sid)
+    if(mine)st.warm=Date.now()+30000
+    else if(st.warm>Date.now())st.warm=Math.min(st.warm,Date.now()+5000)
+    const timer=setTimeout(()=>refresh(sid,true),125)
+    return ()=>clearTimeout(timer)
+  },[sid,group,messageId])
+  const key=(mine?'u:':'a:')+messageId
+  const item=data?.group?.find(m=>m.key===key)
+  const ready=group===sid&&row?.isConnected&&row.closest('[data-conversation-content]')?.dataset.conversationSession===sid&&!!item&&data.sessionId===sid
+  onLayout(()=>{
+    if(!ready||mine||!item.formerLeader||!row.dataset.chatTurn)return
+    const sender={id:item.agent,name:item.name,isLeader:true,avatar:data.members.find(a=>a.id===item.agent)?.avatar}
+    const steps=[...row.closest('[data-conversation-content]').querySelectorAll('[data-chat-flow-kind="assistant-step"]')]
+      .filter(step=>step.dataset.chatTurn===row.dataset.chatTurn&&step.dataset.chatGroupPart!=='reasoning')
+    for(const step of steps){
+      pastLeaders.set(step,sender)
+      step.dispatchEvent(new Event('at-leader',{bubbles:true}))
+    }
+    return ()=>{for(const step of steps)if(pastLeaders.get(step)===sender){
+      pastLeaders.delete(step)
+      step.dispatchEvent(new Event('at-leader',{bubbles:true}))
+    }}
+  },[row,ready,mine,item?.formerLeader,item?.agent,item?.name])
+  onLayout(()=>{
+    if(!ready||!item.deleted&&!item.edited)return
+    let target=row
+    if(!mine){
+      const turn=row.dataset.chatTurn
+      target=[...row.closest('[data-conversation-content]')?.querySelectorAll('[data-chat-flow-kind="assistant-step"]')||[]]
+        .filter(e=>e.dataset.chatTurn===turn&&e.dataset.chatGroupPart!=='reasoning').at(-1)
+    }
+    if(!target)return
+    target.setAttribute('data-at18-hidden','')
+    return ()=>target.removeAttribute('data-at18-hidden')
+  },[row,key,ready,item?.version])
+  if(group!==sid)return null
+  const origin=ready&&scope43(sid,data)&&teamRounds37(data).owners.get(key)?.prompt
+  return h('span',{ref:slot,className:'at9 at18-native','data-group-message':key},
+    !mine&&origin&&!origin.deleted&&!item.deleted&&!item.replyTo&&h('button',{type:'button',className:'at9-link at43c-ref',
+      title:roundExcerpt37(origin.text),onClick:()=>locate43(sid,data,origin.key)},'定位原问题'),
+    ready&&!item.edited&&!item.deleted&&h(GroupMenu,{sid,data,item,native:true}),
+    ready&&createPortal(h(React.Fragment,null,
+      item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
+        item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
+      mine&&!item.deleted&&data.requirementReviews?.filter(r=>r.anchor===key).map(review=>
+        h(RequirementCard,{key:review.id,sid,data,review})),
+      mine?h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
+        h(DeliveryFiles,{sid,data,item,row}),
+        data.reviewRows&&!item.deleted&&item.originKey&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))
+}
+for(const [role,mine] of [['user',true],['assistant',false]]){
+  const name='conversation.chat.'+role+'-actions'
+  hostSlot(ctx,role,{name,id:'dsh-group-'+role,order:25,inject:sid=>({sid,mine})},NativeGroupActions)
+}

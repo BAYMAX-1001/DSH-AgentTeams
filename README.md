@@ -1488,9 +1488,12 @@ Write-Output $dest
 
 ### 从源码执行自动化测试
 
-使用完整源码包，在包含 `tests/`、`plugin/` 的仓库根目录执行。Web 安装 ZIP 不包含测试集。建议使用与已验证环境一致的 Node.js 24。测试会创建临时目录，部分文件系统用例要求系统具备相应链接能力。
+使用完整源码包，在包含 `tests/`、`plugin/` 和 `frontend/` 的仓库根目录执行。Web 安装 ZIP 不包含测试集。建议使用与已验证环境一致的 Node.js 24。测试会创建临时目录，部分文件系统用例要求系统具备相应链接能力。
+
+前端开发时编辑 `frontend/` 里的组件，运行 `node frontend/build.mjs` 生成 DSH 加载的 `plugin/client.js`。组件分工、联调与性能测试见 `frontend/README.md`。使用已发布的插件无需执行构建。
 
 ```sh
+node frontend/build.mjs --check
 node --test tests/*.test.mjs
 ```
 
@@ -1537,15 +1540,16 @@ node tests/resume-integration.mjs --deadlines
 
 ### 源码定位
 
-遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于 v0.80.0 的源码根目录。
+遇到文档与运行行为不一致时，先核对版本，再查实际工具注册、权限守卫、运行记录与对应测试。以下路径均相对于当前源码根目录。
 
 | 模块 | 主要文件 | 查什么 |
 | --- | --- | --- |
 | 装载与自检 | `plugin/package.json`、`cordis.patch.yml`、`index.js`、`ui-check.js`、根目录 `check-agentteams.mjs` | 包入口、启动幂等、Web 所有者鉴权、静态和运行状态 |
-| 前端 | `plugin/client.js`、`plugin/locale/` | 侧栏、设置、输入框、会话、团队面板、依赖图与回放 |
+| 前端 | `frontend/entry.js`、`frontend/build.mjs`、`plugin/locale/` | 组件拼装顺序、前端构建与本地化，DSH 读取生成的 `plugin/client.js` |
+| 会话交互 | `frontend/chat/`、`frontend/composer/`、`frontend/panel/`、`frontend/workflow/` | 会话轮次、任务卡、输入框、负责人待办、调用链与回放 |
 | 回答与执行进度 | `plugin/answer-mode.js`、`deadline.js`、`execution-log.js`、`group-monitor.js`、`client.js` | 模式、计时、告警、成员日志与原问题进度 |
 | 创建向导 | `plugin/agent-draft.js`、`plugin/team-generation.js`、`tests/agent-draft54.test.mjs`、`tests/check-agent-draft.mjs` | 模型请求、答案校验、格式修复、草稿编辑和保存 |
-| 图文剪贴板 | `plugin/client.js`、`tests/clipboard532.test.mjs`、`tests/check-clipboard.mjs` | 可复制图片、富文本和多图粘贴 |
+| 图文剪贴板 | `frontend/media/`、`tests/clipboard532.test.mjs`、`tests/check-clipboard.mjs` | 可复制图片、富文本和多图粘贴 |
 | 主会话验收 | `plugin/acceptance-mention.js`、`plugin/acceptance-settings.js`、`plugin/acceptance-progress.js` | 点名测试成员、工作区设置、验收计划与回执 |
 | 浏览器验收 | `plugin/browser-inputs.js`、`plugin/browser-generation.js`、`plugin/browser-check.js`、`plugin/browser-report.js` | 项目资料、分批生成、执行与报告 |
 | 档案和预设 | `plugin/store.js`、`state.js`、`presets.js`、`team-context.js` | 数据、成员预设、团队模式和上下文 |

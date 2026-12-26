@@ -1,0 +1,47 @@
+function Followup62({sid,data,index,item}){
+  const f=item.followup,root=index.rounds.get(f.anchor)
+  const [error,report]=useState(''),[busy,lock]=useState(false)
+  const act=async(op,anchor)=>{
+    if(busy)return
+    lock(true);report('')
+    try{
+      await api('groupFollowup',{session:sid,team:data.team,bindingId:data.bindingId,source:item.key,confirmed:true,op,anchor})
+      await refresh(sid,true)
+    }catch(e){report(e.message||'未能更新追加要求，请核对原任务。')}
+    finally{lock(false)}
+  }
+  const task=index.runs.get(f.nextRun),test=index.runs.get(f.regressionRun)
+  const choosing=f.state==='choose',cancelled=f.state==='cancelled',repair=f.kind==='repair'
+  const waiting=root?.projects.some(p=>['pending','sent'].includes(p.dispatchState))
+  const asked=root?.projects.some(p=>p.execution?.leaderReview?.action==='ask')
+  const missed=repair&&f.state==='pending'&&!waiting
+  const answer=root?.summary&&index.messages.get(root.summary)
+  const status=choosing?(f.choices?.length?'请选择要追加的问题':'原任务已结束或已变更，未追加，请重新选择任务'):
+    f.regressionOnly&&f.kind==='cancel'?'已取消后续回归，保留已派发的修复':
+    f.regressionOnly&&f.kind==='hold'?'已暂停后续回归，保留已派发的修复':
+    cancelled?'已撤销':f.state==='held'?'自动修复已暂停':
+    f.kind==='cancel'?'已取消后续自动修复':f.kind==='hold'?'自动修复已暂停':
+    f.note?'补充要求 · '+(noteStatus[f.note]||'待核实'):
+    test?'独立回归 · '+(test.status==='approval'?'待审批':test.receipt?.label||statusName(test.status)):
+    task?(f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
+    repair&&f.regressionCancelled&&!missed?'已登记 · 查明后修复，已撤销后续回归':
+    repair&&f.regression&&!missed?'已登记 · 查明后修复，再交测试成员回归':
+    missed?'修复尚未启动，请查看回复':repair?'已登记 · 查明后修复并验证':
+    waiting?f.label+' · 等待汇总':answer?'负责人已回复':'未收到汇总'
+  return h('div',{className:'at9 at62-follow',role:'status','data-attention':!!(choosing||missed||asked||f.blockedReason||[test,task].some(p=>p?.status==='approval'))},
+    h('strong',null,status),repair&&f.question&&!cancelled&&span('',answer?'追问 · 查看回复':'追问 · 待核实'),
+    f.blockedReason&&span('',f.blockedReason),
+    choosing&&!!f.choices?.length&&h('select',{'aria-label':'选择原问题',disabled:busy,value:'',onChange:e=>{if(e.target.value)act('select',e.target.value)}},
+      h('option',{value:''},'选择原问题…'),...f.choices.map(a=>{
+        const m=index.messages.get(a)
+        return m&&h('option',{key:a,value:a},roundExcerpt37(m.text)+' · '+tick(m.time)+' · '+m.issueCode)
+      })),
+    root&&btn('↳ '+roundExcerpt37(root.prompt.text),()=>locate43(sid,data,root.anchor),'at9-link at9-ell'),
+    answer&&btn('查看回复',()=>locate43(sid,data,answer.key),'at9-link'),
+    task&&btn(task.status==='approval'?'处理审批':'查看进度',()=>openRun(sid,task),'at9-link'),
+    test&&btn(test.status==='approval'?'处理回归审批':'查看回归',()=>openRun(sid,test),'at9-link'),
+    f.restorable&&btn('恢复接续',()=>act('restore'),'at9-link',busy),
+    f.canCancelRegression&&btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy),
+    (choosing||repair&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':'撤销自动修复',()=>act('cancel'),'at9-link',busy),
+    error&&span('at9-error',error))
+}
