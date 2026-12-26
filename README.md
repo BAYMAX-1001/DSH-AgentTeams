@@ -8,7 +8,7 @@
 
 [查看 GitHub 发行版](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases) · [安装与校验](#03-安装与维护) · [版本差异](#22-版本边界)
 
-**此前的 GitHub 发行版 v0.80.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.80.0/DSH-AgentTeams-0.80.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.80.0/DSH-AgentTeams-v0.80.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.80.0/DSH-AgentTeams-0.80.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.80.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.80.0)
+**GitHub 发行版 v0.90.0**　[下载 Web 安装包](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.90.0/DSH-AgentTeams-0.90.0-web.zip) · [离线使用手册](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.90.0/DSH-AgentTeams-v0.90.0.html) · [完整源码和测试](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.90.0/DSH-AgentTeams-0.90.0-source.zip) · [SHA-256](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/download/v0.90.0/SHA256SUMS.txt) · [发行说明](https://github.com/BAYMAX-1001/DSH-AgentTeams/releases/tag/v0.90.0)
 
 > **插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。**
 
