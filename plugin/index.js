@@ -29,6 +29,7 @@ import {projectReferences} from './project-references.js'
 import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
 import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
 import {acceptanceSettings} from './acceptance-settings.js'
+import {teamSettings} from './team-settings.js'
 import {RequirementReview} from './requirement-review.js'
 import {qaProgress} from './acceptance-progress.js'
 import {repositoryBinding} from './repository-binding.js'
@@ -78,6 +79,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'acceptanceHandbook': return {text:handbook}
     case 'browserCheck': return env.browser.handle(p)
     case 'acceptanceSettings': return acceptanceSettings(env.team,p)
+    case 'teamSettings': return teamSettings(env.team,p)
     case 'requirementReview': return env.team.group.requirements.act(p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
@@ -265,7 +267,7 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(['browserCheck','acceptanceSettings','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+      if(['browserCheck','acceptanceSettings','teamSettings','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),

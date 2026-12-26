@@ -6,6 +6,7 @@ import {GroupReplay} from './group-replay.js'
 import {WorkflowRevisions,joinPhases} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
+import {resolveDispatch} from './team-settings.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
 const denied='仅限当前团队已获委派权限的负责人'
@@ -128,6 +129,7 @@ export class GroupWorkflow{
     this.db=group.db
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_dispatch_options('+
       'session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL,autoPlan INTEGER NOT NULL,revision INTEGER NOT NULL);'+
+      'CREATE TABLE IF NOT EXISTS workspace_dispatch_options(home TEXT NOT NULL,team TEXT NOT NULL,preset TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(home,team));'+
       'CREATE TABLE IF NOT EXISTS group_workflows('+
       'id TEXT PRIMARY KEY,session TEXT NOT NULL,team TEXT NOT NULL,binding TEXT NOT NULL,anchor TEXT NOT NULL,'+
       'goal TEXT NOT NULL,state TEXT NOT NULL,version INTEGER NOT NULL,tasks TEXT NOT NULL,draft TEXT NOT NULL,'+
@@ -148,10 +150,7 @@ export class GroupWorkflow{
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
   policy(sid,binding,snap){
-    const row=sid&&binding&&this.db.get('SELECT mode,autoPlan,revision FROM group_dispatch_options WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
-    const local=!!row&&row.mode!=='inherit'
-    return {local,mode:local?row.mode:snap.dispatchMode||'direct',autoPlan:local?!!row.autoPlan:snap.autoPlan!==false,
-      version:[snap.revision,row?.revision||0].join('.')}
+    return resolveDispatch(this,sid,binding,snap).policy
   }
   setPolicy(sid,binding,snap,p){
     const prior=this.policy(sid,binding,snap)

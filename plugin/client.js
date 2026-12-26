@@ -10625,7 +10625,7 @@ window.__ModuleLoader__.load({
           'aria-pressed':policy.mode===value,onClick:()=>{if(policy.mode!==value)change(value,policy.autoPlan)}},label)
         return h('details',{className:'at64-policy'},
           h('summary',{'aria-label':'委派设置'},h('strong',null,'自动多步计划'),
-            span('',!policy.autoPlan?'已关闭':policy.mode==='confirm'?'委派前确认':'直接委派'),span('at9-subtle',pending?'保存中…':policy.local?'本会话':'跟随团队'),
+            span('',!policy.autoPlan?'已关闭':policy.mode==='confirm'?'委派前确认':'直接委派'),span('at9-subtle',pending?'保存中…':policy.local?'本会话':policy.workspaceOverride?'跟随工作区':'跟随团队'),
             data.approval&&span('at9-role','需团队审批'),glyph('chev')),
           box('at26-fields',
             h('label',{className:'at9-row'},span('at9-fill','自动多步计划'),
@@ -10636,7 +10636,7 @@ window.__ModuleLoader__.load({
             box('at9-subtle',policy.autoPlan?policy.mode==='confirm'?'多步计划等你确认后启动，普通分工直接委派。':
               '有依赖的任务可自动按计划执行。简单任务直接委派。':'负责人按普通任务委派。仍可手动新建计划。',
               '仅影响本会话后续委派。',data.approval?'团队的分工与交付审批始终生效。':''),
-            policy.local&&btn('恢复团队默认',()=>change('inherit'),'at9-link',pending),
+            policy.local&&btn(policy.workspaceOverride?'恢复工作区默认':'恢复团队默认',()=>change('inherit'),'at9-link',pending),
             issue&&h('div',{className:'at9-error',role:'alert'},issue)))
       }
       // The composer owns the one live approval editor. Place it on the
@@ -12511,7 +12511,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.85.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.90.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
