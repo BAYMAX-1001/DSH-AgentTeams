@@ -115,6 +115,9 @@ test('one DSH retry is separate from branch attempts, persists and exposes only 
     const status=(await f.monitor.status('main',{run:r.run}))[1].executions[0]
     assert.equal(status.label,'请求重试中')
     assert.equal(status.llmRetry.started,1)
+    assert.ok(panel.monitor.extension)
+    assert.equal(status.monitor.extension,undefined)
+    delete panel.monitor.extension
     assert.deepEqual({...status,elapsedMs:0},{...panel,elapsedMs:0})
     assert.equal(f.calls.length,before)
     const page=await f.api('groupOverview')

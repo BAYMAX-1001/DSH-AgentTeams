@@ -2,18 +2,44 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
-import {acceptanceSettings,settingsFor} from '../plugin/acceptance-settings.js'
+import {acceptanceSettings,settingsFor,approvalFor,permitsApproval} from '../plugin/acceptance-settings.js'
 import {homeKey} from '../plugin/workspace-knowledge.js'
 
 function source(f,session='main'){
   const {team,bindingId}=f.room.group.current(session)
   return {session,team,bindingId}
 }
+test('a revoked grant cannot be restored by toggling it back and narrower grants stay narrow',async t=>{
+  const f=fixture(t),r=f.room.group.current('main')
+  const change=(version,patch)=>acceptanceSettings(f.room,{...r,op:'save',version,patch})
+  const legacy={mode:'isolated'}
+  assert.equal(permitsApproval(f.room,r,legacy),true)
+  const initial=approvalFor(f.room,r)
+  const off=await change('',{allowEdit:false})
+  const restricted=approvalFor(f.room,r)
+  await change(off.version,{allowEdit:true})
+  for(const previous of [initial,legacy])assert.equal(permitsApproval(f.room,r,previous),false)
+  assert.equal(permitsApproval(f.room,r,restricted),true)
+  assert.equal(restricted.permissions.allowEdit,false)
+  assert.equal(permitsApproval(f.room,r,approvalFor(f.room,r)),true)
+})
+test('workspace permission changes account for active jobs of other teams sharing the same home',async t=>{
+  const f=fixture(t),r=f.room.group.current('main')
+  const jobs=new Map([[JSON.stringify([r.workspaceId,r.workspace,'another-team']),{}]])
+  f.room.browser={jobs}
+  const change=patch=>acceptanceSettings(f.room,{...r,op:'save',version:'',patch})
+  await assert.rejects(change({allowDelete:false}),/停止/)
+  await assert.rejects(change({mode:'paired'}),/停止/)
+  assert.equal((await change({allowDelete:true})).version,'')
+  jobs.clear()
+  assert.equal((await change({allowDelete:false})).allowDelete,false)
+})
 test('acceptance preferences follow workspace identity across sessions and restarts, without starting a task',async t=>{
   const f=fixture(t),who=source(f)
   const original=await acceptanceSettings(f.room,{...who,op:'status'})
   assert.deepEqual(original,{version:'',mode:'isolated',reviewDocuments:true,reviewCases:true,
-    autoPlan:true,autoRepair:false,autoLearn:true,maxRetests:2})
+    autoPlan:true,autoRepair:false,autoLearn:true,maxRetests:2,allowCreate:true,allowEdit:true,allowDelete:true,
+    allowScreenshots:true,allowEvidence:true,allowReports:true,allowServices:true})
   const patch={mode:'paired',reviewDocuments:false,autoRepair:true,maxRetests:1,autoPlan:false,autoLearn:false}
   const saved=await acceptanceSettings(f.room,{...who,op:'save',patch,version:''})
   assert.ok(saved.version)

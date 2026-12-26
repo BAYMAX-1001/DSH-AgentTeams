@@ -10,7 +10,7 @@ import {directory,repository,REMOTE,homepage} from './browser-locations.js'
 import {supported,limit} from './document-text.js'
 import {resourcesFor} from './workspace-resources.js'
 import {fingerprint} from './workspace-knowledge.js'
-import {settingsFor} from './acceptance-settings.js'
+import {settingsFor,permissionsOf} from './acceptance-settings.js'
 import {trackQa,dispatchQa,dismissQa,completeQa} from './acceptance-progress.js'
 import {casesMarkdown,designMarkdown} from './browser-design.js'
 
@@ -46,7 +46,7 @@ function checks(browser,r,state,models,explicit, intent){
   const add=(name,ok,detail,hard=true)=>items.push({name,level:ok?'ok':hard?'block':'note',detail})
   const leader=snap.agents.some(m=>m.id===snap.leader&&m.enabled)
   add('主会话',leader,leader?'当前工作区 · '+snap.name:'请先恢复团队负责人')
-  add('测试成员',!!a,a?'@'+a.name:'将测试工程师加入团队，开启验收权限')
+  add('测试成员',!!a,a?'@'+a.name:'请在「我的团队 → 编辑 → 内置角色」启用测试智能体，或为已有测试工程师开启验收权限')
   add('验收手册',!!handbook,handbook?'已载入':'请修复插件安装，缺少 TEST_ENGINEER.md')
   add('模型与预算',!!a&&!issue,issue||a?.model||'等待测试成员')
   const bridge=globalThis[Symbol.for('dsh.browser.acceptance.v1')]
@@ -55,6 +55,8 @@ function checks(browser,r,state,models,explicit, intent){
   const previous=!!a&&state.hasPlan&&state.config.tester===a.id
   const mode=options.mode
   const paired=mode==='paired'
+  if(paired&&(!options.allowScreenshots||!options.allowReports))
+    add('截图权限',false,'当前配对助手需要截图及报告文件权限。可改用隔离浏览器进行无截图验收。',!casesOnly)
   add('执行浏览器',state.available[mode],paired?state.available.paired?'已配对并授权本团队':'请连接扩展并授权本团队':
     state.available.isolated?'隔离 Chrome / Edge':'请安装 Chrome 或 Edge，或配对浏览器',!casesOnly)
   let local=false
@@ -64,8 +66,10 @@ function checks(browser,r,state,models,explicit, intent){
   const env=state.homeUrl?envs.find(e=>e.url===state.homeUrl):envs.find(e=>e.id==='test')||envs.find(e=>e.id==='local')||envs[0]
   const url=state.homeUrl||env?.url||''
   // Replaying an old suite never silently repeats a developer rework grant.
+  const previousGrants=permissionsOf(state.config.permissions)
+  const grantsChanged=Object.entries(previousGrants).some(([key,allowed])=>options[key]!==allowed)
   const approved=!casesOnly&&previous&&current&&state.config.mode===mode&&state.config.url===url&&!state.needsReview&&!state.legacy&&!state.paused&&
-    !state.config.repairRun&&(state.config.autoLearn!==false)===options.autoLearn
+    !grantsChanged&&!state.config.repairRun&&(state.config.autoLearn!==false)===options.autoLearn
   add('代码仓库',local,local?state.repos.find(x=>x.id===state.repo)?.name||'当前工作区':state.repo===REMOTE?'仅有 Git 地址，请先同步代码':'项目目录不可读，请核对仓库绑定',false)
   add('项目资料',!!(resources.include.length||resources.repos.length),
     resources.include.length+' 份指定资料 · '+resources.repos.filter(x=>x.role==='test').length+' 个用例仓 · '+(state.learned||0)+' 个已学控件',false)
@@ -84,7 +88,8 @@ function checks(browser,r,state,models,explicit, intent){
   const target=a&&{id:a.id,name:a.name,revision:a.revision}
   const sameProject=current&&state.config.url===url
   const config={tester:a?.id,url,mode,auto:false,autoLearn:options.autoLearn,maxRetests:options.maxRetests,requirement:sameProject?state.config.requirement:'',
-    profile:{...sameProject&&state.config.profile,access:state.config.profile.access,environment:env?.id||state.config.profile.environment},
+    profile:{...sameProject&&state.config.profile,access:!options.allowCreate||!options.allowDelete?'read':
+      !previousGrants.allowCreate||!previousGrants.allowDelete?'owned':state.config.profile.access,environment:env?.id||state.config.profile.environment},
     ids:sameProject?state.config.ids:{}}
   const revision=fingerprint([r.team,r.session,r.bindingId,r.bindingRevision,target,state.repo,state.locationVersion,
     state.version,resources.version,mode,url,action,options.version,intent||'run'])
@@ -153,7 +158,9 @@ export async function launchAction(browser,r,p,asking){
     }
     const {sites,summary,services,options,ask,warnings,repo,repos,name,prior,requirement}=proposal
     return {sites,summary,ask,warnings,repo,repos,name,prior,requirement,intent,settings:proposal.settings,
-      repairChoices:proposal.repairChoices,mode:proposal.mode,access:proposal.access,questions:proposal.questions||[],recommended:proposal.recommended,design:proposal.design,services:services.map(({id,url,cwd,command,args,source,reason})=>({id,url,cwd,command,source,reason,canStart:!!(args.length&&url)})),
+      repairChoices:proposal.repairChoices,mode:proposal.mode,access:proposal.access,questions:proposal.questions||[],recommended:proposal.recommended,design:proposal.design,
+      services:services.map(({id,url,cwd,command,args,source,reason})=>({id,url,cwd,command,source,reason,
+        canStart:!casesOnly&&proposal.settings.allowServices&&!!(args.length&&url)})),
       options:options.map(({id,group,name,ordinal,test,pinned,suggested,question})=>({id,group,name,ordinal,test,pinned,suggested,question}))}
   }
   if(p.op==='dismissDraft'){
@@ -205,7 +212,7 @@ export async function launchAction(browser,r,p,asking){
       }
       need(!casesOnly,'仅生成用例的任务没有执行授权')
       await browser.handle({...who,op:'save',id:p.id,hash:p.hash,config:saved.config,confirmed:true,
-        version:state.version,locationVersion:state.locationVersion})
+        version:state.version,locationVersion:state.locationVersion,settingsVersion:settings.version})
       current()
       if(browser.generations.jobs.get(key)===job)browser.generations.handle(r,{op:'cancelGeneration',id:p.id})
       const task=await dispatch(p.id,saved.progress)
@@ -252,12 +259,13 @@ export async function launchAction(browser,r,p,asking){
       return {action:'choose',name:target.name,id}
     }
     need(p.confirmed===true&&local,'请先确认本次项目与代码仓库')
-    let inputs
+    let inputs,files
     need(!proposal.design?.busy,'正在生成设计文档，请稍候')
     const autoExecute=!casesOnly&&p.reviewCases===false
     if(autoExecute)need(p.authorizeExecution===true&&!state.foreign,'请明确授权本轮自动执行，跨会话更换授权须人工审核用例')
     if(p.reuse===true){
       need(!casesOnly&&action==='execute'&&proposal.prior?.hash===p.hash&&p.hash&&await siteReady(config.url),'原用例或服务已变化，请重新核对项目')
+      files=proposal.prior.materials
       await verify()
       if(p.retryId){
         const prior=proposal.prior.retry,last=(await status()).history[0]
@@ -316,11 +324,19 @@ export async function launchAction(browser,r,p,asking){
         return {busy:true}
       }
       inputs.brief=field(p.brief||'',100000,true)
+      // Build both the visible receipt and the model inputs from the same
+      // validated selection. Do not trust client-supplied repository labels.
+      files=selected.map(({name,group,ordinal},i)=>({
+        name,source:ordinal?group+' · 第 '+ordinal+' 版':group,kind:inputs.selection[i].test?'tests':'design'
+      }))
+      for(const kind of ['design','tests'])for(const {name} of inputs[kind])files.push({name,source:'上传',kind})
+      if(inputs.brief)files.push({name:'本轮设计.md',source:'本次确认',kind:'design'})
       inputs.writeDesign=p.reviewDocuments===false&&!inputs.brief&&(p.requestDesign===true||
         !inputs.design.length&&!inputs.selection.some(x=>!x.test))
       if(inputs.writeDesign)need(inputs.topics.length||requirement||!proposal.questions?.length,'请选择要整理的问题，或填写本次验收范围')
       if(casesOnly)need(!chosen.length,'生成用例不会启动项目服务')
       else if(chosen.length){
+        need(settings.allowServices,'本工作区未允许启动项目服务，请手动启动后再验收')
         need(p.trusted===true,'请确认信任仓库并允许启动所选服务')
         const fresh=await discoverProject(room,r,state,{refresh:true})
         const services=fresh.services.filter(s=>chosen.includes(s.id))
@@ -342,6 +358,7 @@ export async function launchAction(browser,r,p,asking){
     current()
     browser.proposals.delete(key)
     const progress={plan:settings.autoPlan,casesOnly,anchor:proposal.anchor,name:target.name,tester:target.id,requirement:config.requirement}
+    if(mention)progress.submission={repo:proposal.repo?.name,files,automaticDesign:!!inputs?.writeDesign}
     if(p.reuse&&p.retryId)progress.requirement='复测未通过模块 · '+proposal.prior.retry.roots.join('、')
     // An explicit mention already has a chat message. The selected member's
     // model generates the suite, so never enqueue another preparation turn.
@@ -362,7 +379,7 @@ export async function launchAction(browser,r,p,asking){
       job.source={...source,topics:source.topics?.map(({title})=>({title}))}
       const deliverOnly=casesOnly&&p.reviewCases===false
       job.launch={team:r.team,revision,config,intent,progress,autoExecute:autoExecute||deliverOnly,name:target.name,run:task.run,replace:state.foreign&&!casesOnly,
-        materials:[...proposal.options.filter(x=>p.materials?.includes(x.id)).map(x=>x.name),...(p.uploads||[]).map(x=>x.name)]}
+        materials:files.map(x=>x.name)}
       trackQa(browser,r,job,progress)
       if(autoExecute||deliverOnly){
         job.dispatched=job.done.then(async()=>{

@@ -120,6 +120,39 @@ test('a tester mention freezes the target, supports feedback and queues exactly 
   assert.equal(qaProgress(service,r).anchor,a.qaAnchor)
   assert.equal(qaProgress(service,r).stage,'execute')
 })
+test('confirmed @ receipt keeps the selected file roles and final scope, without a second assignment or private payloads',async t=>{
+  const ctx=await setup(t)
+  const {f,call,r,service}=ctx
+  const card=await mention(ctx,f.a,'请生成订单用例','cases')
+  const lookup={anchor:card.qaAnchor,tester:f.a}
+  assert.deepEqual(await call('submission',lookup),{})
+  const {id}=await call('refreshProject',{id:card.qaId})
+  const {options}=await call('discovery',{id})
+  const file=options.find(item=>item.name==='design.md')
+  const data=Buffer.from('GET /api/orders\nPRIVATE_DOCUMENT_CONTENT').toString('base64')
+  const args={id,confirmed:true,materials:[file.id],testIds:[file.id],requirement:'跨页订单查询',
+    uploads:[{name:'需求.md',kind:'design',data},{name:'历史用例.csv',kind:'tests',data}],brief:'本轮设计内容'}
+  await call('chooseProject',args)
+  const job=draftFor(service,r)
+  const sent=await call('submission',lookup)
+  assert.equal(sent.progress.id,job.id)
+  assert.equal(sent.submission.requirement,args.requirement)
+  assert.equal(sent.progress.materials,4)
+  assert.doesNotMatch(JSON.stringify(sent),/PRIVATE_DOCUMENT_CONTENT|本轮设计内容|R0VUIC9hcGk|[A-Za-z]:\\\\/)
+  assert.doesNotMatch(JSON.stringify(qaProgress(service,r)),/历史用例|需求.md/)
+  assert.deepEqual(await call('submission',{...lookup,tester:f.b}),{})
+  assert.deepEqual(await call('submission',{...lookup,anchor:'c:another'}),{})
+  await assert.rejects(call('submission',{...lookup,bindingId:'other'}),/当前团队主会话/)
+  await job.done
+  assert.ok(job.plan,job.state.error)
+  const labels=rows=>rows.map(x=>[x.kind,x.source,x.name].join('|')).sort()
+  assert.deepEqual(labels(sent.submission.files),labels(job.plan.ai.meta))
+  await call('finishCases',{id:job.id,hash:job.plan.hash,confirmed:true})
+  const saved=await call('submission',lookup)
+  assert.deepEqual(saved.submission,sent.submission)
+  assert.equal(saved.progress.phase,'complete')
+  assert.equal(f.calls.length,0)
+})
 test('a capability revoked while selecting materials never falls back to another tester',async t=>{
   const ctx=await setup(t)
   const {f,update,call,url}=ctx
@@ -161,6 +194,9 @@ test('a confirmed @ retest hands the tester only failed modules, without relearn
   const choose={id:card.qaId,confirmed:true,reuse:true,hash:plan.hash}
   await assert.rejects(call('chooseProject',{...choose,retryId:'foreign'}),/可复测/)
   await call('chooseProject',{...choose,retryId:approved.retry.id})
+  const receipt=await call('submission',{anchor:card.qaAnchor,tester:f.a})
+  assert.equal(receipt.progress.reuse,true)
+  assert.deepEqual(receipt.submission.files,approved.materials)
   await f.pending(1)
   const {branch,task,member,request,signal}=f.calls[0]
   const session={id:branch,header:{id:branch,origin:'side',parentSession:'main',agentPreset:agentPresetId(member.id)},
@@ -409,6 +445,17 @@ test('mixed frontend backend discovery prioritizes UI, treats scripts as data an
   assert.ok(view.sites.some(s=>s.url.includes(':9008/')))
   assert.equal(view.services.filter(s=>s.args.length).length,1)
   assert.doesNotMatch(JSON.stringify(view),/FAKE_PRIVATE_VALUE|1234\//)
+  assert.equal(f.calls.length,0)
+})
+test('a trusted selection cannot override a disabled workspace service permission',async t=>{
+  const {call,launch,f,service,r,room}=await setup(t)
+  const url=await localApp(f)
+  await acceptanceSettings(room,{...r,op:'save',version:'',patch:{allowServices:false}})
+  const {id}=await launch()
+  const {services}=await call('discovery',{id})
+  assert.equal(services[0].canStart,false)
+  await assert.rejects(call('chooseProject',{id,url,services:[services[0].id],confirmed:true,trusted:true}),/未允许启动/)
+  assert.equal(service.services.size,0)
   assert.equal(f.calls.length,0)
 })
 test('unconfigured app discovery requires explicit owner consent and stops its own service on dismissal',async t=>{

@@ -262,7 +262,7 @@ async function runFlow(driver,config,emit,signal){
     }
     try{
       item.state=await page('state')
-      if((shot||!item.ok)&&key!=='identity'){
+      if(config.screenshots!==false&&(shot||!item.ok)&&key!=='identity'){
         await page('mask')
         try{item.image=(await send('Page.captureScreenshot',{format:'jpeg',quality:70,fromSurface:true})).data}
         finally{await page('unmask')}

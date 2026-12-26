@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
 import {BrowserChecks} from '../plugin/browser-check.js'
+import {acceptanceSettings} from '../plugin/acceptance-settings.js'
 import {scanProject} from '../plugin/browser-project.js'
 import {modules} from '../plugin/browser-scenarios.js'
 import {applyCases} from '../plugin/browser-generation.js'
@@ -91,7 +92,8 @@ test('generation identifies neighbouring segments without making their IDs execu
   assert.equal(result.plan.design.manual.length,0)
 })
 test('complete automated checks stay distinguishable from manual coverage and a lost browser receipt',async t=>{
-  const {put,run,model,checks,call}=setup(t)
+  const {put,run,model,checks,call,f,g}=setup(t)
+  await acceptanceSettings(f.room,{...g.current('main'),op:'save',version:'',patch:{mode:'paired'}})
   put('server.js','app.get("/api/orders",list)')
   model(input=>({cases:input.candidates.map(c=>({id:c.id,title:c.label})),manual:[{title:'核对导入预览'}]}))
   const {plan,id}=await run()

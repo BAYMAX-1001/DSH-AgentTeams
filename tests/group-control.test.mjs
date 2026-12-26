@@ -588,6 +588,41 @@ test('a verified continuation gets fresh step time without restarting the team b
   assert.equal(f.events.at(-1).kind,'failed')
 })
 
+test('a safe continuation retains the absolute owner-extended total limit across a fresh request',async t=>{
+  const start=1700000000000
+  t.mock.timers.enable({apis:['Date'],now:start})
+  const f=fixture(t)
+  f.db.save({...f.db.profiles().find(p=>p.id===f.team),totalTimeout:20,retries:1},models)
+  let grant,resumed,remaining
+  f.execute=async call=>{
+    const {task,request,meta}=call
+    if(!meta.resume){
+      const failure=acknowledge(f,call)
+      t.mock.timers.tick(18000)
+      grant=await f.room.group.monitor.extend({...f.keys,run:task.run,request,revision:0,minutes:15})
+      t.mock.timers.tick(24000)
+      throw failure
+    }
+    meta.checkResume()
+    acknowledge(f,call)
+    resumed=currentDeadline(task.run,request)
+    t.mock.timers.tick(grant.deadlineAt-Date.now()-1)
+    remaining=meta.deadline.remaining()
+    t.mock.timers.tick(1)
+    // Returning at the exact extended limit must not commit a late delivery.
+  }
+  const job=await f.post(),result=await f.wait(job)
+  assert.equal(grant.deadlineAt,start+920000)
+  assert.equal(f.calls.length,2)
+  assert.notEqual(f.calls[0].request,f.calls[1].request)
+  assert.equal(resumed.reason,'total')
+  assert.equal(resumed.deadline,grant.deadlineAt)
+  assert.equal(remaining,1)
+  assert.equal(result.status,'blocked')
+  assert.equal(f.db.get('SELECT error FROM work_times WHERE run=?',job.run).error,'团队分工总超时（920 秒）')
+  assert.equal(result.messages.filter(m=>m.kind==='reply').length,0)
+})
+
 test('a recovered group cannot start a new attempt beyond its persisted assignment limit',async t=>{
   const f=timedGroup(t,{totalTimeout:50},{totalTimeout:15})
   f.flow.runtime.inspectRequest=()=>{throw Error('must not inspect an expired assignment')}

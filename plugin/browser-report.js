@@ -16,9 +16,9 @@ export async function writePlan(base,run,index){
 }
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const clean=s=>String(s??'').replace(/[\r\n<>\x60[\]]/g,' ')
-export async function report(base,run){
+export async function report(base,run,store){
   const dir=join(base,'browser-reports',run.id)
-  await mkdir(dir,{recursive:true})
+  if(!store)await mkdir(dir,{recursive:true})
   const {id,plan,mode,url,reason,rounds,started,status,note}=run
   const summary=[['入口',url],['触发',reason],['浏览器',mode==='paired'?'已配对 Chrome':'隔离 Chrome'],['时间',started],['计划',plan.titles.join(' → ')],['变更',plan.changed.join('、')||'手动回归'],['代码指纹',plan.hash],['说明',note]]
   if(run.profile){
@@ -81,7 +81,7 @@ export async function report(base,run){
       const requests=item.requests.map(r=>r.method+' '+r.path+' · '+r.status).join(' / ')
       md+='\n### '+title+'\n\n'+clean(item.error||requests)+'\n\n~~~json\n'+data.replaceAll('~~~','\\u007e\\u007e\\u007e')+'\n~~~\n'
       html+='<article><h3 class="'+(item.ok?'':'fail')+'">'+esc(title)+'</h3><b class="fail">'+esc(item.error)+'</b><p>'+esc(requests)+'</p><details><summary>页面状态与脱敏接口记录</summary><pre>'+esc(data)+'</pre></details>'
-      if(item.image){
+      if(item.image&&!store){
         await writeFile(join(dir,filename),Buffer.from(item.image,'base64'))
         const src='data:image/jpeg;base64,'+item.image
         html+='<img alt="'+esc(title)+'" src="'+src+'">'
@@ -90,6 +90,9 @@ export async function report(base,run){
       html+='</article>'
     }
   }
+  if(store)return store({'report.md':md,'report.html':html+'</html>',
+    'evidence.json':JSON.stringify(run,(key,v)=>key==='image'?undefined:v,2),
+    'cases.md':casesMarkdown(plan),'design.md':designMarkdown(plan)})
   await Promise.all([writeFile(join(dir,'report.md'),md),writeFile(join(dir,'report.html'),html+'</html>'),
     writeFile(join(dir,'evidence.json'),JSON.stringify(run,(key,v)=>key==='image'?undefined:v,2))])
   return dir

@@ -1,4 +1,5 @@
 import {redact} from './team-generation.js'
+import {field} from './store.js'
 
 // One small journal per submission. No uploaded bytes, model output, command
 // arguments or unredacted feedback belong in the room's polling snapshots.
@@ -12,7 +13,12 @@ function store(browser){
   if(!initialized.has(db)){
     db.db.exec(`CREATE TABLE IF NOT EXISTS qa_progress(
       scope TEXT NOT NULL,id TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(scope,id)
-    )`)
+    );
+    CREATE TABLE IF NOT EXISTS qa_submissions(
+      scope TEXT NOT NULL, id TEXT NOT NULL, anchor TEXT NOT NULL, tester TEXT NOT NULL,
+      content TEXT NOT NULL, PRIMARY KEY(scope,id)
+    );
+    CREATE INDEX IF NOT EXISTS qa_submissions_command ON qa_submissions(scope,anchor,tester)`)
     initialized.add(db)
   }
   return db
@@ -24,6 +30,27 @@ function get(browser,r,id){
 function put(browser,r,item){
   store(browser).sql('INSERT INTO qa_progress VALUES(?,?,?) ON CONFLICT(scope,id) DO UPDATE SET content=excluded.content',
     scope(r),item.id,JSON.stringify(item))
+}
+// Keep attachment labels out of room polling. Only the originating command
+// can request its confirmed list, even after it leaves the recent 16 tasks.
+const display=value=>redact(value||'').replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,' ')
+  .replace(/^(?:[a-z]:[\\/]|[\\/]).*[\\/]/i,'')
+function remember(browser,r,id,options){
+  if(!options.submission)return {}
+  const {repo,files,automaticDesign}=options.submission
+  const summary={repo:display(repo),requirement:redact(options.requirement||''),automaticDesign,
+    files:files.map(({name,source,kind})=>({name:display(name),source:display(source),kind}))}
+  store(browser).sql('INSERT OR IGNORE INTO qa_submissions VALUES(?,?,?,?,?)',
+    scope(r),id,options.anchor,options.tester,JSON.stringify(summary))
+  return {submitted:true,materials:summary.files.length}
+}
+export function qaSubmission(browser,r,p){
+  const row=store(browser).get(`SELECT a.content,p.content AS progress FROM qa_submissions a
+    JOIN qa_progress p ON p.scope=a.scope AND p.id=a.id
+    WHERE a.scope=? AND a.anchor=? AND a.tester=? ORDER BY a.rowid DESC LIMIT 1`,
+    scope(r),field(p.anchor,182),field(p.tester,128))
+  if(!row)return {}
+  return {submission:JSON.parse(row.content),progress:present(browser,r,JSON.parse(row.progress))}
 }
 function base(id,options){
   return {id,anchor:options.anchor,name:clip(options.name),tester:options.tester,requirement:clip(options.requirement),
@@ -42,7 +69,8 @@ function updateDraft(row,job){
 export function trackQa(browser,r,job,options={}){
   const {launch}=job
   const row=get(browser,r,job.id)||{...base(job.id,{...options,name:launch.name,tester:launch.config.tester,
-    requirement:launch.config.requirement}),phase:'generate',preparation:launch.run,materials:launch.materials?.length||0}
+    requirement:launch.config.requirement}),phase:'generate',preparation:launch.run,materials:launch.materials?.length||0,
+    ...remember(browser,r,job.id,options)}
   const adjusting=!!job.revising
   put(browser,r,adjusting?{...row,phase:'revise'}:updateDraft(row,job))
   const done=job.done
@@ -56,7 +84,7 @@ export function dispatchQa(browser,r,id,run,options={}){
   const project=browser.project(projectKey(r))
   const existing=get(browser,r,id)
   if(existing?.run)return
-  const row=existing||{...base(id,options),reuse:true,
+  const row=existing||{...base(id,options),reuse:true,...remember(browser,r,id,options),
     automatic:project?.approved?.design.cases.length,manual:project?.approved?.design.manual?.length||0}
   if(!run){
     put(browser,r,{...row,phase:'failure',issue:clip(options.error||'未取得执行任务，请重新核对。')})

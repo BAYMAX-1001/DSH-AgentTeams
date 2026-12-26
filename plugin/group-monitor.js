@@ -1,7 +1,7 @@
 import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
 import {ExecutionLog} from './execution-log.js'
-import {markDeadlineProgress} from './deadline.js'
+import {extendDeadline,markDeadlineProgress} from './deadline.js'
 import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
 
@@ -143,7 +143,7 @@ export class GroupMonitor{
   decorate(data){
     if(!data.projects.length)return
     const args=[data.sessionId,data.team]
-    const attachLog=this.log.views(...args)
+    const attachLog=this.log.views(...args,data.bindingId)
     const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
     const projects=new Map(data.projects.map(p=>[p.run,p]))
     const decisions=new Map(),previous=new Map()
@@ -241,6 +241,8 @@ export class GroupMonitor{
     if(run)need(visible.length,'本群找不到该任务号')
     for(const p of visible){
       const x=p.execution
+      // The model cannot grant itself extra time or see Web control tickets.
+      if(x.monitor)delete x.monitor.extension
       if(!x.quality&&p.workflow&&this.group.quality){
         const q=this.group.quality.result(p.run)
         if(q)x.quality={status:q.status,label:short(q.label),issue:short(q.issues?.[0])}
@@ -263,6 +265,29 @@ export class GroupMonitor{
   service(){return this.ctx.get?this.ctx.get('compaction'):this.ctx.compaction}
   // Owner Web endpoints only. They are never injected into a prompt, the
   // per-session cache, an export or the model's group_status tool.
+  async extend(p){
+    const sid=field(p.session,128),run=field(p.run,128),request=field(p.request,128)
+    need([15,30,60].includes(p.minutes)&&count(p.revision)!==null,'请选择延长 15、30 或 60 分钟')
+    const source=await this.room.workspace.checkSource(sid)
+    need(source.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
+    const {session}=await this.room.sessions.check(sid,p.team)
+    const root=this.group.current(sid,p.bindingId)
+    need(!this.stop.signal.aborted&&root.team===p.team&&this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
+    const row=this.group.control.row(sid,run)
+    const ended='本轮执行已结束或已换轮，请刷新查看当前状态。已超时的分工请先核对执行结果。'
+    need(row&&row.team===p.team&&row.status==='running'&&!this.group.control.isStopped(sid,run),ended)
+    const snap=this.db.snapshot(row.team),member=snap.agents.find(m=>m.id===row.member)
+    need(member?.enabled,stale)
+    const reason=gate(this.db,snap,member)
+    need(!reason,reason)
+    const receipt=this.group.control.receipt(row,snap)
+    need(receipt.request===request&&!receipt.nextRun&&receipt.actions.includes('stop')&&
+      this.db.get("SELECT 1 FROM stages WHERE run=? AND request=? AND agent=? AND state='running'",run,request,row.member),ended)
+    const grant=extendDeadline(run,request,p.revision,p.minutes)
+    need(grant,'当前时限已变化或已到期，请刷新后核对，未重复延长。')
+    audit(this.db,row.thread,'用户','延长分工时限',member.name+' · '+p.minutes+' 分钟 · '+new Date(grant.deadlineAt).toISOString())
+    return grant
+  }
   async overview(p){
     const offset=offsetOf(p),history=p.history===true
     const origin=await this.room.workspace.checkSource(field(p.session,128))

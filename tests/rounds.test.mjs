@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {mkdirSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
 
 const action=(id,member,phase='A',after=[])=>({id,task:'核查 '+id,member,phase,after})
@@ -21,6 +23,243 @@ function scenario(t){
   }
   return {f,plan,start,act,change,history,finish}
 }
+
+function followScenario(t){
+  const s=scenario(t),{f,change}=s
+  const view=async()=>{
+    const data={kind:'team',active:true,canPost:true,sessionId:'main',bindingId:f.room.workspace.route('main').bindingId,team:f.team,projects:[]}
+    await f.room.group.decorate(data)
+    return data.workflows[0]
+  }
+  // This fixture installs the group tools without the global user/message hook.
+  const observe=m=>f.room.group.workflow.focus.observe(f.ctx.sessions.get('main'),m)
+  const post=async(id,text,reply='已记录')=>{
+    f.user(id,text)
+    const message=f.events.at(-1).data
+    observe(message)
+    await f.end(reply)
+    return message
+  }
+  const focus=async()=>(await view()).focus
+  const accept=({phase,revision,stamp})=>change('acceptStep',{phase,revision,stamp})
+  const links=async()=>(await view()).turns?.map(t=>[t.phase,t.source])||[]
+  return {...s,view,observe,post,focus,accept,links}
+}
+
+test('continuous follow-up requires a fresh acceptance and an explicit command for each phase through archive',async t=>{
+  const {f,plan,finish,change,history,view,observe,post,focus,accept,links}=followScenario(t)
+  f.user('goal','请按阶段实现导出')
+  const result=await f.call('group_plan',{op:'draft',goal:'导出记录',tasks:[
+    {...action('analyse','甲'),phaseTitle:'需求确认'},
+    {...action('develop','乙','B',['analyse']),phaseTitle:'开发'},
+    {...action('verify','甲','C',['develop']),phaseTitle:'测试'}
+  ]})
+  assert.ok(result.automatic&&result.stepwise)
+  observe(f.events.at(-1).data)
+  await f.end('已按阶段开始核对')
+  assert.equal(plan().anchor,'u:goal')
+  const initial=await focus()
+  assert.equal(initial.phase,'A')
+  assert.equal(initial.ready,false)
+  await assert.rejects(accept(initial))
+  await finish(['analyse'])
+  assert.equal(plan().tasks[1].run,undefined)
+  f.user('early','开始开发')
+  observe(f.events.at(-1).data)
+  await assert.rejects(f.send([{member:'乙',task:'重复派发开发'}]),/确认/)
+  await f.end('尚未确认')
+  assert.match((await focus()).notice,/确认/)
+  assert.equal(f.calls.length,1)
+  const first=await post('scope','只导出已选记录','已核对导出范围')
+  observe(first)
+  const before=await focus()
+  await post('format','改为 CSV 文件','已核对格式')
+  const review=await focus()
+  assert.ok(review.ready&&!review.accepted)
+  assert.ok(review.keys.includes('u:scope')&&review.keys.includes('u:format'))
+  assert.equal(review.keys.filter(k=>k.startsWith('a:')).length,2)
+  assert.deepEqual(review.next.map(n=>n.id),['B'])
+  await assert.rejects(accept(before))
+  await assert.rejects(accept({...review,stamp:before.stamp}))
+  await assert.rejects(change('followStep',{phase:'B',revision:review.revision}))
+  await accept(review)
+  assert.equal((await focus()).accepted,true)
+  await post('unrelated','新问题：下周天气')
+  assert.equal((await focus()).accepted,true)
+  await post('skip','开始测试')
+  assert.equal((await focus()).phase,'A')
+  assert.equal(f.calls.length,1)
+  await post('extra','还要导出表头')
+  assert.equal((await focus()).accepted,false)
+  await post('stale','开始开发')
+  assert.equal(f.calls.length,1)
+  await accept(await focus())
+  await f.restart()
+  assert.equal((await focus()).accepted,true)
+  assert.equal(f.calls.length,1)
+  const develop=await post('develop','开始开发')
+  observe(develop)
+  await f.pending(2)
+  assert.equal((await focus()).phase,'B')
+  assert.equal((await focus()).accepted,false)
+  assert.match(f.calls[1].prompt,/只导出已选记录.*改为 CSV 文件.*还要导出表头/s)
+  assert.doesNotMatch(f.calls[1].prompt,/下周天气/)
+  assert.doesNotMatch(f.room.group.workflow.prompt(plan().tasks[1].run,false),/只导出已选记录/)
+  await finish(['develop'])
+  await post('dev-note','补充字段说明')
+  await post('test-early','开始测试')
+  assert.equal(f.calls.length,2)
+  await accept(await focus())
+  assert.equal(f.calls.length,2)
+  await post('test','开始测试')
+  await f.pending(3)
+  assert.equal((await focus()).phase,'C')
+  assert.match(f.calls[2].prompt,/补充字段说明/)
+  await finish(['verify'])
+  assert.equal(plan().state,'done')
+  await post('archive-early','进行归档')
+  assert.equal((await focus()).following,true)
+  await post('test-note','补充测试结论')
+  await accept(await focus())
+  await post('archive','进行归档')
+  assert.equal((await focus()).following,false)
+  assert.match((await focus()).notice,/已归档/)
+  await assert.rejects(change('followStep',{phase:'C',revision:(await focus()).revision}))
+  await assert.rejects(change('pauseStep',{phase:'C',revision:(await focus()).revision}),/归档/)
+  await assert.rejects(change('unlinkTurn',{phase:'C',source:'u:test-note'}),/归档/)
+  await post('after','另查一个问题')
+  assert.deepEqual(await links(),[['A','u:scope'],['A','u:format'],['A','u:extra'],['B','u:dev-note'],['C','u:test-note']])
+  assert.deepEqual((await view()).phaseTimes.map(t=>[t.phase,t.round]),[['A',1],['B',1],['C',1]])
+  assert.equal((await history()).rounds.length,1)
+  assert.equal(f.calls.length,3)
+})
+
+for(const stopped of [true,false])test((stopped?'stopped':'failed')+' attempts survive restart and cannot release the next phase',async t=>{
+  const {f,plan,act,focus,accept,post,history}=followScenario(t)
+  const draft=await act('draft',{goal:'核对范围',tasks:[action('inspect',f.a),action('code',f.b,'B',['inspect'])]})
+  await act('confirm',{...draft,stepwise:true})
+  const [job]=plan().tasks
+  if(stopped){
+    await f.act(job,'stop')
+    await f.wait(job)
+  }else await f.deliver(job,new Error('模拟执行失败'))
+  const status=plan().tasks[0].status
+  assert.equal(status,stopped?'interrupted':'blocked')
+  await f.restart()
+  const review=await focus()
+  assert.equal(review.ready,false)
+  await assert.rejects(accept(review))
+  await post('retry','进入步骤 B')
+  assert.equal((await focus()).phase,'A')
+  const [original]=(await history()).rounds[0].tasks
+  assert.deepEqual([original.run,original.status],[job.run,status])
+  assert.equal(plan().tasks[1].run,undefined)
+  assert.equal(f.calls.length,1)
+})
+
+test('workers in a plan delegated during clarification hold the original phase until they finish',async t=>{
+  const {f,act,plan,finish,observe}=followScenario(t)
+  const draft=await act('draft',{goal:'验收前补充核对',tasks:[action('analyse',f.a),action('code',f.b,'B',['analyse'])]})
+  await act('confirm',{...draft,stepwise:true})
+  const main=plan()
+  await finish(['analyse'])
+  const view=async()=> (await f.room.sessionInfo('main')).workflows.find(w=>w.id===main.id).focus
+  assert.equal((await view()).ready,true)
+  f.user('extra','补查两份资料')
+  observe(f.events.at(-1).data)
+  await f.call('group_plan',{op:'draft',goal:'核对资料',tasks:[action('one','甲'),action('two','乙')]})
+  await f.end('两份资料已派发')
+  await f.pending(3)
+  const child=f.room.group.workflow.list('main',f.team).find(w=>w.anchor==='u:extra')
+  const review=await view()
+  assert.equal(review.ready,false)
+  await assert.rejects(act('acceptStep',{id:main.id,version:main.version,phase:'A',stamp:review.stamp,revision:review.revision}))
+  await f.deliver(child.tasks[0],'第一份完成')
+  assert.equal((await view()).ready,false)
+  await f.deliver(child.tasks[1],'第二份完成')
+  assert.equal((await view()).ready,true)
+})
+
+test('explicit stepwise plans recheck the actual reviewed file before accepting or starting development',async t=>{
+  const {f,plan,act,focus,accept,post}=followScenario(t)
+  const draft=await act('draft',{goal:'核对范围',tasks:[action('inspect',f.a),{...action('code',f.b,'B',['inspect']),phaseTitle:'开发'}]})
+  await act('confirm',{...draft,stepwise:true})
+  const [task]=plan().tasks
+  const dir=join(f.db.base,'workspaces','teams',f.team,task.thread,'deliverables')
+  mkdirSync(dir,{recursive:true})
+  const file=join(dir,'scope.md')
+  writeFileSync(file,'已核对的范围')
+  await f.deliver(task,'验收文件 deliverables/scope.md')
+  assert.equal(plan().tasks[0].versions[0].files[0].name,'scope.md')
+  const review=await focus()
+  writeFileSync(file,'未经核对的范围')
+  await assert.rejects(accept(review))
+  writeFileSync(file,'已核对的范围')
+  await accept(await focus())
+  writeFileSync(file,'再次改动')
+  await post('changed','开始开发')
+  assert.equal((await focus()).phase,'A')
+  assert.equal((await focus()).accepted,false)
+  assert.equal(plan().tasks[1].run,undefined)
+  assert.equal(f.calls.length,1)
+})
+
+test('pausing follow-up excludes unrelated turns and manual corrections survive restart without dispatch',async t=>{
+  const {f,plan,start,change,finish,view,focus,post,observe,links}=followScenario(t)
+  await start([action('analyse',f.a),action('develop',f.b,'B',['analyse'])])
+  await finish(['analyse','develop'])
+  const initial=await view(),before=f.calls.length
+  assert.equal(initial.focus,undefined)
+  await change('followStep',{phase:'A',revision:0})
+  f.user('clarify','再核对异常现象')
+  const message=f.events.at(-1).data
+  observe(message)
+  assert.match(f.room.group.leaderContext(f.ctx.sessions.get('main')),/核查 analyse/)
+  await f.end('确认异常现象')
+  await post('other','新任务：再核对异常现象')
+  await post('separate','另一个问题：什么时候出发')
+  await post('append','【追加 #123】补充另一项工作')
+  await change('pauseStep',{phase:'A',revision:(await focus()).revision})
+  await post('bad','暂停跟进期间另问')
+  assert.deepEqual(await links(),[['A','u:clarify']])
+  await change('followStep',{phase:'A',revision:(await focus()).revision})
+  assert.equal((await focus()).following,true)
+  await change('linkTurn',{phase:'B',source:'u:other'})
+  await assert.rejects(change('linkTurn',{phase:'A',source:'u:other'}))
+  await assert.rejects(change('linkTurn',{phase:'A',source:'u:ghost'}))
+  await assert.rejects(change('linkTurn',{phase:'Z',source:'u:bad'}))
+  await assert.rejects(change('unlinkTurn',{phase:'B',source:'u:clarify'}))
+  await assert.rejects(change('linkTurn',{phase:'B',source:'u:bad',bindingId:'other'}))
+  assert.equal(plan().version,initial.version)
+  await f.restart()
+  assert.deepEqual(await links(),[['A','u:clarify'],['B','u:other']])
+  await change('unlinkTurn',{phase:'A',source:'u:clarify'})
+  observe(message)
+  assert.deepEqual(await links(),[['B','u:other']])
+  await change('linkTurn',{phase:'B',source:'u:clarify'})
+  assert.deepEqual(await links(),[['B','u:clarify'],['B','u:other']])
+  assert.equal(f.calls.length,before)
+})
+
+test('discarded legacy plans use their last draft snapshot only in the owning session history',async t=>{
+  const {f,plan,act,change}=scenario(t)
+  await act('draft',{goal:'不执行',tasks:[action('inspect',f.a)]})
+  const w=plan()
+  await change('discard')
+  assert.equal(plan(),undefined)
+  await f.restart()
+  const data={sessionId:'main',team:f.team,bindingId:f.room.workspace.route('main').bindingId,group:[],projects:[]}
+  f.room.group.workflow.decorate(data)
+  assert.equal(data.workflows.length,0)
+  assert.equal(data.archivedPlans[0].tasks[0].task,'核查 inspect')
+  assert.equal(data.archivedPlans[0].archived,true)
+  assert.equal(data.archivedPlans[0].id,w.id)
+  const other={...data,bindingId:'other',archivedPlans:undefined}
+  f.room.group.workflow.decorate(other)
+  assert.equal(other.archivedPlans,undefined)
+  await assert.rejects(act('confirm',{id:w.id,version:w.version+1}))
+  assert.equal(f.calls.length,0)
+})
 
 test('one round per approved batch, including concurrent members and delayed joins, never per draft edit',async t=>{
   const {f,plan,act,change,history,finish}=scenario(t)

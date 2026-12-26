@@ -1,4 +1,5 @@
 import {need,field} from './store.js'
+import {permitsApproval} from './acceptance-settings.js'
 import {testDesigner,redact} from './team-generation.js'
 import {acceptanceReview} from './workspace-knowledge.js'
 
@@ -28,7 +29,7 @@ export function installAcceptance(room,browser){
       version:run.plan?.hash,mode:run.mode,tester:project.config.tester,coverage:last?.coverage,diagnosis:run.diagnosis?.label,
       cleanup:last?.uncertain||last?.remaining?.length?'需人工核对':last?.uncertain===false&&last.remaining?.length===0?'已核实无遗留':'未核实'}
     room.db.sql('INSERT OR REPLACE INTO qa_deliveries VALUES(?,?,?,?,?,?)',run.id,scopeOf(r),r.session,r.bindingId,Date.now(),JSON.stringify(entry))
-    if(project.config.autoLearn!==false)acceptanceReview(room.db,r,project.config,run)
+    if(project.config.autoLearn!==false&&project.config.permissions?.allowReports!==false)acceptanceReview(room.db,r,project.config,run)
   }
 }
 
@@ -50,6 +51,7 @@ export async function acceptanceLibrary(room,p){
 }
 
 export function testerAuthorized(room,r,project){
+  if(!permitsApproval(room,r,project.config))return false
   if(!project?.config.tester)return true
   try{
     const a=testDesigner(room,r,project.config.tester)

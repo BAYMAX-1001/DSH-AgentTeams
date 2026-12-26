@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto'
 import {testerAuthorized} from './acceptance-agent.js'
+import {limitSuite,permissionsOf,approvalFor,permitsApproval} from './acceptance-settings.js'
 import {launchAction} from './acceptance-launch.js'
-import {runQa} from './acceptance-progress.js'
+import {runQa,qaSubmission} from './acceptance-progress.js'
 import {stopServices,serviceKey} from './acceptance-services.js'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -35,7 +36,7 @@ const executionTag=()=>'AT-'+randomUUID().replaceAll('-','').slice(0,12)
 // cleanup identity and timeout. Never advance without a clean receipt.
 export async function executeSuite(execute,config,signal,begin,record){
   const suite=config.suite
-  const width=suite.length>96?16:96
+  const width=config.mode==='paired'?1:suite.length>96?16:96
   if(suite.length>width){
     for(const r of suite)for(const path of [r.list,r.detail,r.create,r.edit,r.delete])
       if(path)validateTarget(config.url,path.replace(/\/:id$/,''))
@@ -49,11 +50,14 @@ export async function executeSuite(execute,config,signal,begin,record){
     const result=await execute(scope,item=>{
       received++;failed||=!item.ok
       record(suite.length>width?{...item,batchTag:tag}:item)
-    },AbortSignal.any([signal,AbortSignal.timeout(120000)]))
+    },AbortSignal.any([signal,AbortSignal.timeout(browserBatchTimeout(part))]))
     need(received,'未收到浏览器执行回执')
     if(offset+width>=suite.length||failed||result.failure||result.uncertain!==false||
       !Array.isArray(result.remaining)||result.remaining.length)return result
   }
+}
+export function browserBatchTimeout(part){
+  return Math.min(3600,120+part.reduce((seconds,r)=>seconds+15+(r.ops?.length||0)*12+(r.ops?.includes('page')?90:0),0))*1000
 }
 const active=(r,key)=>r?.kind==='team'&&r.active&&!r.pending&&!r.denied&&!r.archived&&keyOf(r)===key
 const note=e=>e?.name==='AbortError'?'已停止，请核对本轮测试数据':String(e?.message||'测试中断').slice(0,180)
@@ -98,6 +102,7 @@ export class BrowserChecks{
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_reviews(path TEXT PRIMARY KEY,home TEXT,target TEXT,text TEXT,updated INTEGER)')
     this.jobs=new Map();this.stable=new Map()
     this.db.db.exec('CREATE TABLE IF NOT EXISTS browser_projects(scope TEXT PRIMARY KEY,content TEXT NOT NULL);'+
+      'CREATE TABLE IF NOT EXISTS browser_report_text(id TEXT,name TEXT,content TEXT,PRIMARY KEY(id,name));'+
       'CREATE TABLE IF NOT EXISTS browser_checks(id TEXT PRIMARY KEY,scope TEXT,summary TEXT NOT NULL)')
     initTraces(this.db)
   }
@@ -123,6 +128,7 @@ export class BrowserChecks{
   async handle(p){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
+    if(p.op==='submission')return qaSubmission(this,r,p)
     if(['readiness','launch','finishCases','acceptDraft','reviseDraft','restoreDraft','dismissDraft','discovery','refreshProject','designDraft','designState','materialText','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
@@ -162,7 +168,8 @@ export class BrowserChecks{
       }
       const row=traceRow(this.db,key,r,p.id)
       need(row.design&&['report.html','report.md','evidence.json','design.md','cases.md'].includes(p.name),'该报告不可用，请查看步骤回执')
-      return {text:await readFile(join(this.db.base,'browser-reports',row.id,p.name),'utf8')}
+      const saved=this.db.get('SELECT content AS text FROM browser_report_text WHERE id=? AND name=?',row.id,p.name)
+      return saved||{text:await readFile(join(this.db.base,'browser-reports',row.id,p.name),'utf8')}
     }
     if(p.op==='stop')job?.ctrl.abort()
     if(p.op==='scan'){
@@ -181,6 +188,11 @@ export class BrowserChecks{
       if(p.op==='save'){
         need(p.confirmed===true,'请核对测试目标和写入范围')
         const config=settings(p.config)
+        Object.assign(config,approvalFor(this.room,r,p.settingsVersion))
+        if(!config.permissions.allowCreate||!config.permissions.allowDelete)config.profile.access='read'
+        need(config.mode!=='paired'||config.permissions.allowScreenshots&&config.permissions.allowReports,
+          '当前配对助手需要截图及报告文件权限，请切换到隔离浏览器')
+        need(permitsApproval(this.room,r,config),'当前工作区未允许使用配对登录态')
         need(config.mode!=='paired'||!guarded(config.profile)||bridge()?.profileVersion===1,
           '当前配对助手不支持角色和页面预检，请使用隔离 Chrome 或取消这些检查')
         if(config.repairRun){
@@ -202,6 +214,7 @@ export class BrowserChecks{
         need(locations(this.room,r,old).locationVersion===selection.locationVersion,'项目位置已变化，请重新确认用例')
         need(!plan.review&&plan.hash===p.hash&&(plan.count>0||plan.ai?.mode==='homepage'),'代码或需求已变化，请重新扫描并核对用例')
         const live=this.project(key)
+        need(permitsApproval(this.room,r,config),'验收权限已变化，请重新确认')
         need(!this.jobs.has(key)&&!live?.barrier&&live?.version===old?.version&&active(this.room.workspace.route(p.session),key),'状态已变化，请刷新')
         suiteFor(plan,config.profile)
         const resources=resourcesFor(this.room,r)
@@ -264,7 +277,7 @@ export class BrowserChecks{
       const r=this.room.workspace.route(session)
       try{
         if(!testerAuthorized(this.room,r,project)){
-          this.stable.set(key,{text:'测试成员已变更，请重新生成并确认用例'})
+          this.stable.set(key,{text:'测试成员或验收权限已变更，请重新生成并确认用例'})
           continue
         }
         const scan=await scanApproved(this.room,r,project,project.baseline)
@@ -319,6 +332,9 @@ export class BrowserChecks{
   async perform(key,project,r,job,reason,day){
     const {session,config}=project,signal=job.ctrl.signal
     const profile=testProfile(config.profile)
+    const permissions=permissionsOf(config.permissions)
+    const screenshots=permissions.allowScreenshots&&permissions.allowReports
+    if(!permissions.allowCreate||!permissions.allowDelete)profile.access='read'
     const run={id:job.id,started:new Date().toISOString(),mode:config.mode,url:config.url,reason,rounds:[],note:'',status:'未通过',
       session,bindingId:r.bindingId,workspaceId:r.workspaceId,sourceId:job.retry?.id,selected:job.retry?.roots}
     const trace=job.trace=new BrowserTrace(this.db,key,run,project.version)
@@ -330,7 +346,10 @@ export class BrowserChecks{
     run.profile={environment:profile.environment,access:profile.access,identity:!!profile.role,
       entry:!!profile.entry,assertion:!!profile.expected,pageVersion:profile.pageVersion}
     const persist=async()=>{
-      await report(this.db.base,run)
+      await report(this.db.base,run,permissions.allowReports?null:files=>this.db.tx(()=>{
+        for(const [name,text] of Object.entries(files))
+          this.db.sql('INSERT OR REPLACE INTO browser_report_text VALUES(?,?,?)',run.id,name,text)
+      }))
       trace.summary.design=true
       trace.flush()
     }
@@ -346,29 +365,33 @@ export class BrowserChecks{
         run.note=''
         const round={tag:executionTag(),items:[],hash:scan.plan.hash,developmentRun:target,plan:scan.plan}
         run.rounds.push(round)
-        await writePlan(this.db.base,run,i)
+        if(permissions.allowReports)await writePlan(this.db.base,run,i)
         if(scan.plan.review||job.retry&&job.retry.hash!==scan.plan.hash||contracts(scan.plan.design).some(k=>!project.contracts.includes(k))){
           run.note='接口范围或已选仓库资料已变化，请重新生成并确认用例'
           run.review=true;break
         }
         check()
         job.status=i?'第 '+i+' 次复测':'执行中'
-        const {suite,focus}=scopedSuite(scan.plan,profile,run.selected)
+        const {suite:requested,focus}=scopedSuite(scan.plan,profile,run.selected)
+        const suite=limitSuite(requested,permissions)
         trace.begin(round,suite,profile)
         const writable=suite.some(r=>r.write)
         const hints=Object.fromEntries(suite.map(x=>[x.root,memory[x.root]?.locators||{}]))
         const result=await executeSuite(this.execute.bind(this),{url:config.url,suite,memory:hints,goal:scan.plan.design.goal,mode:config.mode,profile,
-          ids:config.ids,tag:round.tag,team:r.team,session},signal,tag=>{
+          ids:config.ids,tag:round.tag,team:r.team,session,screenshots},signal,tag=>{
           check()
           if(scan.plan.ai?.revision)need(liveModuleRevision(this.room,r,scan.index)===scan.plan.ai.revision,'验收模块已变化，请重新生成')
           need(workspaceResourceRevision(this.room,r)===(project.resourceRevision||''),'项目资源设置已变更，请重新生成')
           round.tag=tag
-          if(suite.length>96)(round.batchTags??=[]).push(tag)
+          if(suite.length>96||config.mode==='paired'&&suite.length>1)(round.batchTags??=[]).push(tag)
           if(writable){
             barrier={tag,id:run.id,started:run.started,stage:'准备测试',round:i+1}
             this.save(key,{...project,paused:true,barrier})
           }
         },item=>{
+          item={...item}
+          if(!screenshots)delete item.image
+          if(!permissions.allowEvidence)item.requests=[]
           round.items.push(item);job.status='已记录 · '+item.label
           trace.record(item,round.items.length-1)
           if(barrier&&this.current(key,project)){
@@ -376,10 +399,15 @@ export class BrowserChecks{
             this.save(key,{...project,paused:true,barrier})
           }
         })
-        Object.assign(round,result)
+        // Only emitted steps have passed the storage permission checks.
+        // A bridge summary may echo raw steps, requests or screenshots.
+        const {failure,remaining,uncertain}=result
+        Object.assign(round,{failure,remaining,uncertain})
         check()
         need(round.items.length,'未收到浏览器执行回执')
         round.coverage=coverage(focus,profile,round.items)
+        if(profile.access!=='read'&&!permissions.allowEdit&&requested.some(t=>t.ops?.includes('edit')))
+          round.coverage.manual.push('未授权修改本轮记录，未执行修改校验')
         if(writable&&(!Array.isArray(result.remaining)||result.uncertain!==false||result.remaining.length||
           round.items.some(it=>!it.ok&&['cleanup','api-cleanup'].includes(it.key)))){
           const verified=round.items.find(it=>it.key==='api-reconcile')
@@ -391,7 +419,7 @@ export class BrowserChecks{
         barrier=null
         trace.assess(round,focus,profile)
         if(config.autoLearn!==false){
-          review(this.db,r,config,run,round,i,memory)
+          if(permissions.allowReports)review(this.db,r,config,run,round,i,memory)
           remember(memory,round.items)
           writeControls(this.db,r,config,memory)
         }

@@ -35,7 +35,7 @@ export const mock=http.createServer(async(req,res)=>{
   if(JSON.stringify(input.messages).includes('QUEUE-CANCEL-11'))cancelledDispatched=true
   if(JSON.stringify(input.messages).includes('QUEUE-HOLD-11')){
     waitingProjects++
-    await Promise.race([queueWaiter.promise,new Promise(r=>setTimeout(r,15000).unref())])
+    await Promise.race([queueWaiter.promise,new Promise(r=>setTimeout(r,process.argv.includes('--extend77')?40000:15000).unref())])
     waitingProjects--
   }
   const recent=JSON.stringify(input.messages)
@@ -196,7 +196,9 @@ export const mock=http.createServer(async(req,res)=>{
     manual:qa.review?.feedback.includes('跨页导出')?[{title:'跨页导出',steps:['勾选两页数据后导出'],expected:'导出结果覆盖两页且不重复'}]:[]
   })
   const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
-  const summary=revision?JSON.stringify({summary:'补充双人核对并收拢',tasks:[
+  const summary=recent.includes('你是独立的需求审查智能体')?JSON.stringify({risks:[
+    {step:'Task0',issue:'订单筛选范围待确认',basis:'缺少跨页范围',suggestion:'明确是否包含其他页'}]}):
+    revision?JSON.stringify({summary:'补充双人核对并收拢',tasks:[
     {id:'C1',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对订单数',member:revision.members[0]},
     {id:'C2',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C'],task:'核对导出文件',member:revision.members[1]},
     {id:'C3',phase:'C',phaseTitle:'汇总并验证修复结果',after:['C1','C2'],task:'整理差异',member:revision.members[0],acceptance:['列明每项差异']}
@@ -250,7 +252,16 @@ export const mock=http.createServer(async(req,res)=>{
   }
   if(invoke62)return call(...invoke62)
   if(invoke44)return call(...invoke44)
-  if(!reply44&&ask41&&!reply41)return call('group_mention',{tasks:[{member:'报告作者',task:'WORK41-'+ask41[1]}]})
+  if(!reply44&&ask41&&!reply41){
+    const task=ask41[1]==='B'&&process.argv.includes('--conversation58')?[
+      '### 核对订单导出','',
+      '请检查 **跨页导出** 的数据是否完整。','',
+      '1. 先按日期筛选订单。','2. 对比列表总数和导出行数。','',
+      '| 场景 | 预期 |','| --- | --- |','| 两页订单 | 导出 120 行 |','',
+      '```sql','SELECT COUNT(*) FROM orders;','```','','任务编号 `WORK41-B`'
+    ].join('\n'):'WORK41-'+ask41[1]
+    return call('group_mention',{tasks:[{member:'报告作者',task}]})
+  }
   if(bundle){
     const n=input.messages.filter(m=>m.role==='tool').length
     if(!n)return call('write',{file_path:'deliverables/门店简报.md',content:'# 门店简报'})

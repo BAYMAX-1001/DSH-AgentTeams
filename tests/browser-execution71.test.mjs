@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {join} from 'node:path'
-import {mkdirSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,writeFileSync} from 'node:fs'
+import {acceptanceSettings} from '../plugin/acceptance-settings.js'
+import {installAcceptance} from '../plugin/acceptance-agent.js'
 import {BrowserChecks} from '../plugin/browser-check.js'
 import {diagnose,scopedSuite} from '../plugin/browser-trace.js'
 import {fixture} from './dispatch-fixture.mjs'
@@ -22,6 +24,7 @@ async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair
     f.db.base=join(f.path,'artifacts')
     mkdirSync(f.db.base,{recursive:true})
     const service=new BrowserChecks(f.room,execute)
+    installAcceptance(f.room,service)
     service.ready=async()=>true
     t.after(()=>service.close())
     return service
@@ -39,6 +42,7 @@ async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair
     control.act=()=>{invoked++;throw Error('unexpected rework')}
   }
   const requirement=writable?'支持查询':''
+  if(mode==='paired')await acceptanceSettings(f.room,{...f.room.group.current('main'),op:'save',version:'',patch:{mode}})
   const {plan}=await act('scan',{requirement})
   const config={...(await act('status')).config,url:'http://localhost:4181/',auto,mode,requirement,maxRetests,repairRun:repair?'original':''}
   const {version}=await act('save',{version:'',config,confirmed:true,hash:plan.hash})
@@ -50,6 +54,63 @@ async function setup(t,execute,{writable=false,auto=false,mode='isolated',repair
 function receipt(root,key='api-list'){
   return {root,key,layer:key==='open'?'UI':'API',label:key==='open'?'首页':'列表',ok:true,requests:[{method:'GET',path:root,status:200,output:{items:[]}}]}
 }
+
+test('restrictive settings reject old approvals and remove disk, image, body and write access from a fresh suite',async t=>{
+  const attempts=[]
+  const {f,act,done,config,version,plan}=await setup(t,async(cfg,emit)=>{
+    attempts.push(cfg)
+    const items=cfg.suite.map(r=>({...receipt(r.root),image,requests:[{output:{text:'unexpected-data'}}]}))
+    items.forEach(emit)
+    return {...clean,items,requests:items[0].requests}
+  },{writable:true})
+  const r=f.room.group.current('main')
+  await acceptanceSettings(f.room,{...r,op:'save',version:'',patch:{allowReports:false,allowEvidence:false,allowDelete:false}})
+  await assert.rejects(act('run',{version}),/授权失效/)
+  const next=await act('save',{version,config:{...config,permissions:{allowDelete:true}},confirmed:true,hash:plan.hash})
+  const {progress:{id}}=await act('run',{version:next.version})
+  await done()
+  assert.equal(attempts.length,1)
+  assert.equal(attempts[0].screenshots,false)
+  assert.equal(attempts[0].suite[0].write,false)
+  assert.equal(next.config.profile.access,'read')
+  assert.equal(existsSync(join(f.db.base,'browser-reports',id)),false)
+  assert.equal(f.db.all('SELECT path FROM browser_reviews').length,0)
+  const trace=await act('trace',{id})
+  assert.deepEqual(trace.steps[0].requests,[])
+  assert.equal(trace.steps[0].screenshot,false)
+  for(const name of ['report.html','evidence.json','report.md','cases.md','design.md']){
+    const result=await act('report',{id,name})
+    assert.ok(result.text)
+    assert.ok(!result.text.includes(image)&&!result.text.includes('unexpected-data'))
+  }
+  await assert.rejects(act('report',{id,name:'report.md'},'other'))
+})
+
+test('paired sessions require an opt-in and restoring permissions never reactivates a revoked scheduled run',async t=>{
+  let executions=0
+  const {f,act,version,config,plan,restart,tick,done}=await setup(t,async(cfg,emit)=>{
+    executions++
+    for(const r of cfg.suite)emit(receipt(r.root))
+    return clean
+  },{auto:true})
+  const change=(version,patch)=>acceptanceSettings(f.room,{...f.room.group.current('main'),op:'save',version,patch})
+  const save={confirmed:true,hash:plan.hash,config:{...config,mode:'paired'},version}
+  await assert.rejects(act('save',save),/配对登录态/)
+  const first=await change('',{mode:'paired'})
+  await assert.rejects(act('save',{...save,settingsVersion:''}),/权限已变化/)
+  const paired=await act('save',save)
+  const off=await change(first.version,{mode:'isolated'})
+  await change(off.version,{mode:'paired'})
+  await restart()
+  assert.equal((await act('status')).needsReview,true)
+  await assert.rejects(act('run',{version:paired.version}),/授权失效/)
+  await tick()
+  assert.equal(executions,0)
+  const approved=await act('save',{...save,version:paired.version})
+  await act('run',{version:approved.version})
+  await done()
+  assert.ok(executions)
+})
 
 test('records live progress, scopes evidence to the initiating session and replays only an unfinished module',async t=>{
   const hold=Promise.withResolvers(),started=Promise.withResolvers(),attempts=[]

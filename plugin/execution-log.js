@@ -92,7 +92,7 @@ export class ExecutionLog{
     this.db.sql(`INSERT INTO group_execution_logs VALUES(?,?,?)
       ON CONFLICT(run) DO UPDATE SET request=excluded.request,data=excluded.data`,run,request,JSON.stringify(log))
   }
-  views(sid,team){
+  views(sid,team,bindingId){
     const entries=new Map(this.db.all(`SELECT r.run,l.request,l.data FROM team_session_runs r
       JOIN group_execution_logs l ON l.run=r.run WHERE r.session=? AND r.team=?`,sid,team)
       .map(row=>[row.run,row]))
@@ -105,6 +105,10 @@ export class ExecutionLog{
           if(clock.lastProgress>log.startedAt)log.lastProgressAt=clock.lastProgress
         }
         execution.monitor=display(log,execution)
+        if(bindingId&&clock&&clock.deadline>Date.now()&&!log.end&&!log.expired&&execution.status==='running'&&
+          !['stopping','stopped','replaced'].includes(execution.state)){
+          execution.monitor.extension={session:sid,bindingId,team,run:row.run,request:row.request,revision:clock.revision}
+        }
       }catch{}
     }
   }
@@ -119,7 +123,7 @@ export class ExecutionLog{
       if(!stage||log&&this.read(run,request))return
       log={events:log?.events||[],truncated:!!log?.truncated,attempt:e.attempt,tools:{},
         startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
-        lastSuccess:log?.lastSuccess||null,retried:!!log?.retried}
+        lastSuccess:log?.lastSuccess||null,retried:!!log?.retried,hardUntil:log?.hardUntil||0}
       append(log,at,'开始计时','单步 '+e.timeout+' 秒'+(e.idleTimeout?' · 无进展 '+e.idleTimeout+' 秒':'')+
         (e.totalTimeout?' · 总时限 '+e.totalTimeout+' 秒':''))
     }else{
@@ -144,7 +148,11 @@ export class ExecutionLog{
         log.warning=0
       }else if(kind==='extended'){
         log.warning=0
-        append(log,at,'已延长单步时限','最近确认有新进展，仍受总时限约束。')
+        append(log,at,'已延长单步时限',e.totalTimeout?'最近确认有新进展，仍受总时限约束。':'近期有新进展，默认单步最多自动延长两次。')
+      }else if(kind==='manualExtension'){
+        log.warning=0
+        log.hardUntil=e.hardUntil
+        append(log,at,'用户延长时限','本次增加 '+e.minutes+' 分钟，原分工继续执行。')
       }else if(kind==='expired'&&!log.expired){
         log.expired=Object.hasOwn(reasons,reason)?reason:'step'
         log.expiredAt=at

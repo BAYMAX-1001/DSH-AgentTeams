@@ -3,7 +3,7 @@ import {replyGuidance} from './reply-guidance.js'
 import {NativeProjects} from './native.js'
 import {LiveWork} from './live.js'
 import {mayContinue,mayInspect,resumeReason} from './group-resume.js'
-import {deadlineLimits,deadlineText,workerDeadline} from './deadline.js'
+import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
@@ -354,7 +354,7 @@ export class Flow {
       let request=previous?.request||randomUUID(), attempt=previous?.attempt||0
       const inspect=!!task.inspectOnly
       if(inspect)need(groupControl&&previous?.state==='running'&&previous.request,'原任务无法确认，请核对成员会话')
-      const limits=groupControl?deadlineLimits(cfg,snap):deadlineLimits({timeout:cfg.timeout},{timeout:snap.timeout})
+      const limits=groupControl?deadlineLimits(cfg,snap,task.acceptanceLoad):deadlineLimits({timeout:cfg.timeout},{timeout:snap.timeout})
       // A supplement has its own slot, but still belongs to the original
       // assignment. Persisted work times also cover recovery after restart.
       let first=groupControl?db.get('SELECT min(started) ts FROM work_times WHERE run=?',run).ts:null
@@ -386,6 +386,10 @@ export class Flow {
         }
         first??=start
         const deadline=workerDeadline({run,slot,request,attempt,started:first,attemptStarted:start,limits,
+          // Only default team assignments get two extra steps on real progress.
+          // Explicit assignment limits and independently configured steps win.
+          autoSteps:groupControl&&limits.timeout===900&&!limits.totalTimeout?2:0,
+          hardUntil:groupControl&&limits.totalTimeout?this.team.group.monitor?.log?.read(run)?.hardUntil:0,
           signal:stepSignal,observe:groupControl?event=>this.team.group.monitor?.deadline?.(event):null,
           slow:()=>{
             once('提醒-'+slot+'-'+attempt,{kind:'notice',text:a.name+' 执行较久，请检查原会话是否在等待工具审批。'})
@@ -440,7 +444,7 @@ export class Flow {
           }
           if(!db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND slot=? AND request=? AND state='running'",
             Date.now(),run,slot,request).changes)throw e
-          const timeoutMessage=deadlineText(limits,deadline.reason)
+          const timeoutMessage=deadline.timeoutMessage
           this.live.failed(run,slot,signal.aborted?new Notice(signal.reason==='parent'?'上游调用已取消':'收到停止请求'):
             timer.aborted?new Notice(timeoutMessage):e)
           stepSignal.throwIfAborted()

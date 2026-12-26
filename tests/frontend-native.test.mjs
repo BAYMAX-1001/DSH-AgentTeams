@@ -73,7 +73,8 @@ function fixture(t,localStorage,unavailable){
   runInNewContext(source,{localStorage,FileReader,ResizeObserver,TextEncoder,window:{__ModuleLoader__:{load:value=>{loaded=value}}},document,console,fetch,crypto:webcrypto,
     Event,EventTarget,CustomEvent,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){}})
   const app=loaded.factory(name=>name==='react'?React:name==='react-dom'?
-    {createPortal:(child,target)=>React.createElement('portal',{target},child)}:{MarkdownText:'native-markdown'})
+    {createPortal:(child,target)=>React.createElement('portal',{target},child)}:
+    {MarkdownText:'native-markdown',MarkdownDelegateProvider:'native-delegate'})
   const ctx={
     locale:{register:()=>()=>{},bind:()=>()=>''},
     layout:{selectPanel(){}},uiWorkspace:{openSession:id=>opens.push(id)},
@@ -381,7 +382,11 @@ function planFixture42(t){
     v.openPhase=(id,round=1)=>{
       v.overview()
       childView(f,v,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']===id).props.onClick()
-      v.render();v.clickAttr('data-round-open',round)
+      v.render()
+      if(v.find('at65-stage')?.props['data-round']!==round){
+        v.clickAttr('data-flow-history')
+        v.clickAttr('data-round-open',round)
+      }
       assert.equal(v.find('at65-stage').props['data-stage'],id)
       assert.equal(v.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
     }
@@ -439,6 +444,74 @@ test('a draft previews a selected phase without counting a round or executing as
   assert.equal(panel.find('at65-stage').props['data-stage'],'C','follow execution instead of the draft selection')
   assert.equal(panel.find('at65-stage').props['data-round'],1)
   assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>c.op),['confirm'])
+})
+
+test('stepwise execution is chosen at draft confirmation and can be turned off for a suggested lifecycle',async t=>{
+  const f=planFixture42(t)
+  f.w.draft=f.w.tasks.splice(0).map(t=>({...t,status:'queued',run:null,versions:[]}))
+  f.w.stepwiseDefault=true
+  f.replies.groupWorkflow=()=>f.w
+  const panel=await f.mountPanel()
+  const toggle=()=>panel.scope.nodes.find(n=>n.type==='label'&&n.label==='逐步验收').children[0]
+  assert.equal(toggle().props.checked,true)
+  toggle().props.onChange({target:{checked:false}})
+  panel.render()
+  assert.equal(toggle().props.checked,false)
+  assert.ok(!f.calls.some(c=>c.action==='groupWorkflow'))
+  await panel.scope.nodes.find(n=>n.type==='button'&&n.label==='确认并启动').props.onClick()
+  assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>[c.op,c.stepwise]),[['confirm',false]])
+})
+
+test('only the current step review can be accepted, and the main conversation shows how to advance',async t=>{
+  const f=planFixture42(t)
+  f.w.canLinkTurns=true
+  f.w.focus={phase:'C',stage:'明确范围',following:true,ready:true,accepted:false,revision:3,stamp:'first',
+    next:[{id:'D',name:'开发'}],keys:['m:1','u:scope','a:scope']}
+  f.w.turns=[{workflow:f.w.id,phase:'C',source:'u:scope',created:2000}]
+  f.w.phaseTimes=[{phase:'C',round:1,created:1000}]
+  f.feed.group=[
+    {key:'m:1',time:1001,kind:'reply',run:'C2',name:'小鱼',text:'交付清单',media:[{name:'scope.md',index:0,bytes:60}]},
+    {key:'u:scope',time:2000,mine:true,text:'补充导出范围'},
+    {key:'a:scope',time:2001,originKey:'u:scope',text:'核对完成'},
+    {key:'u:other',time:2010,mine:true,text:'无关内容'}
+  ]
+  const rows=childView(f,await f.dock(),'GroupRows')
+  assert.match(rows.find('at-step-focus').label,/正在跟进.*明确范围.*查看验收/)
+  const panel=await f.mountPanel(),byAttr=attr=>panel.scope.nodes.find(n=>n.props[attr]==='')
+  const accept=()=>byAttr('data-step-accept')
+  const preview=()=>{
+    byAttr('data-step-review').props.onToggle({currentTarget:{open:true}})
+    panel.render()
+    return panel.scope.nodes.find(n=>n.type==='native-markdown').props.text
+  }
+  assert.equal(panel.find('at65-stage').props['data-stage'],'C')
+  assert.equal(accept().props.disabled,true)
+  assert.equal(panel.scope.nodes.find(n=>n.type?.name==='DeliveryFiles').props.item.key,'m:1')
+  const text=preview()
+  assert.match(text,/步骤验收单.*明确范围.*要求 C.*交付清单.*scope.md.*补充导出范围.*核对完成/s)
+  assert.doesNotMatch(text,/无关内容|要求 D/)
+  assert.equal(accept().props.disabled,false)
+  f.feed.group[2].text='更新了导出说明'
+  f.w.focus={...f.w.focus,stamp:'latest'}
+  panel.render()
+  assert.equal(accept().props.disabled,true)
+  panel.clickAttr('data-flow-history')
+  panel.clickAttr('data-round-open',1)
+  assert.equal(accept(),undefined)
+  panel.clickAttr('data-flow-live')
+  assert.equal(accept().props.disabled,true)
+  assert.match(preview(),/更新了导出说明/)
+  f.replies.groupWorkflow=()=>{
+    f.w.focus={...f.w.focus,accepted:true,revision:4}
+    return f.w
+  }
+  await accept().props.onClick()
+  await flush();panel.render();rows.render()
+  assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow'),[{action:'groupWorkflow',session:f.sid,team:'a',
+    bindingId:'bind1',op:'acceptStep',id:'plan',version:4,phase:'C',revision:3,stamp:'latest',confirmed:true}])
+  assert.equal(accept(),undefined)
+  assert.match(rows.find('at-step-focus').label,/已验收.*开始开发/)
+  assert.equal(f.remote.length,0)
 })
 
 test('chat jumps can return to an unsaved draft and its revision preview without posting a change',async t=>{
@@ -515,6 +588,63 @@ test('one round per canvas, folded history and a pinned historical node survive 
   assert.ok(f.calls.filter(c=>c.action==='groupWorkflow').every(c=>c.op==='history'))
 })
 
+test('a phase opens its latest conversation and keeps stopped turns and failed runs addressable as the timeline grows',async t=>{
+  const f=planFixture42(t),task=f.w.tasks.find(t=>t.id==='C')
+  Object.assign(task,{round:2,phaseRound:2})
+  for(const v of task.versions)v.round=v.ordinal
+  const prior={...task,run:'C1',round:1,phaseRound:1,thread:'C1-thread',status:'failed'}
+  Object.assign(f.feed.projects.find(p=>p.run==='C1'),{status:'failed',receipt:{label:'执行失败'}})
+  f.replies.groupWorkflow=p=>({id:p.id,phase:p.phase,version:p.version,rounds:[{round:1,version:2,created:1000,tasks:[prior]}]})
+  f.w.phaseTimes=[{phase:'C',round:1,created:1000},{phase:'C',round:2,created:2000}]
+  f.w.turns=[]
+  const link=(source,time,text,phase='C')=>{
+    f.w.turns.push({workflow:f.w.id,phase,source,created:time})
+    f.feed.group.push({key:source,time,mine:true,text})
+  }
+  link('u:stop',1500,'中止的检查')
+  link('u:latest',2500,'补充筛选条件')
+  link('u:other',3000,'另一阶段的补充','X')
+  f.feed.group.push({key:'a:latest',time:2600,originKey:'u:latest',text:'已经更新条件'})
+  f.feed.workControls=[{anchor:'u:stop',mode:'halt'}]
+  const panel=await f.mountPanel(),stage=()=>panel.find('at65-stage')
+  const graph=()=>panel.scope.nodes.find(n=>n.type?.name==='WorkflowGraph')?.props
+  panel.overview()
+  childView(f,panel,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick()
+  panel.render()
+  assert.equal(stage().props['data-round'],4,'open the latest round before history loads')
+  assert.match(stage().label,/补充筛选条件.*已经更新条件/)
+  assert.doesNotMatch(stage().label,/中止的检查|另一阶段的补充/)
+  assert.equal(graph(),undefined)
+  await flush();panel.render()
+  panel.clickAttr('data-flow-history')
+  const rows=panel.scope.nodes.filter(n=>n.props['data-round-open'])
+  assert.deepEqual(rows.map(n=>n.props['data-round-open']),[3,2,1])
+  assert.match(rows[1].label,/中止的检查.*已停止/)
+  assert.match(rows[2].label,/执行失败/)
+  panel.clickAttr('data-round-open',2)
+  assert.equal(stage().props['data-archived'],true)
+  assert.match(stage().label,/已停止.*中止的检查/)
+  link('u:early',1100,'补录更早的历史问题')
+  panel.render()
+  assert.equal(stage().props['data-round'],3)
+  assert.match(stage().label,/已停止.*中止的检查/,'the selected host message survives renumbering')
+  panel.scope.nodes.find(n=>n.type==='button'&&n.label==='返回本步骤最新一轮').props.onClick()
+  panel.render()
+  assert.equal(stage().props['data-round'],5)
+  assert.match(stage().label,/补充筛选条件/)
+  panel.props.focusFlow={workflow:f.w.id,view:'node',phase:'C',node:'C',run:'C2',round:2,nonce:12}
+  panel.render();panel.render()
+  assert.equal(stage().props['data-round'],4,'a run link uses the execution number, not the displayed number')
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C2')
+  panel.find('at37-original').props.onClick()
+  assert.equal(f.opens.at(-1),'C2-original')
+  panel.clickAttr('data-flow-history')
+  panel.clickAttr('data-round-open',1)
+  assert.equal(graph().tasks.find(t=>t.id==='C').run,'C1')
+  assert.equal(childView(f,panel,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props['data-tone'],'error')
+  assert.ok(f.calls.filter(c=>c.action==='groupWorkflow').every(c=>c.op==='history'))
+})
+
 test('chat navigation resolves the original run and never silently replaces a missing old execution',async t=>{
   const f=planFixture42(t),task=f.w.tasks.find(t=>t.id==='C')
   Object.assign(task,{round:2,phaseRound:2})
@@ -555,6 +685,8 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   const step=(view,id)=>view.scope.nodes.find(n=>n.props['data-workflow-pick']===id)
   const card=id=>panel.scope.nodes.find(n=>n.props['data-workflow-node']===id)
   step(diagram(),'C').props.onClick();panel.render()
+  assert.equal(panel.find('at65-stage').props['data-stage'],'C')
+  panel.overview()
   const graph=diagram()
   for(const [id,relation,distance] of [['A','upstream',2],['B','upstream',1],['C','selected',0],
     ['D','downstream',1],['E','downstream',2],['X','other'],['Y','other']]){
@@ -573,6 +705,7 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   assert.equal(f.opens.at(-1),'C2-original')
   panel.overview()
   step(diagram(),'A').props.onClick();panel.render()
+  panel.overview()
   assert.equal(step(diagram(),'X').props['data-relation'],'downstream')
   assert.equal(step(diagram(),'Y').props['data-relation'],'other')
   assert.equal(step(diagram(),'A').props['data-relation'],'selected')
@@ -592,6 +725,7 @@ test('plan map lays out a fork and two joins left to right and keeps the direct 
   const step=(v,id)=>v.scope.nodes.find(n=>n.props['data-workflow-pick']===id)
   assert.equal(edges(compact).length,9)
   step(compact,'G').props.onClick();panel.render()
+  panel.overview()
   const v=graph()
   v.find('at50-open').props.onClick();v.render()
   assert.equal(edges(v).length,9)
@@ -609,6 +743,7 @@ test('plan map lays out a fork and two joins left to right and keeps the direct 
   const links=v.scope.nodes.filter(n=>n.props.className?.includes('at50-jump'))
   assert.deepEqual(links.map(n=>n.label),['E','F','H'])
   links[1].props.onClick();panel.render()
+  panel.overview()
   assert.equal(step(graph(),'F').props['data-relation'],'selected')
   assert.equal(step(graph(),'E').props['data-relation'],'other')
 })
@@ -1362,6 +1497,47 @@ test('a mention renumbers pasted pictures after deletion without modifying surro
   assert.equal(remote.length,1)
 })
 
+test('private requirement review requires an owner selection, prefills only an empty draft and never sends',async t=>{
+  const f=workspaceFixture(t)
+  const review={id:'owner',anchor:'u:1',leader:'负责人',subject:'核对范围',state:'risk',count:1,
+    risks:[{step:'A',issue:'范围扩大',basis:'仅核查',suggestion:'先告知'}]}
+  f.ctx.conversation.input.for=()=>({state:{getSnapshot:()=>f.input},focus(){},
+    insertText:text=>{f.input.draft=text;return true}})
+  Object.assign(f.feed,{group:[],groupDelegate:true,requirementReviews:[review]})
+  f.replies.requirementReview=()=>({text:'核对建议'})
+  const inbox=childView(f,childView(f,await f.dock(),'GroupRows'),'ReviewInbox')
+  const card=childView(f,inbox,'RequirementCard')
+  assert.match(card.scope.text,/需求审查智能体.*仅你可见.*范围扩大/)
+  assert.ok(card.find('at9-action').props.disabled)
+  card.scope.nodes.find(n=>n.type==='input').props.onChange({target:{checked:true}})
+  card.render()
+  f.input.draft='保留原文'
+  await press(card,'at9-action')
+  assert.equal(f.input.draft,'保留原文')
+  f.input.draft=''
+  await press(card,'at9-action')
+  assert.equal(f.input.draft,'核对建议')
+  assert.equal(f.remote.length,0)
+})
+
+test('stopped and unsuccessful legacy plans fold even if still marked active, live siblings stay visible',async t=>{
+  const f=workspaceFixture(t)
+  const make=(id,patch={})=>({id,anchor:'w:'+id,goal:'任务 '+id,draft:[],version:1,state:'active',
+    tasks:[{id:'A',task:'排查',after:[],status:'done',run:id,quality:{status:'failed'}},
+      {id:'B',task:'后续',after:['A'],status:'queued'}],...patch})
+  const parallel=make('parallel')
+  parallel.tasks[1].status='running'
+  Object.assign(f.feed,{group:[],projects:[],workflows:[make('stop',{held:'本次工作已停止'}),make('failed'),parallel]})
+  const tree=childView(f,await f.side(),'CallTree')
+  assert.match(tree.scope.text,/全部会话 · 3/)
+  assert.doesNotMatch(tree.scope.text,/任务 stop|任务 failed/)
+  assert.match(tree.scope.text,/任务 parallel/)
+  await press(tree,'at19-history')
+  assert.match(tree.scope.text,/已停止/)
+  assert.match(tree.scope.text,/验收未通过/)
+  assert.equal(tree.scope.nodes.filter(n=>n.props.className==='at19-root'&&!n.props['aria-expanded']).length,2)
+})
+
 test('reading modes live under More, leaving a blank composer clear and the question filter in the session header',async t=>{
   const f=workspaceFixture(t)
   Object.assign(f.feed,{group:[],groupDelegate:true})
@@ -2070,6 +2246,74 @@ test('task pane preserves historical list and team routes without a creation or 
   assert.equal(view.find('at26-tools'),undefined)
 })
 
+async function warnedWorker(t){
+  const f=workspaceFixture(t),{feed}=f
+  const extension={session:f.sid,bindingId:feed.bindingId,team:feed.team,run:'r',request:'rpc',revision:2}
+  const monitor={level:'warning',title:'即将达到时限',advice:'已达到当前时限的 90%',deadlineAt:Date.now()+90000,extension}
+  const p={run:'r',thread:'p',anchor:'r:r',kind:'mention',member:'writer',name:'小鱼',status:'running',
+    receipt:{accepted:true,acceptedAt:103,state:'accepted',label:'已接单',request:'rpc'},
+    execution:{run:'r',task:'检查报告',monitor}}
+  feed.projects=[p]
+  feed.group=[{key:'m:1',run:p.run,kind:'user',mine:true,text:'检查报告',time:101,anchor:p.anchor}]
+  const card=f.slot('conversation.chat.commandview:agentteams-mention',{node:f.command})
+  await flush();card.render()
+  const log=childView(f,childView(f,card,'GroupFeed'),'WorkerLog')
+  const controls=()=>childView(f,log,'DeadlineControl')
+  const buttons=view=>view.scope.nodes.filter(n=>n.props['data-extend-minutes'])
+  const sent=()=>f.calls.filter(c=>c.action==='groupExtendDeadline')
+  return {f,p,monitor,extension,log,controls,buttons,sent}
+}
+
+test('a native warning offers extension without opening the log and submits the exact request only once',async t=>{
+  const {f,log,monitor,extension,controls,buttons,sent}=await warnedWorker(t)
+  assert.equal(log.find('at55-toggle').props['aria-expanded'],false)
+  assert.match(log.scope.text,/即将达到时限.*90%/)
+  const view=controls(),reply=Promise.withResolvers()
+  assert.deepEqual(buttons(view).map(n=>n.props['data-extend-minutes']),[15,30,60])
+  f.replies.groupExtendDeadline=()=>reply.promise
+  const click=buttons(view)[1].props.onClick
+  const pending=Promise.all([click(),click()])
+  view.render()
+  assert.ok(buttons(view).every(n=>n.props.disabled))
+  assert.deepEqual(sent(),[{action:'groupExtendDeadline',...extension,minutes:30}])
+  reply.resolve({deadlineAt:monitor.deadlineAt+1800000,revision:3,minutes:30})
+  await pending;await flush();view.render()
+  assert.match(view.scope.text,/已延长\s*30\s*分钟/)
+  assert.equal(sent().length,1)
+  assert.equal(f.remote.length,0)
+})
+
+test('extension reports stale requests and disappears when the log no longer represents a live attempt',async t=>{
+  const {f,p,log,monitor,controls,buttons,sent}=await warnedWorker(t)
+  const offered=()=>{
+    log.render()
+    return log.scope.nodes.some(n=>n.type?.name==='DeadlineControl')&&buttons(controls()).length>0
+  }
+  monitor.level='info'
+  assert.equal(offered(),false)
+  await press(log,'at55-toggle')
+  assert.equal(offered(),true)
+  const view=controls()
+  f.replies.groupExtendDeadline=()=>{throw Error('执行请求已经变化')}
+  await buttons(view)[0].props.onClick()
+  await flush();view.render()
+  assert.match(view.scope.nodes.find(n=>n.props.role==='alert').label,/执行请求已经变化/)
+  assert.doesNotMatch(view.scope.text,/已延长/)
+  const stale=buttons(view)[2].props.onClick
+  monitor.extension={...monitor.extension,request:'next',revision:0}
+  await stale()
+  assert.equal(sent().length,1,'a stale click must not extend a new request on the same run')
+  f.feed.canPost=false
+  assert.equal(offered(),false)
+  f.feed.canPost=true
+  p.status='done'
+  assert.equal(offered(),false)
+  p.status='running'
+  delete monitor.extension
+  assert.equal(offered(),false)
+  assert.equal(sent().length,1)
+})
+
 test('native receipts require the exact delivery and show compact worker results with direct original-session links',async t=>{
   const f=workspaceFixture(t),{feed}=f
   const anchor='r:r'
@@ -2130,6 +2374,34 @@ test('native receipts require the exact delivery and show compact worker results
   noSuccess()
   assert.match(group.scope.text,/此消息已移除/)
   assert.equal(group.find('at37-result'),undefined)
+})
+
+test('a leader assignment renders isolated Markdown while the target, menu and attachments keep the raw message',async t=>{
+  const f=workspaceFixture(t),{feed}=f,anchor='r:r'
+  const text=['## 导出核对','- **仅查订单**','- @小猫 是示例','',
+    '| 范围 | 结果 |','| --- | --- |','| 跨页 | 齐全 |','','~~~sql','SELECT 1','~~~',
+    '![图片](https://example.invalid/a)','![示例][img]','[img]: https://example.invalid/b','<button>提交</button>'].join('\n')
+  const order={key:'m:1',agent:'lead',name:'小鲸',run:'r',anchor,kind:'user',text,time:101,media:[{name:'任务.md'}]}
+  feed.projects=[{anchor,run:'r',thread:'p',kind:'mention',member:'writer',name:'小鱼',sessionId:'side-r',status:'running'}]
+  feed.group=[order]
+  const card=f.slot('conversation.chat.commandview:agentteams-mention',{node:f.command})
+  await flush();card.render()
+  const group=childView(f,card,'GroupFeed')
+  const [tag,body,files]=group.find('at18-order').children
+  assert.equal(tag.label,'@小鱼')
+  assert.equal(files.label,'任务.md')
+  const [provider]=body.children
+  assert.equal(provider.type,'native-delegate')
+  const [markdown]=provider.children
+  assert.equal(markdown.type,'native-markdown')
+  assert.equal(markdown.props.text,text.replaceAll('![','!\u200b['))
+  assert.equal(markdown.props.labels.code.copyLabel,'复制')
+  const menu=group.scope.nodes.find(n=>n.type?.name==='GroupMenu'&&n.props.item.key===order.key)
+  assert.equal(menu.props.item.text,text)
+  assert.equal(feed.group[0].text,text)
+  await press(group,'at18-tag')
+  assert.equal(f.opens.at(-1),'side-r')
+  assert.equal(f.remote.length,0)
 })
 
 test('native parallel assignments, nested handoffs and leader replies stay bound to their own run and anchor',async t=>{

@@ -1,0 +1,85 @@
+import {field,need} from './store.js'
+
+// A human turn is a reference to a host message, never another job or a grant.
+const phase=t=>t.phase||t.stageId||t.id
+const valid=(w,id)=>w.tasks.some(t=>phase(t)===id)
+const human=m=>m.mine&&!m.deleted&&m.key.startsWith('u:')
+const stale='会话或步骤已经变化，请刷新后重新选择。'
+
+export class WorkflowTurns{
+  constructor(flow){
+    this.flow=flow
+    this.db=flow.db
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_workflow_turns('+
+      'session TEXT NOT NULL,binding TEXT NOT NULL,team TEXT NOT NULL,source TEXT NOT NULL,'+
+      'workflow TEXT,phase TEXT,PRIMARY KEY(session,binding,team,source))')
+  }
+  resolve(sid,binding,team,plans,messages){
+    const rows=this.db.all('SELECT * FROM group_workflow_turns WHERE session=? AND binding=? AND team=?',sid,binding,team)
+    const manual=new Map(rows.map(r=>[r.source,r]))
+    const ids=new Map(plans.map(w=>[w.id,w]))
+    const links=new Map()
+    for(const m of messages){
+      if(!human(m))continue
+      const stored=manual.get(m.key),w=ids.get(stored?.workflow),id=stored?.phase
+      if(!w||w.anchor===m.key||!valid(w,id))continue
+      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time})
+    }
+    return links
+  }
+  update(w,p,session,snap){
+    need(this.flow.focus.get(w)?.notice!=='已归档','计划已归档，请查看历史轮次。')
+    const source=field(p.source,180),id=field(p.phase,32)
+    need(p.confirmed===true&&valid(w,id)&&w.anchor!==source,stale)
+    const messages=this.flow.group.timeline(w.session,snap,session.snapshotEvents())
+    need(messages.some(m=>m.key===source&&human(m)),stale)
+    const plans=this.db.all("SELECT * FROM group_workflows WHERE session=? AND binding=? AND team=? AND state!='discarded'",
+      w.session,w.binding,w.team).map(row=>({...row,tasks:JSON.parse(row.tasks)}))
+    const links=this.resolve(w.session,w.binding,w.team,plans,messages),old=links.get(source)
+    const remove=p.op==='unlinkTurn'
+    if(remove)need(old?.workflow===w.id&&old.phase===id,stale)
+    else{
+      need(!old,'这条会话已归入其他步骤，请先从原步骤移出。')
+      const owners=new Map(plans.map(row=>[row.id,row.anchor])),seen=new Set([source])
+      for(let cursor=w.anchor;cursor;cursor=owners.get(links.get(cursor)?.workflow)){
+        need(!seen.has(cursor),'不能把上级计划归入自己的下级步骤。')
+        seen.add(cursor)
+      }
+    }
+    this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=? AND phase=?",w.id,id)
+    this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?) ON CONFLICT(session,binding,team,source) DO UPDATE SET '+
+      'workflow=excluded.workflow,phase=excluded.phase',w.session,w.binding,w.team,source,remove?null:w.id,remove?null:id)
+    return {id:w.id,version:w.version}
+  }
+  decorate(data){
+    const {sessionId:sid,bindingId:binding,team}=data
+    if(!binding||!data.group)return
+    const records=this.db.all('SELECT id,session,team,binding,state,goal,version,updated FROM group_workflows WHERE session=? AND binding=? AND team=?',sid,binding,team)
+    const rows=new Map(records.map(r=>[r.id,r]))
+    const plans=data.workflows.filter(w=>rows.has(w.id))
+    for(const w of plans)w.canLinkTurns=true
+    const byId=new Map(plans.map(w=>[w.id,w]))
+    for(const link of this.resolve(sid,binding,team,plans,data.group).values()){
+      const w=byId.get(link.workflow)
+      ;(w.turns??=[]).push(link)
+    }
+    for(const w of plans)if(w.turns){
+      const index=this.flow.revisions.rounds(this.flow.read(w.id),this.flow.runs(w.id))
+      const starts=new Map(this.db.all('SELECT r.run,s.created FROM group_workflow_runs r JOIN team_session_runs s ON s.run=r.run WHERE r.workflow=?',w.id)
+        .map(row=>[row.run,row.created]))
+      w.phaseTimes=index.entries.map(({phase,round,created,slots})=>{
+        const times=slots.filter(slot=>slot.round===round&&starts.has(slot.run)).map(slot=>starts.get(slot.run))
+        return {phase,round,created:times.length?Math.min(...times):created}
+      })
+    }
+    // Older discarded drafts have no live tasks. Restore their last saved
+    // graph for display only, without returning them to the scheduler.
+    for(const w of records.filter(r=>r.state==='discarded')){
+      const frame=this.db.get('SELECT nodes FROM group_workflow_frames WHERE workflow=? ORDER BY version DESC LIMIT 1',w.id)
+      const nodes=frame?JSON.parse(frame.nodes):[]
+      const tasks=nodes.map(t=>({...t,pending:false,displayState:['hold','未执行'],versions:[]}))
+      ;(data.archivedPlans??=[]).push({id:w.id,goal:w.goal,version:w.version,updated:w.updated,
+        state:'discarded',anchor:'discarded:'+w.id,tasks,draft:[],archived:true})
+    }
+  }
+}

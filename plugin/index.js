@@ -28,6 +28,7 @@ import {projectReferences} from './project-references.js'
 import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
 import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
 import {acceptanceSettings} from './acceptance-settings.js'
+import {RequirementReview} from './requirement-review.js'
 import {qaProgress} from './acceptance-progress.js'
 import {repositoryBinding} from './repository-binding.js'
 import {sessionActivity} from './session-activity.js'
@@ -76,6 +77,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'acceptanceHandbook': return {text:handbook}
     case 'browserCheck': return env.browser.handle(p)
     case 'acceptanceSettings': return acceptanceSettings(env.team,p)
+    case 'requirementReview': return env.team.group.requirements.act(p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
@@ -132,6 +134,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
+    case 'groupExtendDeadline': return env.team.group.monitor.extend(p)
     case 'groupAnswerMode': return env.team.group.answer.change(p)
     case 'groupCompactMain': return env.team.group.answer.compact(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
@@ -168,6 +171,10 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
       if(data.kind==='team'&&data.active&&data.canPost&&data.bindingId){
         const scope={session:p.session,bindingId:data.bindingId,team:data.team}
+        if(!p.run&&!data.denied&&!data.pending&&env.team.group?.requirements&&db.snapshot(data.team).reviewEnabled){
+          data.requirementReviews=env.team.group.requirements.list(scope)
+          data.requirementReviewPending=[...env.team.group.requirements.tasks.values()].some(t=>t.sid===p.session)
+        }
         const job=draftFor(env.browser,scope),proposal=proposalFor(env.browser,scope)
         data.qaProgress=qaProgress(env.browser,scope)
         if(proposal)data.qaDiscovery={id:proposal.id,anchor:proposal.anchor,requested:proposal.requested,name:proposal.name}
@@ -305,11 +312,13 @@ export function apply(ctx) {
   flow.automation=new GroupAutomation(team)
   const browser=new BrowserChecks(team)
   installAcceptance(team,browser)
+  team.group.requirements=new RequirementReview(team.group)
   runtime.team=team
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
   ctx.effect(() => async () => {
     serve=undefined
+    team.group.requirements.close()
     try{
       flow.automation.close()
       await browser.close()
@@ -328,10 +337,15 @@ export function apply(ctx) {
   }, 'teams.store')
   setTeamsState(state)
   ctx.on('session/event',(session,event)=>{
-    if(event.type==='user/message'&&event.data?.source?.kind==='user')team.group.followups.observe(session,event.data)
+    if(event.type==='user/message'&&event.data?.source?.kind==='user'){
+      try{team.group.workflow.focus.observe(session,event.data)}
+      catch{ctx.logger?.warn?.('未能记录计划步骤，请在调用链核对当前轮次。')}
+      team.group.followups.observe(session,event.data)
+    }
     // DSH can immediately claim another queued turn without ever going idle.
     // select() already queued the new model outside this event callback.
     if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))
+    if(event.type==='turn/end')team.group.requirements.flush(session.id)
     team.group.monitor.observe(session,event)
   },{global:true})
   ctx.on('agent/assistant-stream',event=>team.group.monitor.stream(event),{global:true})

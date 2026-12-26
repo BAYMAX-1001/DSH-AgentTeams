@@ -327,7 +327,7 @@ export class GroupChat{
     const pending=events[boundary]?.type==='turn/start'&&claimed?.turn===events[boundary].data?.turn&&claimed
     const last=events.findLastIndex(e=>nativeKey(e)?.startsWith('u:'))
     if(pending&&nativeKey(events[last]||{})!==pending.key)
-      return [style,projectContext(this,r,leader,currentRequest(pending.text),{events,session,anchor:pending.key})].filter(Boolean).join('\n')
+      return [style,this.workflow.focus.hint(session.id,pending.text,pending.key),projectContext(this,r,leader,currentRequest(pending.text),{events,session,anchor:pending.key})].filter(Boolean).join('\n')
     if(last<0||last<boundary)return style
     // Most fresh prompts have neither a message edit nor anchored work. Avoid
     // materializing every old task, file and reply for a single new question.
@@ -337,7 +337,7 @@ export class GroupChat{
       UNION ALL SELECT 1 FROM group_workflows WHERE session=? AND anchor=? LIMIT 1`,
       session.id,key,session.id,key,session.id,key)){
       const text=readText(events[last].data)
-      return [style,text&&projectContext(this,r,leader,currentRequest(text),{events,session,anchor:key})].filter(Boolean).join('\n')
+      return [style,this.workflow.focus.hint(session.id,text,key),text&&projectContext(this,r,leader,currentRequest(text),{events,session,anchor:key})].filter(Boolean).join('\n')
     }
     const items=this.timeline(session.id,snap,events)
     const request=items.find(m=>m.key===nativeKey(events[last]))
@@ -361,6 +361,14 @@ export class GroupChat{
     }
     this.validateExecution(task,a)
     const r=this.current(job.session),active=this.db.snapshot(r.team).agents.find(m=>m.id===a.id)
+    if(a.acceptance&&active?.acceptance&&job.request.startsWith('["user","qa-launch-')&&this.room.browser){
+      const project=this.room.browser.project(JSON.stringify([r.workspaceId,r.workspace,r.team]))
+      const design=project?.approved?.design
+      if(design&&project.session===r.session&&project.bindingId===r.bindingId&&project.config.tester===a.id&&
+        project.approved.ai?.testerRevision===active.revision)
+        task.acceptanceLoad={cases:design.cases.length,resources:design.resources.length,
+          rounds:project.config.repairRun?1+(project.config.maxRetests||2):1}
+    }
     const canRead=!veto(a,'group_history',{})&&!veto(active,'group_history',{})
     const plan=this.plan.prompt(task.run,canRead)
     const review=this.review.prompt(task,a)
@@ -414,6 +422,7 @@ export class GroupChat{
     const planning=policy.autoPlan?
       '简单问题直接回答，独立工作直接分派。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
       '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
+      '涉及从需求澄清或缺陷分析到开发、测试的大任务，按实际范围标注清晰的阶段标题和应验收的文件。逐步验收时只处理本阶段，用户确认交付并明确推进后由调度器放行。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 16 项。'+
       '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤，多个目标先问清。已有计划用原 id 和 version 编辑或追加。用户只要方案或要求先确认时传 draftOnly=true。'+
       (policy.mode==='confirm'?'草案须由用户在调用链确认。':'新计划默认按依赖自动执行。')+
@@ -610,8 +619,11 @@ export class GroupChat{
         const scope=this.scope(agent,ctx)
         need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
           '任务回执仅供验收和汇总，不能作为新授权')
-        if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name))
+        if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){
+          const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor)
+          need(!decision,decision+' 请勿重复委派。')
           need(!soloRequest(agent.session,scope.anchor),'用户要求亲自处理，不可转派')
+        }
         need(!veto(scope.actor,name,args),'成员没有此工具权限')
         return fn(args,exec,signal,scope)
       }

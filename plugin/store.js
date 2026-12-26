@@ -150,6 +150,7 @@ export class Store {
         data = {role:field(p.role ?? '', 5000, true), provider:field(p.provider, 180), model:field(p.model, 240),
           effort:field(p.effort ?? '', 100, true), enabled:p.enabled !== false, vision:p.vision === true,
           channel:p.channel === 'qq' ? 'qq' : 'web'}
+        if(old?.testerFor)data.testerFor=old.testerFor
         if (data.enabled) {
           const info = route(data, models)
           need(!data.vision || info.image, '需要选择支持图片输入的模型')
@@ -167,7 +168,29 @@ export class Store {
         const dispatchMode=p.dispatchMode??old?.dispatchMode??'direct'
         const autoPlan=p.autoPlan??old?.autoPlan??true
         need(['direct','confirm'].includes(dispatchMode)&&typeof autoPlan==='boolean','请选择有效的委派方式')
-        data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan}
+        const reviewEnabled=p.reviewEnabled??old?.reviewEnabled??false
+        const testerEnabled=p.testerEnabled??old?.testerEnabled
+        need(typeof reviewEnabled==='boolean'&&(testerEnabled===undefined||typeof testerEnabled==='boolean'),'团队内置角色设置无效')
+        data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan,reviewEnabled,testerEnabled}
+        // Provision only on an explicit request. Never change permissions on
+        // a shared profile, or recreate a tester removed by the user.
+        if(p.provisionTester===true&&testerEnabled===true&&!rows.some(a=>a.enabled&&a.acceptance&&a.policy!=='none'&&p.members.some(m=>m.id===a.id))){
+          need(p.members.length<20,'团队成员已满，请先为已有成员开启验收权限')
+          let tester=rows.find(a=>a.testerFor===id&&a.enabled&&a.acceptance&&a.policy!=='none')
+          if(!tester){
+            route(lead,models)
+            const stem='测试工程师'
+            let label=stem,n=1
+            while(rows.some(a=>a.kind==='agent'&&a.name===label))label=stem+' '+(++n)
+            tester={id:randomUUID(),name:label}
+            const profile={testerFor:id,provider:lead.provider,model:lead.model,effort:lead.effort||'',enabled:true,channel:'web',vision:false,
+              role:'按验收手册核对范围、生成测试用例，执行已授权的浏览器与接口验收，报告证据、覆盖缺口和风险。',
+              ...settings({kind:'agent',acceptance:true,policy:'read',allowDelegate:false})}
+            this.sql('INSERT INTO profiles VALUES(?,?,?,?,?)',tester.id,'agent',label,1,JSON.stringify(profile))
+            audit(this,'','Web','启用内置测试智能体',name+' · '+label)
+          }
+          p={...p,members:[...p.members,{id:tester.id,duty:'测试与验收'}]}
+        }
       }
       data = {...data,...settings(p)}
       if(p.memory!==undefined) {
@@ -215,7 +238,9 @@ export class Store {
     const limits={timeout:p.timeout,idleTimeout:p.idleTimeout,totalTimeout:p.totalTimeout,retries:p.retries}
     if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], ...limits}
     const agents = p.members.map(m => ({...all.find(a => a.id === m.id), duty:m.duty}))
+    if(p.testerEnabled===false)for(const a of agents)delete a.acceptance
     return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval,
+      reviewEnabled:p.reviewEnabled===true,testerEnabled:p.testerEnabled!==false&&agents.some(a=>a.enabled&&a.acceptance),
       dispatchMode:p.dispatchMode??'direct',autoPlan:p.autoPlan!==false,...limits}
   }
   list() {

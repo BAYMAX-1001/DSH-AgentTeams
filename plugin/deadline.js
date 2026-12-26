@@ -9,15 +9,31 @@ export function currentDeadline(run,request){
   const clock=active.get(request)
   if(clock&&clock.run===run)return clock.current()
 }
+// A button press belongs to a particular RPC and version. Two tabs viewing
+// the same warning must not accidentally add the same allowance twice.
+export function extendDeadline(run,request,revision,minutes){
+  const clock=active.get(request)
+  if(!clock||clock.run!==run||![15,30,60].includes(minutes))return null
+  return clock.extend(revision,minutes)
+}
 
-export function deadlineLimits(member,team){
+export function deadlineLimits(member,team,acceptance){
   const bound=(a,b)=>Math.min(a||Infinity,b||Infinity)
   const optional=key=>{
     const limit=bound(member[key],team[key])
     return Number.isFinite(limit)?limit:0
   }
-  return {timeout:Math.min(member.timeout||900,team.timeout||900),
+  const limits={timeout:Math.min(member.timeout||900,team.timeout||900),
     idleTimeout:optional('idleTimeout'),totalTimeout:optional('totalTimeout')}
+  if(acceptance&&member.acceptance){
+    // Only a submitted, approved suite can supply the counts. Renew the
+    // normal step on real progress, respecting explicit idle / hard limits.
+    const seconds=900+30*acceptance.cases+60*acceptance.resources
+    const budget=Math.min(14400,Math.max(1800,seconds*acceptance.rounds))
+    if(!limits.totalTimeout)limits.totalTimeout=Math.max(limits.timeout,budget)
+    if(!limits.idleTimeout)limits.idleTimeout=Math.min(900,limits.timeout)
+  }
+  return limits
 }
 
 export function deadlineText({timeout,idleTimeout,totalTimeout},reason){
@@ -28,18 +44,37 @@ export function deadlineText({timeout,idleTimeout,totalTimeout},reason){
 
 // 'started' belongs to the whole assignment, including backoff, follow-up
 // steps and recovery. Only 'attemptStarted' resets on a fresh RPC.
-export function workerDeadline({run,request,slot,attempt,started,attemptStarted,limits,signal,observe,slow}){
+export function workerDeadline({run,request,slot,attempt,started,attemptStarted,limits,signal,observe,slow,
+  autoSteps=0,hardUntil=0}){
   const {timeout,idleTimeout,totalTimeout}=limits
-  const step=timeout*1000,hard=totalTimeout?started+totalTimeout*1000:Infinity
-  let stepEnd=attemptStarted+step,lastProgress=attemptStarted
+  const step=timeout*1000
+  let hard=totalTimeout?Math.max(started+totalTimeout*1000,hardUntil):Infinity
+  let stepEnd=attemptStarted+step,lastProgress=attemptStarted,revision=0,extensions=0
+  let grantedAt=0,grantedUntil=0
   const controller=new AbortController()
   let handle,expired,closed=false,notified=false
   const warnings=new Set()
   const next=()=>{
-    const idle=idleTimeout?lastProgress+idleTimeout*1000:Infinity
-    if(hard<=stepEnd&&hard<=idle)return {deadline:hard,reason:'total',base:started}
-    if(idle<stepEnd)return {deadline:idle,reason:'idle',base:lastProgress}
-    return {deadline:stepEnd,reason:'step',base:stepEnd-step}
+    const idle=idleTimeout?Math.max(grantedUntil,lastProgress+idleTimeout*1000):Infinity
+    if(hard<=stepEnd&&hard<=idle)return {deadline:hard,reason:'total',base:Math.max(started,grantedAt)}
+    if(idle<stepEnd)return {deadline:idle,reason:'idle',base:Math.max(lastProgress,grantedAt)}
+    return {deadline:stepEnd,reason:'step',base:stepEnd===grantedUntil?grantedAt:stepEnd-step}
+  }
+  function extend(version,minutes){
+    const now=Date.now(),previous=next()
+    if(closed||signal.aborted||expired||version!==revision||now>=previous.deadline)return null
+    // Give the owner the full increment even when two or three limits are
+    // close together. Never count a human click as a worker progress event.
+    grantedAt=now
+    grantedUntil=previous.deadline+minutes*60000
+    stepEnd=Math.max(stepEnd,grantedUntil)
+    hard=Math.max(hard,grantedUntil)
+    revision++
+    warnings.clear()
+    clearTimeout(handle)
+    emit('manualExtension',{minutes,revision,hardUntil:Number.isFinite(hard)?hard:0})
+    tick()
+    return {deadlineAt:grantedUntil,revision,minutes}
   }
   function emit(kind,extra={}){
     if(!observe)return
@@ -88,9 +123,10 @@ export function workerDeadline({run,request,slot,attempt,started,attemptStarted,
     if(closed||signal.aborted)return
     const now=Date.now(),{deadline,reason}=next()
     if(now<deadline)return
-    if(reason==='step'&&hard<Infinity&&now<hard&&lastProgress>=stepEnd-step*.25&&
+    if(reason==='step'&&(hard<Infinity||extensions<autoSteps)&&now<hard&&lastProgress>=stepEnd-step*.25&&
         now<stepEnd+step&&(!idleTimeout||now<lastProgress+idleTimeout*1000)){
       stepEnd+=step
+      extensions++
       warnings.clear()
       emit('extended')
       return
@@ -115,9 +151,9 @@ export function workerDeadline({run,request,slot,attempt,started,attemptStarted,
     }
     if(!closed)handle=setTimeout(tick,Math.max(1,Math.ceil(due-Date.now())))
   }
-  const clock={run,progress,current:()=>{
+  const clock={run,progress,extend,current:()=>{
     const {deadline,reason}=next()
-    return {deadline,reason,lastProgress}
+    return {deadline,reason,lastProgress,revision}
   }}
   if(signal.aborted)stop()
   else{
@@ -129,6 +165,11 @@ export function workerDeadline({run,request,slot,attempt,started,attemptStarted,
   return {
     signal:controller.signal,stop,check,emit,
     get reason(){return expired},
+    get timeoutMessage(){
+      return deadlineText({timeout:Math.ceil((stepEnd-attemptStarted)/1000),
+        idleTimeout:Math.max(idleTimeout,Math.ceil((grantedUntil-lastProgress)/1000)),
+        totalTimeout:Math.ceil((hard-started)/1000)},expired)
+    },
     // A first failure may already have stopped the attempt clock. The hard
     // limit still runs while a safe retry is being considered.
     remaining(){

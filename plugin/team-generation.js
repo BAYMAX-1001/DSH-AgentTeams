@@ -72,7 +72,8 @@ export function unpack(text){
 export class ResponseFormatError extends Notice {}
 export async function generateJSON(room,r,prompt,data,signal,streaming,designer){
   const instruction=prompt+'\n只输出一个 JSON 对象。'
-  const text=designer?await generateModelText(room.ctx,designer,instruction,data,signal,streaming,'测试智能体模型',300000):
+  const text=designer?await generateModelText(room.ctx,designer,instruction,data,signal,streaming,'测试智能体模型',
+    Math.min(900000,300000+Math.floor(JSON.stringify(data).length/4000)*30000)):
     await generateText(room,r,instruction,data,signal,streaming)
   // Some adapters signal stop even when the JSON stream ends mid-array.
   if(/^(?:\x60{3}(?:json)?\s*)?\{\s*"(?:cases|manual)"\s*:\s*\[/i.test(text)){

@@ -5,7 +5,7 @@ import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {demo} from '../examples/browser-tasks/server.mjs'
 export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
-  await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,a].map(id=>({id}))})
+  await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,a].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
   assert.ok((await api('workspacePairs')).pairs.some(p=>p.preset==='agentteams-team-'+team))
   await withChrome(async({send,listen})=>{
     await send('Runtime.enable')
@@ -31,7 +31,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
+      const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn,.at-qa-request')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
       for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
       await wait(370)
     }
@@ -115,7 +115,16 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(browser)
       await until("document.querySelector('.at73-checks')!=null")
       const qaPrefs="document.querySelector('section[aria-label=测试与验收] .at77-prefs')"
-      await until(qaPrefs+"?.querySelectorAll('[role=switch]').length===5")
+      await until(qaPrefs+"?.querySelectorAll(':scope > label [role=switch]').length===5")
+      await click(qaPrefs+".querySelector('details summary')")
+      await until(qaPrefs+"?.querySelectorAll('details [role=switch]').length===7")
+      const editPermission=qaPrefs+".querySelector('input[aria-label=修改本轮测试数据]')"
+      await click(editPermission)
+      await until(editPermission+"?.checked===false")
+      assert.equal((await api('acceptanceSettings',{session:to,bindingId:child.bindingId,team:child.team,op:'status'})).allowEdit,false)
+      await click(editPermission)
+      await until(editPermission+"?.checked===true")
+      await click(qaPrefs+".querySelector('details summary')")
       assert.equal(await read(qaPrefs+".querySelector('select').value"),'isolated')
       assert.equal(await read(button('一键启动测试智能体')+'!=null'),false)
       const learn="document.querySelector('.at77-prefs input[aria-label=自动沉淀测试经验]')"
@@ -123,6 +132,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(learn+"?.checked===false")
       assert.equal((await api('acceptanceSettings',{session:to,bindingId:child.bindingId,team:child.team,op:'status'})).autoLearn,false)
       await click(browser)
+      await until("!"+qaPrefs)
+      await wait(200)
       await click(browser)
       await until(learn+"?.checked===false")
       await click(learn)
@@ -138,6 +149,90 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者'})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      if(process.argv.includes('--focus77')){
+        const scope={session:to,team:child.team,bindingId:child.bindingId}
+        const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
+        const p=await act('draft',{goal:'订单筛选缺陷',tasks:['需求确认','开发','测试'].map((name,i)=>({
+          id:'Task'+i,phase:'P'+i,phaseTitle:name,member:a,task:name+' · 核对订单筛选',after:i?['Task'+(i-1)]:[]
+        }))})
+        const root="document.querySelector('[data-plan-id=\""+p.id+"\"]')"
+        const inside=selector=>root+"?.querySelector("+JSON.stringify(selector)+")"
+        const status=async()=> (await api('sessionInfo',{session:to})).workflows.find(w=>w.id===p.id)
+        const check=async test=>{
+          for(let i=0;i<95;i++){
+            const w=await status()
+            if(test(w))return w
+            await wait(140)
+          }
+          const w=await status()
+          throw Error('Step mismatch '+JSON.stringify({focus:w.focus,turns:w.turns,tasks:w.tasks.map(t=>[t.id,t.status,t.reason])}))
+        }
+        const say=async text=>{
+          const n=await read("document.querySelectorAll('.at18-native[data-group-message^=\"a:\"]').length")
+          await click(edit58);await send('Input.insertText',{text})
+          for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+          await until("document.querySelectorAll('.at18-native[data-group-message^=\"a:\"]').length>"+n)
+          await wait(450)
+        }
+        await act('confirm',{id:p.id,version:p.version,confirmed:true})
+        const first=await check(w=>w.focus?.ready)
+        assert.equal(first.tasks[1].run,undefined)
+        await say('开始开发')
+        assert.equal((await check(w=>w.focus.notice)).tasks[1].run,undefined)
+        const inbox="document.querySelector('.at-review-inbox')"
+        await until(inbox+"?.textContent.includes('订单筛选范围待确认')")
+        const reviewed=await api('sessionInfo',{session:to})
+        assert.equal(reviewed.requirementReviews[0].state,'risk')
+        assert.equal(reviewed.requirementReviews[0].count,3)
+        assert.ok(!reviewed.group.some(m=>m.text?.includes('订单筛选范围待确认')))
+        await click(inbox+".querySelector('summary')")
+        await click("[..."+inbox+".querySelectorAll('button')].find(b=>b.innerText==='我已知悉')")
+        await until(inbox+"?.textContent.includes('已知悉')")
+        console.log('Private review visible to user only, dismissed without changing execution OK')
+        await say('补充核对跨页数据')
+        await say('还需要看状态筛选')
+        await check(w=>w.turns?.length===2)
+        await until(inside('[data-stage=P0][data-round="3"]')+'!=null')
+        await click(inside('[data-flow-history]'))
+        if(process.argv.includes('--screenshots')){
+          await read(inside('[data-stage=P0]')+".scrollIntoView({block:'center'})")
+          await wait(200)
+          await writeFile('.sandbox/step-history77.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        }
+        await click(inside('[data-round-open="1"]'))
+        await until(inside('[data-stage=P0][data-round="1"]')+'!=null')
+        await click(inside('[data-flow-plan]'))
+        await click(inside('[data-diagram=plan] [data-workflow-pick=P0]'))
+        await until(inside('[data-stage=P0][data-round="3"]')+'!=null')
+        const accept=async()=>{
+          const details=inside('details[data-step-review]')
+          await until(details+'!=null')
+          if(!await read(details+'.open'))await click(details+".querySelector('summary')")
+          await until(inside('button[data-step-accept]:not(:disabled)')+'!=null')
+          await click(inside('button[data-step-accept]'))
+          await check(w=>w.focus.accepted)
+        }
+        await accept()
+        await say('开始开发')
+        await check(w=>w.focus.phase==='P1'&&w.focus.ready)
+        await until(inside('[data-stage=P1]')+'!=null')
+        await accept()
+        await say('开始测试')
+        await check(w=>w.focus.phase==='P2'&&w.focus.ready&&w.state==='done')
+        await until(inside('[data-stage=P2]')+'!=null')
+        await accept()
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/step-approval77.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        await say('进行归档')
+        const finished=await check(w=>w.focus.notice==='已归档')
+        await until("!document.querySelector('[data-step-focus]')")
+        await click("document.querySelector('.at19-history')")
+        await until(root+"?.closest('.at19-chain').innerText.includes('已归档')")
+        assert.equal(finished.focus.following,false)
+        assert.equal(finished.turns.length,2)
+        assert.equal(new Set(finished.tasks.map(t=>t.run)).size,3)
+        console.log('Step gate, two human rounds, latest and history, development, testing and explicit archive OK')
+        return
+      }
       const {finishFirst41}=await import('./mock.mjs')
       for(const model of ['coder','vision'])await api('price',{provider:'lab',model,inRate:1,outRate:1})
       const post=tag=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
@@ -229,6 +324,47 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await until(block+'.innerText.includes("WORK41-'+tag+'")')
         assert.match(await read(block+'.innerText'),new RegExp('ACK41-'+tag))
         assert.equal(await read("document.elementFromPoint("+where.x+","+where.y+")?.closest('button')==="+toggle),true)
+        if(tag==='B'){
+          const order=block+".querySelector('.at18-order')"
+          await until(order+"?.querySelector('table td')!=null")
+          const rendered=await read(`(()=>{
+            const el=${order},tag=el.querySelector('button.at18-tag')
+            return [tag?.textContent,tag?.disabled,el.querySelector('h3')?.textContent,
+              el.querySelector('strong')?.textContent,el.querySelectorAll('ol li').length,
+              el.querySelector('table td:last-child')?.textContent,el.querySelector('pre')?.textContent.trim(),
+              el.scrollWidth<=el.clientWidth+1]
+          })()`)
+          assert.deepEqual(rendered,['@报告作者',false,'核对订单导出','跨页导出',2,'导出 120 行','SELECT COUNT(*) FROM orders;',true])
+          const raw=result.group.find(m=>m.kind==='user'&&m.text?.includes('WORK41-B'))
+          assert.match(raw.text,/### 核对订单导出[\s\S]+\*\*跨页导出\*\*[\s\S]+```sql/)
+          // Intercept the copy inside this test tab, leaving the OS clipboard intact.
+          const copied=await read(`(async()=>{
+            const button=${order}.closest('.at18-request').querySelector('.at18-more')
+            let value
+            const clipboard=navigator.clipboard
+            Object.defineProperty(clipboard,'writeText',{configurable:true,value:async text=>{value=text}})
+            try{
+              button.click()
+              await new Promise(r=>setTimeout(r,100))
+              ;[...document.querySelectorAll('.at18-menu button')].find(b=>b.innerText==='复制').click()
+              await new Promise(r=>setTimeout(r,100))
+              return value
+            }finally{delete clipboard.writeText}
+          })()`)
+          assert.equal(copied,(raw.to?'@'+raw.to+' ':'')+raw.text)
+          if(process.argv.includes('--screenshots')){
+            // The default narrow conversation is covered by the assertions above.
+            // Give the entire assignment room above DSH's floating composer.
+            await send('Emulation.setDeviceMetricsOverride',{width:1700,height:1220,deviceScaleFactor:1,mobile:false})
+            await wait(350)
+            const clip=await read(`(()=>{const e=${order}.closest('.at18-request');e.scrollIntoView({block:'center',behavior:'instant'})
+              const {x,y,width,height}=e.getBoundingClientRect();return {x:x-6,y:y-6,width:width+12,height:height+12,scale:1.5}})()`)
+            await writeFile('.sandbox/delegation-md.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+            await send('Emulation.clearDeviceMetricsOverride')
+            await wait(350)
+          }
+          console.log('Leader assignment Markdown, independent @ button and exact clipboard text after reload OK')
+        }
         await click(toggle)
       }
       assert.equal(await read("document.body.innerText.includes('团队任务回执')"),false)
@@ -404,8 +540,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(await read(trace63+".querySelectorAll('[data-diagram=plan] [data-workflow-pick]').length"),2)
       assert.ok(await read("!"+trace63+".querySelector('[data-diagram=step]')"))
       await click(trace63+".querySelector('[data-diagram=plan] [data-workflow-pick=Fix]')")
-      await click(trace63+".querySelector('[data-round-open]')")
-      assert.equal(await read(trace63+".querySelectorAll('[data-diagram=step] [data-workflow-pick]').length"),1)
+      await until(trace63+"?.querySelectorAll('[data-diagram=step] [data-workflow-pick]').length===1")
       await click(cmd63('调整分工'))
       await click(cmd63('保存草案'))
       await until(cmd63('确认后续 2 步')+"!=null")
@@ -427,7 +562,6 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until("document.querySelector('.at62-notice')?.innerText.includes('计划已完成')")
       await click(trace63+".querySelector('[data-flow-plan]')")
       await click(trace63+".querySelector('[data-diagram=plan] [data-workflow-pick=Verify]')")
-      await click(trace63+".querySelector('[data-round-open]')")
       await until(trace63+".querySelector('[data-stage=Verify] [data-diagram=step]')!=null")
       await click(trace63+".querySelector('[data-diagram=step] [data-workflow-pick=Verify]')")
       assert.ok(await read(trace63+".querySelector('[data-workflow-node=Verify] .at37-original')!=null"))
@@ -521,7 +655,6 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(inside('[data-diagram=plan]')+'!=null')
       assert.equal(await read(joint+".querySelectorAll('[data-diagram=plan] [data-from]').length"),2)
       await click(inside('[data-diagram=plan] [data-workflow-pick=B]'))
-      await click(inside('[data-round-open]'))
       await until(inside('[data-stage=B]')+'!=null')
       assert.equal(await read(joint+".querySelectorAll('[data-diagram=step] [data-workflow-pick]').length"),2)
       assert.equal(await read(joint+".querySelectorAll('[data-diagram]').length"),1)
@@ -558,7 +691,6 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await wait(300)
       await photo('total66')
       await click("document.querySelector('dialog.at50-dialog [data-workflow-pick=B]')")
-      await click("document.querySelector('dialog.at50-dialog [aria-label=展开本步协作图]')")
       await until(inside('[data-stage=B] dialog[open]')+'!=null')
       await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
       await until(inside('[data-stage=B] [data-workflow-pick=B__2]')+'!=null')
@@ -585,8 +717,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       if(await read(inside('[data-flow-plan]')+'!=null'))await click(inside('[data-flow-plan]'))
       await until(joint+"?.querySelectorAll('[data-diagram=plan] button[data-tone=done]').length===3")
       await click(inside('[data-diagram=plan] [data-workflow-pick=C]'))
-      await until(joint+"?.querySelectorAll('[data-round-open]').length===2")
-      await click(inside('[data-round-open="2"]'))
+      await until(inside('[data-stage=C][data-round="2"]')+'!=null')
       await until(inside('[data-diagram=step] [data-workflow-pick=C3][data-tone=done]')+'!=null')
       await click(inside('[data-diagram=step] .at50-open'))
       await until("document.querySelector('dialog.at50-dialog[open]')!=null")
@@ -822,7 +953,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     try{
       const within="document.querySelector('section[aria-label=测试与验收] .at-qa')"
       await until(within+"?.querySelectorAll('.at73-check').length>=9")
-      await until(within+"?.querySelectorAll('.at77-prefs [role=switch]').length===5")
+      await until(within+"?.querySelectorAll('.at77-prefs > label [role=switch]').length===5")
       const mentionQa=async text=>{
         await click("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')")
         await click(edit58)
@@ -933,8 +1064,21 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await preview('brief','.at38-markdown','本次测试设计')
         assert.equal(await read(brief+".value"),'# 本次测试设计')
         if(process.argv.includes('--screenshots'))await writeFile('.sandbox/qa-materials.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-        await click(button('确认项目并生成用例'))
+        await click(button('发送给 @看图'))
+        await until("!document.querySelector('dialog.at75-window[open]')")
+        const submission="document.querySelector('.at-qa-request .at-qa-submission')"
+        await until(submission+"?.innerText.includes('项目说明-修订.md')")
+        assert.ok(await read(submission+".innerText.includes('本轮设计.md')"))
+        assert.equal(await read(submission+".innerText.includes('项目说明.md')"),false)
+        assert.ok(await read(submission+".closest('article').innerText.includes('@看图')"))
         await until(button('确认并交给测试成员执行')+"?.disabled===false")
+        assert.equal(await read("document.querySelectorAll('.at73-draft').length"),1)
+        await until(submission+".closest('article').querySelector('.at73-draft')!=null")
+        if(process.argv.includes('--screenshots')){
+          await read(submission+".closest('article').scrollIntoView({block:'center',behavior:'instant'})")
+          await wait(300)
+          await writeFile('.sandbox/qa-submission.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        }
         assert.equal((await api('browserCheck',{...access,op:'status'})).version,'')
         await until("document.querySelector('[aria-label=验收任务进度]')!=null")
         await click(button('查看验收计划'))
@@ -1011,7 +1155,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.equal((await api('acceptanceLibrary',access)).items.length,1)
         await click("document.querySelectorAll('.at75-route [role=switch]')[0]")
         await click("document.querySelectorAll('.at75-route [role=switch]')[1]")
-        await click(button('授权本次自动执行'))
+        await click(button('发送并授权本次自动执行'))
         for(let i=0;i<85;i++){
           if((await api('acceptanceLibrary',access)).items[0]?.id!==previous)break
           await wait(320)
@@ -1030,8 +1174,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const approved=await api('browserCheck',{...access,op:'status'})
         await mentionQa('请只生成任务管理的测试用例')
         await click(button('下一步 · 审核前置文档'))
-        await click(button('确认并生成文档'))
+        await click(button('发送给 @看图'))
         await until(button('确认并交付用例')+'?.disabled===false')
+        await until("document.querySelector('.at73-draft')?.closest('.at-qa-request')?.innerText.includes('仅生成用例')")
+        assert.equal(await read("document.querySelector('.at73-draft').closest('.at-qa-request').innerText.includes('项目说明-修订.md')"),false)
         assert.equal(await read('!!'+button('确认并交给测试成员执行')),false)
         await click(button('确认并交付用例'))
         await until("!document.querySelector('.at73-draft')")

@@ -113,6 +113,9 @@ export class GroupFollowups{
       db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? AND kind='repair' AND state IN ('pending','held') AND source<>?",
         kind==='hold'?'held':'cancelled',sid,binding,anchor,source)
     }
+    if(this.group.requirements){
+      try{this.group.requirements.schedule(sid,binding,this.group.current(sid,binding).team,anchor)}catch{}
+    }
     if(kind!=='note')return
     const g=this.group,targets=db.all("SELECT run FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state='pending'",sid,binding,anchor)
     if(targets.length!==1)return

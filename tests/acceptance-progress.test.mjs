@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm'
 import {fixture} from './dispatch-fixture.mjs'
 import {BrowserChecks} from '../plugin/browser-check.js'
 import {installAcceptance} from '../plugin/acceptance-agent.js'
-import {trackQa,dispatchQa,runQa,completeQa,dismissQa,qaProgress} from '../plugin/acceptance-progress.js'
+import {trackQa,dispatchQa,runQa,completeQa,dismissQa,qaProgress,qaSubmission} from '../plugin/acceptance-progress.js'
 
 const client=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 const helpers=runInNewContext(client.slice(client.indexOf('function qaProgressFor('),client.indexOf('function QaProgressCard('))+
@@ -82,6 +82,26 @@ test('generation, review, revisions and cases-only delivery stay bound to their 
   await next.job.done
   assert.equal(current().label,'已取消')
   assert.equal(current().active,false)
+})
+
+test('old command receipts retain their own redacted filenames after leaving the live history',async t=>{
+  const {service,f,r,prepare,current}=setup(t)
+  const query={tester:f.a,anchor:'c:old'}
+  const input={repo:'project',files:[{name:'需求.md',source:'交付中心 · 第 2 版',kind:'design',data:'not-recorded'},
+    {name:'C:/private/original.csv',source:'上传',kind:'tests'}]}
+  const {job,done}=prepare('old',{...query,casesOnly:true,requirement:'查订单 token=confidential',submission:input})
+  job.plan=plan('draft')
+  done.resolve()
+  await job.done
+  completeQa(service,r,job.id)
+  for(let i=0;i<17;i++)dispatchQa(service,r,'other'+i,null,{anchor:'c:other'+i})
+  assert.equal(current().history.some(x=>x.anchor===query.anchor),false)
+  const saved=qaSubmission(service,r,query)
+  assert.equal(saved.progress.label,'用例已交付')
+  assert.equal(saved.submission.files[0].source,'交付中心 · 第 2 版')
+  assert.equal(saved.submission.files[1].name,'original.csv')
+  assert.doesNotMatch(JSON.stringify(saved),/confidential|private|not-recorded/)
+  for(const k of ['team','bindingId','session'])assert.deepEqual(qaSubmission(service,{...r,[k]:'other'},query),{})
 })
 
 test('an interrupted draft, failed generation and failed dispatch never become successful deliveries',async t=>{

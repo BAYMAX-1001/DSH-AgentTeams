@@ -41,6 +41,44 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     const run=await read(chat+'.dataset.logRun')
     assert.ok(run)
     assert.equal(await read(tree+'.dataset.logRun'),run)
+    if(process.argv.includes('--extend77')){
+      const shot=async name=>{
+        if(!process.argv.includes('--screenshots'))return
+        const {writeFile}=await import('node:fs/promises')
+        const image=await send('Page.captureScreenshot',{format:'png'})
+        await writeFile('.sandbox/worker-'+name+'77.png',Buffer.from(image.data,'base64'))
+      }
+      const control=chat+'.querySelector(\'button[data-extend-minutes="15"]\')'
+      await wait(5500)
+      await until(chat+'?.dataset.level==="warning"')
+      await until(control+'?.clientWidth>0')
+      await read(control+'.scrollIntoView({block:"center"})')
+      await shot('warning')
+      await click(control)
+      await until(chat+'?.innerText.includes("已延长 15 分钟")')
+      await until(chat+'?.dataset.level==="info"')
+      await shot('extended')
+      // Keep the worker waiting past its original 15 s idle cutoff.
+      await wait(5100)
+      assert.equal(await read(chat+'.dataset.logRun'),run)
+      assert.ok(await read(badge('running')))
+      await click(chat+'.querySelector(".at55-toggle")')
+      await until(chat+'?.innerText.includes("用户延长时限")')
+      letProjectsFinish()
+      await until('document.querySelector(".at18-feed")?.innerText.includes("已执行完毕")')
+      const done='document.querySelector(\'.at18-feed [data-log-run="'+run+'"]\')'
+      await until(done+'?.querySelector(".at55-toggle")!=null')
+      if(await read(done+'.querySelector(".at55-toggle").getAttribute("aria-expanded")==="false"'))
+        await click(done+'.querySelector(".at55-toggle")')
+      await until(done+'?.innerText.includes("收到交付")')
+      const history=await read(done+'.innerText')
+      assert.equal(history.match(/用户延长时限/g)?.length,1)
+      assert.doesNotMatch(history,/已请求中止|自动续跑|执行中断/)
+      assert.equal(await read(done+'.querySelectorAll("[data-extend-minutes]").length'),0)
+      await shot('delivered')
+      console.log('Worker warning → +15 min → held past original deadline → same run delivered OK')
+      return
+    }
     await click(chat+'.querySelector(".at55-toggle")')
     await until(chat+'?.innerText.includes("开始计时")')
     const draft='document.querySelector(".at19-info .at26-controls textarea")'

@@ -86,6 +86,7 @@ export class GroupDispatch{
       return decide(tasks=>this.reserve(from,tasks,catalog,launches))
     })
     for(const {task,input} of launches)room.flow.launch(task,input)
+    if(launches.length&&snap.reviewEnabled)group.requirements?.schedule(sid,binding,snap.id,anchor)
     return receipts
   }
   reserve({sid,binding,anchor,snap,actor,notice},tasks,catalog,launches){
