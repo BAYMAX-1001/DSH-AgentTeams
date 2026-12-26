@@ -59,6 +59,9 @@ function NativeGroupActions({sid,messageId,mine}){
         item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
       mine&&!item.deleted&&data.requirementReviews?.filter(r=>r.anchor===key).map(review=>
         h(RequirementCard,{key:review.id,sid,data,review})),
+      mine&&origin===item&&!item.deleted&&!item.edited&&
+        (item.intent||item.scheduler||item.leaderPlan||!!teamRounds37(data).rounds.get(key)?.context93)&&
+        h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
       mine?h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
         h(DeliveryFiles,{sid,data,item,row}),
         data.reviewRows&&!item.deleted&&item.originKey&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))

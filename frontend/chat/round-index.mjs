@@ -10,7 +10,8 @@ function teamRounds37(data){
   const cached=roundCache37.get(data)
   if(cached&&cached.group===data.group&&cached.messages===data.group.length&&
     cached.projects===data.projects&&cached.jobs===data.projects.length&&
-    cached.workflows===data.workflows&&cached.plans===data.workflows?.length)return cached.index
+    cached.workflows===data.workflows&&cached.plans===data.workflows?.length&&
+    cached.contexts===data.taskContexts&&cached.count===data.taskContexts?.length)return cached.index
   const rounds=new Map(),tails=new Map(),roster=new Map(data.members.map(a=>[a.id,a]))
   const messages=new Map(),runs=new Map(),owners=new Map()
   // A feed can exist without a prompt, e.g. a standalone workflow.
@@ -113,9 +114,16 @@ function teamRounds37(data){
     owners.set(r.anchor,origin)
     for(const m of r.answers58||[])owners.set(m.key,origin)
   }
+  // Task memory is a projection of this snapshot. It does not reassign
+  // native message ownership, even for explicit workflow supplements.
+  for(const context of data.taskContexts||[]){
+    const r=rounds.get(context.anchor)
+    if(r)r.context93=r.context93===undefined?context:null
+  }
   const index={rounds,tails,owners,messages,runs,feeds,plans}
   roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
-    jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length})
+    jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length,
+    contexts:data.taskContexts,count:data.taskContexts?.length})
   return index
 }
 function roundTitle86(round){

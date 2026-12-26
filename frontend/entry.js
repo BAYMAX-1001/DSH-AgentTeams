@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
       // @part styles/delivery.css
       // @part styles/worker-log.css
       // @part styles/followups.css
+      // @part styles/contract.css
       // @part styles/inbox.css
       // @part styles/conversation.css
       // @part styles/task-card.css
@@ -115,6 +116,7 @@ window.__ModuleLoader__.load({
       // @part chat/display-mode.js
       // @part composer/target-picker.js
       // @part chat/followups.js
+      // @part chat/contract.js
       // @part chat/unread.js
       // @part chat/requirements.js
       // @part chat/rows.js
