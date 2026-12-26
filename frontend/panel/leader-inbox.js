@@ -38,15 +38,19 @@ function InboxQuestion81({sid,data,index,card,canAppend}){
     ready&&h(DeliveryClose80,{sid,data,round}))
 }
 function LeaderInbox80({sid,data,daily=false}){
-  const [open,toggle]=useState(daily)
+  // Preserve the same editor subtree across view switches once a card
+  // is being used. Until then, follow the active view's default.
+  const [manual,toggle]=useState(null)
+  const open=manual??daily
   const index=teamRounds37(data)
   const {pending,tracking}=leaderInbox80(data,index,currentRun)
   const count=pending.length+tracking.length
-  const topics=open&&new Set(topics79(sid,data).map(t=>t.key))
-  const section=(title,cards)=>cards.length>0&&h('div',{className:'at81-section','data-at81-list':cards===pending?'pending':'tracking'},
+  const topics=open&&count>0&&new Set(topics79(sid,data).map(t=>t.key))
+  const section=(title,cards)=>cards.length>0&&h('div',{className:'at81-section','data-at81-list':cards===pending?'pending':'tracking',
+    onChange:()=>toggle(true),onClick:()=>toggle(true)},
     box('at80-row at81-heading',h('strong',null,title),span('at9-count',cards.length)),
     ...cards.map(card=>h(InboxQuestion81,{key:card.anchor,sid,data,index,card,canAppend:topics.has(card.anchor)})))
-  return box('at18-board at80-inbox',
+  return h('div',{className:'at18-board at80-inbox',hidden:daily&&!count},
     toolHeading('clock','负责人待办',open,()=>toggle(!open),'',
       span('at9-count'+(pending.length?' at81-pending':''),pending.length?'待处理 '+pending.length:count?'跟踪 '+count:'0')),
     open&&!count&&box('at9-subtle','当前会话暂无待办。'),

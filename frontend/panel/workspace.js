@@ -3,9 +3,13 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const qa=latestQa?.sid===sid&&latestQa.binding===data.bindingId?latestQa.row:null
   const window=data.kind==='task'
   const pref=useDaily60(data.workspaceId)
-  const daily=pref.daily&&!window&&!!data.workspaceId&&!!data.group&&data.canPost
-  const show=k=>!daily||pref.pins.includes(k)
-  const tool=(k,node,required=false)=>h('div',{key:k,className:'at60-part','data-hidden':!show(k)&&!required},node)
+  const available=!!data.workspaceId&&!!scope43(sid,data)
+  const daily=pref.daily&&available
+  const context=daily?dailyContext88(data,qa):{}
+  const [tools,setTools]=useState(false),[manual,keep]=useState({})
+  const show=k=>!daily||pref.pins.includes(k)||!!context[k]||!!manual[k]
+  const tool=(k,node,required=false)=>h('div',{key:k,className:'at60-part','data-at88-tool':k,
+    'data-hidden':!show(k==='resources'?'repo':k)&&!required},node)
   const t=data.currentTask,allowed=!data.denied&&!data.pending&&data.active!==false
   const canManage=data.kind==='team'&&allowed&&data.canPost
   const {tasks=[],receipts=[]}=data
@@ -16,7 +20,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const focusFlow=link?.team===data.team&&link?.bindingId===data.bindingId?link:null
   const qaPlan=options?.qaCurrent&&options.qaCurrent!==data.qaProgress?.id?null:options?.qaPlan
   const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run||options?.workflow||qaPlan||focusFlow)
-  const [membersOpen,toggleMembers]=usePanelSection(sid,data,'members')
+  const [membersOpen,toggleMembers,revealMembers]=usePanelSection(sid,data,'members')
   const select=run=>{
     setSelected(run)
     if(run&&data.group)revealCalls()
@@ -24,11 +28,12 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [showArchive,expand]=useState(false),[all,more]=useState(false)
   const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
   const [overview,showOverview]=useState(false)
-  const toolsButton=useRef(null),listTitle=useRef(null)
+  const toolsButton=useRef(null),quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
   useEffect(()=>{
     showExtras(false)
+    setTools(false)
     showOverview(false)
     if(options?.run)select(options.run)
     if(options?.workflow)revealCalls()
@@ -99,9 +104,9 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const priority=a=>a.id===data.leader?0:currentRun(a.state)?1:a.enabled?2:3
   const members=data.group?data.members.slice().sort((a,b)=>priority(a)-priority(b)):data.members
   const previewCount=data.group?Math.max(4,members.filter(a=>priority(a)<2).length):members.length
-  const roster=h('section',{className:'at26-members','aria-label':'团队成员'},
+  const roster=h('section',{className:'at26-members','aria-label':'团队成员','data-at88-tool':'members'},
     sectionHeading(glyph('team'),data.group?'固定成员':'团队成员',members.length,membersOpen,
-      ()=>{setProbe(false);toggleMembers()},
+      ()=>{setProbe(false);toggleMembers();if(membersOpen)keep(v=>({...v,members:false}))},
       canManage&&data.health&&h('button',{type:'button',className:'at9-link at17-probe',disabled:busy,'aria-expanded':probe,
         onClick:()=>setProbe(!probe)},glyph('pulse'),probing?'检测中…':'测试响应')),
     membersOpen&&probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
@@ -121,65 +126,108 @@ function WorkspacePane({sid,data,options,nav,hide}){
       ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
         onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
     !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
-    (show('calls')||selected||options?.workflow||focusFlow||data.workflows?.some(w=>w.draft.length||w.state==='active')||
-      qa?.open||qaPlan||data.qaProgress?.active||data.projects.some(p=>p.status==='approval'))&&h(CallTree,{key:sid,sid,data,selected,select,nav,qa,qaPlan,focusFlow,focus:options?.workflow,open:callsOpen,toggleSection:toggleCalls}))
+    h('div',{'data-at88-tool':'calls',className:'at88-calls',
+      'data-hidden':!show('calls')&&!selected&&!options?.workflow&&!focusFlow&&!qaPlan,
+      onClickCapture:e=>{if(!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
+      h(CallTree,{key:sid,sid,data,selected,select,nav,qa,qaPlan,focusFlow,focus:options?.workflow,open:callsOpen,
+        toggleSection:()=>{toggleCalls();keep(v=>({...v,calls:!callsOpen}))}})))
   const groupTools=data.group&&data.canPost
+  const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&
+    ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
+    !['stopped','replaced'].includes(p.receipt?.state)):[]
   const directory=directoryName(data)
   const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
   const extra=(icon,label,fn,cls='',disabled=false)=>h('button',{type:'button',className:'at9-link '+cls,
     onClick:()=>{showExtras(false);return fn()},disabled},glyph(icon),label)
+  const openOverview=()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0}
+  const jump=key=>{
+    setTools(false)
+    if(key==='overview')return openOverview()
+    if(key==='calls'||key==='members'){
+      keep(v=>({...v,[key]:true}))
+      if(key==='calls')revealCalls()
+      else revealMembers()
+    }else{
+      // Use the existing, scoped disclosure button. Its own component
+      // remains the sole owner of loading, filters and unsaved edits.
+      const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
+      const heading=section?.querySelector(':scope > section > button.at26-tool, :scope > section > button.at16-head')
+      if(heading?.getAttribute('aria-expanded')==='false')heading.click()
+    }
+    requestAnimationFrame(()=>{
+      const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
+      const heading=section?.querySelector('.at26-fold,.at26-tool,.at16-head')
+      heading?.focus({preventScroll:true})
+      heading?.scrollIntoView({block:'start',inline:'nearest'})
+    })
+  }
+  const quickAction=(key,icon,label)=>h('button',{type:'button',className:'at9-link','data-action':key,
+    onClick:()=>jump(key)},glyph(icon),label)
+  const quickTools=daily&&!extras&&h(React.Fragment,null,
+    h('nav',{className:'at88-quick','aria-label':'常用操作'},
+      quickAction('overview','grid','全部任务'),quickAction('calls','branch','调用链'),
+      quickAction('files','folder','交付'),
+      h('button',{type:'button',className:'at9-link',ref:quickButton,'data-action':'tools','aria-expanded':tools,
+        onClick:()=>setTools(!tools)},glyph('down'),'工具')),
+    tools&&h('nav',{className:'at88-tools','aria-label':'团队工具'},
+      quickAction('members','team','固定成员'),quickAction('notes','book','知识库'),
+      quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
+      quickAction('browser','panel','测试与验收'),
+      canManage&&quickAction('attention','clock','提醒与自动化'),
+      (data.mainUsage?.missing||Number.isFinite(data.mainUsage?.tokens)&&data.mainUsage.tokens>=0||data.projects.some(p=>p.run&&p.receipt))?
+        quickAction('usage','chart','成员用量'):null))
   return h('aside',{className:'at9 at9-side at10-space notranslate',lang:'zh-CN',translate:'no','aria-label':'团队工作区',
+    'data-at88-view':daily?'daily':'full',
     onKeyDown:e=>{
       if(extras&&e.key==='Escape'){e.preventDefault();e.stopPropagation();showExtras(false);toolsButton.current?.focus()}
+      else if(tools&&e.key==='Escape'){e.preventDefault();e.stopPropagation();setTools(false);quickButton.current?.focus()}
     }},
     box('at9-sideTop',
       box('at9-row at26-headline',span('at26-emblem',h(Icon,{size:20})),
         box('at9-fill',h('h2',{className:'at9-ell',title:data.name},data.name),
           h('div',{className:'at9-subtle at9-ell',title:data.workspace},subtitle)),
         h('nav',{className:'at26-nav','aria-label':'会话与任务'},
-          groupTools&&data.workspaceId&&box('at60-mode',...[['日常',true],['完整',false]].map(([label,value])=>
-            h('button',{type:'button',key:label,'aria-pressed':daily===value,onClick:()=>pref.change({daily:value})},label))),
+          available&&box('at60-mode',...[['日常',true],['完整',false]].map(([label,value])=>
+            h('button',{type:'button',key:label,'aria-pressed':daily===value,onClick:()=>{setTools(false);pref.change({daily:value})}},label))),
           h('button',{type:'button',className:'at9-link at26-toggle',ref:toolsButton,'aria-expanded':extras,
-            onClick:()=>showExtras(!extras)},'更多',glyph('down'))),
+            title:window?'更多操作':'更多操作、团队设置与工作区管理',
+            onClick:()=>{setTools(false);showExtras(!extras)}},'更多',glyph('down'))),
         hide&&h('button',{type:'button',title:'收起团队面板','aria-label':'收起团队面板',className:'at9-icon',onClick:hide},glyph('right'))),
+      quickTools,
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
       extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
+        box('at88-manage',
+          !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
+          !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'),
+          groupTools&&extra('grid','全部团队任务',openOverview,'at35-open'),
+          window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
+          extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy)),
         h(SelfAvatar,{place:'tools',size:19}),
         groupTools&&h(ReadingMode,{sid,data}),
         groupTools&&data.workspaceId&&h(ReviewOption59,{key:data.workspaceId,data}),
         groupTools&&data.workspaceId&&h(ContextMode60,{key:'context-'+data.workspaceId,sid,data}),
-        groupTools&&data.workspaceId&&h('details',{className:'at60-options'},h('summary',null,'固定到日常视图'),
+        available&&h('details',{className:'at60-options'},h('summary',null,'固定到日常视图'),
           box('at60-pins',...Object.entries(shortcuts60).map(([k,label])=>h('label',{key:k},
             h('input',{type:'checkbox',checked:pref.pins.includes(k),onChange:e=>pref.change({pins:e.target.checked?[...pref.pins,k]:pref.pins.filter(x=>x!==k)})}),label)))),
-        groupTools&&h(AnswerMode55,{key:sid,sid,data}),
-        groupTools&&extra('grid','全部团队任务',()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0},'at35-open'),
-        extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy),
-        window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
-        !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
-        !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'))),
+        groupTools&&h(AnswerMode55,{key:sid,sid,data}))),
     h('div',{className:'at9-scroll',ref:scroll},
       overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
       pref.temporary&&box('at9-subtle','当前浏览器仅本次记住视图。'),
-      daily&&h(Daily60,{sid,data}),
-      board,
-      data.group&&(show('members')||probe)&&roster,
-      (canManage||groupTools)&&box('at26-toolbox',
-        !daily&&groupTools&&h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data}),
-        groupTools&&data.workspaceId&&tool('repo',h(React.Fragment,null,
-          h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data}),
-          h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}))),
-        groupTools&&data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa}),
-          daily&&(qa?.open||data.qaDiscovery||data.qaDraft||/测试与验收|浏览器验收|自动化验收|页面验收|端到端测试|测试用例|\be2e\b/i.test(data.group.findLast(m=>m.mine&&!m.deleted)?.text||''))),
-        groupTools&&tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
-        groupTools&&tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
-        groupTools&&tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data})),
-        canManage&&h(AttentionCenter,{key:sid,native:true,
-          workerAction:p=>deadlineAction(sid,data,p),
-          workerAlerts:data.group?(data.projects||[]).filter(p=>p.execution?.task!==null&&
-            ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
-            !['stopped','replaced'].includes(p.receipt?.state)):[],
+      groupTools&&h(Daily60,{sid,data,daily,last:context.last}),
+      canManage&&box('at26-toolbox at88-attention',
+        tool('attention',h(AttentionCenter,{key:sid,native:true,
+          workerAction:p=>deadlineAction(sid,data,p),workerAlerts,
           automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
-          sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)})),
+          sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)}),workerAlerts.length>0)),
+      board,
+      data.group&&(show('members')||probe||probing||fullTeam)&&roster,
+      groupTools&&box('at26-toolbox at88-modules',
+        data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
+        data.workspaceId&&tool('resources',h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))})),
+        data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa})),
+        tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
+        tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
+        tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data}))),
       issue&&box('at9-error',issue),
       data.denied&&box('at9-error',data.denied),
       window&&t&&h(WindowContent,{key:t.thread,sid,data,options,nav,busy,act,archive}),
