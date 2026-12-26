@@ -42,3 +42,19 @@ dialog.at76-drawer::backdrop{background:#0b1c2329}
 .at37-result>summary{cursor:pointer;color:var(--at9-sea);width:fit-content;padding-block:2px}
 .at37-result[open]>.at9-answer{margin-block:5px 8px;padding-inline-start:12px;border-inline-start:2px solid var(--at9-border);overflow-wrap:anywhere}
 .at37-progress{margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
+.at46-center .at26-fields{grid-template-columns:minmax(0,1fr)}
+.at46-center .at82-status{border-top:1px solid var(--at9-border);padding-top:6px}
+.at46-center .at82-request{min-width:0}
+.at82-heading{background:var(--at9-wash);padding:8px 9px;border-radius:8px 8px 0 0;line-height:1.55}
+.at82-heading .at9-row{flex-wrap:wrap;gap:4px 8px}
+.at82-heading .at9-link{font-size:12px}
+.at46-center .at82-compare{justify-self:start;font-size:13px}
+.at46-center .at82-baseline{border-top:1px solid var(--at9-border);padding-top:8px}
+.at82-diff{overflow:auto;max-height:min(45vh,340px);overscroll-behavior:contain;user-select:text;font:12px/1.6 ui-monospace,Consolas,monospace;border-radius:5px}
+.at82-diff>div{display:flex;gap:8px;padding:3px 6px}
+.at82-diff span{flex:none;font-weight:600;user-select:none}
+.at82-diff code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;tab-size:2}
+.at82-add{background:#169a6819}
+.at82-remove{background:#dd514719}
+.at82-add span{color:var(--at9-sea)}
+.at82-remove span{color:light-dark(#a42923,#ffa59f)}
