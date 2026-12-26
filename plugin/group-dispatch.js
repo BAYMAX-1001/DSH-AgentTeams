@@ -192,6 +192,7 @@ export class GroupDispatch{
     else if(message?.source?.kind==='user'){
       this.claimed.delete(agent.session)
       this.group.followups.claim(agent.session,message)
+      this.group.scheduler.claim(agent,message)
     }
   }
   discard({agent,message}){
@@ -205,6 +206,7 @@ export class GroupDispatch{
   idle(agent){
     if(!agent?.session||agent.session.header?.origin||this.closed)return
     this.group.followups.flush(agent.session)
+    this.group.scheduler.idle(agent)
     // Rejection before step/start consumes an inbox claim without committing
     // user/message. It must not hold every subsequent completion hostage.
     const message=this.submitted.get(agent)

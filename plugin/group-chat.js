@@ -19,6 +19,8 @@ import {GroupMonitor} from './group-monitor.js'
 import {AnswerMode} from './answer-mode.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupFollowups} from './group-followups.js'
+import {LeaderScheduler} from './leader-scheduler.js'
+import {GroupIntent,intentGuide} from './group-intent.js'
 import {cycleHint,cycleIntent} from './leader-cycle.js'
 import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
@@ -101,6 +103,8 @@ export class GroupChat{
     this.dispatch=new GroupDispatch(this)
     this.review=new GroupReview(this)
     this.followups=new GroupFollowups(this)
+    this.intents=new GroupIntent(this)
+    this.scheduler=new LeaderScheduler(this)
   }
   current(sid,binding){
     const r=this.room.workspace.route(sid)
@@ -253,6 +257,7 @@ export class GroupChat{
     attachCalls(this.db,data,runs)
     this.monitor.decorate(data)
     this.followups.view(data,events)
+    this.scheduler.view(data)
     attachAcceptance(this.db,data)
     const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
     data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
@@ -437,6 +442,7 @@ export class GroupChat{
       '依据实际回执简述进度，草案引导用户在调用链确认，不重复委派。':
       '本会话关闭了自动多步计划。即使任务复杂也不要创建、追加或修改计划，需要分工时用 group_mention 将完整需求和验收条件一次交给合适成员。'
     return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
+      (!veto(leader,'group_intent',{})?intentGuide:'')+
       (leader.acceptance?acceptanceGuide:'')+
       (snap.agents.some(a=>a.enabled&&a.acceptance&&a.id!==leader.id)?'用户要求验收时，委派用户指定的测试成员核对已批准范围并执行，等待真实报告。':'')+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
@@ -514,14 +520,14 @@ export class GroupChat{
     }
     return JSON.stringify({leader:actor.name,scope:'本人在当前会话响应，未重复调用。只验证成员接单和回复能力。',receipts})
   }
-  async delegate(agent,ctx,args,exec,signal,checking=false,proposal){
+  async delegate(agent,ctx,args,exec,signal,checking=false,proposal,resume){
     const from=this.scope(agent,ctx)
     const {sid,snap,actor,anchor,parent,chain}=from
     need(!from.notice,'任务回执仅可使用 group_review 判断后续分工')
     need(ctx||!soloRequest(agent.session,anchor),'用户要求亲自处理，不可转派')
     const background=!ctx&&!checking
     if(background)need(!this.followups.reserved(sid,from.binding,anchor),'追加已登记，等待原任务结果。不要重复派发。')
-    need(ctx||from.direct,'仅可按本轮用户的明确请求派发任务')
+    need(ctx||(resume?resume():from.direct),'仅可按本轮用户的明确请求派发任务')
     need(!parent||!this.workflow.step(parent),'多步计划由调度器统一派发，请直接交付本步骤')
     need(parent||!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     const leader=actor.id===snap.leader
@@ -555,9 +561,10 @@ export class GroupChat{
     }
     signal.throwIfAborted()
     const now=this.scope(agent,ctx)
-    need(!now.notice&&(ctx||now.direct)&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&now.snap.id===snap.id&&
+    need(!now.notice&&(ctx||(resume?resume():now.direct))&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&now.snap.id===snap.id&&
       now.actor.id===actor.id&&!veto(now.actor,allowed,{}),stale)
     const cycle=background&&this.followups.cycle(agent.session,anchor)
+    if(resume)need(cycle,stale)
     if(proposal)need(cycle&&proposal.anchor===anchor&&proposal.binding===now.binding&&
       this.followups.automatic(sid,now.binding,now.snap)&&!veto(now.actor,'group_plan',{}),stale)
     if(cycle)this.followups.stage(now,tasks,cycle)
@@ -676,6 +683,7 @@ export class GroupChat{
         },['op'],(args,exec,signal,scope)=>repositoryAction(this,agent,args,exec,signal,scope))
         this.workflow.install(add,agent)
         this.review.install(add,agent)
+        this.intents.install(add,agent)
       }
       disposers.push(this.mail.install(agent,ctx,add))
       if(!ctx||run?.member===ctx.task.snap.leader){

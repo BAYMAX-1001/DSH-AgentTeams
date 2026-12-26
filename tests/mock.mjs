@@ -145,8 +145,8 @@ export const mock=http.createServer(async(req,res)=>{
   }
   // Real leader/worker turns. The fixture can only review a run that
   // actually reached the leader through the durable dispatch queue.
-  if(process.argv.includes('--cycle87')){
-    const k=input.messages.findLastIndex(m=>m.role==='user'&&/排查订单导出数据缺失|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
+  if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&/排查订单导出数据缺失|检查原问题的复现条件|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
     if(k>=0){
       const source=read(input.messages[k]),called=input.messages.slice(k+1).some(m=>m.role==='tool')
       invoke62=undefined
@@ -159,6 +159,9 @@ export const mock=http.createServer(async(req,res)=>{
         const fixed=source.includes('138 条全部导出')
         if(!called&&run)invoke62=['group_review',{decisions:[{run,action:'accept',reason:fixed?'已核实 138 条样例一致。':'复现缺行，根因是仅读取第一页。'}]}]
         reply41=fixed?'已修复并自测，138 条样例全部导出。':'已定位到分页问题，继续修复和自测。'
+      }else if(process.argv.includes('--cycle93')){
+        if(!called)invoke62=['group_intent',{kind:'repair',goal:'恢复订单导出完整性',scope:['订单导出'],acceptance:['分页结果无遗漏'],prohibitions:[],next:['排查根因','本地修复和验证']}]
+        reply41='明白，记下来了。'
       }else{
         if(!called)invoke62=['group_mention',{tasks:[{member:'报告作者',task:'分析导出缺行，查明漏导原因'}]}]
         reply41='已安排排查订单导出。'

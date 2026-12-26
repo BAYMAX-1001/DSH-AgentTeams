@@ -144,6 +144,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)
     case 'groupFollowup': return env.team.group.followups.act(p)
+    case 'groupIntent': return env.team.group.intents.act(p)
     case 'confirmDelivery': return confirmDelivery(env.team.group,p)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p)
@@ -267,7 +268,7 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(['browserCheck','acceptanceSettings','teamSettings','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+      if(['browserCheck','acceptanceSettings','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),

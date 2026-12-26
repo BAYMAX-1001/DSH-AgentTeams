@@ -10,6 +10,7 @@ export async function checkCycle({api,send,click,read,until,session,child,lead})
   let data
   for(let i=0;i<160;i++){
     data=await api('sessionInfo',{session})
+    if(i===40&&process.argv.includes('--cycle93'))console.log('Schedule',data.group.filter(m=>m.intent||m.scheduler).map(m=>[m.intent,m.scheduler]))
     if(data.group.some(m=>m.key.startsWith('a:')&&m.text?.includes('138 条样例全部导出')))break
     await wait(170)
   }
@@ -20,10 +21,19 @@ export async function checkCycle({api,send,click,read,until,session,child,lead})
   assert.equal(new Set(data.projects.map(p=>p.run)).size,2)
   assert.ok(data.projects.every(p=>p.status==='done'))
   assert.equal(data.group.filter(m=>m.key.startsWith('a:')&&m.text?.includes('138 条样例全部导出')).length,1)
+  if(process.argv.includes('--cycle93')){
+    const original=data.group.find(m=>m.key===data.projects[0].anchor)
+    assert.equal(original.intent.origin,'leader')
+    assert.equal(original.intent.state,'done')
+    assert.equal(original.scheduler?.state,'started')
+    assert.ok(data.projects.some(p=>p.run===original.scheduler.run))
+    assert.equal(data.taskContexts.find(c=>c.anchor===original.key).runs,2)
+    console.log('AI intent, late first dispatch and task-scoped memory OK')
+  }
   await until("document.body.innerText.includes('138 条样例全部导出')")
   if(process.argv.includes('--screenshots')){
     await wait(500)
-    await writeFile('.sandbox/leader87.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    await writeFile(process.argv.includes('--cycle93')?'.sandbox/order93.png':'.sandbox/leader87.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
   }
   console.log('One original question triggered diagnosis, evidence review, same-member repair and final result OK')
 }

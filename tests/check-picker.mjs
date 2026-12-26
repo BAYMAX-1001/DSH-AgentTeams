@@ -158,9 +158,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click("document.querySelector('.at59-enable')")
       await click(more)
       const profiles=(await api('list')).profiles
-      await save({...profiles.find(p=>p.id===a),name:'报告作者',...(process.argv.includes('--cycle87')?{policy:'inherit'}:{})})
+      await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
-      if(process.argv.includes('--cycle87')){
+      if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
         const {checkCycle}=await import('./check-cycle87.mjs')
         return checkCycle({api,send,click,read,until,session:to,child,lead})
       }
