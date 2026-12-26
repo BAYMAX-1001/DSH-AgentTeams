@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
       // @part panel/workspace.js
       // @part projects/repository.js
       // @part projects/resources.js
+      // @part projects/metrics.mjs
       // @part acceptance/references.js
       // @part acceptance/panel.js
       // @part acceptance/project.js

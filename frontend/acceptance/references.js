@@ -14,7 +14,7 @@ function ProjectReferences({sid,data,run,anchor}){
     Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
       .then(([v,reports])=>{
         if(request!==seq.current)return
-        set({scope,items:v.value?.items||[],reports:reports.value?.items||[]})
+        set({scope,items:v.value?.items||[],optimization:v.value?.optimization,reports:reports.value?.items||[]})
         if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
       })
     return ()=>{seq.current++}
@@ -29,6 +29,7 @@ function ProjectReferences({sid,data,run,anchor}){
   }
   if(!access||state&&state.scope!==scope)return null
   const items=state?.items||[],reports=state?.reports||[]
+  const metrics=items.some(v=>v.status==='current')&&referenceSummary85(state?.optimization)
   const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
   const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
   if(!items.length&&!reports.length&&!error)return null
@@ -36,6 +37,8 @@ function ProjectReferences({sid,data,run,anchor}){
     h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
       (reports.length?' · 验收 '+reports.length+' 次':'')),
     error&&box('at9-error',error),
+    metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
+      box('at9-subtle',metrics.detail)),
     ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
       box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
       box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),

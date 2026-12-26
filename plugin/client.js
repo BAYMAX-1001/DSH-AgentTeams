@@ -2320,6 +2320,8 @@ window.__ModuleLoader__.load({
       .at-qa progress{width:100%;accent-color:var(--at9-sea)}
       .at72-references,.at72-library,.at72-trace{min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:13px}
       .at72-references,.at72-library{padding:6px 10px}
+      .at85-stats{display:grid;gap:3px;padding:7px 10px;margin:4px 0 8px;border-radius:7px;background:var(--at9-wash);font-variant-numeric:tabular-nums}
+      .at85-stats strong{font-size:13px;color:var(--at9-sea);font-weight:600}
       .at72-reference,.at72-timeline{border-inline-start:2px solid var(--at9-border);margin:8px 0;padding:2px 10px}
       .at72-trace{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden;margin-block:6px}
       .at72-heading{display:flex;text-align:start;align-items:center;width:100%;gap:8px;font-weight:600;color:var(--at9-sea);background:color-mix(in srgb,var(--at9-sea) 6%,transparent);padding:9px 12px}
@@ -11702,6 +11704,21 @@ window.__ModuleLoader__.load({
                   }))),
               notice&&span('at9-subtle',notice),btn('保存项目资源',save,'at9-primary',busy||!dirty))))
       }
+      // Measured input size is separate from usage reported by the model provider.
+      function referenceSummary85(info){
+        if(!info)return
+        const {beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,lean}=info
+        if(![beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses].every(n=>Number.isSafeInteger(n)&&n>=0)||
+          !beforeChars||beforeChars-afterChars!==savedChars)return
+        const label=savedChars?'本次资料减少 '+savedChars+' 字符':'本次资料 '+afterChars+' 字符'
+        const detail=[
+          lean?'精简模式':'',
+          savedChars?beforeChars+' → '+afterChars+' 字符':'',
+          duplicates?'合并 '+duplicates+' 处重复摘录':'',
+          cacheHits+cacheMisses?'检索缓存命中 '+cacheHits+' / '+(cacheHits+cacheMisses):''
+        ].filter(Boolean).join(' · ')
+        if(detail)return {label,detail}
+      }
       QaHandbookControl=QaFile
       const scope72=(sid,data)=>({session:sid,bindingId:data.bindingId,team:data.team})
       function ProjectReferences({sid,data,run,anchor}){
@@ -11718,7 +11735,7 @@ window.__ModuleLoader__.load({
           Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
             .then(([v,reports])=>{
               if(request!==seq.current)return
-              set({scope,items:v.value?.items||[],reports:reports.value?.items||[]})
+              set({scope,items:v.value?.items||[],optimization:v.value?.optimization,reports:reports.value?.items||[]})
               if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
             })
           return ()=>{seq.current++}
@@ -11733,6 +11750,7 @@ window.__ModuleLoader__.load({
         }
         if(!access||state&&state.scope!==scope)return null
         const items=state?.items||[],reports=state?.reports||[]
+        const metrics=items.some(v=>v.status==='current')&&referenceSummary85(state?.optimization)
         const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
         const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
         if(!items.length&&!reports.length&&!error)return null
@@ -11740,6 +11758,8 @@ window.__ModuleLoader__.load({
           h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
             (reports.length?' · 验收 '+reports.length+' 次':'')),
           error&&box('at9-error',error),
+          metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
+            box('at9-subtle',metrics.detail)),
           ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
             box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
             box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),

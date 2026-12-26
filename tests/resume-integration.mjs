@@ -81,7 +81,7 @@ async function bind(){
   const save=async profile=>(await api('save',{profile})).id
   leader=await save({kind:'agent',name:'负责人',provider:'lab',model:'coder',policy:'inherit',allowDelegate:true})
   worker=await save({kind:'agent',name:'测试成员',provider:'lab',model:'vision',policy:'custom',tools:['read','write'],retries:1})
-  const team=await save({kind:'team',name:'续跑联测',leader,members:[leader,worker].map(id=>({id})),retries:1})
+  const team=await save({kind:'team',name:'续跑联测',leader,members:[leader,worker].map(id=>({id})),retries:2})
   const {workspaces}=await api('workspaceInfo')
   const {sessionId:session,bindingId}=await api('bindWorkspace',{workspaceId:workspaces[0].id,team})
   room={session,bindingId,team}
@@ -157,10 +157,11 @@ async function respond(req,res){
   if(s.tool==='read'){
     const results=messages.filter(m=>m.role==='tool'&&content(m).includes(evidence))
     assert.equal(results.length,1,'The read result must survive in the original side session')
-    if(s.tag==='CHANGED')writeFileSync(join(dir(s.first),'shared/input.txt'),'changed during interruption')
+    if(s.tag==='CHANGED'||s.tag==='LATE_CHANGE'&&s.stalls===1)
+      writeFileSync(join(dir(s.first),'shared/input.txt'),'changed during interruption')
   }
   if(s.tool==='write')assert.equal(readFileSync(join(dir(s.first),file),'utf8'),'written once')
-  if(!s.stalls||s.tag==='EXHAUST'){
+  if(!s.stalls||s.tag==='EXHAUST'||['TWICE','LATE_CHANGE'].includes(s.tag)&&s.stalls===1){
     // DSH receives a valid first chunk, then silence or a broken connection.
     s.stalls++
     const start=Date.now()
@@ -195,8 +196,9 @@ async function run(tag,tool){
   const s=scenario={tag,tool,ask:'ASK-RESUME-'+tag,task:'TASK-RESUME-'+tag,calls:0,stalls:0,durations:[],dispatches:0,receipts:[]}
   const post=await api('sessionPost',{...room,target:leader,text:'请安排成员处理 '+s.ask,requestId:s.ask})
   assert.equal(post.mainSession,room.session)
-  const stop=tag==='STOP',success=['READ','IDLE','DISCONNECT','RESTART','MEMBER_IDLE','EXTEND'].includes(tag)
-  const resumed=success&&tag!=='EXTEND'||tag==='EXHAUST'
+  const stop=tag==='STOP',success=['READ','IDLE','DISCONNECT','RESTART','MEMBER_IDLE','EXTEND','TWICE'].includes(tag)
+  const resumed=success&&tag!=='EXTEND'||tag==='EXHAUST'||tag==='LATE_CHANGE'
+  const resumes=tag==='TWICE'?2:Number(resumed)
   const first=await waitFor(()=>s.stalls>0)
   if(tag==='RESTART'){
     // Kill only our disposable web process while the read has completed but the reply is still streaming.
@@ -227,7 +229,7 @@ async function run(tag,tool){
   assert.equal(s.dispatches,1)
   assert.equal(s.receipts.length,stop?0:1)
   assert.equal(final.group.filter(m=>m.replyTo===p.anchor&&m.agent===leader).length,s.receipts.length)
-  assert.equal(s.stalls,tag==='EXHAUST'?2:1)
+  assert.equal(s.stalls,['EXHAUST','TWICE','LATE_CHANGE'].includes(tag)?2:1)
   assert.equal(s.durations.length,s.stalls)
   if(deadlines){
     const events=p.execution.monitor.events
@@ -241,9 +243,9 @@ async function run(tag,tool){
     assert.ok(!JSON.stringify(events).includes('PARTIAL-'))
   }else if(!stop&&!['DISCONNECT','RESTART'].includes(tag))
     assert.ok(s.durations.every(ms=>ms>=idleMs-200),'Stream closed before idle timeout')
-  assert.equal(s.calls,1+Number(!!tool)+Number(resumed))
+  assert.equal(s.calls,1+Number(!!tool)+resumes)
   assert.equal(r.toolCount,Number(!!tool))
-  assert.equal(r.attempt,resumed?2:1)
+  assert.equal(r.attempt,1+resumes)
   assert.equal(r.resumes,r.attempt-1)
   if(tag==='RESTART')assert.equal(r.resumeReason,'服务恢复')
   else if(tag==='MEMBER_IDLE')assert.equal(r.resumeReason,'成员无进展超时')
@@ -270,7 +272,7 @@ async function run(tag,tool){
     assert.equal(replies[0].text,'RESULT-'+tag)
     assert.ok(s.receipts[0].includes('RESULT-'+tag))
     assert.ok(s.receipts[0].includes(p.run))
-  }else if(tag==='CHANGED'){
+  }else if(tag==='CHANGED'||tag==='LATE_CHANGE'){
     assert.equal(r.code,'read_changed')
     assert.equal(r.label,'文件版本待核对')
   }else if(stop)assert.equal(r.state,'stopped')
@@ -288,7 +290,11 @@ try{
     const profile=(await api('list')).profiles.find(p=>p.id===worker)
     await api('save',{profile:{...profile,...options}})
   }
-  if(deadlines){
+  if(process.argv.includes('--repeat')){
+    await configure({retries:2})
+    await run('TWICE','read')
+    await run('LATE_CHANGE','read')
+  }else if(deadlines){
     await configure({idleTimeout:15})
     await run('MEMBER_IDLE')
     await configure({idleTimeout:0,totalTimeout:15})
@@ -306,6 +312,11 @@ try{
     await run('STOP')
     await configure({retries:0})
     await run('DISABLED')
+    // The second retry must revalidate the first attempt's file even
+    // when the intervening model call made no tool calls at all.
+    await configure({retries:2})
+    await run('TWICE','read')
+    await run('LATE_CHANGE','read')
   }
   if(mockError)throw mockError
 } catch(e){

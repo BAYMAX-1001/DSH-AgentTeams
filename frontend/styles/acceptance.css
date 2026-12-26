@@ -120,6 +120,8 @@ dialog.at75-window{width:min(760px,96vw);max-height:92dvh;margin:auto;padding:0;
 .at-qa progress{width:100%;accent-color:var(--at9-sea)}
 .at72-references,.at72-library,.at72-trace{min-width:0;max-width:100%;overflow-wrap:anywhere;font-size:13px}
 .at72-references,.at72-library{padding:6px 10px}
+.at85-stats{display:grid;gap:3px;padding:7px 10px;margin:4px 0 8px;border-radius:7px;background:var(--at9-wash);font-variant-numeric:tabular-nums}
+.at85-stats strong{font-size:13px;color:var(--at9-sea);font-weight:600}
 .at72-reference,.at72-timeline{border-inline-start:2px solid var(--at9-border);margin:8px 0;padding:2px 10px}
 .at72-trace{border:1px solid var(--at9-border);border-radius:12px;overflow:hidden;margin-block:6px}
 .at72-heading{display:flex;text-align:start;align-items:center;width:100%;gap:8px;font-weight:600;color:var(--at9-sea);background:color-mix(in srgb,var(--at9-sea) 6%,transparent);padding:9px 12px}
