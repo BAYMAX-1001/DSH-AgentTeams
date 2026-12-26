@@ -43,6 +43,7 @@ function fixture(){
   const f=runInNewContext(
     part('const flowCache75=','function flowLinks75(')+part('const noteStatus=','function scope43(')+
     part('const topicCache79=','function decode79(')+
+    part('function progressFocus101(','function workerCheckpoint(')+
     part('function Delegation58(','function WorkerLog(')+part('function WorkControls(','function QualityReview(')+
     part('function workflowState(','function workflowTimes(')+part('const phaseOf=','function phaseTimeline(')+
     ';({GroupFeed,WorkControls,TaskBody78,cardSteps78})',{
@@ -261,4 +262,35 @@ test('live member rows separate their current action from an earlier public upda
   project.receipt.state='accepted'
   project.execution.task=null
   assert.doesNotMatch(text(rows()[0]),/代码修复|正在运行测试|进展 one/)
+})
+
+test('member steps only expand for the selected run and never invent a progress percentage',()=>{
+  const {data,render}=fixture()
+  const p=data.projects[0]
+  const report={text:'进展 one',time:15,steps:[
+    {state:'done',title:'核对分页',note:'共三页'},
+    {state:'active',title:'比对订单'},
+    {state:'next',title:'修复缺失记录'},
+    {state:'next',title:'验证导出'}
+  ]}
+  p.progress=[report]
+  p.execution.monitor.activity={action:'正在读取源码',since:Date.now()-4000}
+  const row=()=>by(render().body,'at78-person')[0]
+  assert.match(text(row()),/正在做 · 比对订单.*正在读取源码/)
+  assert.doesNotMatch(text(by(render().body,'at78-person')[1]),/比对订单/)
+  assert.equal(by(render().body,'at101-progress').length,0)
+  row().props.onClick()
+  const body=render().body
+  const detail=by(body,'at101-progress')
+  assert.equal(detail.length,1)
+  assert.equal(by(detail,'at101-step').length,4)
+  assert.match(text(detail),/已完成 1 \/ 4.*更新于.*核对分页.*共三页.*进行中.*比对订单.*下一步.*修复缺失记录.*待执行.*验证导出/)
+  assert.doesNotMatch(text(detail),/%/)
+  p.progress=[{text:'进展 one',time:16,blocker:'等待只读权限'}]
+  assert.match(text(row()),/遇到阻塞 · 等待只读权限/)
+  assert.doesNotMatch(text(render().body),/比对订单|共三页/)
+  p.receipt.paused=true
+  assert.equal(by(row(),'at101-focus').length,0)
+  p.execution.task=null
+  assert.doesNotMatch(text(render().body),/等待只读权限|更新于/)
 })

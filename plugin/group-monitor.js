@@ -260,6 +260,13 @@ export class GroupMonitor{
       const x=p.execution
       // The model cannot grant itself extra time or see Web control tickets.
       if(x.monitor)delete x.monitor.extension
+      // File verification is an owner diagnostic. Tool status never grants
+      // access to another member's write evidence or a reason to replay it.
+      if(x.monitor?.checkpoint)delete x.monitor.checkpoint.writes
+      const report=p.progress?.at(-1)
+      if(x.task!==null&&report&&(report.steps?.length||report.blocker)){
+        x.lastReport={time:report.time,steps:report.steps||[],blocker:report.blocker||null}
+      }
       if(!x.quality&&p.workflow&&this.group.quality){
         const q=this.group.quality.result(p.run)
         if(q)x.quality={status:q.status,label:short(q.label),issue:short(q.issues?.[0])}

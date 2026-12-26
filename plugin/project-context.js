@@ -1,7 +1,7 @@
 import {opendirSync,lstatSync,realpathSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {resolve} from 'node:path'
-import {contextOptimization,mergeExcerpts} from './project-optimization.js'
+import {contextOptimization,memberBudget,mergeExcerpts} from './project-optimization.js'
 import {formatNotes,safeForRecall} from './group-memory.js'
 import {note,veto} from './policy.js'
 import {sourceEntry,sourceFile,sourceRepos,traceSources} from './project-references.js'
@@ -108,11 +108,14 @@ function sourceNames(db,r,root,text,role,lean,ranker,docsOnly){
   return hints.matches.filter(f=>f.name.length<=200)
 }
 
-function deliveries(group,r,actor,text,events,trace,taskSources){
+function deliveries(group,r,actor,text,events,trace,taskSources,direct){
   if(veto(actor,'group_read_attachment',{}))return []
   // Published immutable member attachments only. Never treat forwarded
   // aliases, replies awaiting approval, or a previous run as fresh evidence.
   const pins=trace.selection.include.filter(f=>f.kind==='delivery')
+  // Scope before LIMIT. Newer tasks in a long session must not evict
+  // an old task's published evidence from its own working set.
+  const scoped=taskSources?JSON.stringify([...new Set([...taskSources,...pins.map(f=>f.key)])]):null
   const rows=group.db.all(`SELECT 'm:'||f.seq source,f.idx,f.name,f.type,m.time,f.digest,coalesce(k.version,0) stamp,
       CASE WHEN s.kind='mention' THEN 'r:'||s.run ELSE g.anchor END origin
     FROM group_media f JOIN team_session_runs s ON s.run=f.run AND s.session=f.session
@@ -127,7 +130,8 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
       AND json_extract(m.data,'$.run')=s.run AND json_extract(m.data,'$.agentId')=s.member
       AND json_extract(m.data,'$.mailId') IS NULL AND NOT coalesce(json_extract(k.data,'$.deleted'),0)
       AND NOT EXISTS(SELECT 1 FROM group_replacements WHERE previousRun=f.run)
-    ORDER BY source IN (SELECT value FROM json_each(?)) DESC,f.seq DESC,f.idx LIMIT 100`,r.session,r.team,JSON.stringify([...pins.map(f=>f.key),...trace.parents]))
+      AND (? IS NULL OR 'm:'||f.seq IN (SELECT value FROM json_each(?)))
+    ORDER BY source IN (SELECT value FROM json_each(?)) DESC,f.seq DESC,f.idx LIMIT 100`,r.session,r.team,scoped,scoped,JSON.stringify([...pins.map(f=>f.key),...trace.parents]))
   const seen=new Set(),hits=[]
   let latest
   // A manually selected original can also be a direct message to a member.
@@ -145,11 +149,13 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
     .filter(row=>trace.selected('delivery',row.source,row.idx)))
   if(events?.length){
     rows.push(...group.media.recentUploads(r.session,events))
-    if(pins.length&&events.length>600){
-      const requested=new Set(pins.map(f=>f.key))
+    if((pins.length||taskSources?.size)&&events.length>600){
+      const requested=new Set([...(taskSources||[]),...pins.map(f=>f.key)])
       const older=events.slice(0,-600).filter(e=>e.type==='user/message'&&requested.has('u:'+e.data?.id)||
         e.type==='assistant/message'&&requested.has('a:'+e.data?.message?.id))
-      rows.push(...group.media.recentUploads(r.session,older).filter(row=>trace.selected('delivery',row.source,row.idx)))
+      for(let i=0;i<older.length;i+=600)
+        rows.push(...group.media.recentUploads(r.session,older.slice(i,i+600))
+          .filter(row=>taskSources?.has(row.source)||trace.selected('delivery',row.source,row.idx)))
     }
   }
   const priority=row=>Number(trace.selected('delivery',row.source,row.idx))*2+Number(!!taskSources?.has(row.source))
@@ -164,6 +170,10 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
     const item={name,source,index:idx,version,pinned,digest:type==='file'?digest:null}
     latest??=item
     let {score:rank,reason}=trace.ranker.rank(name,'',pinned)
+    // A standalone @member request has no dispatch graph. A topic match
+    // alone must not bring in another question's old file. Keep the user’s
+    // exact filename, explicit request for prior work or verified handoff.
+    if(direct&&origin!==direct&&!pinned&&!trace.parents.has(source)&&reason!=='点名资料')continue
     if(trace.parents.has(source)){
       rank+=140
       reason='已确认的直接前置分工'
@@ -182,6 +192,8 @@ function deliveries(group,r,actor,text,events,trace,taskSources){
       rank=topics.get(origin)
       reason='原问题匹配'
     }
+    if(rank&&trace.budget&&!pinned&&!trace.parents.has(source)&&reason!=='本题资料'&&
+        !trace.budget.accept({reason},name))continue
     if(rank){
       hits.push({...item,rank,reason})
       seen.add(key)
@@ -245,7 +257,7 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
         }
       }:undefined
       const file=sourceFile(repo.path,name,full&&relevant&&remaining>0,stamp=>trace.allowed('file',repo,name,stamp),trace.ranker,analyze)
-      if(!file)continue
+      if(!file||trace.budget&&!trace.budget.accept(match,name))continue
       seen.add(path)
       if(file.text){
         links.excerpts??=[]
@@ -309,8 +321,8 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   const design=designIntent(topic)&&!projectExcluded(text)
   // Never shorten a mandatory verification or a principal's original input.
   // Each lookup is performed afresh under the member's current grant.
-  const lean=member&&!review&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)&&
-    !verification.test(text)&&!verification.test(topic)
+  const ordinary=member&&!review&&!verification.test(text)&&!verification.test(topic)
+  const lean=ordinary&&!veto(actor,'group_knowledge',{})&&leanContext(group.db,r)
   const trace=traceSources(group,r,actor,{anchor,run})
   trace.parents=parents
   trace.bodies=new Map()
@@ -318,6 +330,7 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   // Only an auxiliary tool lookup must leave the original prompt totals intact.
   const optimization=contextOptimization(group.db,r,actor,topic,{anchor:recordStats?anchor:undefined,run,lean})
   const ranker=trace.ranker=recallRanker(topic,optimization.memo)
+  if(ordinary&&recordStats)trace.budget=memberBudget(ranker,currentRequest(text),lean)
   const {notes,original}=group.memory.promptRows(r.session,actor.id,topic,lean,trace)
   const links={},fullExcerpts=[]
   let fullTeam
@@ -325,7 +338,7 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   const team=note(group.db,r.team)
   if(team&&safeForRecall(team)){
     const lines=team.split(/\r?\n/).filter(Boolean).map(line=>({line,rank:ranker.rank('',line).score}))
-    const best=lines.sort((a,b)=>b.rank-a.rank)[0]
+    const best=lines.sort((a,b)=>b.rank-a.rank).find(({rank,line})=>!rank||!trace.budget||trace.budget.accept({},'',line))
     if(best&&(best.rank||!ranker.keys.length&&referenceIntent.test(topic))){
       fullTeam=ranker.passage(best.line,400)
       if(!lean||!text.includes(fullTeam)){
@@ -345,25 +358,30 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
       WHERE session=? AND binding=? AND (anchor=? OR state IN ('pending','sent'))
     UNION ALL SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' LIMIT 1`,
     r.session,r.bindingId,anchor,r.session,r.bindingId,r.team))taskSources=new Set([anchor])
-  const files=deliveries(group,r,actor,topic,events,trace,taskSources)
+  const direct=member&&anchor?.startsWith('r:')&&!taskSources&&!deliveryIntent.test(topic)?anchor:null
+  const files=deliveries(group,r,actor,topic,events,trace,taskSources,direct)
   if(files.length){
     links.deliveries=files.map(file=>{
       const {name,source,index,version}=file
       const body=!materialsOnly&&(coding||design||deliveryIntent.test(topic)||file.pinned||parents.has(source))?publishedText(group,r,actor,file):undefined
       const full=body&&ranker.passage(body,500)
-      const excerpt=body&&lean&&!file.pinned?ranker.passage(body,160):full
+      const required=file.pinned||parents.has(source)||file.reason==='点名资料'||file.reason==='本题资料'
+      const excerpt=body&&lean&&!required?ranker.passage(body,160):full
+      const publish=text=>trace.delivery(source,index,name,version,text,file.reason)
       if(excerpt){
         const row={name,source,index,text:excerpt,version:file.digest.slice(0,10),reason:file.reason}
         fullExcerpts.push({...row,text:full})
         links.excerpts??=[]
         links.excerpts.push(row)
         trace.bodies.set(row,fingerprint(body))
-      }
-      trace.delivery(source,index,name,version,excerpt,file.reason)
+        if(trace.budget)trace.budget.offer(row,'delivery',required,publish)
+        else publish(excerpt)
+      }else publish(undefined)
       return {name,source,index}
     })
     guide.push('相关交付先按 source 和 index 用 group_read_attachment 读原件；需要旧版用 group_history 查文件名。')
   }else if(deliveryIntent.test(text))guide.push('先用 group_history 按文件名或主题查交付，再核对原件。')
+  trace.budget?.apply(links,trace.bodies)
   if(!materialsOnly&&(coding||design)&&!veto(actor,'group_project',{})){
     if(sources(group,r,actor,trace,links,topic,member,lean,session,!coding)){
       guide.push('paths、layers、repos、versions 一一对应，仅为文件名和版本线索。先用 group_project 的 locate 定位，用 read 传 repo 和 file 按需核实原文。'+
@@ -373,10 +391,10 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   }
   // Compare the same authorized sources in this invocation. Counting Unicode
   // code points includes escaping, source labels and the cost of aliases.
-  const baseline=lean?{...links,team:fullTeam,excerpts:fullExcerpts.length?fullExcerpts:undefined}:links
+  const baseline=lean||trace.budget?{...links,team:fullTeam,excerpts:fullExcerpts.length?fullExcerpts:undefined}:links
   const before=compose(original,baseline,guide,member,false)
   const duplicates=mergeExcerpts(notes,links,trace.bodies)
-  const after=duplicates||lean?compose(notes,links,guide,member,lean):before
-  optimization.report(before,after,duplicates)
+  const after=duplicates||lean||trace.budget?compose(notes,links,guide,member,lean):before
+  optimization.report(before,after,duplicates,trace.budget)
   return after
 }

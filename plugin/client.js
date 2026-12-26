@@ -315,6 +315,13 @@ window.__ModuleLoader__.load({
     @container(max-width:560px){.at-home .at-stream{padding:10px}.at-room .at-sub.at-tip{display:none}.at-home .at-room-wrap{padding:8px}.at-room{gap:6px}}
     @media(prefers-color-scheme:dark){.at-home{--accent:#55c7b0}}
     @container(max-width:560px){.at-wrap{padding:20px 14px}.at-split{grid-template-columns:1fr}.at-nav{gap:13px}.at-home h1{font-size:21px}.at-card,.at-box{padding:14px}.at-home button{padding:6px 9px}}
+
+    .at59-review .at105-compare{border:1px solid var(--line);padding:10px 14px}
+    .at105-compare table{width:100%;table-layout:fixed;border-collapse:collapse;margin-block:10px;font-variant-numeric:tabular-nums}
+    .at105-compare :is(th,td){padding:7px;text-align:end;overflow-wrap:anywhere;font-size:13px;border-bottom:1px solid var(--line)}
+    .at105-compare th:first-child{text-align:start}
+    .at105-compare tbody th{font-weight:400}
+    .at105-compare thead{background:var(--pale)}
     `
     const iconPaths={
       pencil:'M4 16 16.5 3.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L8 20l-5 1 1-5ZM14.5 5.5l4 4',
@@ -1286,7 +1293,27 @@ window.__ModuleLoader__.load({
       r.usage&&'输入 '+reviewTokens(r.usage.input)+'（含缓存读取 '+reviewTokens(r.usage.cacheRead)+'）',
       r.usage&&'输出 '+reviewTokens(r.usage.output),
       '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次','估算费用 '+reviewFee(r.fee)].filter(Boolean).join(' · ')
+    function reviewCompare105(data){
+      if(!data||!data.single.total&&!data.team.total)return null
+      const ratio=(n,d)=>d?Math.round(n/d*1000)/10+'%（'+n+'/'+d+'）':'暂无样本'
+      const fields=[
+        ['需求总数',g=>g.total+' 项'],['执行完成率',g=>ratio(g.done,g.resolved)],
+        ['有返工的需求',g=>ratio(g.reworked,g.resolved)],['验收通过率',g=>ratio(g.accepted,g.reviewed)],
+        ['完成耗时中位数',g=>g.measured?reviewTime(g.medianMs)+'（'+g.measured+' 项）':'暂无样本'],
+        ['平均用量',g=>Number.isFinite(g.averageTokens)?Math.round(g.averageTokens).toLocaleString()+' Token':'未知'],
+        ['平均估算费用',g=>reviewFee(g.averageFee)]
+      ]
+      return h('details',{className:'at-item at105-compare'},
+        h('summary',null,'对比单人直答与团队协作'),
+        h('table',null,
+          h('thead',null,h('tr',null,...['同一会话','负责人直答','团队协作'].map(t=>h('th',{key:t,scope:'col'},t)))),
+          h('tbody',null,...fields.map(([label,format])=>h('tr',{key:label},h('th',{scope:'row'},label),
+            h('td',null,format(data.single)),h('td',null,format(data.team)))))),
+        hint('按原问题计。直答仅含负责人独立回复，协作包含点名、委派和多步计划。完成率与返工率只统计已完成、需核对或汇总失败的需求。模型重试不算返工，验收只统计明确结论。'),
+        hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
+    }
     function ProjectReview59({profiles}){
+      const [page,turnPage]=useState(0),size=20
       const [open,toggle]=useState(false),[sessions,list]=useState([]),[selected,select]=useState('')
       const [result,show]=useState(null),[loading,load]=useState(false),[error,report]=useState('')
       const [preview,inspect]=useState(false),[details,detail]=useState(false),[rev,update]=useState(0)
@@ -1295,7 +1322,7 @@ window.__ModuleLoader__.load({
         if(!open)return
         let active=true
         const ctrl=typeof AbortController==='undefined'?null:new AbortController()
-        load(true);report('');show(null);inspect(false)
+        load(true);report('');show(null);inspect(false);turnPage(0)
         const op=current?'read':'list'
         api('projectReview',{op,...current&&{session:current.session,workspaceId:current.workspaceId,
           team:current.team,bindingId:current.bindingId,details}},ctrl?.signal).then(r=>{
@@ -1333,6 +1360,7 @@ window.__ModuleLoader__.load({
           !loading&&!error&&!sessions.length&&hint('暂无可复盘的团队会话。'),
           result&&box('at-stack',
             line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
+            reviewCompare105(result.preview.comparison),
             ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
               line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
               hint('已完成 '+g.states.done+' 项 · 中位耗时 '+reviewTime(g.medianMs)+'（'+g.finishedSamples+' 项可计时） · 验收通过 '+g.passed+' 项 · 未通过 '+g.failed+' 项'),
@@ -1340,8 +1368,11 @@ window.__ModuleLoader__.load({
               (g.repeatReads>0||g.repeatDispatches>0)&&hint('可核对 · 重复读取 '+g.repeatReads+' 次 · 同文委派 '+g.repeatDispatches+' 次'),
               hint('每项合格交付成本 '+reviewFee(g.costPerPass)+' · '+g.unpriced+' 项费用未知'))),
             hint('只统计明确的验收结论。缺少价格、漏报或无法归属时不推算单价。未关联的外部验收和人工耗时不计。'),
-            ...result.rows.map(r=>h('details',{key:r.key,className:'at-item'},
-              h('summary',null,reviewStates[r.state]+' · '+r.title),
+            result.rows.length>size&&line(btn('上一页',()=>turnPage(n=>n-1),'border',page===0),
+              hint('需求明细 · 第 '+(page+1)+' / '+Math.ceil(result.rows.length/size)+' 页'),
+              btn('下一页',()=>turnPage(n=>n+1),'border',(page+1)*size>=result.rows.length)),
+            ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
+              h('summary',null,reviewStates[r.state]+(r.reworked?' · 有返工':'')+' · '+r.title),
               hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
               hint('首次结果 '+reviewTime(r.firstMs)+' · 总耗时 '+reviewTime(r.elapsedMs)),
               r.workers>0&&hint('成员交付 '+reviewTime(r.workerMs)+' · 交付至汇总 '+reviewTime(r.summaryMs)),
@@ -2025,6 +2056,21 @@ window.__ModuleLoader__.load({
       .at55-log .at55-technical{border-top:1px solid var(--at9-border);margin-top:6px;padding-top:4px}
       .at55-log .at55-technical>summary{color:var(--at9-dim);cursor:pointer;line-height:1.9}
       .at55-log .at55-technical>summary:hover{color:var(--at9-sea)}
+      .at101-progress{box-sizing:border-box;width:100%;min-width:0;font-size:13px;line-height:1.6;overflow-wrap:anywhere;
+        text-align:start;border:1px solid var(--at9-border);border-radius:9px;padding:8px 11px;margin-block:5px;white-space:normal}
+      .at101-progress .at101-progress-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px}
+      .at101-progress-title span,.at101-progress-title time{color:var(--at9-dim);font-size:12px;font-variant-numeric:tabular-nums}
+      .at101-progress-title time{margin-inline-start:auto}
+      .at101-progress ol{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:3px}
+      .at101-progress .at101-step{display:flex;align-items:baseline;gap:8px;min-width:0;padding:2px 0}
+      .at101-progress .at101-state{font-size:12px;color:var(--at9-dim);flex-shrink:0}
+      .at101-progress [data-state=done] .at101-state,.at101-progress [data-state=active]{color:var(--at9-sea)}
+      .at101-progress [data-state=active] .at101-state{color:inherit}
+      .at101-progress [data-state=active] .at101-title{font-weight:650}
+      .at101-progress .at101-title small{display:block;font-size:12px;font-weight:400;color:var(--at9-dim)}
+      .at101-progress [data-state=blocked] .at101-state,.at101-progress .at101-blocker{color:light-dark(#905908,#ffc669)}
+      .at101-progress .at101-blocker{margin-top:5px}
+      .at101-previous>summary{color:var(--at9-dim);cursor:pointer;line-height:2}
       .at9.at62-notice,.at9.at62-follow{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;font-size:14px;line-height:1.6;overflow-wrap:anywhere;
         background:var(--at9-pale);color:var(--at9-sea);padding:9px 13px;border-radius:10px;margin-block:6px}
       .at9.at62-notice{border-inline-start:3px solid currentColor;font-size:15px}
@@ -2284,6 +2330,9 @@ window.__ModuleLoader__.load({
       .at78-member .at78-current{display:block;color:var(--at9-sea);font-weight:600;font-variant-numeric:tabular-nums}
       .at78-member .at78-update{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--at9-dim);font-size:13px}
       .at78-member .at78-quiet{display:block;font-size:12px;color:light-dark(#905908,#ffc669)}
+      .at78-member .at101-focus{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:650;line-height:1.5}
+      .at78-member .at101-focus[data-blocked=true]{color:light-dark(#905908,#ffc669)}
+      .at78-member .at101-focus+.at78-current{font-size:13px;font-weight:500}
       .at18-feed{margin-block:18px 4px;padding:0;display:flex;flex-direction:column;gap:12px;text-align:start;align-self:stretch}
       .at18-line{padding:5px 0;align-self:stretch}
       .at18-line .at9-byline{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:4px}
@@ -6447,10 +6496,14 @@ window.__ModuleLoader__.load({
           const done=p.status==='done'
           const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.agent===p.member&&m.text?.trim()&&index.owners.get(m.key)===round)
           const visible=p.execution?.task!==null&&!done
-          const report=visible&&(latest||p.progress?.at(-1))
-          const activity=visible&&monitor?.activity
-          const live=activity?.action&&['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
+          const snapshot=p.execution?.task!==null&&p.progress?.at(-1)
+          const report=visible&&(latest||snapshot)
+          const structured=snapshot&&(snapshot.steps?.length||snapshot.blocker)&&snapshot
+          const working=['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
             !['paused','stopping','replaced','stopped'].includes(p.receipt?.state)
+          const activity=visible&&monitor?.activity
+          const live=activity?.action&&working
+          const focusText=working&&structured&&progressFocus101(structured)
           const last=live&&activity.recent?.at(-1)
           const now=Date.now(),since=live&&activity.since&&now-activity.since
           const silent=live&&activity.lastSignalAt&&now-activity.lastSignalAt
@@ -6475,17 +6528,19 @@ window.__ModuleLoader__.load({
           const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
           return h('div',{key:id,className:'at78-member'},
             h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-              'aria-expanded':open,'aria-label':[name,hint,progress||state,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
+              'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
               onClick:toggle},
               face(actor||{name},23),h('strong',null,name),
               span('at78-label',hint&&span('at78-task',hint),
                 live&&activity.stage&&span('at78-task',activity.stage),
+                focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},focusText),
                 live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
                 silent>=30000&&span('at78-quiet',elapsed(silent)+' 未收到新进展'),
                 update&&span('at78-update',update)),
               !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
               meta&&h('small',null,meta),glyph(open?'down':'chev')),
             open&&h('div',{className:'at58-events','data-at78-trail':p.run},
+              structured&&workerSteps101(structured,working),
               ...rows,!rows.length&&box('at9-subtle',task||'暂无分工记录'),
               (workflow||projects.length+history.length>1)&&h('button',{type:'button',className:'at9-link at78-flow',
                 onClick:()=>focus(null,p)},glyph('branch'),'在任务进度中查看')))
@@ -6722,11 +6777,11 @@ window.__ModuleLoader__.load({
               'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
               open?'收起日志':'执行日志',glyph(open?'down':'chev')),
             locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
-          (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock),
+          (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock,chat&&hasAlert),
           (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
           (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
           !compact&&m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
-          (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
+          (open||chat&&alert)&&advice&&advice!==detail&&advice!==m.checkpoint?.next&&box('at55-advice',advice),
           !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
           open&&h(compact?'details':React.Fragment,compact?{className:'at55-technical'}:null,
             compact&&h('summary',null,'执行细节 · '+events.length+' 条事件'),
@@ -6750,7 +6805,7 @@ window.__ModuleLoader__.load({
       }
       // Use the same public reports as the conversation. Never copy their text to
       // the persisted diagnostics, so removing a message removes its log preview.
-      function workerActivity(p,m,open,clock){
+      function workerActivity(p,m,open,clock,inMember=false){
         const a=m.activity
         const reports=Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()).slice(-5):[]
         if(!a&&!reports.length)return null
@@ -6768,22 +6823,66 @@ window.__ModuleLoader__.load({
           live&&silent>=30000&&silent<now&&box('at55-quiet','已有 '+elapsed(silent)+' 未收到新进展，尚不能确认是否卡住。'),
           !open&&last&&box('at55-note','上次操作 · '+last.label+' · '+status[last.state]),
           open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报'),
-            ...reports.reverse().map((r,i)=>h('div',{className:'at55-report',key:i},h('time',null,clock(r.time)),span('',r.text)))),
+            ...reports.reverse().map((r,i)=>h('div',{key:i},
+              box('at55-report',h('time',null,clock(r.time)),span('',r.text)),
+              (r.steps?.length||r.blocker)?i===0&&!inMember?workerSteps101(r,live):
+                i>0&&h('details',{className:'at101-previous'},h('summary',null,'本次汇报的步骤'),workerSteps101(r,false)):null))),
           open&&a?.recent?.length>0&&box('at55-steps',h('strong',null,'最近的工具回执'),
             ...a.recent.slice().reverse().map((step,i)=>h('div',{key:i,className:'at55-report','data-state':step.state},
               h('time',null,clock(step.at)),span('',step.label+(step.count>1?' × '+step.count:'')+' · '+(status[step.state]||'待核对'))))),
           open&&live&&!reports.length&&box('at55-note','成员尚未汇报阶段成果，当前显示系统记录的动作。'))
       }
+      // A member supplies a complete snapshot. Never mix a step or a blocker from
+      // an earlier revision with the latest report, nor infer acceptance from it.
+      function progressFocus101(r){
+        if(r.blocker)return '遇到阻塞 · '+r.blocker
+        const active=r.steps.filter(s=>s.state==='active')
+        if(active.length)return '正在做 · '+active[0].title+(active.length>1?' 等 '+active.length+' 项':'')
+        const next=r.steps.find(s=>s.state==='next')
+        if(next)return '下一步 · '+next.title
+        return '已汇报 '+r.steps.length+' 项步骤完成'
+      }
+      function workerSteps101(r,working){
+        const steps=r.steps||[],next=steps.findIndex(s=>s.state==='next')
+        const done=steps.filter(s=>s.state==='done').length
+        const labels=working?{done:'已完成',active:'进行中',next:'待执行',blocked:'受阻'}:
+          {done:'已完成',active:'当时进行中',next:'当时待执行',blocked:'当时受阻'}
+        return h('section',{className:'at101-progress','aria-label':'成员步骤汇报'},
+          box('at101-progress-title',h('b',null,working?'成员汇报的步骤':'汇报时的步骤'),
+            steps.length>0&&span('','已完成 '+done+' / '+steps.length),
+            r.time>0&&h('time',{title:format(r.time)},'更新于 '+new Date(r.time).toLocaleTimeString('zh-CN',{hour12:false}))),
+          r.blocker&&box('at101-blocker','阻塞原因 · '+r.blocker),
+          steps.length>0&&h('ol',null,...steps.map((s,i)=>h('li',{className:'at101-step','data-state':s.state,key:i},
+            span('at101-state',working&&i===next?'下一步':labels[s.state]),
+            span('at101-title',s.title,s.note&&s.note!==r.blocker&&h('small',null,s.note))))))
+      }
       function workerCheckpoint(m){
-        const {phase,completedTools,remaining,lastSuccessAt,verified}=m.checkpoint
+        const {phase,completedTools,remaining,lastSuccessAt,verified,writes,reason,completed,next,at}=m.checkpoint
         const when=t=>Number.isFinite(t)&&t>0?format(t):''
         return h('div',{className:'at84-checkpoint','aria-label':'执行检查点'},
           box('at55-times',h('b',null,'执行检查点'),
             phase&&phase!==m.detail&&span('',phase),
             Number.isSafeInteger(completedTools)&&span('','工具成功 '+completedTools+' 次'),
             Number.isSafeInteger(remaining)&&span('','续跑额度剩余 '+remaining+' 次')),
-          m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
-          verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'))
+          typeof reason==='string'&&reason&&![m.title,m.detail].includes(reason)&&box('at104-reason','中断原因 · '+reason),
+          typeof completed==='string'&&completed?box('','最近确认 · '+completed+(when(at)?' · '+when(at):'')):
+            m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
+          workerWrites104(writes),
+          typeof next==='string'&&next&&next!==m.detail&&box('at104-next','下一步 · '+next),
+          verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'+
+            (verified.reports>0?' · '+verified.reports+' 次进度上报':'')))
+      }
+      function workerWrites104(w){
+        if(!w)return null
+        const n=v=>Number.isSafeInteger(v)&&v>0?v:0
+        const changes=[[w.changed,'内容已变'],[w.unchanged,'内容未变'],[w.unconfirmed,'未确认']]
+          .filter(([value])=>n(value)).map(([value,label])=>label+' '+value+' 次')
+        if(!changes.length)return null
+        const checked=n(w.checked),drifted=n(w.drifted)
+        const status=drifted?'有 '+drifted+' 个文件与上次写入结果不同，请先核对。':
+          checked&&w.verified===true?'已复核 '+checked+' 个文件，内容与上次写入一致。':
+          '尚未完整复核当前文件，请先核对已有改动。'
+        return box('at104-writes',h('b',null,'文件写入记录'),box('',changes.join(' · ')),box('',status))
       }
       // A run can serve several requests. Only the current server-issued
       // request may be extended, even if a different request has the same run.
@@ -10918,6 +11017,8 @@ window.__ModuleLoader__.load({
         const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
         const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
         const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+        const linkedCounts=new Map()
+        for(const {phase} of plan?.turns||[])linkedCounts.set(phase,(linkedCounts.get(phase)||0)+1)
         const totals=Array.from(stages,([id,list])=>{
           const states=list.map(state)
           const done=states.filter(s=>s[0]==='done'||s[0]==='review').length
@@ -10926,7 +11027,7 @@ window.__ModuleLoader__.load({
           const after=[...new Set(list.flatMap(t=>t.after.map(phase)).filter(k=>k!==id))]
           const title=list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task
           const current=list.find(t=>state(t)[0]==='running')
-          const round=phaseRound(list),totalRounds=round+(plan.turns||[]).filter(t=>t.phase===id).length
+          const round=phaseRound(list),totalRounds=round+(linkedCounts.get(id)||0)
           const count=totalRounds?'共 '+totalRounds+' 轮':plan.archived?'未执行':'尚未开始'
           const base={id,after,task:title,displayState,current:!!current,phaseRound:round,totalRounds}
           if(list.length===1)return {...list[0],...base,sourceNode:list[0].id,name:count+' · '+who(list[0].member),duty:'',activity:current&&current.task!==title?'当前 · '+current.task:''}
@@ -10984,20 +11085,41 @@ window.__ModuleLoader__.load({
         const native=[current,...prior]
         if(!links.length)return native.map(f=>({...f,number:f.round}))
         const starts=new Map(w.phaseTimes?.filter(t=>t.phase===phase).map(t=>[t.round,t.created]))
-        const messages=new Map(data.group.map(m=>[m.key,m]))
+        // A stage can own thousands of later Q&A turns. Index exact host keys
+        // once per projection, preserving feed order even when a late reply has
+        // both an origin and a replyTo. A removed prompt never produces a frame.
+        const sources=new Set(links.map(link=>link.source))
+        const messages=new Map(),requests=new Map(),answers=new Map()
+        const add=(key,m)=>{
+          if(!sources.has(key))return
+          if(!answers.has(key))answers.set(key,[])
+          answers.get(key).push(m)
+        }
+        for(const m of data.group){
+          if(sources.has(m.key))messages.set(m.key,m)
+          if(m.kind==='user')requests.set(m.run,m)
+          if(!m.deleted&&!m.mine&&!m.run){
+            add(m.originKey,m)
+            if(m.replyTo!==m.originKey)add(m.replyTo,m)
+          }
+        }
+        const children=new Map(),chains=new Map(),halted=new Set(),byRound=new Map()
+        for(const w of data.workflows||[])if(!children.has(w.anchor))children.set(w.anchor,w)
+        for(const c of data.callChains||[])if(!chains.has(c.key))chains.set(c.key,c.nodes)
+        for(const c of data.workControls||[])if(c.mode==='halt')halted.add(c.anchor)
+        for(const f of native)if(!byRound.has(f.round))byRound.set(f.round,f)
         const projects=new Map(data.projects.map(p=>[p.run,p]))
         const records=Array.from({length:current.round},(_,i)=>{
-          const f=native.find(r=>r.round===i+1)
+          const f=byRound.get(i+1)
           return {...f,round:i+1,created:starts.get(i+1)||f?.created||0}
         })
         for(const link of links){
           const source=link.source,question=messages.get(source)
           if(!question||question.deleted)continue
-          const child=data.workflows?.find(plan=>plan.anchor===source)
+          const child=children.get(source)
           const steps=child?[...child.tasks,...child.draft]:[]
-          const calls=data.callChains?.find(c=>c.key===source)?.nodes||[]
+          const calls=chains.get(source)||[]
           const runs=new Set(calls.map(n=>n.run).filter(run=>projects.has(run)))
-          const requests=new Map(data.group.filter(m=>m.kind==='user'&&runs.has(m.run)).map(m=>[m.run,m]))
           const tasks=steps.length?steps:calls.filter(n=>runs.has(n.run)).map(n=>{
             const p=projects.get(n.run),m=requests.get(n.run)
             const hidden=m?.deleted||p.execution?.task===null
@@ -11005,9 +11127,9 @@ window.__ModuleLoader__.load({
               task:hidden?'此消息已移除':p.execution?.task||p.todo||m?.text||p.title||'成员分工',
               after:(n.parents?.length?n.parents:[n.parent]).filter(id=>runs.has(id))}
           })
-          const replies=data.group.filter(m=>!m.deleted&&!m.mine&&(m.originKey===source||m.replyTo===source)&&!m.run)
+          const replies=answers.get(source)||[]
           const title=question.text
-          const stopped=child?.held==='本次工作已停止'||data.workControls?.some(c=>c.anchor===source&&c.mode==='halt')
+          const stopped=child?.held==='本次工作已停止'||halted.has(source)
           records.push({...link,child,tasks,question,title,replies,stopped,created:question.time||link.created})
         }
         const sorted=records.sort((a,b)=>a.created-b.created)
@@ -11055,6 +11177,7 @@ window.__ModuleLoader__.load({
         const [peek,peekExecution]=useState(false)
         const [archive,loadArchive]=useState(null)
         const [linkKey,setLinkKey]=useState('')
+        const [historyPage,pageHistory]=useState(null),[linking,showLinker]=useState(null)
         const [reviewed,markReviewed]=useState(null),[stepOption,chooseStepwise]=useState(null)
         const [feedback,advise]=useState(''),[proposal,propose]=useState(null),[sample,chooseSample]=useState(null)
         const [materials,showMaterials]=useState(null),[draftChange,changeStage]=useState(null)
@@ -11143,7 +11266,20 @@ window.__ModuleLoader__.load({
         }
         const tasks=w?[...w.tasks,...w.draft]:[]
         const relations=workflowRelations(tasks,node)
-        const projectOf=(t,run)=>run&&data.projects.find(p=>p.run===run&&(!p.workflow||p.workflow===w.id)&&
+        // Build this only if a graph actually uses the snapshot. Keep duplicate
+        // run rows in order so the original workflow, node and thread checks apply.
+        let rowsByRun
+        const projectRows=run=>{
+          if(!rowsByRun){
+            rowsByRun=new Map()
+            for(const p of data.projects){
+              if(!rowsByRun.has(p.run))rowsByRun.set(p.run,[])
+              rowsByRun.get(p.run).push(p)
+            }
+          }
+          return rowsByRun.get(run)
+        }
+        const projectOf=(t,run)=>run&&projectRows(run)?.find(p=>(!p.workflow||p.workflow===w.id)&&
           (!p.node||p.node===t.id)&&(run!==t.run||!t.thread||t.thread===p.thread))
         const record=(t,run,beforeOpen)=>{
           const p=projectOf(t,run)
@@ -11439,7 +11575,7 @@ window.__ModuleLoader__.load({
           archive.error&&box('at9-error','历史轮次读取失败 · '+archive.error))
         const roundLine=f=>{
           if(f.source){
-            const states=f.tasks.map(t=>workflowState(t,data.projects.find(p=>p.run===t.run),f.child?.draft.includes(t)))
+            const states=f.tasks.map(t=>workflowState(t,projectRows(t.run)?.[0],f.child?.draft.includes(t)))
             const state=f.stopped?['hold','已停止']:['error','running','hold','draft','wait','done','review'].map(k=>states.find(s=>s[0]===k)).find(Boolean)||
               (f.replies.length?['done','已回复']:['wait','会话记录'])
             return h('button',{key:f.source,type:'button',className:'at9-taskTitle at76-round',
@@ -11467,6 +11603,20 @@ window.__ModuleLoader__.load({
               stamp&&h('time',{className:'at9-subtle'},format(stamp))),
             state&&h('span',{className:'at76-tone','data-tone':state[0]},state[1]),glyph('chev'))
         }
+        // Only the list is paged. Navigation, round numbers and a pinned frame
+        // still use the entire timeline, including records outside this page.
+        const roundList=items=>{
+          const size=20,pages=Math.ceil(items.length/size)
+          if(pages<=1)return items.map(roundLine)
+          const key=JSON.stringify([w.id,pinned,!!view?.plan])
+          const page=historyPage?.key===key?Math.min(pages-1,historyPage.page):0
+          const go=delta=>()=>pageHistory({key,page:page+delta})
+          return [h('div',{key:'pages',className:'at9-row at19-pages'},
+            btn('上一页',go(-1),'at9-link at76-prev',!page),
+            span('at9-subtle',(page+1)+' / '+pages),
+            btn('下一页',go(1),'at9-link at76-next',page+1===pages)),
+            ...items.slice(page*size,(page+1)*size).map(roundLine)]
+        }
         const liveButton=()=>h('button',{type:'button','data-flow-live':'',className:'at9-link at76-nav',
           onClick:()=>changeView(null)},glyph('reset'),'返回当前轮次')
         const fullPlan=()=>h('button',{type:'button','data-flow-plan':'',className:'at9-action at76-nav',
@@ -11483,7 +11633,7 @@ window.__ModuleLoader__.load({
             flowContext:{...context,history:t=>planView(t.id)}}),
           total&&box('at76-rounds',box('at9-row',h('strong',{className:'at9-fill'},pinned+' · '+total.task),
             span('at9-role',count?'共 '+count+' 轮':w.archived?'未执行':'尚未开始')),
-            ...rounds.map(roundLine),historyNote))
+            ...roundList(rounds),historyNote))
         const stepAction=(op,extra={})=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp,...extra})
         const stageControl=()=>{
           const f=w.focus
@@ -11581,8 +11731,9 @@ window.__ModuleLoader__.load({
         }
         const turnActions=(frame,past)=>{
           if(!data.canPost||!w.canLinkTurns||!group.some(t=>w.tasks.includes(t))||w.focus?.notice==='已归档')return null
-          const occupied=new Set(plans.flatMap(plan=>(plan.turns||[]).map(t=>t.source)))
-          const eligible=data.group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.key!==w.anchor&&!occupied.has(m.key)).reverse()
+          const linkingHere=linking===pinned
+          const occupied=linkingHere&&new Set(plans.flatMap(plan=>(plan.turns||[]).map(t=>t.source)))
+          const eligible=linkingHere?data.group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.key!==w.anchor&&!occupied.has(m.key)).reverse():[]
           const available=!past&&!w.focus&&!w.held
           return box('at26-fields',
             !past&&w.focus?.phase===pinned&&w.held!=='本次工作已停止'&&reviewStep(),
@@ -11590,17 +11741,18 @@ window.__ModuleLoader__.load({
               available&&claim('持续跟进本步骤',()=>stepAction('followStep'),false,!!conflict),
               frame.source&&claim('定位到主会话',()=>locate43(sid,data,frame.source,true),true)),
             available&&conflict&&box('at9-subtle',conflict),
-            h('details',{key:pinned,className:'at63-graph'},h('summary',null,'归入历史会话'),
+            h('details',{key:pinned,className:'at63-graph',open:linkingHere,
+              onToggle:e=>showLinker(e.currentTarget.open?pinned:null)},h('summary',null,'归入历史会话'),
               box('at9-subtle','仅关联这次提问和对应回复，不会重新执行。'),
-              eligible.length?box('at26-fields',h('select',{'aria-label':'选择历史提问',value:linkKey,style:{width:'100%',minWidth:0},
+              linkingHere&&(eligible.length?box('at26-fields',h('select',{'aria-label':'选择历史提问',value:linkKey,style:{width:'100%',minWidth:0},
                 onChange:e=>setLinkKey(e.target.value)},h('option',{value:''},'选择本会话中的历史提问'),
                 ...eligible.map(m=>h('option',{key:m.key,value:m.key},format(m.time)+' · '+m.text.slice(0,90)))),
                 claim('归入本步骤',()=>act({...action('linkTurn'),phase:pinned,source:linkKey}),false,!linkKey)):
-                box('at9-subtle','没有其他可归入的提问。'),
+                box('at9-subtle','没有其他可归入的提问。')),
               frame.source&&claim('移出本步骤（保留原消息）',()=>act({...action('unlinkTurn'),phase:pinned,source:frame.source}),true)))
         }
         const turnDetail=(frame,past)=>{
-          const projectOf=(t,run)=>data.projects.find(p=>p.run===run&&!t.hidden)
+          const projectOf=(t,run)=>t.hidden?undefined:projectRows(run)?.[0]
           const focus=frame.tasks.find(t=>t.id===node),job=focus&&projectOf(focus,focus.run)
           return box('at26-fields',
             box('at9-row',h('strong',{className:'at9-fill'},'第 '+frame.number+' 轮 · '+(frame.child?'分步计划':frame.tasks.length?'成员委派':'沟通记录')),
@@ -11645,7 +11797,7 @@ window.__ModuleLoader__.load({
               h('button',{type:'button',className:'at9-taskTitle at76-expand','aria-expanded':showHistory,'data-flow-history':'',
                 onClick:()=>expandHistory(v=>!v)},glyph('clock'),past?'其他轮次':'历史轮次',span('at9-count',Math.max(count-1,rounds.length-1)),
                 span('at9-fill'),span('at9-subtle',showHistory?'收起':'展开'),glyph(showHistory?'down':'chev')),
-              showHistory&&rounds.filter(f=>f!==frame).map(roundLine),showHistory&&historyNote),
+              showHistory&&roundList(rounds.filter(f=>f!==frame)),showHistory&&historyNote),
             frame.source?turnDetail(frame,past):h(WorkflowGraph,{...diagramProps,key:pinned+'-'+frame.round,mode:'step',
               label:(frame.number?'第 '+frame.number+' 轮 · ':'')+(past?'历史协作图':'协作图'),
               flowContext:w.archived?undefined:{...context,past,history:count>1?()=>expandHistory(true):undefined},
@@ -13341,13 +13493,16 @@ window.__ModuleLoader__.load({
       // Measured input size is separate from usage reported by the model provider.
       function referenceSummary85(info){
         if(!info)return
-        const {beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,lean}=info
-        if(![beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses].every(n=>Number.isSafeInteger(n)&&n>=0)||
+        const {beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,lean,filtered=0,deferred=0,excerptBudget=0}=info
+        if(![beforeChars,afterChars,savedChars,duplicates,cacheHits,cacheMisses,filtered,deferred,excerptBudget].every(n=>Number.isSafeInteger(n)&&n>=0)||
           !beforeChars||beforeChars-afterChars!==savedChars)return
         const label=savedChars?'本次资料减少 '+savedChars+' 字符':'本次资料 '+afterChars+' 字符'
         const detail=[
           lean?'精简模式':'',
           savedChars?beforeChars+' → '+afterChars+' 字符':'',
+          filtered?'按分工筛去 '+filtered+' 项候选':'',
+          deferred?'保留索引、按需读取 '+deferred+' 项正文':'',
+          deferred&&excerptBudget?'自动摘录上限 '+excerptBudget+' 字符':'',
           duplicates?'合并 '+duplicates+' 处重复摘录':'',
           cacheHits+cacheMisses?'检索缓存命中 '+cacheHits+' / '+(cacheHits+cacheMisses):''
         ].filter(Boolean).join(' · ')
@@ -13685,7 +13840,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.100.2',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.105.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

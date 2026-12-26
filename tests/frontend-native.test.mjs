@@ -575,6 +575,47 @@ test('chat jumps can return to an unsaved draft and its revision preview without
   assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>c.op),['suggest'])
 })
 
+test('large stage histories page the visible rounds only, preserve a pinned old turn and defer the link picker',async t=>{
+  const f=planFixture42(t)
+  f.w.turns=[]
+  f.w.canLinkTurns=true
+  for(let i=1;i<=1200;i++){
+    const source='u:'+i
+    f.w.turns.push({workflow:f.w.id,phase:'C',source,created:i})
+    f.feed.group.push({key:source,time:i,mine:true,text:'补充问题 '+i},
+      {key:'a:'+i,originKey:source,time:i,text:'答复 '+i})
+  }
+  f.feed.group.push({key:'u:free',time:2000,mine:true,text:'可关联的其他问题'})
+  const panel=await f.mountPanel()
+  const visible=()=>panel.scope.nodes.filter(n=>n.props['data-round-open']!=null)
+  panel.overview()
+  childView(f,panel,'WorkflowGraph').scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick()
+  panel.render()
+  assert.equal(visible().length,0)
+  assert.match(panel.find('at65-stage').label,/补充问题 1200/)
+  assert.ok(!panel.scope.nodes.some(n=>n.props['aria-label']==='选择历史提问'))
+  const linker=panel.scope.nodes.find(n=>n.type==='details'&&n.label.includes('归入历史会话'))
+  linker.props.onToggle({currentTarget:{open:true}})
+  panel.render()
+  assert.ok(panel.scope.nodes.some(n=>n.props['aria-label']==='选择历史提问'&&n.label.includes('可关联的其他问题')))
+  panel.clickAttr('data-flow-history')
+  assert.equal(visible().length,20)
+  assert.equal(visible()[0].props['data-round-open'],1200)
+  await press(panel,'at76-next')
+  assert.equal(visible()[0].props['data-round-open'],1180)
+  panel.clickAttr('data-round-open',1180)
+  assert.equal(visible().length,0)
+  assert.match(panel.find('at65-stage').label,/补充问题 1179.*答复 1179/)
+  assert.equal(panel.find('at65-stage').props['data-archived'],true)
+  panel.overview()
+  assert.equal(visible().length,20)
+  assert.equal(visible()[0].props['data-round-open'],1201)
+  await press(panel,'at76-next')
+  assert.equal(visible()[0].props['data-round-open'],1181)
+  await press(panel,'at76-prev')
+  assert.equal(visible()[0].props['data-round-open'],1201)
+})
+
 test('one round per canvas, folded history and a pinned historical node survive a newer execution',async t=>{
   const f=planFixture42(t),task=f.w.tasks.find(t=>t.id==='C')
   Object.assign(task,{round:2,phaseRound:2,status:'running'})

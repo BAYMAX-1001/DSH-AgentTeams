@@ -3,6 +3,7 @@ import {audit,gate,signature} from './policy.js'
 import {need} from './store.js'
 import {currentModelReason,mainModel} from './group-model.js'
 import {SummaryAlerts} from './summary-alerts.js'
+import {checkAssignments,coordination} from './leader-coordination.js'
 import {cycleGuide} from './leader-cycle.js'
 import {checkedPoints,gapsInTurn,summaryPoints} from './summary-check.js'
 
@@ -113,6 +114,7 @@ export class GroupDispatch{
       need(!db.get(`SELECT 1 FROM group_dispatches d JOIN team_session_runs s ON s.run=d.run
         WHERE d.session=? AND d.anchor=? AND s.member=? AND s.fingerprint=?`,sid,anchor,member.id,hash),
         '本次请求已提交相同分工，请勿重复派发')
+    if(!notice&&!tasks[0].old)checkAssignments(group,{sid,binding,anchor},tasks)
     return tasks.map(({member,text,request,old,parts,hash,spec,approval})=>{
       let run=old?.run,thread=old?.thread
       if(!old){
@@ -476,6 +478,7 @@ export class GroupDispatch{
         results:batch.map(r=>this.result(r,snap,limit))}
       this.group.review.decorateNotice(payload,batch,snap,sid)
       this.group.followups.decorate(payload,sid,current.bindingId,events,snap)
+      if(!gaps.length)payload.coordination=coordination(db,sid,current.bindingId,payload)
       const points=summaryPoints(payload)
       if(gaps.length){
         const refs=events.find(e=>notice(e)&&e.data.id===message)?.data.source.checkRefs
@@ -490,7 +493,8 @@ export class GroupDispatch{
       if(points.length)payload.points=points
       if(recheck&&!gaps.length)payload.reviewRequired=payload.leaderPlan?'上一轮只回复了文字，尚未提交验收判断。请核对本轮证据后作出决定。':
         '上一轮仅回复了文字，'+(payload.regression?'回归':'修复')+'尚未启动。请提交验收判断，证据不足用 ask 说明具体阻塞。'
-      const guide=(payload.followups?'followups 是已核实的本题用户追加，请逐一回答追问和补充，不照搬其他问题。':'')+
+      const guide=(payload.coordination?'核对 coordination 的失败项、缺项、相互矛盾的证据和追加要求。lastBlocker 是成员此前自报，先核实是否仍受阻。只按 actions 处理受影响分工，保留已通过成果。':'')+
+        (payload.followups?'followups 是已核实的本题用户追加，请逐一回答追问和补充，不照搬其他问题。':'')+
         (payload.leaderPlan?cycleGuide:
         (payload.regression?payload.regression.eligible?'用户已要求已授权成员回归。请用 group_review 核对修复证据，通过用 accept，调度器将自动交给已授权执行成员。无法核实用 ask。不要另派、重复询问或提前宣称通过。':
           '修复未核实或测试授权已变化，不得启动回归，请说明阻塞。':

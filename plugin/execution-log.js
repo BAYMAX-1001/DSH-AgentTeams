@@ -1,5 +1,6 @@
 import {currentDeadline} from './deadline.js'
 import {resumeReason} from './group-resume.js'
+import {writeCheckpoint} from './write-proof.js'
 
 // Replayable owner-facing diagnostics. Never store arguments, source text,
 // assistant content, raw errors or identifiers supplied by a model.
@@ -53,6 +54,41 @@ const blockers={
   sideEffects:'已有非只读操作。请核对写入、命令或外发结果，避免重复执行。',
   readChanged:'文件版本待核对。请比对原会话的读取记录和当前文件。',
   evidence:'无法确认安全的续跑条件。请检查原会话的结束原因和工具回执。'
+}
+const interruptions=new Map([
+  ['permission','当前成员、模型授权或预算已变更'],['auth','模型授权失败'],['quota','模型额度不足'],
+  ['aborted','原请求被中止'],['INTERRUPTED','服务重启，原请求已中断']
+])
+function recoveryInfo(log,e){
+  const c=log.checkpoint,code=e.interruption
+  c.reason=reasons[log.expired]||interruptions.get(code)||resumeReason(code)||
+    (c.blocked==='readChanged'?'已读文件版本无法确认':c.blocked==='identity'?'成员或授权已变化':'执行中断，未取得完整回执')
+  // The owner sees only a fixed category, never exception text or a model's
+  // claim that it completed a step. The latest tool receipt outranks a later
+  // stream or partial model message.
+  if(c.writes?.drifted)c.next='核对变动文件与已有交付，确认保留的版本后再决定剩余工作。'
+  else if(c.blocked==='sideEffects'||c.blocked==='unconfirmed')c.next='先核对原会话中的工具结果，避免重复执行。'
+  else if(code==='auth'||code==='quota'||code==='permission')c.next='核对成员的模型授权、可用额度和团队预算。'
+  else if(c.blocked==='approval')c.next='处理原审批请求后再继续。'
+  else if(c.blocked==='held')c.next='核对用户暂停或停止请求。'
+  else if(c.blocked==='readChanged')c.next='先核对已读文件的新版本和受影响的结论。'
+  else if(code==='NETWORK'||code==='STREAM_CLOSED'||code==='SERVER')c.next='检查模型服务连接，核对已完成操作后只安排剩余工作。'
+  else if(code==='RATE_LIMIT')c.next='等待模型限流解除后按需安排剩余工作。'
+  else c.next='核对原分支的最后成功记录和交付，只安排剩余工作。'
+}
+function savedWrites(db,run,checked){
+  const saved=writeCheckpoint(db,run)
+  if(!saved.changed&&!saved.unchanged&&!saved.unconfirmed)return
+  // Never persist auxiliary tool fields, paths or arguments. Only pair
+  // a point-in-time attestation with the matching terminal ledger totals.
+  if(checked&&['changed','unchanged','unconfirmed'].every(k=>checked[k]===saved[k])&&
+    Number.isSafeInteger(checked.checked)&&checked.checked>0&&checked.checked<=saved.changed+saved.unchanged&&
+    Number.isSafeInteger(checked.drifted)&&checked.drifted>=0&&checked.drifted<=checked.checked){
+    saved.checked=checked.checked
+    saved.drifted=checked.drifted
+    saved.verified=checked.verified===true&&!saved.drifted&&!saved.unconfirmed
+  }
+  return saved
 }
 const terminal=new Set(['finished','failed','cancelled'])
 const cap=64
@@ -154,7 +190,7 @@ export class ExecutionLog{
   close(){if(traces.get(this.db)===this)traces.delete(this.db)}
   interrupted(run,blocked){
     const row=this.db.get('SELECT request FROM group_execution_logs WHERE run=?',run)
-    if(row)this.deadline({run,request:row.request,kind:'failed',blocked})
+    if(row)this.deadline({run,request:row.request,kind:'failed',blocked,interruption:'INTERRUPTED'})
   }
   read(run,request){
     const row=this.db.get('SELECT request,data FROM group_execution_logs WHERE run=?',run)
@@ -197,6 +233,7 @@ export class ExecutionLog{
         startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
         lastSuccess:log?.lastSuccess||null,lastSuccessAt:log?.lastSuccessAt,
         checkpoint:{completedTools:log?.checkpoint?.completedTools||0,verified:log?.checkpoint?.verified,
+          completed:log?.checkpoint?.completed,at:log?.checkpoint?.at,
           remaining:Number.isInteger(e.retryLimit)?Math.max(0,e.retryLimit-e.attempt+1):null},
         retried:!!log?.retried,hardUntil:log?.hardUntil||0}
       append(log,at,'开始计时','单步 '+e.timeout+' 秒'+(e.idleTimeout?' · 无进展 '+e.idleTimeout+' 秒':'')+
@@ -217,6 +254,8 @@ export class ExecutionLog{
         if(kind==='failed'){
           const blocked=log.unconfirmed?'unconfirmed':log.risky?'sideEffects':e.blocked
           log.checkpoint.blocked=Object.hasOwn(blockers,blocked)?blocked:'evidence'
+          try{log.checkpoint.writes=savedWrites(this.db,run,e.writes)}catch{/* An old ledger may predate file proofs. */}
+          recoveryInfo(log,e)
         }
         if(e.collected)log.collected=true
         append(log,at,{finished:'收到交付',failed:'执行结束，未完成',cancelled:'本次已停止'}[kind],
@@ -226,8 +265,9 @@ export class ExecutionLog{
       }else if(kind==='checkpoint'){
         const reason=resumeReason(e.reason)
         if(!reason||!Number.isSafeInteger(e.steps)||!Number.isSafeInteger(e.reads))return
-        log.checkpoint.verified={at,reason,steps:e.steps,reads:e.reads}
-        append(log,at,'已核对检查点',reason+' · 本轮 '+e.steps+' 步 · '+e.reads+' 次只读操作')
+        const reports=Number.isSafeInteger(e.reports)&&e.reports>0?e.reports:0
+        log.checkpoint.verified={at,reason,steps:e.steps,reads:e.reads,...reports&&{reports}}
+        append(log,at,'已核对检查点',reason+' · 本轮 '+e.steps+' 步 · '+e.reads+' 次只读操作'+(reports?' · '+reports+' 次进度上报':''))
       }else if(kind==='resuming'){
         log.retried=log.resuming=true
         append(log,at,'自动续跑','沿用原成员会话，重新核对任务授权。','warning')
@@ -281,7 +321,10 @@ export class ExecutionLog{
       }
       if(state==='denied')activity(log,at,'未获授权',label)
       else if(state==='done'){
-        if(log.checkpoint)log.checkpoint.completedTools=(log.checkpoint.completedTools||0)+1
+        if(log.checkpoint){
+          log.checkpoint.completedTools=(log.checkpoint.completedTools||0)+1
+          if(!reporting.has(name))Object.assign(log.checkpoint,{completed:label,at})
+        }
         activity(log,at,'操作完成',label,useful,true)
         log.waiting='上一步操作已完成，等待下一步'
       }else activity(log,at,'操作未成功',label)

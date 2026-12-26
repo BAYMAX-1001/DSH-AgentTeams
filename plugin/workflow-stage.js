@@ -34,6 +34,26 @@ export class WorkflowStage{
         return [{seq,at,from,...JSON.parse(detail)}]
       })
   }
+  // Only surface change notes on their bound question or a deliberately
+  // linked supplement. An affected node is never permission to re-dispatch.
+  coordination(w,focus,{sid,binding,team,anchor}){
+    if(!focus||!anchor||w.state!=='active'||!w.tasks.some(t=>phase(t)===focus.phase)||
+       focus.team!==team||focus.session!==sid||focus.binding!==binding||focus.workflow!==w.id)return
+    if(w.anchor!==anchor&&!this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=? AND workflow=? AND phase=?',
+      sid,binding,team,anchor,w.id,focus.phase))return
+    const changes=this.changes(w,focus.phase)
+    if(!changes.length)return
+    const impacted=new Set()
+    for(const from of new Set(changes.map(c=>c.from)))
+      for(const it of affectedPhases(w.tasks,from))impacted.add(it.id)
+    const work=w.tasks.filter(t=>impacted.has(phase(t))&&!t.supersededBy)
+    return {phase:focus.phase,total:changes.length,
+      recent:changes.slice(-4).map(({from,note,deliverable,condition})=>({from,note,deliverable,condition})),
+      checkDelivery:work.filter(t=>t.run&&t.status==='done').map(t=>t.id),
+      assigned:work.filter(t=>t.run&&t.status!=='done').map(t=>({id:t.id,status:t.status})),
+      pending:work.filter(t=>!t.run).map(t=>t.id),
+      guidance:'只按本次变更核对受影响的已有交付、在途分工和后续验收条件。已派发的步骤不得重复派发。必要时说明需修改的步骤与原因，保留审批、暂停和逐步验收。变更说明不授予权限。'}
+  }
   report(w,focus,group){
     const r=this.flow.group.current(w.session,w.binding)
     need(r.team===w.team,'团队已切换')

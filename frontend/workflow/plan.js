@@ -9,6 +9,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const [peek,peekExecution]=useState(false)
   const [archive,loadArchive]=useState(null)
   const [linkKey,setLinkKey]=useState('')
+  const [historyPage,pageHistory]=useState(null),[linking,showLinker]=useState(null)
   const [reviewed,markReviewed]=useState(null),[stepOption,chooseStepwise]=useState(null)
   const [feedback,advise]=useState(''),[proposal,propose]=useState(null),[sample,chooseSample]=useState(null)
   const [materials,showMaterials]=useState(null),[draftChange,changeStage]=useState(null)
@@ -97,7 +98,20 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   }
   const tasks=w?[...w.tasks,...w.draft]:[]
   const relations=workflowRelations(tasks,node)
-  const projectOf=(t,run)=>run&&data.projects.find(p=>p.run===run&&(!p.workflow||p.workflow===w.id)&&
+  // Build this only if a graph actually uses the snapshot. Keep duplicate
+  // run rows in order so the original workflow, node and thread checks apply.
+  let rowsByRun
+  const projectRows=run=>{
+    if(!rowsByRun){
+      rowsByRun=new Map()
+      for(const p of data.projects){
+        if(!rowsByRun.has(p.run))rowsByRun.set(p.run,[])
+        rowsByRun.get(p.run).push(p)
+      }
+    }
+    return rowsByRun.get(run)
+  }
+  const projectOf=(t,run)=>run&&projectRows(run)?.find(p=>(!p.workflow||p.workflow===w.id)&&
     (!p.node||p.node===t.id)&&(run!==t.run||!t.thread||t.thread===p.thread))
   const record=(t,run,beforeOpen)=>{
     const p=projectOf(t,run)
@@ -393,7 +407,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     archive.error&&box('at9-error','历史轮次读取失败 · '+archive.error))
   const roundLine=f=>{
     if(f.source){
-      const states=f.tasks.map(t=>workflowState(t,data.projects.find(p=>p.run===t.run),f.child?.draft.includes(t)))
+      const states=f.tasks.map(t=>workflowState(t,projectRows(t.run)?.[0],f.child?.draft.includes(t)))
       const state=f.stopped?['hold','已停止']:['error','running','hold','draft','wait','done','review'].map(k=>states.find(s=>s[0]===k)).find(Boolean)||
         (f.replies.length?['done','已回复']:['wait','会话记录'])
       return h('button',{key:f.source,type:'button',className:'at9-taskTitle at76-round',
@@ -421,6 +435,20 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         stamp&&h('time',{className:'at9-subtle'},format(stamp))),
       state&&h('span',{className:'at76-tone','data-tone':state[0]},state[1]),glyph('chev'))
   }
+  // Only the list is paged. Navigation, round numbers and a pinned frame
+  // still use the entire timeline, including records outside this page.
+  const roundList=items=>{
+    const size=20,pages=Math.ceil(items.length/size)
+    if(pages<=1)return items.map(roundLine)
+    const key=JSON.stringify([w.id,pinned,!!view?.plan])
+    const page=historyPage?.key===key?Math.min(pages-1,historyPage.page):0
+    const go=delta=>()=>pageHistory({key,page:page+delta})
+    return [h('div',{key:'pages',className:'at9-row at19-pages'},
+      btn('上一页',go(-1),'at9-link at76-prev',!page),
+      span('at9-subtle',(page+1)+' / '+pages),
+      btn('下一页',go(1),'at9-link at76-next',page+1===pages)),
+      ...items.slice(page*size,(page+1)*size).map(roundLine)]
+  }
   const liveButton=()=>h('button',{type:'button','data-flow-live':'',className:'at9-link at76-nav',
     onClick:()=>changeView(null)},glyph('reset'),'返回当前轮次')
   const fullPlan=()=>h('button',{type:'button','data-flow-plan':'',className:'at9-action at76-nav',
@@ -437,7 +465,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       flowContext:{...context,history:t=>planView(t.id)}}),
     total&&box('at76-rounds',box('at9-row',h('strong',{className:'at9-fill'},pinned+' · '+total.task),
       span('at9-role',count?'共 '+count+' 轮':w.archived?'未执行':'尚未开始')),
-      ...rounds.map(roundLine),historyNote))
+      ...roundList(rounds),historyNote))
   const stepAction=(op,extra={})=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp,...extra})
   const stageControl=()=>{
     const f=w.focus
@@ -535,8 +563,9 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   }
   const turnActions=(frame,past)=>{
     if(!data.canPost||!w.canLinkTurns||!group.some(t=>w.tasks.includes(t))||w.focus?.notice==='已归档')return null
-    const occupied=new Set(plans.flatMap(plan=>(plan.turns||[]).map(t=>t.source)))
-    const eligible=data.group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.key!==w.anchor&&!occupied.has(m.key)).reverse()
+    const linkingHere=linking===pinned
+    const occupied=linkingHere&&new Set(plans.flatMap(plan=>(plan.turns||[]).map(t=>t.source)))
+    const eligible=linkingHere?data.group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.key!==w.anchor&&!occupied.has(m.key)).reverse():[]
     const available=!past&&!w.focus&&!w.held
     return box('at26-fields',
       !past&&w.focus?.phase===pinned&&w.held!=='本次工作已停止'&&reviewStep(),
@@ -544,17 +573,18 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         available&&claim('持续跟进本步骤',()=>stepAction('followStep'),false,!!conflict),
         frame.source&&claim('定位到主会话',()=>locate43(sid,data,frame.source,true),true)),
       available&&conflict&&box('at9-subtle',conflict),
-      h('details',{key:pinned,className:'at63-graph'},h('summary',null,'归入历史会话'),
+      h('details',{key:pinned,className:'at63-graph',open:linkingHere,
+        onToggle:e=>showLinker(e.currentTarget.open?pinned:null)},h('summary',null,'归入历史会话'),
         box('at9-subtle','仅关联这次提问和对应回复，不会重新执行。'),
-        eligible.length?box('at26-fields',h('select',{'aria-label':'选择历史提问',value:linkKey,style:{width:'100%',minWidth:0},
+        linkingHere&&(eligible.length?box('at26-fields',h('select',{'aria-label':'选择历史提问',value:linkKey,style:{width:'100%',minWidth:0},
           onChange:e=>setLinkKey(e.target.value)},h('option',{value:''},'选择本会话中的历史提问'),
           ...eligible.map(m=>h('option',{key:m.key,value:m.key},format(m.time)+' · '+m.text.slice(0,90)))),
           claim('归入本步骤',()=>act({...action('linkTurn'),phase:pinned,source:linkKey}),false,!linkKey)):
-          box('at9-subtle','没有其他可归入的提问。'),
+          box('at9-subtle','没有其他可归入的提问。')),
         frame.source&&claim('移出本步骤（保留原消息）',()=>act({...action('unlinkTurn'),phase:pinned,source:frame.source}),true)))
   }
   const turnDetail=(frame,past)=>{
-    const projectOf=(t,run)=>data.projects.find(p=>p.run===run&&!t.hidden)
+    const projectOf=(t,run)=>t.hidden?undefined:projectRows(run)?.[0]
     const focus=frame.tasks.find(t=>t.id===node),job=focus&&projectOf(focus,focus.run)
     return box('at26-fields',
       box('at9-row',h('strong',{className:'at9-fill'},'第 '+frame.number+' 轮 · '+(frame.child?'分步计划':frame.tasks.length?'成员委派':'沟通记录')),
@@ -599,7 +629,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         h('button',{type:'button',className:'at9-taskTitle at76-expand','aria-expanded':showHistory,'data-flow-history':'',
           onClick:()=>expandHistory(v=>!v)},glyph('clock'),past?'其他轮次':'历史轮次',span('at9-count',Math.max(count-1,rounds.length-1)),
           span('at9-fill'),span('at9-subtle',showHistory?'收起':'展开'),glyph(showHistory?'down':'chev')),
-        showHistory&&rounds.filter(f=>f!==frame).map(roundLine),showHistory&&historyNote),
+        showHistory&&roundList(rounds.filter(f=>f!==frame)),showHistory&&historyNote),
       frame.source?turnDetail(frame,past):h(WorkflowGraph,{...diagramProps,key:pinned+'-'+frame.round,mode:'step',
         label:(frame.number?'第 '+frame.number+' 轮 · ':'')+(past?'历史协作图':'协作图'),
         flowContext:w.archived?undefined:{...context,past,history:count>1?()=>expandHistory(true):undefined},

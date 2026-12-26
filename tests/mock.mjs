@@ -120,8 +120,11 @@ export const mock=http.createServer(async(req,res)=>{
   const ask41=last41.match(/ASK41-([AB])/),task41=last41.match(/WORK41-([AB])/)
   const liveStep=task41&&model==='vision'&&process.argv.includes('--worker-live')?
     input.messages.slice(relevant).filter(m=>m.role==='tool').length:null
+  const plain105=process.argv.includes('--compare105')&&model==='coder'&&
+    input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('SOLO105'))
   let reply41
-  if(last41.includes('【团队任务回执】')&&ask41){
+  if(plain105)reply41='DIRECT105 只按原问题回复。'
+  else if(last41.includes('【团队任务回执】')&&ask41){
     const name=ask41[1]
     reply41=last41.includes('RESULT41-'+name)?'SUMMARY41-'+name:'MISSING41-'+name
     if(process.argv.includes('--points99')&&last41.includes('RESULT41-A')&&last41.includes('points'))
@@ -279,7 +282,8 @@ export const mock=http.createServer(async(req,res)=>{
     return res.end('data: [DONE]\n\n')
   }
   if(liveStep===0)return call('group_knowledge',{query:'订单导出 PRIVATE-LOOKUP'})
-  if(liveStep===1)return call('group_progress',{text:'已核对知识库，正在比对订单导出规则。'})
+  if(liveStep===1)return call('group_progress',{text:'已核对知识库，正在比对订单导出规则。',steps:[
+    {title:'核对知识库',state:'done'},{title:'比对订单导出规则',state:'active'},{title:'回归验证',state:'next'}]})
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
   if((recent.includes('TESTER72-CONFIRMED')||recent.includes('执行当前主会话已确认的验收'))&&model==='vision'&&!generated&&names?.includes('group_acceptance')){
     const outputs=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).filter(m=>m.role==='tool').map(read)

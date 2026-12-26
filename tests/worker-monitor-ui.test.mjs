@@ -178,3 +178,41 @@ test('worker activity separates observed actions, recent receipts, silence and m
   p.execution.task=null
   assert.equal(render(),null)
 })
+
+test('worker log keeps revisions distinct and labels stale steps as historical',()=>{
+  const {log,projects}=fixture(),p=projects[0]
+  p.progress=[{text:'进展一',steps:[{title:'原任务',state:'blocked'}],blocker:'缺少输入',time:15},
+    {text:'进展二',steps:[{title:'已核对字段',state:'done'},{title:'导出复测',state:'active'}],time:16}]
+  p.execution.monitor={level:'info',activity:{action:'等待模型响应'}}
+  const render=()=>log({p})
+  assert.equal(by(render(),'at101-progress'),undefined)
+  by(render(),'at55-toggle').props.onClick()
+  assert.match(text(by(render(),'at101-progress')),/已完成 1 \/ 2.*已核对字段.*进行中.*导出复测/)
+  assert.doesNotMatch(text(by(render(),'at101-progress')),/缺少输入/)
+  assert.match(text(by(render(),'at101-previous')),/汇报时的步骤.*缺少输入/)
+  p.status='done'
+  assert.match(text(by(render(),'at101-progress')),/汇报时的步骤.*当时进行中/)
+  assert.doesNotMatch(text(render()),/等待模型响应/)
+  p.progress=[]
+  assert.doesNotMatch(text(render()),/导出复测|缺少输入/)
+})
+
+test('recovery shows confirmed steps, advice and file counts once, without raw evidence or a replay',()=>{
+  const {feed,log,projects}=fixture()
+  const m=projects[0].execution.monitor
+  m.checkpoint={reason:'网络中断',completed:'已核对交付',next:'核实改动',at:123,remaining:0,
+    writes:{unchanged:1,changed:2,unconfirmed:1,checked:2,drifted:1,path:'secret-path',args:'secret-args'}}
+  m.advice='核实改动'
+  const props=logs(feed())[0].props
+  by(log(props),'at55-toggle').props.onClick()
+  let content=text(log(props))
+  assert.match(content,/网络中断.*最近确认 · 已核对交付.*内容已变 2 次.*内容未变 1 次.*未确认 1 次.*有 1 个文件.*下一步 · 核实改动/)
+  assert.equal(content.split('核实改动').length,2)
+  assert.doesNotMatch(content,/secret-|重新执行|已读取资料 A/)
+  m.checkpoint.writes={changed:1,checked:1,verified:true}
+  assert.match(text(log(props)),/已复核 1 个文件/)
+  m.checkpoint.writes={unconfirmed:1,checked:0,verified:false}
+  assert.match(text(log(props)),/尚未完整复核/)
+  m.checkpoint.writes={changed:0}
+  assert.doesNotMatch(text(log(props)),/文件写入记录/)
+})

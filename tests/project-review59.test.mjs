@@ -175,3 +175,55 @@ test('diagnostics identify degradation per tab, show only versions, and ignore a
   assert.doesNotMatch(JSON.stringify(nodes),/secret/)
   assert.match(nodes.versions.textContent,/需要更新/)
 })
+
+test('comparison counts a rework once per question, keeps missing fees unknown and excludes stopped or waiting work',()=>{
+  const records=[
+    {kind:'leader',state:'done',workers:0,elapsedMs:10,fee:0,tokens:25},
+    {kind:'dispatch',state:'done',workers:3,elapsedMs:6,fee:1,tokens:60,verdict:'passed',reworked:true},
+    {kind:'plan',state:'done',workers:2,elapsedMs:10,fee:null,tokens:40,retries:3},
+    {kind:'mention',state:'attention',workers:1,verdict:'failed'},
+    {kind:'mention',state:'stopped',workers:1},
+    {kind:'plan',state:'paused',workers:2},
+    {kind:'plan',state:'running',workers:3}]
+  const report={rows:records.map(r=>({partial:false,...r})),orphanCalls:0,orphanRuns:0}
+  const {single,team}=anonymousReview(report).comparison
+  assert.deepEqual([single.done,single.averageFee,single.averageTokens,single.reviewed],[1,0,25,0])
+  assert.deepEqual(team,{total:6,resolved:3,done:2,accepted:1,reviewed:2,reworked:1,
+    measured:2,medianMs:8,averageTokens:50,averageFee:null})
+  report.orphanRuns++
+  assert.equal(anonymousReview(report).comparison.team.averageTokens,null)
+  assert.equal(anonymousReview(report).comparison.single.averageFee,null)
+})
+
+test('a completed step cannot turn an open plan into a successful comparison sample',()=>{
+  const item=run('x',{receipt:{op:'rework',ended:44,tokens:10}})
+  const data=feed([prompt('x'),response('x',44)],[item])
+  const plan={state:'active',anchor:'u:x',focus:{ready:true},tasks:[{run:'x'}]}
+  data.workflows=[plan]
+  const result=()=>deriveReview(data,[ask('x')]).rows[0]
+  assert.equal(result().state,'paused')
+  assert.equal(result().elapsedMs,null)
+  plan.state='done'
+  assert.equal(result().state,'done')
+  assert.equal(result().reworked,true)
+  item.receipt.op='retry'
+  assert.equal(result().reworked,false)
+})
+
+test('plan replay counts historical costs, but only the live revision determines success after archiving',()=>{
+  const plan={anchor:'u:x',state:'done',focus:{following:true,ready:true,accepted:true},
+    tasks:[{id:'a',run:'fixed',versions:[{run:'obsolete'},{run:'fixed'}]}]}
+  const data=feed([prompt('x')],[run('obsolete',{quality:{status:'failed'}}),run('fixed',{quality:{status:'passed'}})])
+  data.workflows=[plan]
+  const measure=()=>deriveReview(data,[ask('x')]).rows[0]
+  assert.equal(measure().state,'paused')
+  plan.focus.notice='已归档'
+  assert.equal(measure().state,'done')
+  assert.equal(measure().verdict,'passed')
+  assert.equal(measure().tokens,20)
+  plan.tasks=[{id:'a',run:'obsolete',supersededBy:'b'},{id:'b',run:'fixed'}]
+  assert.equal(measure().verdict,'passed')
+  assert.equal(measure().reworked,true)
+  plan.state='discarded'
+  assert.equal(measure().state,'stopped')
+})

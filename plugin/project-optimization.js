@@ -1,3 +1,4 @@
+import {recallRanker} from './project-recall.js'
 import {fingerprint,homeKey} from './workspace-knowledge.js'
 
 // Cache only pure ranking results. No query, title, body, grant, selection,
@@ -35,11 +36,11 @@ export function contextOptimization(db,r,actor,topic,{anchor,run,lean}){
       return result
     }
   }
-  function report(before,after,duplicates){
+  function report(before,after,duplicates,budget){
     if(!anchor)return
     const beforeChars=chars(before),afterChars=chars(after)
     put(stats,task(r,anchor,run),{beforeChars,afterChars,savedChars:beforeChars-afterChars,
-      duplicates,cacheHits,cacheMisses,lean:!!lean},128)
+      duplicates,cacheHits,cacheMisses,lean:!!lean,...budget?.stats()},128)
   }
   return {memo,report}
 }
@@ -49,34 +50,100 @@ export function contextStats(db,r,anchor,run){
   if(value)return {...value}
 }
 
+// The member's assignment may narrow the original human topic, never grant
+// an additional match. A generic assignment (e.g. "核对结论") keeps all the
+// original subjects. Never expose the discarded titles or text in metrics.
+export function memberBudget(ranker,assignment,lean){
+  const focus=recallRanker(assignment,null,new Set(ranker.keys))
+  const narrow=focus.keys.length>0&&focus.keys.length<ranker.keys.length
+  let filtered=0,deferred=0
+  const excerptBudget=lean?480:1440
+  const queue=[]
+  function accept(match,title,body){
+    if(!narrow||match.reason==='手动指定'||match.reason==='点名资料')return true
+    if(focus.rank(title,body).score)return true
+    filtered++
+    return false
+  }
+  // Charge optional body text only. One full window from each kind of source
+  // fits before further excerpts compete for space. Preserve source identity
+  // and the tool lookup path, and don't mark a deferred source as read.
+  function offer(row,kind,mandatory,publish){
+    queue.push({row,kind,mandatory,publish,text:row.text,label:(kind==='knowledge'?'知识':'节选')+(queue.length+1)})
+  }
+  function apply(links,bodies){
+    const included=[],first=new Set(),later=[]
+    // Score the retained set, not the incoming window. A wider window of
+    // the same original can replace a smaller one for only the difference.
+    // At most three notes and three deliveries enter this queue.
+    function cost(next){
+      const retained=[]
+      let size=0
+      for(const entry of [...included,next].sort((a,b)=>b.text.length-a.text.length)){
+        const {text,row}=entry
+        const prior=retained.find(other=>covers(other,row,text,bodies))
+        if(!aliasFits(prior,{text})){
+          if(!entry.mandatory)size+=chars(text)
+          retained.push(entry)
+        }
+      }
+      if(links.team&&!aliasFits(retained.find(e=>covers(e,links,links.team,bodies)),links.team))size+=chars(links.team)
+      return size
+    }
+    function admit(entry){
+      const {row,mandatory,publish}=entry
+      if(!mandatory&&cost(entry)>excerptBudget){
+        delete row.text
+        delete row.partial
+        if(chars(JSON.stringify({text:entry.text}))>=chars(JSON.stringify({deferred:true})))row.deferred=true
+        deferred++
+      }else included.push(entry)
+      publish(row.text)
+    }
+    for(const entry of queue)if(entry.mandatory)admit(entry)
+    for(const entry of queue)if(!entry.mandatory){
+      if(!first.has(entry.kind)){first.add(entry.kind);admit(entry)}
+      else later.push(entry)
+    }
+    for(const entry of later)admit(entry)
+  }
+  return {accept,offer,apply,stats:()=>({filtered,deferred,excerptBudget})}
+}
+
+function aliasFits(prior,value){
+  return prior&&chars(JSON.stringify({同文:prior.label}))<chars(JSON.stringify(value))
+}
+function covers(other,row,text,bodies){
+  const body=bodies.get(row)
+  return other.text===text||body&&body===bodies.get(other.row)&&other.text.includes(text)
+}
+
 // Only compare excerpts already authorized for this prompt. Do not normalize
 // case, whitespace, punctuation or numbers, or infer equivalence from titles.
 // Each source keeps its own metadata and its independent reference record.
 export function mergeExcerpts(notes,links,bodies=new Map()){
   const rows=[]
-  notes.forEach((row,i)=>rows.push({row,label:'知识'+(i+1)}))
-  links.excerpts?.forEach((row,i)=>rows.push({row,label:'节选'+(i+1)}))
+  notes.forEach((row,i)=>row.text&&rows.push({row,label:'知识'+(i+1)}))
+  links.excerpts?.forEach((row,i)=>row.text&&rows.push({row,label:'节选'+(i+1)}))
   const kept=[]
   let duplicates=0
   // The same long document can produce windows of 160, 480, 500 or 550
   // characters. Use a wider window only with a matching full-body digest
   // and exact containment. Never use a matching prefix alone.
   function match(row,text){
-    const body=bodies.get(row)
-    return kept.find(other=>other.row.text===text||
-      body&&body===bodies.get(other.row)&&other.row.text.includes(text))
+    return kept.find(other=>covers(other,row,text,bodies))
   }
   for(const entry of rows.sort((a,b)=>b.row.text.length-a.row.text.length)){
     const {row}=entry,prior=match(row,row.text)
-    if(prior&&chars(JSON.stringify({同文:prior.label}))<chars(JSON.stringify({text:row.text}))){
+    if(aliasFits(prior,{text:row.text})){
       delete row.text
       row.同文=prior.label
       duplicates++
-    }else kept.push(entry)
+    }else kept.push({...entry,text:row.text})
   }
   if(links.team){
     const prior=match(links,links.team)
-    if(prior&&chars(JSON.stringify({同文:prior.label}))<chars(JSON.stringify(links.team))){
+    if(aliasFits(prior,links.team)){
       links.team={同文:prior.label}
       duplicates++
     }

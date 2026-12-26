@@ -422,6 +422,21 @@ export function permissionView(ctx,db,agent,args={}){
     checks,note:'registered 表示 DSH 注册情况，null 表示未知。permitted 仅代表通过插件检查。文件默认按本次交付目录的 summary.md 试算，技能请提供确切名称。最终遵守 DSH 当前授权和审批。'}
 }
 
+// Evidence is local to an authorized team branch. Neither the recorder nor a
+// later recheck may turn permission to write into permission to inspect.
+function writeTarget(ctx,link,exec){
+  if(link.project?.kind!=='team'||!['write','edit'].includes(exec.name))return
+  const name=exec.name,file=exec.arguments?.file_path??exec.arguments?.path
+  if(typeof file!=='string'||!file||file.length>4096)return
+  const authorized=current=>{
+    if(!current||current.denied||current.project?.kind!=='team'||current.run!==link.run||exec.name!==name||
+      current.agent!==link.agent||current.root!==link.root||exec.host||exec.parent?.host||exec.signal?.aborted||
+      (exec.arguments?.file_path??exec.arguments?.path)!==file)return false
+    if(veto(current.who,'read',{})||veto(current.a,'read',{})||veto(current.who,exec.name,exec.arguments))return false
+    return !fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),{file_path:file})
+  }
+  try{if(authorized(link))return {root:link.root,file,guard:fileVeto,authorized}}catch{}
+}
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
   const billing=new WeakMap()
@@ -443,14 +458,14 @@ export function installPolicy(ctx,db,health) {
       const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
       if(!fileVeto(link.root,cwd,exec.arguments))probe=metadata=>readStamp(link.root,exec.arguments,fileVeto,metadata)
     }
-    trace.begin(exec,link,reason,local,probe)
+    trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec))
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined
   })
   ctx.on('tools/result',(exec,result)=>{
-    trace.end(exec,result.isError)
     const link=identity(exec.agent?.session)
+    trace.end(exec,result.isError,link)
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
   ctx.on('session/event',(session,event)=>{

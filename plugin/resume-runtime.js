@@ -66,7 +66,7 @@ export function resumeReceipt(session,events,requestId,a,options){
   const reason=interruption(events[end].data.reason,requestId,options)
   if(!reason)return
   let step=0,open=false,answered=false,steps=0,tools=0
-  const calls=new Map()
+  const calls=new Map(),reports=new Set()
   for(let i=begin+1;i<end;i++){
     const event=events[i],{type,data}=event
     if(bookkeeping.has(type))continue
@@ -121,7 +121,8 @@ export function resumeReceipt(session,events,requestId,a,options){
         for(const block of m.content){
           if(block.type==='text'||block.type==='reasoning')continue
           if(block.type!=='tool-call'||data.interrupted||!block.id||calls.has(block.id)||
-            typeof block.arguments!=='string'||!reads.has(block.name))return
+            typeof block.arguments!=='string'||!reads.has(block.name)&&
+              !(block.name==='group_progress'&&typeof options?.progress==='function'))return
           calls.set(block.id,{block})
         }
         // A completed text response with an uncertain turn ending must
@@ -141,6 +142,10 @@ export function resumeReceipt(session,events,requestId,a,options){
         if(!call?.started||data.turn!==turn||data.step!==step||data.error||event.surfaceOp!=='append'||m.role!=='tool'||
           m.isError!==false||m.source?.kind!=='tool'||m.source.callId!==m.toolCallId||
           event.sourceEventSeqs?.length!==1||event.sourceEventSeqs[0]!==call.started)return
+        if(call.block.name==='group_progress'){
+          if(reports.has(m.toolCallId)||reports.size>=5||options.progress(call.block)!==true)return
+          reports.add(m.toolCallId)
+        }
         calls.delete(m.toolCallId)
         tools++
         if(!calls.size)steps++
@@ -150,5 +155,5 @@ export function resumeReceipt(session,events,requestId,a,options){
     }
   }
   if(open||!step||calls.size)return
-  return {sessionId:session.id,requestId,turn,endSeq:events[end].seq,reason,steps,tools}
+  return {sessionId:session.id,requestId,turn,endSeq:events[end].seq,reason,steps,tools,...reports.size&&{reports:reports.size}}
 }

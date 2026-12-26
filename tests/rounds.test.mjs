@@ -581,6 +581,14 @@ test('phase change invalidates a signature and reaches only dependent duties',as
   assert.equal(again.changes[0].condition,record.condition)
   const stage=f.room.group.workflow.focus.stage
   assert.match(stage.prompt(plan(),'C'),/增加地区列/)
+  const w=plan(),scope={sid:'main',binding:f.room.workspace.route('main').bindingId,team:f.team,anchor:w.anchor}
+  const current=f.room.group.workflow.focus.get({...w,session:scope.sid,binding:scope.binding,team:scope.team})
+  const effect=stage.coordination(w,current,scope)
+  assert.equal(effect.recent[0].condition,'逐行核对')
+  assert.deepEqual(effect.checkDelivery,['one'])
+  assert.deepEqual(effect.pending,['two','three'])
+  assert.equal(stage.coordination(w,current,{...scope,anchor:'u:unrelated'}),undefined)
+  assert.equal(stage.coordination(w,current,{...scope,binding:'other'}),undefined)
   assert.equal(stage.prompt(plan(),'D'),'')
   assert.equal((await change('stageReport',again)).stamp,'')
   await accept(again)

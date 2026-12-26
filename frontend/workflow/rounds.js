@@ -43,6 +43,8 @@ function planGraphs(tasks,plan,who,projectOf){
   const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
   const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
   const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+  const linkedCounts=new Map()
+  for(const {phase} of plan?.turns||[])linkedCounts.set(phase,(linkedCounts.get(phase)||0)+1)
   const totals=Array.from(stages,([id,list])=>{
     const states=list.map(state)
     const done=states.filter(s=>s[0]==='done'||s[0]==='review').length
@@ -51,7 +53,7 @@ function planGraphs(tasks,plan,who,projectOf){
     const after=[...new Set(list.flatMap(t=>t.after.map(phase)).filter(k=>k!==id))]
     const title=list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task
     const current=list.find(t=>state(t)[0]==='running')
-    const round=phaseRound(list),totalRounds=round+(plan.turns||[]).filter(t=>t.phase===id).length
+    const round=phaseRound(list),totalRounds=round+(linkedCounts.get(id)||0)
     const count=totalRounds?'共 '+totalRounds+' 轮':plan.archived?'未执行':'尚未开始'
     const base={id,after,task:title,displayState,current:!!current,phaseRound:round,totalRounds}
     if(list.length===1)return {...list[0],...base,sourceNode:list[0].id,name:count+' · '+who(list[0].member),duty:'',activity:current&&current.task!==title?'当前 · '+current.task:''}
@@ -109,20 +111,41 @@ function phaseTimeline(data,w,phase,current,prior){
   const native=[current,...prior]
   if(!links.length)return native.map(f=>({...f,number:f.round}))
   const starts=new Map(w.phaseTimes?.filter(t=>t.phase===phase).map(t=>[t.round,t.created]))
-  const messages=new Map(data.group.map(m=>[m.key,m]))
+  // A stage can own thousands of later Q&A turns. Index exact host keys
+  // once per projection, preserving feed order even when a late reply has
+  // both an origin and a replyTo. A removed prompt never produces a frame.
+  const sources=new Set(links.map(link=>link.source))
+  const messages=new Map(),requests=new Map(),answers=new Map()
+  const add=(key,m)=>{
+    if(!sources.has(key))return
+    if(!answers.has(key))answers.set(key,[])
+    answers.get(key).push(m)
+  }
+  for(const m of data.group){
+    if(sources.has(m.key))messages.set(m.key,m)
+    if(m.kind==='user')requests.set(m.run,m)
+    if(!m.deleted&&!m.mine&&!m.run){
+      add(m.originKey,m)
+      if(m.replyTo!==m.originKey)add(m.replyTo,m)
+    }
+  }
+  const children=new Map(),chains=new Map(),halted=new Set(),byRound=new Map()
+  for(const w of data.workflows||[])if(!children.has(w.anchor))children.set(w.anchor,w)
+  for(const c of data.callChains||[])if(!chains.has(c.key))chains.set(c.key,c.nodes)
+  for(const c of data.workControls||[])if(c.mode==='halt')halted.add(c.anchor)
+  for(const f of native)if(!byRound.has(f.round))byRound.set(f.round,f)
   const projects=new Map(data.projects.map(p=>[p.run,p]))
   const records=Array.from({length:current.round},(_,i)=>{
-    const f=native.find(r=>r.round===i+1)
+    const f=byRound.get(i+1)
     return {...f,round:i+1,created:starts.get(i+1)||f?.created||0}
   })
   for(const link of links){
     const source=link.source,question=messages.get(source)
     if(!question||question.deleted)continue
-    const child=data.workflows?.find(plan=>plan.anchor===source)
+    const child=children.get(source)
     const steps=child?[...child.tasks,...child.draft]:[]
-    const calls=data.callChains?.find(c=>c.key===source)?.nodes||[]
+    const calls=chains.get(source)||[]
     const runs=new Set(calls.map(n=>n.run).filter(run=>projects.has(run)))
-    const requests=new Map(data.group.filter(m=>m.kind==='user'&&runs.has(m.run)).map(m=>[m.run,m]))
     const tasks=steps.length?steps:calls.filter(n=>runs.has(n.run)).map(n=>{
       const p=projects.get(n.run),m=requests.get(n.run)
       const hidden=m?.deleted||p.execution?.task===null
@@ -130,9 +153,9 @@ function phaseTimeline(data,w,phase,current,prior){
         task:hidden?'此消息已移除':p.execution?.task||p.todo||m?.text||p.title||'成员分工',
         after:(n.parents?.length?n.parents:[n.parent]).filter(id=>runs.has(id))}
     })
-    const replies=data.group.filter(m=>!m.deleted&&!m.mine&&(m.originKey===source||m.replyTo===source)&&!m.run)
+    const replies=answers.get(source)||[]
     const title=question.text
-    const stopped=child?.held==='本次工作已停止'||data.workControls?.some(c=>c.anchor===source&&c.mode==='halt')
+    const stopped=child?.held==='本次工作已停止'||halted.has(source)
     records.push({...link,child,tasks,question,title,replies,stopped,created:question.time||link.created})
   }
   const sorted=records.sort((a,b)=>a.created-b.created)

@@ -345,6 +345,12 @@ export class GroupFollowups{
     return {source:next.source,owner,target:next.impact,similar:next.similar,requires:next.requires,gate,
       conditional:matching.some(r=>r.conditional),sources:matching.map(r=>r.source)}
   }
+  // A free-form continuation cannot replace a cancelled user instruction.
+  // A later explicit repair/check still follows its own source and grant.
+  continuationHeld(items){
+    const latest=items.findLast(i=>['hold','cancel','repair','investigate'].includes(i.kind))
+    return latest?.kind==='hold'||latest?.kind==='cancel'
+  }
   decorate(payload,sid,binding,events,snap){
     const {anchor,results}=payload
     const valid=!sensitive.test(payload.request)&&results.every(r=>r.status==='done'&&r.actions.includes('relay')&&!r.reviewOf)
@@ -390,6 +396,8 @@ export class GroupFollowups{
       payload.leaderPlan={stage:'review',title:'核对未完成分工',
         next:'逐项验收，保留已通过交付。缺证据退回原成员补齐，仅符合安全重试条件的临时失败可重试一次。'}
     }
+    if(this.continuationHeld(extras))for(const result of results)
+      result.actions=result.actions.filter(a=>a!=='relay')
     payload.leaderTasks=receiptTasks(payload)
   }
   // Same live check for the notice, admission, and the final reservation.

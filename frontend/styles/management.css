@@ -133,3 +133,10 @@
 @container(max-width:560px){.at-home .at-stream{padding:10px}.at-room .at-sub.at-tip{display:none}.at-home .at-room-wrap{padding:8px}.at-room{gap:6px}}
 @media(prefers-color-scheme:dark){.at-home{--accent:#55c7b0}}
 @container(max-width:560px){.at-wrap{padding:20px 14px}.at-split{grid-template-columns:1fr}.at-nav{gap:13px}.at-home h1{font-size:21px}.at-card,.at-box{padding:14px}.at-home button{padding:6px 9px}}
+
+.at59-review .at105-compare{border:1px solid var(--line);padding:10px 14px}
+.at105-compare table{width:100%;table-layout:fixed;border-collapse:collapse;margin-block:10px;font-variant-numeric:tabular-nums}
+.at105-compare :is(th,td){padding:7px;text-align:end;overflow-wrap:anywhere;font-size:13px;border-bottom:1px solid var(--line)}
+.at105-compare th:first-child{text-align:start}
+.at105-compare tbody th{font-weight:400}
+.at105-compare thead{background:var(--pale)}

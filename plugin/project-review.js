@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {field,need} from './store.js'
 import {hostVersion} from './ui-check.js'
 import {efficiencyHints} from './workspace-efficiency.js'
+import {reviewComparison} from './review-comparison.js'
 import {readRepeats} from './read-proof.js'
 import manifest from './package.json' with {type:'json'}
 
@@ -87,7 +88,13 @@ function mainSpans(events,rows,receipts,meter){
 
 function finish(r){
   const {key,start,workers,main}=r
-  const latest=workers.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
+  // Historical attempts still contribute cost, never the current verdict.
+  const replaced=new Set()
+  for(const t of r.plan?.tasks||[]){
+    if(t.supersededBy&&t.run)replaced.add(t.run)
+    for(const v of t.versions||[])if(v.run&&v.run!==t.run)replaced.add(v.run)
+  }
+  const latest=workers.filter(p=>!replaced.has(p.run)&&!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
   const approved=p=>p.quality?p.quality.status==='passed':p.execution?.leaderReview?.action==='accept'
   const failed=p=>p.quality?.status==='failed'||['failed','blocked','interrupted','rejected'].includes(p.status)
   const approval=latest.some(p=>p.status==='approval')
@@ -95,10 +102,18 @@ function finish(r){
   const stopped=latest.some(p=>['cancelled','stopped'].includes(p.status)||p.receipt?.state==='stopped'||p.dispatchState==='cancelled')
   const waiting=latest.some(p=>['pending','sent'].includes(p.dispatchState))
   const broken=latest.some(p=>p.dispatchState==='failed')
-  const state=approval?'approval':latest.some(failed)?'attention':stopped?'stopped':
+  const focus=r.plan?.focus
+  const reviewDue=focus?.following&&focus.notice!=='已归档'&&focus.ready
+  const unfinished=r.plan&&(r.plan.state!=='done'||reviewDue)
+  const state=r.plan?.state==='discarded'||r.plan?.held==='本次工作已停止'?'stopped':
+    approval?'approval':latest.some(failed)?'attention':stopped?'stopped':
     paused?'paused':latest.some(p=>active.has(p.status))?'running':broken?'summaryFailed':waiting?'summary':
+    unfinished?(r.plan.held||r.plan.focus?.ready||r.plan.draft?.length?'paused':'running'):
     latest.length?latest.every(p=>p.status==='done')?'done':'unknown':r.answer?'done':'unknown'
   const kind=r.plan?'plan':workers.some(p=>p.dispatchState)?'dispatch':workers.length?'mention':'leader'
+  const reworked=workers.some(p=>p.receipt?.op==='rework'||
+    p.execution?.leaderReview?.action==='rework'&&p.execution.leaderReview.nextRun)||
+    !!r.plan?.tasks?.some(t=>t.supersededBy)
   const done=state==='done'
   const times=latest.map(p=>p.status==='done'?r.delivered.get(p.run)??p.receipt?.ended:null)
   const workerEnd=times.length&&times.every(count)?Math.max(...times):null
@@ -116,7 +131,7 @@ function finish(r){
   const alerts=latest.filter(p=>['warning','danger'].includes(p.execution?.monitor?.level)).length
   const resumes=sum(workers.map(p=>p.receipt?.resumes||0))
   const retries=r.retries+sum(workers.map(p=>p.execution?.llmRetry?.started||0))
-  return {key,kind,state,start,verdict,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
+  return {key,kind,state,start,verdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
     elapsedMs:done?duration(start,end):null,firstMs:duration(start,first),
     workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
     mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
@@ -145,7 +160,7 @@ export function deriveReview(data,events,bills=[],links=[]){
     const key=m.mine&&userKeys.has(m.key)?m.key:m.mine&&m.kind==='user'&&m.anchor==='r:'+m.run?m.anchor:null
     if(key&&!rows.has(key))rows.set(key,{key,start:m.time,main:[],workers:[],member:[],retries:0,answers,delivered})
   }
-  for(const w of data.workflows||[])if(rows.has(w.anchor))rows.get(w.anchor).plan=true
+  for(const w of data.workflows||[])if(rows.has(w.anchor))rows.get(w.anchor).plan=w
   for(const p of data.projects)threads.set(p.thread,(threads.get(p.thread)||0)+1)
   let orphanRuns=0
   for(const p of data.projects){
@@ -191,7 +206,7 @@ export function anonymousReview(report,details=false){
     verdict:['passed','failed'].includes(r.verdict)?r.verdict:'unknown',
     ...Object.fromEntries(['workers','resumes','retries','recovered','alerts','firstMs','workerMs','summaryMs','elapsedMs','mainTokens',
       'workerTokens','summaryTokens','tokens'].map(k=>[k,count(r[k])?r[k]:null])),
-    partial:r.partial!==false,fee:Number.isFinite(r.fee)&&r.fee>=0?r.fee:null,
+    reworked:r.reworked===true,partial:r.partial!==false,fee:Number.isFinite(r.fee)&&r.fee>=0?r.fee:null,
     repeatReads:count(r.hints?.reads)?r.hints.reads:0,repeatDispatches:count(r.hints?.dispatches)?r.hints.dispatches:0
   }))
   const groups=[]
@@ -214,7 +229,8 @@ export function anonymousReview(report,details=false){
       repeatReads:sum(items.map(r=>r.repeatReads)),repeatDispatches:sum(items.map(r=>r.repeatDispatches)),
       costPerPass:passed&&fees!=null&&!report.orphanCalls&&!report.orphanRuns?fees/passed:null})
   }
-  return {schema:1,plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
+  const comparison=reviewComparison(rows,report.orphanCalls!==0||report.orphanRuns!==0)
+  return {schema:1,comparison,plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
     orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,
     ...(details?{items:rows.map(r=>({alias:randomUUID(),...r}))}:{})}
 }

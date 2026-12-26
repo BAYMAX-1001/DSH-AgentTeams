@@ -22,11 +22,11 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
         open?'收起日志':'执行日志',glyph(open?'down':'chev')),
       locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
-    (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock),
+    (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock,chat&&hasAlert),
     (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
     (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
     !compact&&m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
-    (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
+    (open||chat&&alert)&&advice&&advice!==detail&&advice!==m.checkpoint?.next&&box('at55-advice',advice),
     !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
     open&&h(compact?'details':React.Fragment,compact?{className:'at55-technical'}:null,
       compact&&h('summary',null,'执行细节 · '+events.length+' 条事件'),
@@ -50,7 +50,7 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
 }
 // Use the same public reports as the conversation. Never copy their text to
 // the persisted diagnostics, so removing a message removes its log preview.
-function workerActivity(p,m,open,clock){
+function workerActivity(p,m,open,clock,inMember=false){
   const a=m.activity
   const reports=Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()).slice(-5):[]
   if(!a&&!reports.length)return null
@@ -68,22 +68,66 @@ function workerActivity(p,m,open,clock){
     live&&silent>=30000&&silent<now&&box('at55-quiet','已有 '+elapsed(silent)+' 未收到新进展，尚不能确认是否卡住。'),
     !open&&last&&box('at55-note','上次操作 · '+last.label+' · '+status[last.state]),
     open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报'),
-      ...reports.reverse().map((r,i)=>h('div',{className:'at55-report',key:i},h('time',null,clock(r.time)),span('',r.text)))),
+      ...reports.reverse().map((r,i)=>h('div',{key:i},
+        box('at55-report',h('time',null,clock(r.time)),span('',r.text)),
+        (r.steps?.length||r.blocker)?i===0&&!inMember?workerSteps101(r,live):
+          i>0&&h('details',{className:'at101-previous'},h('summary',null,'本次汇报的步骤'),workerSteps101(r,false)):null))),
     open&&a?.recent?.length>0&&box('at55-steps',h('strong',null,'最近的工具回执'),
       ...a.recent.slice().reverse().map((step,i)=>h('div',{key:i,className:'at55-report','data-state':step.state},
         h('time',null,clock(step.at)),span('',step.label+(step.count>1?' × '+step.count:'')+' · '+(status[step.state]||'待核对'))))),
     open&&live&&!reports.length&&box('at55-note','成员尚未汇报阶段成果，当前显示系统记录的动作。'))
 }
+// A member supplies a complete snapshot. Never mix a step or a blocker from
+// an earlier revision with the latest report, nor infer acceptance from it.
+function progressFocus101(r){
+  if(r.blocker)return '遇到阻塞 · '+r.blocker
+  const active=r.steps.filter(s=>s.state==='active')
+  if(active.length)return '正在做 · '+active[0].title+(active.length>1?' 等 '+active.length+' 项':'')
+  const next=r.steps.find(s=>s.state==='next')
+  if(next)return '下一步 · '+next.title
+  return '已汇报 '+r.steps.length+' 项步骤完成'
+}
+function workerSteps101(r,working){
+  const steps=r.steps||[],next=steps.findIndex(s=>s.state==='next')
+  const done=steps.filter(s=>s.state==='done').length
+  const labels=working?{done:'已完成',active:'进行中',next:'待执行',blocked:'受阻'}:
+    {done:'已完成',active:'当时进行中',next:'当时待执行',blocked:'当时受阻'}
+  return h('section',{className:'at101-progress','aria-label':'成员步骤汇报'},
+    box('at101-progress-title',h('b',null,working?'成员汇报的步骤':'汇报时的步骤'),
+      steps.length>0&&span('','已完成 '+done+' / '+steps.length),
+      r.time>0&&h('time',{title:format(r.time)},'更新于 '+new Date(r.time).toLocaleTimeString('zh-CN',{hour12:false}))),
+    r.blocker&&box('at101-blocker','阻塞原因 · '+r.blocker),
+    steps.length>0&&h('ol',null,...steps.map((s,i)=>h('li',{className:'at101-step','data-state':s.state,key:i},
+      span('at101-state',working&&i===next?'下一步':labels[s.state]),
+      span('at101-title',s.title,s.note&&s.note!==r.blocker&&h('small',null,s.note))))))
+}
 function workerCheckpoint(m){
-  const {phase,completedTools,remaining,lastSuccessAt,verified}=m.checkpoint
+  const {phase,completedTools,remaining,lastSuccessAt,verified,writes,reason,completed,next,at}=m.checkpoint
   const when=t=>Number.isFinite(t)&&t>0?format(t):''
   return h('div',{className:'at84-checkpoint','aria-label':'执行检查点'},
     box('at55-times',h('b',null,'执行检查点'),
       phase&&phase!==m.detail&&span('',phase),
       Number.isSafeInteger(completedTools)&&span('','工具成功 '+completedTools+' 次'),
       Number.isSafeInteger(remaining)&&span('','续跑额度剩余 '+remaining+' 次')),
-    m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
-    verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'))
+    typeof reason==='string'&&reason&&![m.title,m.detail].includes(reason)&&box('at104-reason','中断原因 · '+reason),
+    typeof completed==='string'&&completed?box('','最近确认 · '+completed+(when(at)?' · '+when(at):'')):
+      m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
+    workerWrites104(writes),
+    typeof next==='string'&&next&&next!==m.detail&&box('at104-next','下一步 · '+next),
+    verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'+
+      (verified.reports>0?' · '+verified.reports+' 次进度上报':'')))
+}
+function workerWrites104(w){
+  if(!w)return null
+  const n=v=>Number.isSafeInteger(v)&&v>0?v:0
+  const changes=[[w.changed,'内容已变'],[w.unchanged,'内容未变'],[w.unconfirmed,'未确认']]
+    .filter(([value])=>n(value)).map(([value,label])=>label+' '+value+' 次')
+  if(!changes.length)return null
+  const checked=n(w.checked),drifted=n(w.drifted)
+  const status=drifted?'有 '+drifted+' 个文件与上次写入结果不同，请先核对。':
+    checked&&w.verified===true?'已复核 '+checked+' 个文件，内容与上次写入一致。':
+    '尚未完整复核当前文件，请先核对已有改动。'
+  return box('at104-writes',h('b',null,'文件写入记录'),box('',changes.join(' · ')),box('',status))
 }
 // A run can serve several requests. Only the current server-issued
 // request may be extended, even if a different request has the same run.

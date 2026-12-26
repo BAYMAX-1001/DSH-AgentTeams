@@ -1,4 +1,5 @@
 import {recordTool,publicOperation} from './execution-log.js'
+import {beginWrite} from './write-proof.js'
 
 // Keep trace data within a managed workspace task. Never store tool inputs,
 // credentials, results or a model transcript in the execution ledger.
@@ -9,12 +10,16 @@ export function installEvidence(db){
     started INTEGER NOT NULL,ended INTEGER
   );
   CREATE INDEX IF NOT EXISTS workspace_tool_run ON workspace_tool_events(run,id);
-  CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);`)
+  CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS workspace_write_proofs(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,prior TEXT NOT NULL,result TEXT NOT NULL
+  );`)
 }
 export function toolEvents(db){
   const active=new WeakMap()
   return {
-    begin(exec,link,reason,path='',probe){
+    begin(exec,link,reason,path='',probe,write){
       if(!link.project||!link.thread||!link.agent||!['task','team'].includes(link.project.kind)||link.denied)return
       const row=db.get("SELECT s.run,s.slot,s.request FROM stages s JOIN threads t ON t.run=s.run "+
         "WHERE t.id=? AND s.agent=? AND s.state='running' AND s.request IS NOT NULL AND t.status='running' ORDER BY s.ts DESC LIMIT 1",link.thread,link.agent)
@@ -25,10 +30,11 @@ export function toolEvents(db){
       const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
       if(link.project.kind==='team'&&!reason&&!exec.host&&!exec.parent?.host)
         ref.label=publicOperation(exec.name,exec.arguments)
-      if(!reason)active.set(exec,{...ref,probe,version:probe?.(true)})
+      if(!reason)active.set(exec,{...ref,probe,version:probe?.(true),
+        written:write&&link.run===row.run&&beginWrite(db,row.run,write)})
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
-    end(exec,failed){
+    end(exec,failed,current){
       const ref=active.get(exec)
       if(!ref)return
       active.delete(exec)
@@ -37,8 +43,10 @@ export function toolEvents(db){
         const stamp=ref.probe(false)
         if(stamp)db.sql('INSERT OR IGNORE INTO workspace_read_proofs VALUES(?,?)',ref.id,stamp)
       }
-      if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes)
+      if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes){
+        if(failed===false&&ref.written)ref.written(ref.id,current)
         recordTool(db,ref,state,at)
+      }
     }
   }
 }

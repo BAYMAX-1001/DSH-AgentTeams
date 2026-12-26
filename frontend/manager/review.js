@@ -12,7 +12,27 @@ const reviewTotals=r=>[r.mainTokens!=null?'负责人 '+reviewTokens(r.mainTokens
   r.usage&&'输入 '+reviewTokens(r.usage.input)+'（含缓存读取 '+reviewTokens(r.usage.cacheRead)+'）',
   r.usage&&'输出 '+reviewTokens(r.usage.output),
   '重试 '+r.retries+' 次','续跑 '+r.resumes+' 次','估算费用 '+reviewFee(r.fee)].filter(Boolean).join(' · ')
+function reviewCompare105(data){
+  if(!data||!data.single.total&&!data.team.total)return null
+  const ratio=(n,d)=>d?Math.round(n/d*1000)/10+'%（'+n+'/'+d+'）':'暂无样本'
+  const fields=[
+    ['需求总数',g=>g.total+' 项'],['执行完成率',g=>ratio(g.done,g.resolved)],
+    ['有返工的需求',g=>ratio(g.reworked,g.resolved)],['验收通过率',g=>ratio(g.accepted,g.reviewed)],
+    ['完成耗时中位数',g=>g.measured?reviewTime(g.medianMs)+'（'+g.measured+' 项）':'暂无样本'],
+    ['平均用量',g=>Number.isFinite(g.averageTokens)?Math.round(g.averageTokens).toLocaleString()+' Token':'未知'],
+    ['平均估算费用',g=>reviewFee(g.averageFee)]
+  ]
+  return h('details',{className:'at-item at105-compare'},
+    h('summary',null,'对比单人直答与团队协作'),
+    h('table',null,
+      h('thead',null,h('tr',null,...['同一会话','负责人直答','团队协作'].map(t=>h('th',{key:t,scope:'col'},t)))),
+      h('tbody',null,...fields.map(([label,format])=>h('tr',{key:label},h('th',{scope:'row'},label),
+        h('td',null,format(data.single)),h('td',null,format(data.team)))))),
+    hint('按原问题计。直答仅含负责人独立回复，协作包含点名、委派和多步计划。完成率与返工率只统计已完成、需核对或汇总失败的需求。模型重试不算返工，验收只统计明确结论。'),
+    hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
+}
 function ProjectReview59({profiles}){
+  const [page,turnPage]=useState(0),size=20
   const [open,toggle]=useState(false),[sessions,list]=useState([]),[selected,select]=useState('')
   const [result,show]=useState(null),[loading,load]=useState(false),[error,report]=useState('')
   const [preview,inspect]=useState(false),[details,detail]=useState(false),[rev,update]=useState(0)
@@ -21,7 +41,7 @@ function ProjectReview59({profiles}){
     if(!open)return
     let active=true
     const ctrl=typeof AbortController==='undefined'?null:new AbortController()
-    load(true);report('');show(null);inspect(false)
+    load(true);report('');show(null);inspect(false);turnPage(0)
     const op=current?'read':'list'
     api('projectReview',{op,...current&&{session:current.session,workspaceId:current.workspaceId,
       team:current.team,bindingId:current.bindingId,details}},ctrl?.signal).then(r=>{
@@ -59,6 +79,7 @@ function ProjectReview59({profiles}){
       !loading&&!error&&!sessions.length&&hint('暂无可复盘的团队会话。'),
       result&&box('at-stack',
         line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
+        reviewCompare105(result.preview.comparison),
         ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
           line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
           hint('已完成 '+g.states.done+' 项 · 中位耗时 '+reviewTime(g.medianMs)+'（'+g.finishedSamples+' 项可计时） · 验收通过 '+g.passed+' 项 · 未通过 '+g.failed+' 项'),
@@ -66,8 +87,11 @@ function ProjectReview59({profiles}){
           (g.repeatReads>0||g.repeatDispatches>0)&&hint('可核对 · 重复读取 '+g.repeatReads+' 次 · 同文委派 '+g.repeatDispatches+' 次'),
           hint('每项合格交付成本 '+reviewFee(g.costPerPass)+' · '+g.unpriced+' 项费用未知'))),
         hint('只统计明确的验收结论。缺少价格、漏报或无法归属时不推算单价。未关联的外部验收和人工耗时不计。'),
-        ...result.rows.map(r=>h('details',{key:r.key,className:'at-item'},
-          h('summary',null,reviewStates[r.state]+' · '+r.title),
+        result.rows.length>size&&line(btn('上一页',()=>turnPage(n=>n-1),'border',page===0),
+          hint('需求明细 · 第 '+(page+1)+' / '+Math.ceil(result.rows.length/size)+' 页'),
+          btn('下一页',()=>turnPage(n=>n+1),'border',(page+1)*size>=result.rows.length)),
+        ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
+          h('summary',null,reviewStates[r.state]+(r.reworked?' · 有返工':'')+' · '+r.title),
           hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
           hint('首次结果 '+reviewTime(r.firstMs)+' · 总耗时 '+reviewTime(r.elapsedMs)),
           r.workers>0&&hint('成员交付 '+reviewTime(r.workerMs)+' · 交付至汇总 '+reviewTime(r.summaryMs)),

@@ -1,4 +1,4 @@
-import {gate} from './policy.js'
+import {gate,veto} from './policy.js'
 import {sensitive} from './group-review.js'
 import {resumeReadOnly} from './resume-runtime.js'
 
@@ -56,8 +56,21 @@ function blocker(control,task,member,stage,source,inspect){
     run,run,run,run,run,run,id))return 'handoff'
   const evidence=db.all('SELECT state,name,request FROM workspace_tool_events WHERE run=?',run)
   if(evidence.some(e=>e.state!=='done'))return 'unconfirmed'
-  if(evidence.some(e=>!resumeReadOnly(e.name)))return 'sideEffects'
-  if(!inspect&&source.tools!==evidence.filter(e=>e.request===source.requestId).length)return 'evidence'
+  if(evidence.some(e=>e.name!=='group_progress'&&!resumeReadOnly(e.name)))return 'sideEffects'
+  const reports=evidence.filter(e=>e.name==='group_progress')
+  if(reports.length){
+    if(veto(member,'group_progress',{})||veto(current,'group_progress',{}))return 'identity'
+    if(reports.length>5||db.get(`SELECT count(*) n FROM group_progress p
+        LEFT JOIN group_progress_details d ON d.run=p.run AND d.request=p.request
+        WHERE p.run=? AND json_extract(d.details,'$.blocker') IS NULL
+        AND NOT EXISTS(SELECT 1 FROM group_marks m WHERE m.session=? AND m.item='p:'||p.rowid)`,run,sid).n!==reports.length)
+      return 'unconfirmed'
+  }
+  if(!inspect){
+    const currentTools=evidence.filter(e=>e.request===source.requestId)
+    if(source.tools!==currentTools.length||(source.reports??0)!==currentTools.filter(e=>e.name==='group_progress').length)
+      return 'evidence'
+  }
   const [active,other]=db.all('SELECT agent,request,state FROM stages WHERE run=?',run)
   return !other&&active?.agent===member.id&&active.state==='running'&&active.request===stage.request&&
     !!db.get(`SELECT 1 FROM group_deliveries d JOIN links l ON l.session=d.branch

@@ -8,9 +8,9 @@ const normalize=s=>s.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowe
 const design=/设计|原型|规格|需求|design|requirements?|\bprd\b/i
 const clip=(s,n)=>s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'')
 
-export function recallRanker(request,memo){
+export function recallRanker(request,memo,allowedKeys){
   const query=normalize(request.slice(0,4000)),subject=query.replace(boilerplate,' ')
-  const keys=queryTerms(subject).filter(k=>!ignore.test(k))
+  const keys=queryTerms(subject).filter(k=>!ignore.test(k)&&(!allowedKeys||allowedKeys.has(k)))
   const wantsDesign=design.test(query)
   // Aliases come from the same curated bilingual vocabulary as group_project.
   // Match Latin identifiers as whole words (e.g. pay is not payroll).

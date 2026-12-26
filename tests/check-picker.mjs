@@ -57,6 +57,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     if(process.argv.includes('--conversation58')){
       await click(edit58)
       await send('Input.insertText',{text:'切换后仍保留的一句需求'})
+      await until(edit58+"?.innerText.includes('切换后仍保留的一句需求')")
       await read(`(()=>{
         const data=new DataTransfer(),canvas=document.createElement('canvas')
         canvas.width=4;canvas.height=3
@@ -74,6 +75,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     if(process.argv.includes('--conversation58')){
       await click(option('标准模式'))
       await until(button('标准模式')+'!=null')
+      // The preset label updates before the host remounts and restores the editor.
+      await until(edit58+"?.innerText.includes('切换后仍保留的一句需求')")
       assert.match(await read(edit58+'.innerText'),/切换后仍保留的一句需求/)
       await click(button('标准模式'))
       await wait(380)
@@ -85,6 +88,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     console.log('Preset → workspace OK',second)
     if(process.argv.includes('--conversation58')){
       await until("document.querySelector('.ati-draft img')!=null")
+      // The preset label updates before the host remounts and restores the editor.
+      await until(edit58+"?.innerText.includes('切换后仍保留的一句需求')")
       assert.match(await read(edit58+'.innerText'),/切换后仍保留的一句需求/)
     }
     await click(ws)
@@ -388,11 +393,16 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until(member+"?.innerText.includes('已核对知识库')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('等待模型响应')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('秒')")
+          await until(member+"?.querySelector('.at101-focus')?.innerText.includes('比对订单导出规则')")
           await snapshot('card',merged+"[0].querySelector('.at78-card')")
           await click(member)
           await click(log+".querySelector('.at55-toggle')")
           await until(log+"?.innerText.includes('成员汇报')&&"+log+"?.innerText.includes('查询知识库 · 完成')")
           assert.doesNotMatch(await read(log+'.innerText'),/PRIVATE-LOOKUP/)
+          await until(merged+"[0]?.querySelector('.at101-progress')?.innerText.includes('回归验证')")
+          const steps=merged+"[0].querySelector('.at101-progress')"
+          assert.equal(await read(steps+".querySelectorAll('.at101-step').length"),3)
+          await snapshot('steps',steps)
           await snapshot('log',log)
           assert.equal(await read(log+".querySelector('.at55-technical').open"),false)
           await click(log+".querySelector('.at55-technical>summary')")
@@ -404,6 +414,32 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("!document.querySelector('.at19-live-list .at19-root')")
           await until("!document.querySelector('.at78-member .at78-current')")
           console.log('Member progress, current model wait, confirmed tool history, privacy and completion OK')
+          if(process.argv.includes('--compare105')){
+            await api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
+              text:'请你自己回答，不要委派。SOLO105 简要解释分页。',requestId:'compare-plain105'})
+            const after=await waitFor('DIRECT105')
+            assert.equal(after.projects.length,1)
+            await click('[...document.querySelectorAll("button,a,[role=button]")].find(e=>e.clientWidth&&e.innerText.trim()==="智能体与团队")')
+            await click(button('用量与审计'))
+            await click("document.querySelector('.at59-open')")
+            const select="document.querySelector('.at59-review select')"
+            await until(select+'?.options.length>1')
+            await read('(()=>{const el='+select+';el.value='+JSON.stringify(to)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
+            const comp="document.querySelector('.at105-compare')"
+            await until(comp+"?.clientWidth>0")
+            await click(comp+".querySelector('summary')")
+            await until(comp+"?.innerText.includes('执行完成率')")
+            await snapshot('compare',comp)
+            await click("document.querySelector('.at59-preview')")
+            const report=JSON.parse(await read("document.querySelector('.at59-json').textContent"))
+            assert.equal(report.comparison.team.done,1)
+            assert.equal(report.comparison.single.done,1)
+            for(const item of Object.values(report.comparison)){
+              assert.ok(item.averageTokens>0&&item.averageFee>0)
+            }
+            assert.doesNotMatch(JSON.stringify(report),/SOLO105|DIRECT105|ASK41|WORK41|PRIVATE-LOOKUP|订单导出/)
+            console.log('Team cost comparison and anonymous preview OK')
+          }
           return
         }
         assert.equal(await read(merged+"[0].querySelectorAll('.at78-stage').length"),4)

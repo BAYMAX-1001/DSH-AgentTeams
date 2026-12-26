@@ -15,6 +15,8 @@ const env={...process.env,DSH_HOME:home,DSH_AGENTS_HOME:join(home,'agents'),TMP:
   NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',AGENT_TEAMS_FIXTURE_KEY:'test-only'}
 // --deadlines lets the real plugin clock expire before the provider's
 // stream timeout. Keep the fast transport tests independent by default.
+const parallel=process.argv.includes('--parallel105')
+const names=['甲方组员','乙方组员','丙方组员','丁方组员']
 const deadlines=process.argv.includes('--deadlines')
 const idleMs=deadlines?45000:1600
 const options={env,windowsHide:true,cwd:home}
@@ -91,7 +93,9 @@ async function bind(){
   const save=async profile=>(await api('save',{profile})).id
   leader=await save({kind:'agent',name:'负责人',provider:'lab',model:'coder',policy:'inherit',allowDelegate:true})
   worker=await save({kind:'agent',name:'测试成员',provider:'lab',model:'vision',policy:'custom',tools:['read','write'],retries:1})
-  const team=await save({kind:'team',name:'续跑联测',leader,members:[leader,worker].map(id=>({id})),retries:2})
+  const ids=[leader,worker]
+  if(parallel)for(const name of names)ids.push(await save({kind:'agent',name,provider:'lab',model:'vision',policy:'inherit'}))
+  const team=await save({kind:'team',name:'续跑联测',leader,members:ids.map(id=>({id})),retries:2})
   const {workspaces}=await api('workspaceInfo')
   const {sessionId:session,bindingId}=await api('bindWorkspace',{workspaceId:workspaces[0].id,team})
   room={session,bindingId,team}
@@ -122,7 +126,7 @@ async function respond(req,res){
   function call(name,args){
     assert.ok(tools.some(t=>t.function.name===name),'Tool unavailable '+name)
     const f={name,arguments:JSON.stringify(args)}
-    end({tool_calls:[{index:0,id:'call_'+s.tag+'_'+name,type:'function',function:f}]},'tool_calls')
+    end({tool_calls:[{index:0,id:'call_'+s.tag+'_'+name+(parallel?'_'+s.dispatches:''),type:'function',function:f}]},'tool_calls')
   }
   if(model==='coder'){
     const index=messages.findLastIndex(m=>m.role==='user'&&content(m).includes(s.ask))
@@ -142,11 +146,30 @@ async function respond(req,res){
       s.receipts.push(prompt)
       return end({content:'SUMMARY-'+s.tag},'stop')
     }
+    if(parallel&&s.dispatches<2){
+      const start=2*s.dispatches++
+      return call('group_mention',{tasks:names.slice(start,start+2).map((member,i)=>({member,
+        task:'BRANCH105-'+(i+start)+' 核对第 '+(i+start+1)+' 组订单'}))})
+    }
     if(messages.slice(index+1).some(m=>m.role==='tool'))return end({content:'ACK-'+s.tag},'stop')
     s.dispatches++
     return call('group_mention',{tasks:[{member:'测试成员',task:s.task}]})
   }
   assert.equal(model,'vision')
+  if(parallel){
+    const id=messages.filter(m=>m.role==='user').map(content).join(' ').match(/BRANCH105-([0-3])/u)?.[1]
+    assert.ok(id!==undefined,'missing assigned branch')
+    if(!messages.some(m=>m.role==='tool')){
+      s.active++
+      s.peak=Math.max(s.active,s.peak)
+      await delay(700)
+      s.active--
+      return call('group_progress',{text:'已核对第 '+id+' 组',steps:[{state:'done',title:'核对组 '+id}]})
+    }
+    assert.ok(!s.delivered.has(id),'replayed a completed assignment')
+    s.delivered.add(id)
+    return end({content:'RESULT105-'+id},'stop')
+  }
   const step=++s.calls
   const users=messages.filter(m=>m.role==='user').map(content)
   assert.equal(users.filter(x=>x.includes(s.task)).length,1,'Original task missing or replayed')
@@ -162,6 +185,8 @@ async function respond(req,res){
       writeFileSync(join(dir(s.first),'shared/input.txt'),evidence,{flag:'wx'})
       return call('read',{file_path:'shared/input.txt'})
     }
+    if(s.tool==='report')return call('group_progress',{text:'已完成核对，下一步是汇总。',
+      steps:[{title:'核对',state:'done'},{title:'汇总',state:'next'}]})
     if(s.tool==='write')return call('write',{file_path:file,content:'written once'})
   }
   if(s.tool==='read'){
@@ -170,7 +195,10 @@ async function respond(req,res){
     if(s.tag==='CHANGED'||s.tag==='LATE_CHANGE'&&s.stalls===1)
       writeFileSync(join(dir(s.first),'shared/input.txt'),'changed during interruption')
   }
-  if(s.tool==='write')assert.equal(readFileSync(join(dir(s.first),file),'utf8'),'written once')
+  if(s.tool==='write'){
+    assert.equal(readFileSync(join(dir(s.first),file),'utf8'),'written once')
+    if(s.tag==='DRIFT')writeFileSync(join(dir(s.first),file),'changed outside')
+  }
   if(!s.stalls||s.tag==='EXHAUST'||['TWICE','LATE_CHANGE'].includes(s.tag)&&s.stalls===1){
     // DSH receives a valid first chunk, then silence or a broken connection.
     s.stalls++
@@ -202,11 +230,31 @@ async function waitFor(check){
   }
   assert.fail(scenario.tag+' timed out '+JSON.stringify(state.projects.map(p=>[p.status,p.receipt?.label])))
 }
+async function concurrent105(){
+  const s=scenario={tag:'PARALLEL',ask:'ASK-PARALLEL105',active:0,peak:0,delivered:new Set(),dispatches:0,receipts:[]}
+  await api('sessionPost',{...room,target:leader,text:'请并行安排四组成员核对订单 '+s.ask,requestId:s.ask})
+  const final=await waitFor(state=>state.projects.length===names.length&&state.group.some(m=>m.agent===leader&&m.text==='SUMMARY-PARALLEL'))
+  assert.equal(s.dispatches,2)
+  assert.ok(s.peak>1,'no concurrent model calls')
+  assert.equal(s.receipts.length,1)
+  assert.equal(final.projects.length,names.length)
+  assert.equal(new Set(final.projects.map(p=>p.thread)).size,names.length)
+  for(const p of final.projects){
+    const i=names.indexOf(p.name)
+    assert.ok(i>=0)
+    assert.equal(p.status,'done')
+    assert.equal(p.progress.length,1)
+    assert.equal(p.progress[0].steps[0].title,'核对组 '+i)
+    assert.deepEqual(final.group.filter(m=>m.run===p.run&&m.kind==='reply').map(m=>m.text),['RESULT105-'+i])
+    assert.ok(s.receipts[0].includes('RESULT105-'+i))
+  }
+  console.log('Distinct progress reports and replies:',s.delivered.size,'concurrent peak:',s.peak,'leader summaries:',s.receipts.length)
+}
 async function run(tag,tool){
   const s=scenario={tag,tool,ask:'ASK-RESUME-'+tag,task:'TASK-RESUME-'+tag,calls:0,stalls:0,durations:[],dispatches:0,receipts:[]}
   const post=await api('sessionPost',{...room,target:leader,text:'请安排成员处理 '+s.ask,requestId:s.ask})
   assert.equal(post.mainSession,room.session)
-  const stop=tag==='STOP',success=['READ','IDLE','DISCONNECT','RESTART','MEMBER_IDLE','EXTEND','TWICE'].includes(tag)
+  const stop=tag==='STOP',success=['REPORT','READ','IDLE','DISCONNECT','RESTART','MEMBER_IDLE','EXTEND','TWICE'].includes(tag)
   const resumed=success&&tag!=='EXTEND'||tag==='EXHAUST'||tag==='LATE_CHANGE'
   const resumes=tag==='TWICE'?2:Number(resumed)
   const first=await waitFor(()=>s.stalls>0)
@@ -277,6 +325,19 @@ async function run(tag,tool){
   assert.equal(detail.messages.filter(m=>m.kind==='step').length,1)
   const branch=final.group.filter(m=>m.run===p.run)
   assert.equal(branch.filter(m=>m.kind==='user').length,1)
+  if(tag==='REPORT'){
+    assert.equal(branch.filter(m=>m.kind==='progress').length,1)
+    assert.equal(p.progress.at(-1).steps[1].state,'next')
+  }
+  if(tag==='WRITE'||tag==='DRIFT'){
+    const {writes}=p.execution.monitor.checkpoint
+    assert.equal(writes.changed,1)
+    assert.equal(writes.checked,1)
+    assert.equal(writes.drifted,Number(tag==='DRIFT'))
+    assert.equal(writes.verified,tag==='WRITE')
+    assert.equal(readFileSync(join(dir(s.first),file),'utf8'),tag==='WRITE'?'written once':'changed outside')
+    assert.ok(!JSON.stringify(writes).includes('probe.txt'))
+  }
   const replies=branch.filter(m=>m.kind==='reply')
   assert.equal(replies.length,Number(success))
   assert.ok(!final.group.some(m=>m.text.includes('PARTIAL-'+tag)||m.text.includes(continuation)))
@@ -306,7 +367,12 @@ try{
     const profile=(await api('list')).profiles.find(p=>p.id===worker)
     await api('save',{profile:{...profile,...options}})
   }
-  if(process.argv.includes('--repeat')){
+  if(parallel)await concurrent105()
+  else if(process.argv.includes('--checkpoints')){
+    await run('REPORT','report')
+    await run('WRITE','write')
+    await run('DRIFT','write')
+  }else if(process.argv.includes('--repeat')){
     await configure({retries:2})
     await run('TWICE','read')
     await run('LATE_CHANGE','read')

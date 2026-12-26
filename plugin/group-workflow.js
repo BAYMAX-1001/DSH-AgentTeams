@@ -473,7 +473,7 @@ export class GroupWorkflow{
     this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
-    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。用户临时要求逐步验收且未开启时，先用 draftOnly=true 让用户勾选。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
+    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。用户临时要求逐步验收且未开启时，先用 draftOnly=true 让用户勾选。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
         // A model can propose a full DAG for a single conditional bug fix.
@@ -500,7 +500,10 @@ export class GroupWorkflow{
         const {mode,autoPlan,progress,stepwise}=result.policy
         const workflows=result.workflows.map(({editTasks,...w})=>{
           const focus=w.tasks.length&&this.focus.get({id:w.id,session:sid,binding:scope.binding,team:snap.id})
-          return {...w,...w.tasks.length?{stepwise:!!focus}:{},tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
+          const changeImpact=focus&&!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})&&
+            this.focus.stage.coordination(w,focus,{sid,binding:scope.binding,team:snap.id,anchor})
+          return {...w,...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},
+            tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
         })
         return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,
           deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})

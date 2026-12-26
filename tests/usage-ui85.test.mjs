@@ -11,7 +11,9 @@ test('source metrics count actual characters and ranking hits, never estimated m
   assert.match(detail,/精简模式.*900 → 700.*合并 1 处重复摘录.*2 \/ 5/)
   assert.doesNotMatch(label+detail,/token/i)
   assert.equal(referenceSummary85(),undefined)
-  for(const invalid of [{savedChars:-12},{cacheMisses:3.5},{afterChars:701},{duplicates:NaN}]){
+  const budget=referenceSummary85({...optimization,filtered:3,deferred:2,excerptBudget:480})
+  assert.match(budget.detail,/按分工筛去 3 项候选.*按需读取 2 项正文.*480 字符/)
+  for(const invalid of [{filtered:-1},{deferred:1.5},{excerptBudget:'invalid'},{savedChars:-12},{cacheMisses:3.5},{afterChars:701},{duplicates:NaN}]){
     assert.equal(referenceSummary85({...optimization,...invalid}),undefined)
   }
 })

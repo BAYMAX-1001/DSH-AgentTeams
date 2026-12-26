@@ -1,8 +1,10 @@
 import {Branches} from './branches.js'
 import {projectTools} from './collab.js'
 import { prepare,prepareOutput } from './files.js'
-import { charge, gate, fileVeto } from './policy.js'
+import { charge, gate, fileVeto, veto } from './policy.js'
 import {unchangedReads} from './read-proof.js'
+import {writeCheckpoint} from './write-proof.js'
+import {confirmedProgress} from './group-progress.js'
 import {join} from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
@@ -16,6 +18,28 @@ function verifyReads(db,task,events){
   const root=db.base&&join(db.base,'workspaces','teams',task.snap.id,task.id)
   if(!unchangedReads(db,task.run,root,events,fileVeto))
     throw Object.assign(new Notice('已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。'),{readChanged:true})
+}
+
+// A failed write is never eligible for replay. Recheck only for owner
+// diagnostics, once, on the live branch before releasing the task. Neither
+// file paths nor DSH call arguments are copied into the execution log.
+function interruptedWrites(db,task,a,agent,requestId,ctx){
+  try{
+    if(!task.groupControl||!db.base||veto(a,'read',{})||!idle(agent))return
+    const session=agent.session,h=session.header
+    if(h?.id!==session.id||h.origin!=='side'||h.isSeeded||h.parentSession!==task.parentSession)return
+    if(!db.get(`SELECT 1 FROM group_deliveries d JOIN links l ON l.session=d.branch
+       WHERE d.run=? AND d.request=? AND d.accepted IS NOT NULL AND l.thread=? AND l.agent=? AND d.branch=?
+       AND EXISTS(SELECT 1 FROM workspace_tool_events WHERE run=d.run AND name IN ('write','edit') AND state='done')`,
+       task.run,requestId,task.id,a.id,session.id))return
+    const events=session.snapshotEvents()
+    if(!latestDelivery(session,events,requestId))return
+    task.groupControl.room.group.validateExecution(task,a)
+    const root=join(db.base,'workspaces','teams',task.snap.id,task.id)
+    const live=db.snapshot(task.snap.id).agents.find(m=>m.id===a.id)
+    if(!live||veto(live,'read',{})||fileVeto(root,ctx.workingDirectory?.get?.(session)))return
+    return writeCheckpoint(db,task.run,{root,events,guard:fileVeto})
+  }catch{/* Evidence is optional. An error here cannot authorize another request. */}
 }
 
 // A recovered branch may have a new, unrelated turn. Never cancel it merely
@@ -162,6 +186,8 @@ export class DshRuntime {
     // The public session.selectModel also persists the global default. Keep selection local.
     if(!earlier&&!resume)agent.model.select(cfg)
     need(routeKey(agent.model.current()) === routeKey(a), 'DSH 会话模型与绑定模型不一致')
+    const progress=rpc=>block=>!!task.groupControl&&!veto(a,'group_progress',{})&&
+      confirmedProgress(this.db,task,a,agent.session,rpc,block)
     const start = earlier?0:agent.session.seq
     signal.throwIfAborted()
     if(meta?.output&&!earlier&&!resume)prepareOutput(this.db,task,meta.output)
@@ -183,8 +209,8 @@ export class DshRuntime {
         if(resume){
           // Rebuild the proof immediately before synchronous admission. Never
           // reopen an old checkpoint after another turn or a changed link.
-          const proof=resumeReceipt(agent.session,agent.session.snapshotEvents(),resume.requestId,a,{recover:true})
-          need(proof&&Object.keys(proof).every(k=>proof[k]===resume[k])&&
+          const proof=resumeReceipt(agent.session,agent.session.snapshotEvents(),resume.requestId,a,{recover:true,progress:progress(resume.requestId)})
+          need(proof&&proof.reports===resume.reports&&Object.keys(proof).every(k=>proof[k]===resume[k])&&
             typeof agent.followup==='function'&&typeof meta.checkResume==='function',stale)
           const why=gate(this.db,task.snap,a)
           need(!why,why)
@@ -243,8 +269,16 @@ export class DshRuntime {
           code==='TIMEOUT'?(/stream idle timeout/i.test(reason.error?.message||'')?'模型响应流空闲超时':'DSH 模型请求超时'):
           a.name + ' 未完成回复（' + code + '）。请检查 DSH 原会话、模型授权和连接。'
         const err=new Notice(reasonText||failure)
+        if(task.groupControl){
+          const status=reason?.error?.status
+          err.interruption=reasonText?'permission':status===401||status===403||['AUTH','UNAUTHORIZED','FORBIDDEN'].includes(code)?'auth':
+            status===429||code==='RATE_LIMIT'?'RATE_LIMIT':code==='QUOTA'?'quota':
+            code==='aborted'?'aborted':code==='interrupted'?'INTERRUPTED':
+            code==='TRANSPORT'?'NETWORK':typeof code==='string'&&/^(SERVER_ERROR|UNAVAILABLE|HTTP_5\d\d)$/.test(code)?'SERVER':code
+        }
         if(!reasonText&&idle(agent)&&sessionId===agent.session.id){
-          const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut})
+          err.writes=interruptedWrites(this.db,task,a,agent,requestId,this.ctx)
+          const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut,progress:progress(requestId)})
           if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT')){
             if(task.groupControl){
               // Accounting above is per RPC. Read proofs cover the entire

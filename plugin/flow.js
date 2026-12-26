@@ -373,7 +373,7 @@ export class Flow {
           // Rotate the RPC id, not the stage or its accounting. A crash here
           // leaves an unacknowledged attempt that cannot be replayed.
           db.tx(()=>{
-            info=JSON.stringify({...JSON.parse(info),resume:resume.reason,checkpoint:{steps:resume.steps,reads:resume.tools}})
+            info=JSON.stringify({...JSON.parse(info),resume:resume.reason,checkpoint:{steps:resume.steps,reads:resume.tools-(resume.reports||0),...resume.reports&&{reports:resume.reports}}})
             need(db.sql(`UPDATE stages SET request=?,attempt=?,ts=?,info=?
               WHERE run=? AND slot=? AND request=? AND state='running'`,
               request,attempt,start,info,run,slot,resume.requestId).changes,'原分工已变化')
@@ -451,7 +451,8 @@ export class Flow {
           }
           let blocked=groupControl&&!stepSignal.aborted?check():'held'
           if(blocked===null){
-            deadline.emit('checkpoint',{reason:e.resume.reason,steps:e.resume.steps,reads:e.resume.tools})
+            deadline.emit('checkpoint',{reason:e.resume.reason,steps:e.resume.steps,
+              reads:e.resume.tools-(e.resume.reports||0),reports:e.resume.reports})
             await delay(Math.min(deadline.remaining(),1000*2**(attempt-1)),null,{signal:stepSignal}).catch(()=>{})
             if(stepSignal.aborted&&!this.closing)deadline.emit('cancelled')
             if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
@@ -470,7 +471,9 @@ export class Flow {
           stepSignal.throwIfAborted()
           if(groupControl){
             const tools=db.all('SELECT DISTINCT state,name FROM workspace_tool_events WHERE run=?',run)
-            deadline.emit('failed',{blocked,unconfirmed:tools.some(x=>x.state!=='done'),sideEffects:tools.some(x=>!resumeReadOnly(x.name))})
+            deadline.emit('failed',{blocked,interruption:e?.resume?.reason||e?.interruption,writes:e?.writes,
+              unconfirmed:tools.some(x=>x.state!=='done'),
+              sideEffects:tools.some(x=>x.name!=='group_progress'&&!resumeReadOnly(x.name))})
           }
           if(timer.aborted)throw new Notice(a.name+' '+timeoutMessage+'，已暂停，请确认原会话后按需恢复。')
           if(groupControl||!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e

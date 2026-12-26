@@ -359,3 +359,65 @@ test('pause blocks admission and a late receipt from a different branch cannot a
   await f.drain()
   assert.equal(f.receipt(a).supplements[0].status,'done')
 })
+
+test('idle leader can advise its own active original assignment once, without tools, grants or new work',async t=>{
+  const f=fixture(t),[root]=f.roots
+  await root.call('group_mention',{tasks:[{member:'甲',task:'核验金额'}]})
+  for(let n=0;!f.calls.length&&n<80;n++)await tick()
+  const [member]=f.calls
+  root.agent.status='idle'
+  const args={member:'组长',intent:'support',text:'金额单位不明，如何核验？'}
+  const reply=await member.call('group_send',args)
+  assert.equal(reply.answer,'参考 42')
+  assert.deepEqual(await member.call('group_send',args,'duplicate'),reply)
+  await assert.rejects(member.call('group_send',{...args,text:'再问一次'},'second'),/已向负责人求助/)
+  assert.equal(f.answers.length,1)
+  assert.equal(f.answers[0].model,'组长')
+  assert.equal(f.answers[0].tools,undefined)
+  assert.equal(f.db.get('SELECT count(*) n FROM threads').n,1)
+  await f.drain()
+})
+
+test('idle leader advice refuses model changes, approval, unsettled input and unrelated turns',async t=>{
+  const f=fixture(t),[root]=f.roots
+  await root.call('group_mention',{tasks:[{member:'甲',task:'核验金额'}]})
+  for(let n=0;!f.calls.length&&n<80;n++)await tick()
+  const [member]=f.calls
+  root.agent.status='idle'
+  const ask=()=>member.call('group_send',{member:'组长',intent:'support',text:'金额单位不明，如何核验？'})
+  root.agent.model={current:()=>models[1]}
+  await assert.rejects(ask(),Notice)
+  delete root.agent.model
+  root.agent.inbox={nextTurn:[{}]}
+  await assert.rejects(ask(),Notice)
+  delete root.agent.inbox
+  f.db.sql("UPDATE jobs SET payload=json_set(payload,'$.approval',1) WHERE run=?",member.run)
+  await assert.rejects(ask(),Notice)
+  f.db.sql("UPDATE jobs SET payload=json_set(payload,'$.approval',0) WHERE run=?",member.run)
+  root.events.push({type:'user/message',seq:2,time:2,data:{id:'other',source:{kind:'user'},content:[]}})
+  await assert.rejects(ask(),Notice)
+  assert.equal(f.answers.length,0)
+  await f.drain()
+})
+
+test('a changed main turn discards an in-flight idle leader answer and cannot replay the inference',async t=>{
+  const f=fixture(t),[root]=f.roots
+  await root.call('group_mention',{tasks:[{member:'甲',task:'核验金额'}]})
+  for(let n=0;!f.calls.length&&n<80;n++)await tick()
+  root.agent.status='idle'
+  let count=0
+  f.ctx.llm.stream=async function*(){
+    count++
+    yield {type:'text-delta',text:'不得越过本次请求'}
+    root.agent.inbox={nextStep:[{}]}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }
+  const args={member:'组长',intent:'support',text:'需要核实依据'}
+  await assert.rejects(f.calls[0].call('group_send',args),Notice)
+  delete root.agent.inbox
+  const reply=await f.calls[0].call('group_send',args,'replay')
+  assert.equal(reply.status,'failed')
+  assert.equal(reply.answer,undefined)
+  assert.equal(count,1)
+  await f.drain()
+})

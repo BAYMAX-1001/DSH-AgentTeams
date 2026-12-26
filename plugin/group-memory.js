@@ -94,14 +94,14 @@ export function terms(text,limit=Infinity){
   }
   return out
 }
-function relevant(rows,query,ranker){
+function relevant(rows,query,ranker,budget){
   const keys=query==null?null:terms(query,100)
   return (keys?rows:rows.slice(0,3)).flatMap(row=>{
     if(!safeForRecall(row.title+'\n'+row.text))return []
     if(!keys)return [{...row,score:1,at:0}]
     if(ranker){
       const match=ranker.rank(row.title,row.text,row.pinned)
-      return match.score?[{...row,...match,version:row.meta.version}]:[]
+      return match.score&&(!budget||budget.accept(match,row.title,row.text))?[{...row,...match,version:row.meta.version}]:[]
     }
     const title=terms(row.title),body=terms(row.text)
     let score=row.pinned?10000:0,at=-1
@@ -372,7 +372,7 @@ export class GroupMemory{
       if(!safeForRecall(title)||trace&&!trace.allowed('knowledge',item.id,undefined,item.version))return []
       if(trace?.ranker){
         const match=trace.ranker.rank(title,body,trace.selected('knowledge',item.id))
-        return match.score?[{item,...match}]:[]
+        return match.score&&(!trace.budget||trace.budget.accept(match,title,body))?[{item,...match}]:[]
       }
       const name=terms(title),preview=terms(body)
       const matches=[...keys].filter(k=>name.has(k)||preview.has(k))
@@ -384,7 +384,7 @@ export class GroupMemory{
     })
   }
   promptRows(sid,memberId,query,lean=false,trace){
-    const rows=relevant(this.accessible(sid,memberId,undefined,trace),query,trace?.ranker)
+    const rows=relevant(this.accessible(sid,memberId,undefined,trace),query,trace?.ranker,trace?.budget)
     const notes=[],original=[]
     let size=promptHeader.length
     for(const {score,at,meta,pinned,...row} of rows){
@@ -394,16 +394,19 @@ export class GroupMemory{
         if(/[\uDC00-\uDFFF]/.test(row.text[start]))start--
         return {...row,text:clip(row.text.slice(start),limit),partial:true}
       }
-      const full=passage(480),short=lean&&!pinned&&row.text.length>160?passage(160):full
+      const required=pinned||row.reason==='点名资料'
+      const full=passage(480),short=lean&&!required&&row.text.length>160?passage(160):full
       // Adding "partial" can cost more than a very small cut saves.
       const item=short!==full&&Array.from(JSON.stringify(short)).length<Array.from(JSON.stringify(full)).length?short:full
       const length=1+JSON.stringify(item).length
       if(size+length<=2200){
         size+=length
         notes.push(item)
-        original.push(full)
+        original.push({...full})
         trace?.bodies?.set(item,fingerprint(row.text))
-        trace?.knowledge(meta,item.text,item.reason)
+        const publish=text=>trace?.knowledge(meta,text,item.reason)
+        if(trace?.budget)trace.budget.offer(item,'knowledge',required,publish)
+        else publish(item.text)
       }
     }
     return {notes,original}
