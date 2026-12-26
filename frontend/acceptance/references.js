@@ -2,30 +2,48 @@ QaHandbookControl=QaFile
 const scope72=(sid,data)=>({session:sid,bindingId:data.bindingId,team:data.team})
 function ProjectReferences({sid,data,run,anchor}){
   const [state,set]=useState(null),[detail,read]=useState(null),[error,warn]=useState('')
-  const [refresh,reload]=useState(0),seq=useRef(0)
+  const [refresh,reload]=useState(0),seq=useRef(0),rows=useRef(new Map())
+  const [loading,wait]=useState(false)
   const query={...scope72(sid,data),run,anchor}
   const access=!!(data.workspaceId&&data.canPost&&!data.denied&&!data.pending&&data.active!==false&&!data.archived)
   const scope=JSON.stringify([sid,data.workspaceId,data.team,data.bindingId,run,anchor])
-  const status=run?data.projects.find(p=>p.run===run)?.status:data.group?.length
+  const status=run?data.projects?.find(p=>p.run===run)?.status:data.group?.length
   useEffect(()=>{
     const request=++seq.current
     warn('');read(null)
     if(!access){set(null);return}
+    wait(true)
     Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
       .then(([v,reports])=>{
         if(request!==seq.current)return
-        set({scope,items:v.value?.items||[],optimization:v.value?.optimization,reports:reports.value?.items||[]})
+        const items=v.value?.items||[]
+        set({scope,items,graph:referenceGraph94(v.value?.graph,items),optimization:v.value?.optimization,reports:reports.value?.items||[]})
+        wait(false)
         if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
       })
     return ()=>{seq.current++}
   },[scope,access,status,refresh])
-  const preview=async id=>{
+  const preview=async item=>{
     const request=++seq.current
     warn('');read(null)
     try{
-      const result=await api('projectReferences',{...query,id})
-      if(seq.current===request)read(result.detail)
-    }catch(e){if(seq.current===request)warn(e.message)}
+      const {detail}=await api('projectReferences',{...query,id:item.id})
+      if(seq.current!==request)return
+      if(detail?.id!==item.id||detail.status!=='current'||detail.version!==item.version||!detail.read||detail.preview===false){
+        reload(i=>i+1)
+        return
+      }
+      read(detail)
+    }catch(e){
+      if(seq.current!==request)return
+      set(s=>({...s,graph:null}))
+      warn(e.message)
+    }
+  }
+  const jump=id=>{
+    const row=rows.current.get(id)
+    row?.focus({preventScroll:true})
+    row?.scrollIntoView({block:'center'})
   }
   if(!access||state&&state.scope!==scope)return null
   const items=state?.items||[],reports=state?.reports||[]
@@ -33,20 +51,110 @@ function ProjectReferences({sid,data,run,anchor}){
   const kinds={code:'代码',test:'用例',document:'文档',knowledge:'知识',delivery:'交付'}
   const label=v=>v.status==='unavailable'?'已失效':v.status==='changed'?'版本变化':v.read?'已读取':'已定位'
   if(!items.length&&!reports.length&&!error)return null
-  return h('details',{className:'at72-references',onToggle:e=>{if(e.currentTarget.open)reload(i=>i+1)}},
+  return h('details',{className:'at72-references',onToggle:e=>{if(e.target===e.currentTarget&&e.currentTarget.open)reload(i=>i+1)}},
     h('summary',null,(run?'分工':'负责人')+'资料 · 已读 '+items.filter(v=>v.read).length+' / '+items.length+
       (reports.length?' · 验收 '+reports.length+' 次':'')),
     error&&box('at9-error',error),
     metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
       box('at9-subtle',metrics.detail)),
-    ...items.map(v=>h('div',{key:v.id,className:'at72-reference'},
+    state?.graph&&h(ProjectGraph94,{key:scope,model:state.graph,loading,jump,refresh:()=>reload(i=>i+1)}),
+    ...items.map(v=>h('div',{key:v.id,className:'at72-reference','data-id':v.id,tabIndex:-1,
+      ref:node=>{if(node)rows.current.set(v.id,node);else rows.current.delete(v.id)}},
       box('at9-row',span('at9-fill',kinds[v.kind]||v.kind,' · ',v.name),span(v.status==='current'?'at9-subtle':'at9-error',label(v))),
       box('at9-subtle',[v.actor,v.source,v.version,v.reason].filter(Boolean).join(' · ')),
       v.read&&v.status==='current'&&(v.preview===false?span('at9-subtle','仅记录来源，未保存摘录'):
-        btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v.id),'at9-link')),
+        btn(detail?.id===v.id?'收起摘录':'查看摘录',()=>detail?.id===v.id?read(null):preview(v),'at9-link',loading)),
       detail?.id===v.id&&v.status==='current'&&v.read&&h('pre',null,detail.text||'资料状态已变化，请刷新并核对原件。'))),
     ...reports.map(v=>h(QaTrace,{key:v.id,sid,data,row:v})),
     btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
+}
+// Both endpoints must still belong to the current, visible reference list.
+// A title match is a clue only, never an incoming or outgoing dependency.
+function referenceGraph94(graph,items){
+  if(!Array.isArray(graph?.nodes)||!Array.isArray(graph.edges))return null
+  const layers={frontend:'前端',backend:'后端',business:'业务',database:'数据库',test:'测试',doc:'文档',
+    config:'配置',code:'代码',knowledge:'知识',delivery:'交付'}
+  const kinds={import:'导入',package:'包引用',type:'类型引用',mapper:'映射',implementation:'实现类',http:'HTTP 接口',sql:'SQL 表',topic:'名称相似'}
+  const current=new Map(items.filter(v=>v.status==='current').map(v=>[v.id,v]))
+  const nodes=new Map()
+  for(const {id,layer,version} of graph.nodes){
+    const item=current.get(id)
+    if(!item||item.version!==version)continue
+    nodes.set(id,{item,layer:Object.hasOwn(layers,layer)?layers[layer]:'资料',up:[],down:[],topics:[]})
+  }
+  let count=0,topics=0
+  for(const edge of graph.edges){
+    const {from,to,kind}=edge,a=nodes.get(from),b=nodes.get(to)
+    if(!a||!b||a===b||!Object.hasOwn(kinds,kind))continue
+    if(kind==='topic'){
+      a.topics.push({id:to,edge})
+      b.topics.push({id:from,edge})
+      topics++
+    }else{
+      a.down.push({id:to,edge})
+      b.up.push({id:from,edge})
+      count++
+    }
+  }
+  // Start with a connected node, preferring static links over title clues.
+  let first,degree=-1
+  for(const node of nodes.values()){
+    const links=node.up.length+node.down.length
+    const score=links||Number(node.topics.length>0)*0.5
+    if(score>degree){first=node;degree=score}
+  }
+  const omitted=nodes.size!==graph.nodes.length||items.length!==current.size||count+topics!==graph.edges.length
+  const gaps=Array.isArray(graph.gaps)?graph.gaps.filter(s=>typeof s==='string'):[]
+  if(omitted)gaps.push('已隐藏版本变化、不可用或无法核对的资料及关联。')
+  return {nodes,kinds,first,count,topics,gaps,partial:graph.partial||omitted}
+}
+function ProjectGraph94({model,loading,jump,refresh}){
+  const [open,expand]=useState(false),[chosen,choose]=useState(''),[page,go]=useState(0)
+  const focus=useRef(null)
+  const {nodes,kinds,first,count,topics,gaps,partial}=model
+  const selected=nodes.get(chosen)||first
+  const select=id=>{choose(id);go(0)}
+  const heading='项目依赖关系图 · '+nodes.size+' 个节点 · '+count+' 条依赖'+
+    (topics?' · '+topics+' 条名称线索':'')+(partial?' · 部分可见':'')
+  const view=()=>{
+    if(loading)return box('at9-subtle','正在核对资料版本…')
+    const note=box('at9-subtle at94-gaps',gaps.join(' '),btn('刷新关系图',refresh,'at9-link'))
+    if(!selected)return box('at94-body','暂无可用节点。',note)
+    const {item,layer,up,down,topics:related}=selected
+    const links=[...up,...down,...related],size=5,pages=Math.ceil(links.length/size)
+    const index=Math.max(0,Math.min(page,pages-1))
+    const show=({id,edge},i)=>{
+      const neighbor=nodes.get(id),topic=edge.kind==='topic',incoming=edge.to===item.id
+      const direction=topic?'名称线索':incoming?'上游':'下游'
+      const level=topic?'low':edge.confidence
+      const confidence=level==='high'?'高':level==='medium'?'中':level==='low'?'低':'未知'
+      return h('div',{key:i,className:'at94-edge','data-kind':edge.kind,'data-confidence':level},
+        h('svg',{className:'at94-wire',viewBox:'0 0 30 16','aria-hidden':true},
+          h('path',{d:'M0 8 H29',strokeDasharray:topic?'3 3':undefined}),
+          !topic&&h('path',{d:incoming?'M7 3 L1 8 L7 13':'M23 3 L29 8 L23 13'})),
+        h('button',{type:'button',className:'at94-node','data-id':id,title:'查看此节点的关联',
+          onClick:()=>{select(id);focus.current?.focus()}},
+          span('at94-name',h('b',null,direction+' · '+neighbor.layer),neighbor.item.name),
+          span('at94-proof',span('',kinds[edge.kind]+' · 置信度'+confidence+(level!=='high'?' · 待核实':'')),
+            span('at94-evidence',edge.evidence||'缺少证据，请核对原件'))))
+    }
+    return box('at94-body',
+      h('select',{className:'at94-picker','aria-label':'选择资料节点',value:item.id,onChange:e=>select(e.target.value)},
+        ...Array.from(nodes,([id,n])=>h('option',{key:id,value:id},[n.layer,n.item.name,n.item.source,n.item.version].filter(Boolean).join(' · ')))),
+      box('at9-subtle','箭头指向静态推断的依赖，点击相邻节点继续查看。'+(topics?' 虚线仅表示名称相似。':'')),
+      h('div',{className:'at94-focus','data-id':item.id,tabIndex:-1,ref:focus,'aria-live':'polite'},
+        box('at9-row',h('strong',{className:'at9-fill'},layer+' · '+item.name),
+          btn('跳转资料',()=>jump(item.id),'at9-link at94-jump')),
+        box('at9-subtle',[item.source,item.version,item.read?'已读取':'已定位'].filter(Boolean).join(' · ')),
+        span('at94-count','上游 '+up.length+' · 下游 '+down.length+(related.length?' · 名称线索 '+related.length:''))),
+      links.length?box('at94-branches',...links.slice(index*size,index*size+size).map(show)):
+        box('at9-subtle','当前资料暂无可见关联。'),
+      pages>1&&box('at9-row at94-pages',btn('上一页',()=>go(index-1),'at9-link',!index),
+        (index+1)+' / '+pages,btn('下一页',()=>go(index+1),'at9-link',index===pages-1)),
+      note)
+  }
+  return h('details',{className:'at94-graph',onToggle:e=>expand(e.currentTarget.open)},
+    h('summary',null,loading?'项目依赖关系图 · 核对中':heading),open&&view())
 }
 function QaTrace({sid,data,row,resume}){
   const [open,expand]=useState(false),[trace,show]=useState(null),[error,warn]=useState('')
