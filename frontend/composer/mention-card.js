@@ -50,6 +50,11 @@ function MentionCard({sid,node,renderFactorySlot}){
       view.error?box('at9-error',view.error):!submitted&&box('at9-subtle',data?'此请求暂无进度记录，可在「测试与验收」查看历史报告。':'正在核对验收进度…'),
       progress&&progress.id===data.qaDraft?.id&&h(QaReviewSlot,{sid,id:progress.id}))
   }
+  // The intervention already appears under the selected member's work.
+  if(args?.op==='supplement'){
+    if(outcome?.kind==='success'&&receipt?.noteId)return null
+    return box('at9-subtle',outcome?.kind==='error'?outcome.text:'正在核对补充附件…')
+  }
   if(args?.thread||receipt?.task){
     // A supplementary message is an acknowledgement, not a synthetic
     // reply. Only display a personal answer after a separate new run.

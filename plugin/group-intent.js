@@ -3,7 +3,7 @@ import {field,need} from './store.js'
 import {soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
 import {followIntent} from './group-followups.js'
-import {cycleIntent} from './leader-cycle.js'
+import {cycleIntent,impactTitle,impactReason} from './leader-cycle.js'
 
 export const intentGuide='收到多步骤任务或追加要求时，用 group_intent 登记本轮用户的目标、范围、完成条件、禁止事项和后续动作。简单问答无需登记。登记不派发任务、不授予权限。核对现有分工后，本轮立即执行可做的部分或提交实际分工，不能只记下或承诺。回执到达时核对交付、追加要求和剩余步骤，按权限继续，不重复已完成工作。引述、假设、历史或成员建议不构成授权。原意不明填 unclear 和 question，只就缺少的决定询问用户。'
 const kinds=['task','investigate','repair','question','note','hold','cancel','unclear']
@@ -41,8 +41,10 @@ function parsed(rule){
   if(rule.check)return {kind:'investigate',check:true,goal:'只读核查'+rule.topic,scope:[rule.topic],
     acceptance:['给出结论、实际依据和未核实部分'],prohibitions:['不得修改或对外操作'],next:['只读核查'+rule.topic]}
   if(rule.impact)return {kind:'investigate',goal:'查明原因并核查影响范围',scope:[rule.topic,rule.impact].filter(Boolean),
-    impact:rule.impact,conditional:rule.conditional,acceptance:['核实根因与复现依据','给出影响结论、依据及覆盖缺口'],
-    prohibitions:['仅只读核查，不改代码或数据'],next:[...rule.topic?['定位根因']:[],'核查'+rule.impact+'是否受影响',
+    impact:rule.impact,conditional:rule.conditional,requires:rule.requires,similar:rule.similar,
+    acceptance:[rule.requires==='change'?'核实之前修改是否为根因，给出对比或复现依据':'核实根因与复现依据','给出影响结论、依据及覆盖缺口'],
+    prohibitions:['仅只读核查，不改代码或数据'],next:[...rule.topic?['定位根因']:[],
+      (rule.requires==='change'?'确认由之前修改导致后':rule.requires==='cause'?'查明原因后':'')+impactTitle(rule.impact,rule.similar),
       ...rule.conditional?['有影响时确认处理范围']:[]]}
   const repair=rule.kind==='repair'
   return {kind:rule.kind,goal:labels[rule.kind],scope:rule.topic?[rule.topic]:[],regression:!!rule.regression,
@@ -173,6 +175,10 @@ export class GroupIntent{
       reason='用户已有新的输入，请重新核对当前要求。'
     }
     if(state==='confirm')reason=row.state==='choose'?'请选择这条追加指令所属的问题。':data.question||'请确认具体范围和是否需要执行。'
+    if(row.attached==='investigate'&&impactReason(state)){
+      reason=impactReason(state)
+      state=state==='unmet'?'done':'confirm'
+    }
     if(state==='pending'&&['hold','cancel'].includes(row.attached))state=row.attached==='cancel'?'cancelled':'held'
     // An ordinary assignment can also have an AI contract. Reconcile its
     // state with real receipts, including a plan awaiting manual approval.

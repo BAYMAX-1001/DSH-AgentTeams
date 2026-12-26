@@ -305,7 +305,7 @@ export class GroupMail{
       this.guard(from)
     }catch(e){if(e instanceof Notice)return decision;throw e}
     return this.db.tx(()=>{
-      const notes=run?this.db.all("SELECT id,body FROM group_notes WHERE run=? AND status='queued' ORDER BY rowid",run):[]
+      const notes=run?this.control.notes(run):[]
       const mail=this.unread(from)
       if(!notes.length&&!mail.length)return decision
       const lines=[]
@@ -314,7 +314,7 @@ export class GroupMail{
       for(const m of notes)this.db.sql(`UPDATE group_notes SET status='delivered',request=?,branch=?
         WHERE run=? AND id=? AND status='queued'`,ctx.request,branch,run,m.id)
       for(const m of mail)this.acknowledge(m,from,ctx?.request,branch)
-      const notice={id:randomUUID(),role:'user',content:[{type:'text',text:lines.join('\n')}],
+      const notice={id:randomUUID(),role:'user',content:[{type:'text',text:lines.join('\n')},...notes.flatMap(n=>n.parts||[])],
         source:{kind:'agentteams-group-mail',form:'notice',summary:'本次工作的新消息'}}
       return {...decision,messages:[...decision.messages,Object.freeze(notice)]}
     })

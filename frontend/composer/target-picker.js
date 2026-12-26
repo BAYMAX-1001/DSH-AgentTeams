@@ -49,6 +49,7 @@ function TopicDock79({sid,data,input,useAccess,bar}){
   const allowed=useAccess?.('session/prompt')&&parts.topic79&&input.phase==='plain'
   const choices=topics79(sid,data),chip=topicChips79(input)[0]
   const current=chip&&resolve79(sid,data,chip.ref)
+  const attached=current?.key&&input.attachmentIds?.length>0
   const [menu,toggle]=useState(false),[error,report]=useState('')
   const pending=menu&&menu.rev!=null&&menu.rev===input.draftRev
   const visible=allowed&&(choices.length||chip||data.workflows?.some(w=>w.focus?.following))
@@ -80,7 +81,7 @@ function TopicDock79({sid,data,input,useAccess,bar}){
     t.status&&span('at79-state',t.status),current?.key===t.key&&glyph('check'))
   return h(React.Fragment,null,
     bar&&createPortal(h('div',{className:'at9 at-tools notranslate'},actions),bar),
-    (!bar||menu||chip&&!current||error)&&h('div',{className:'at79-scope',onKeyDown:e=>{
+    (!bar||menu||chip&&!current||attached||error)&&h('div',{className:'at79-scope',onKeyDown:e=>{
       if(e.key==='Escape'&&menu){e.stopPropagation();toggle(false);facade(sid)?.focus()}
     }},
       menu&&h('div',{className:'at79-choices',role:'group','aria-label':'选择关联任务'},
@@ -88,6 +89,7 @@ function TopicDock79({sid,data,input,useAccess,bar}){
           btn('关闭',()=>toggle(false),'at9-link')),
         pending&&span('at9-subtle','选择后立即发送，关闭可继续编辑。'),
         choices.map(choice),choice({key:'',label:'作为独立问题'})),
+      attached&&box('at9-subtle','附件随原问题发给负责人。要直接交给成员，请选择具体分工补充。'),
       (!bar||chip&&!current)&&box('at79-row',!bar&&actions,chip&&!current&&span('at9-error',stale79)),
       error&&h('div',{className:'at9-error',role:'alert'},error)))
 }

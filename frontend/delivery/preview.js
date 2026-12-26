@@ -106,7 +106,7 @@ function desktopDocument(f,path){
     /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(path)||path.slice(2).includes(':')||
     path.split(/[\\/]/).some(p=>p==='.'||p==='..'))return
   const name=path.split(/[\\/]/).at(-1)
-  const ext=f.name.match(/\.(?:md|markdown|mkd|mkdn|mdown|txt|log|json|csv|tsv|pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i)?.[0]
+  const ext=f.name.match(/\.(?:md|markdown|mkd|mkdn|mdown|txt|log|sql|json|csv|tsv|pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i)?.[0]
   return ext&&name.toLowerCase().endsWith(ext.toLowerCase())?name:null
 }
 function applicationIcon(app){

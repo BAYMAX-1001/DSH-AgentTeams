@@ -264,3 +264,21 @@ test('a regression worker cannot reuse a browser assignment from another issue, 
   await assert.rejects(call('ask'),restricted)
   await assert.rejects(call('history'),restricted)
 })
+
+test('a pinned upload is routed once to its original leader, never auto-repaired or copied to workers',async t=>{
+  const f=fixture(t)
+  await start(f,{pair:true})
+  const pin=(await data(f)).find(m=>m.key==='u:A').issueCode
+  const parts=['image','file'].map(type=>({type,attachment:{attachmentId:'private-'+type}}))
+  f.user('extra','【追加 #'+pin+'】 '+order,parts)
+  f.room.group.followups.observe(f.main.session,f.events.at(-1).data)
+  await f.end('已登记')
+  const current=()=>f.room.group.followups.current('main',who(f).bindingId,'u:A',f.events).filter(x=>x.source==='u:extra')
+  assert.equal(current().length,1)
+  assert.equal(current()[0].attachmentCount,2)
+  assert.equal(current()[0].kind,'question')
+  assert.equal(current()[0].regression,undefined)
+  assert.equal(f.db.all('SELECT id FROM group_notes').length,0)
+  parts[1].attachment.attachmentId='replacement'
+  assert.equal(current().length,0)
+})

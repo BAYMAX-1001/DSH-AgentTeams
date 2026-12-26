@@ -37,7 +37,12 @@ dialog.at76-drawer::backdrop{background:#0b1c2329}
 .at97-doc-name{display:flex;min-width:0;align-items:baseline}
 .at97-suffix{color:var(--at9-sea);flex:none;font-weight:550}
 .at46-name .at9-count{flex:none}
-.at82-baseline{overflow-wrap:anywhere}
+.at82-baseline,.at98-origin,.at98-links{overflow-wrap:anywhere}
+.at98-links{font-size:12px;min-width:0}
+.at98-links summary{color:var(--at9-sea);cursor:pointer}
+.at98-links[open] summary{margin-bottom:5px}
+.at98-links select{min-width:0;width:100%;font-size:13px}
+.at9 .at98-links button.at9-link{text-align:start;white-space:normal;overflow-wrap:anywhere}
 .at46-center .at46-selected{padding:0 2px 6px}
 .at46-center .at46-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px}
 .at9 .at46-actions .at9-link{font-size:13px;white-space:nowrap}

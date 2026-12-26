@@ -10,6 +10,8 @@ function part(start,end){
   return source.slice(a,b)
 }
 const code=[
+  part('function validTopicMedia79(','function topics79('),
+  part("const imageSource='agentteams-image'",'const imageLabel='),
   part('const isWorkspace=info','const routeLabel='),
   part('const reselect=','const exact=(sid,data,token)'),
   part('function workRow(','// The choice lives'),

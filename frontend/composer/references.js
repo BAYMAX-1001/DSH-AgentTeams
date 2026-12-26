@@ -85,16 +85,17 @@ const restoreSupplement=(data,token)=>{
   const tag=supplementTag.exec(token)
   if(!tag)return
   const a=data?.members?.find(a=>a.name===tag[1])
-  return {name:'agentteams-'+(a?.id||'')+':expired',token:tag[0]+' ',hint:reselect,
+  return {name:'agentteams-'+(a?.id||'')+':expired',attachments:true,token:tag[0]+' ',hint:reselect,
     async submit(){throw Error(reselect)}}
 }
 const supplementClaim=(sid,data,member,p)=>{
   const {bindingId,team}=data,{run,thread}=p,version=p.receipt.version
   const name='agentteams-'+member.id+':'+run+':'+version
-  let submitting=false
-  return {name,token:'/补充@'+member.name+'〔#'+run.slice(0,8)+'〕 ',hint:'补充原任务要求，限 4000 字',
+  let submitting=false,retry
+  return {name,attachments:true,token:'/补充@'+member.name+'〔#'+run.slice(0,8)+'〕 ',hint:'补充原任务要求，限 4000 字',
     async submit(args,actx,attachments=[]){
-      const live=latest(sid),state=facade(sid)?.state.getSnapshot(),text=args.trim()
+      const live=latest(sid),state=facade(sid)?.state.getSnapshot()
+      let text=args.trim()
       const binding=ctx.sessions.binding(sid),host=binding?.session?.getSnapshot()
       const project=live?.projects?.find(x=>x.run===run&&x.thread===thread&&x.member===member.id)
       if(submitting||state?.claim?.name!==name||binding?.ctx!==actx||host&&(host.sessionId!==sid||host.removed||host.subagent)||
@@ -103,16 +104,38 @@ const supplementClaim=(sid,data,member,p)=>{
         project?.execution?.task===null||live.group?.some(m=>m.kind==='user'&&m.run===run&&m.deleted)||
         project?.receipt?.version!==version||!project?.receipt?.actions?.includes('supplement'))
         throw Error(reselect)
+      if(attachments.length!==(state.attachmentIds?.length||0)||!validTopicMedia79(state)||
+        state.occurrences?.some(o=>!isPicture(o))||state.quotes?.length||facade(sid)?.draftSnapshot?.quotes?.length)
+        throw Error('请检查附件是否有效，移除其他引用后再补充。')
+      if(state.occurrences?.some(isPicture)){
+        const images=ctx.conversation.resolveDraftAttachments(state.attachmentIds).filter(a=>a.kind==='image')
+        text=pictureCommand(text,state,images)
+      }
+      if(!text&&attachments.length)text='请结合补充的附件核对原要求。'
       if(!text||text.length>4000)throw Error('请填写 4000 字以内的补充要求。')
-      if(attachments.length||state.attachmentIds?.length||state.occurrences?.length||state.quotes?.length)
-        throw Error('原任务仅接收文字。要发送附件或引用，请先切换到「另开一单」。')
       if(live.members.some(a=>text.includes('@'+a.name)||text.includes('＠'+a.name)))
         throw Error('补充只发给所选任务。需要多人分工时，请切换到「另开一单」。')
       submitting=true
       try{
-        const result=await api('groupControl',{op:'supplement',session:sid,team,bindingId,member:member.id,
-          thread,run,version,text,confirmed:true})
-        if(!result.noteId||result.member!==member.id||result.thread!==thread||result.run!==run)
+        const body={op:'supplement',session:sid,team,bindingId,member:member.id,thread,run,version,text,confirmed:true}
+        let result
+        if(attachments.length){
+          // Only a DSH command can admit actual file uploads. The group
+          // control API cannot accept client-provided paths or references.
+          const pictures=attachments.filter(a=>a.type==='image')
+          if(attachments.some(a=>!['image','file'].includes(a.type))||attachments.length-pictures.length>1||
+            pictures.length>8)
+            throw Error('补充每次最多 8 张图片（共 6 MB）和一个文件。')
+          const ids=JSON.stringify(state.attachmentIds)
+          if(!retry||retry.ids!==ids||retry.text!==text)retry={id:newMessageId(),ids,text}
+          const command='/'+mentionCommand+' '+JSON.stringify({...body,requestId:retry.id})
+          const response=await ctx.remote.commands.execute(sid,command,attachments)
+          if(!response?.ok)throw Error(response?.error?.message||'补充未确认，请核对原任务。')
+          const outcome=response.value?.result
+          if(outcome?.kind!=='success')throw Error(outcome?.text||'补充未确认，请核对原任务。')
+          result=parseObject(outcome.text)
+        }else result=await api('groupControl',body)
+        if(!result?.noteId||result.member!==member.id||result.thread!==thread||result.run!==run)
           throw Error('未能确认补充是否送达，请先核对原任务记录。')
         return {kind:'success',text:'已加入 '+member.name+' 的原任务，将在下一步处理。'}
       }finally{submitting=false;refresh(sid,true)}

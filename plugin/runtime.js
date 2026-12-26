@@ -194,7 +194,14 @@ export class DshRuntime {
           if(resume)agent.followup(Object.freeze({role:'user',id:randomUUID(),
             content:Object.freeze([Object.freeze({type:'text',text:continuation})]),
             source:Object.freeze({kind:'user',rpcId:requestId})}))
-          else{
+          else if(task.groupControl&&meta?.noteParts?.length){
+            // The host already admitted these refs on the main session. Raw
+            // file upload receipts cannot be submitted on the side branch.
+            need(!image&&typeof agent.followup==='function',stale)
+            agent.followup(Object.freeze({role:'user',id:randomUUID(),
+              content:Object.freeze([{type:'text',text},...meta.noteParts].map(part=>Object.freeze(part))),
+              source:Object.freeze({kind:'user',rpcId:requestId})}))
+          }else{
             const content=[{type:'text',text},...(image?[image].flat():[])]
             await api.prompt({sessionId,requestId,content,mode:'queue'},signal)
           }

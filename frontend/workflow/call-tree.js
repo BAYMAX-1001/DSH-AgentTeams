@@ -60,7 +60,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
   const inFocus=qaPlan&&progress?.id===qaPlan
   const progressPlan=open&&progress&&data.canPost&&h(QaProgressPlan,{sid,data,key:progress.id,progress,focus:inFocus,nav})
   const controls=new Map((data.workControls||[]).map(row=>[row.anchor,row.mode]))
-  const outcome=new Map(chains.map(c=>[c,!c.workflow&&messages.get(c.source)?.delivery80?.closed?'已归档':chainOutcome(c,projects,controls)]))
+  const outcome=new Map(chains.map(c=>[c,!c.workflow&&messages.get(c.source)?.delivery80?.closed?(messages.get(c.source).delivery80.automatic?'已完成':'已归档'):chainOutcome(c,projects,controls)]))
   const active=chains.filter(c=>!outcome.get(c)&&(c.workflow?.focus?.following||c.workflow?.draft.length||c.workflow?.state==='active'||c.nodes.some(n=>currentRun(projects.get(n.run)?.status))))
   const match=selected&&chains.find(c=>c.nodes.some(n=>n.run===selected))
   const retained=chains.find(c=>c.key===pinned)

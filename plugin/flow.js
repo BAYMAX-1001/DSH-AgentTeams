@@ -329,7 +329,9 @@ export class Flow {
       const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a)
       const room=!group&&snap.kind==='team'?db.detail(id).messages.filter(m=>['user','reply','intervention'].includes(m.kind)&&!m.mailId&&m.run!==run).slice(-12).map(m=>(m.name||'用户')+'：'+m.text.slice(0,1200)).join('\n'):''
       if(groupControl)await groupControl.wait(task,stepSignal)
-      const notes=groupControl?.pending(run)
+      // Existing images are raw DSH prompt input. In that case let the
+      // pre-step mailbox deliver the already admitted supplemental parts.
+      const notes=groupControl?.pending(run,!picture)
       const changes=notes?notes.filter(n=>!n.mail).map(n=>n.body).join('\n'):instructions()
       const prompt=[
         '你是'+a.name+'。'+a.role,
@@ -411,7 +413,7 @@ export class Flow {
             denied=resumeBlocker(groupControl,task,a,{request,attempt:attempt-1},resume)
             need(denied===null,'续跑条件已变化，请核对原会话')
           }
-          const recovery=groupControl?{timer,resume,checkResume,deadline}:{}
+          const recovery=groupControl?{timer,resume,checkResume,deadline,noteParts:notes.flatMap(n=>n.parts||[])}:{}
           const callSignal=AbortSignal.any([stepSignal,timer])
           const reply=inspect&&!resume
             ?await this.runtime.inspectRequest(task,a,callSignal,request,{...meta,slot})

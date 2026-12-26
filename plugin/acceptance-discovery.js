@@ -52,11 +52,15 @@ async function scanRepo(item,enabled,result){
     result.skipped++
     return ''
   }
+  // A full-stack repository can contain several services and a separate UI.
+  // Respect the index's module classification, including owner overrides.
+  const backendModules=new Set(index.modules.filter(m=>m.type==='backend').map(m=>m.path))
   const add=(dir,port,source,command='',args=[],reason='')=>{
     const url=valid(port)?localUrl(port):''
     const cwd=join(index.root,dir)
     const id=fingerprint([cwd,url,command,args,source])
-    const backend=role==='backend'||/backend|后端|application\.|pom\.xml/i.test(dir+'/'+source)
+    const backend=role==='backend'||role==='fullstack'&&backendModules.has(byName.get(source)?.module)||
+      /backend|后端|application\.|pom\.xml/i.test(dir+'/'+source)
     result.services.push({id,url,cwd,command,args,source:pathText(prefix+source),reason,backend})
   }
   for(const f of files){

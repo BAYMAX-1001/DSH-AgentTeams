@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {Store,Notice} from '../plugin/store.js'
@@ -637,4 +637,53 @@ test('a recovered group cannot start a new attempt beyond its persisted assignme
   assert.equal((await f.wait(r)).status,'blocked')
   assert.equal(f.calls.length,1)
   assert.equal(f.db.get('SELECT error FROM work_times WHERE run=?',r.run).error,'团队分工总超时（15 秒）')
+})
+
+test('a DSH supplement admits validated file and image references once for one exact member branch',async t=>{
+  const f=fixture(t),release=Promise.withResolvers(),entered=Promise.withResolvers()
+  f.execute=async()=>{if(f.calls.length===2)entered.resolve();await release.promise}
+  const one=await f.post(f.a,{text:'封面与标题'})
+  const two=await f.post(f.a,{text:'附录索引'})
+  try{
+    await entered.promise
+    const sender=f.agents.get('main')
+    let def
+    sender.ctx={commands:{register:definition=>{def=definition;return ()=>{}}}}
+    f.room.sessions.install(sender,f.team)
+    const note=f.action(one,'supplement',{member:f.a,text:'核对封面',requestId:'cover-1'})
+    const attachments=[
+      {type:'image',attachment:{attachmentId:'img',name:'封面.png',bytes:3,mediaType:'image/png'}},
+      {type:'file',attachment:{attachmentId:'doc',name:'设计.md',bytes:3,mediaType:'text/plain'}}
+    ]
+    const send=(patch={},source='user')=>def.handler({agent:sender,rawInput:JSON.stringify({...note,...patch}),
+      attachments,signal:new AbortController().signal,source:{kind:source}})
+    f.room.ctx.get=key=>key==='attachments'?{readImage:async()=>({data:Buffer.from('abc')}),
+      async *readFileStream(){yield Buffer.from('xyz')}}:undefined
+    await assert.rejects(f.control.act({...note,attachments}),/输入框上传/)
+    assert.notEqual((await send({},'agent')).kind,'success')
+    assert.notEqual((await send({member:f.b})).kind,'success')
+    assert.match((await send()).text,/不支持图片/)
+    assert.equal(f.control.notes(one.run).length,0)
+    f.room.runtime.catalog=async()=>models.map(m=>({...m,image:true}))
+    const sent=await send()
+    assert.equal(sent.kind,'success',sent.text)
+    assert.equal(JSON.parse((await send()).text).noteId,JSON.parse(sent.text).noteId)
+    assert.notEqual((await send({text:'替换'})).kind,'success')
+    assert.equal(f.control.notes(one.run,false).length,0)
+    assert.equal(f.control.notes(one.run).length,1)
+    assert.equal(f.control.notes(two.run).length,0)
+    const [queued]=f.control.notes(one.run)
+    assert.deepEqual(queued.parts,[attachments[0]])
+    const path=queued.body.match(/"([\w/-]+设计\.md)"/u)?.[1]
+    assert.match(path,/^shared\/note-[a-f\d-]+-设计\.md$/u)
+    assert.equal(readFileSync(join(f.db.detail(one.thread).cwd,path),'utf8'),'xyz')
+    assert.doesNotMatch(f.receive(one).supplements[0].text,/shared\//)
+    assert.match(f.control.notes(one.run)[0].body,/封面.png、设计.md/)
+    assert.equal(f.db.all('SELECT note FROM group_note_media').length,1)
+  }finally{release.resolve()}
+  await Promise.all([f.wait(one),f.wait(two)])
+  const calls=f.calls.filter(c=>c.meta?.noteParts?.length)
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].task.run,one.run)
+  assert.equal(f.receive(one).supplements[0].status,'done')
 })

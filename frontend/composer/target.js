@@ -5,6 +5,11 @@ const issueSource79='agentteams-topic'
 const topicChips79=input=>(input?.occurrences||[]).filter(o=>o.source===issueSource79)
 const stale79='原任务已结束或会话已变化，请重新选择任务或独立提问。'
 const topicCache79=new WeakMap()
+function validTopicMedia79(state){
+  if(!state.attachmentIds?.length)return true
+  const files=ctx.conversation?.resolveDraftAttachments?.(state.attachmentIds)
+  return files?.length===state.attachmentIds.length&&files.every(a=>['image','file'].includes(a.kind))
+}
 function topics79(sid,data){
   if(!data||data.sessionId!==sid||data.kind!=='team'||!data.bindingId||!data.active||data.pending||!mayPost(data))return []
   if(topicCache79.has(data))return topicCache79.get(data)
@@ -65,8 +70,8 @@ function chooseTarget79(sid,anchor,expected){
     if(decode79(prior[0].ref)[5]&&state.draft[prior[0].length]===' ')span.end++
     if(!input.insertText('',span))throw Error('草稿已变化，请重试。')
   }else{
-    if(anchor&&(state.attachmentIds?.length||state.occurrences?.some(o=>o.source!==issueSource79)||input.draftSnapshot?.quotes?.length))
-      throw Error('补充原问题只接收文字。附件或引用可独立提问。')
+    if(anchor&&(!validTopicMedia79(state)||state.occurrences?.some(o=>o.source!==issueSource79&&!isPicture(o))||input.draftSnapshot?.quotes?.length))
+      throw Error('请检查附件是否有效，移除其他引用后再补充。')
     // The native editor inserts a separator only if the draft doesn't
     // already start with one. Remember which space we own on removal.
     const separator=prior.length?decode79(prior[0].ref)[5]||'':state.draft.startsWith(' ')?'':' '
@@ -95,10 +100,11 @@ const topicCodec79={
     if(/^(?:[/@＠]|【追加 #)/u.test(text))throw Error('点名或发送命令前，请先取消输入框的任务关联。')
     if(!pick.key)return '新问题：'
     const prefix='【追加 #'+pick.code+'】'
-    if(state.attachmentIds?.length||state.occurrences.length>1||input.draftSnapshot?.quotes?.length||
-      body.includes('\n\n')||prefix.length+body.length>2000)throw Error('关联补充仅支持简短的纯文字。请移除空行、附件和其他引用，过长内容可拆开发送或改为独立提问。')
+    if(!validTopicMedia79(state)||state.occurrences.some(o=>o.source!==issueSource79&&!isPicture(o))||input.draftSnapshot?.quotes?.length)
+      throw Error('请检查附件是否有效，移除其他引用后再补充。')
+    if(body.includes('\n\n')||prefix.length+body.length>2000)throw Error('请移除空行，过长内容可拆开发送或改为独立提问。')
     if(/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u.test(text))throw Error('内容要求另开问题，请先切换为独立提问。')
-    return prefix
+    return !text?prefix+' 请核对补充的附件。':prefix
   }
 }
 registerSource('topic79',{trigger:'@',name:issueSource79,showGroupTitle:false,

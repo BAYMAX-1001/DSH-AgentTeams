@@ -11,6 +11,10 @@ const reference=/^(?:这|那|该|此|原|上面|前面|上次|刚才|之前)(?:�
 const investigate=/^(?:请)?(?:你)?(?:帮我)?(?:先)?(?:排查|调查|定位|查一下|检查|查查|查明|查清楚?|核实|弄清楚?)(?:一下)?(.{2,120})$/u
 const postfix=/^(?:请)?(?:你)?(?:先)?(?:帮我)?(?:把|将)?(.{2,100}?)(?:查清楚?|排查清楚|定位清楚|弄清楚|查明原因)(?:(?:之|以)?后)?$/u
 
+const afterCause=/^(?:等)?(?:查完|查明|查清楚?|排查完|定位到?|弄清楚?)(?:(?:问题的?)?(根因|原因)|问题)?(?:之|以)?后$/u
+const afterChange=/^(?:如果|要是|若)(?:确认|确定|查明|发现)?(?:问题|原因|根因)?(?:确实)?是(?:由)?(?:之前|上次|此前|先前|最近|刚才)(?:的|那次|那次的)?(?:代码)?(?:修改|改动|变更|调整|提交)(?:引起|导致|引发|造成|带来|引入)的?(?:话)?$/u
+const similarCheck=/^(?:请)?(再|然后|接着|同时|另外|也|顺便|之后)?(?:再|也)?(?:帮我)?(?:看看|看一下|核实|核对|检查|排查|确认|查查|查一下|核查)(?:一下)?((?:其他|其它|其余|同类|同类型|类似|相关|其[他它]同类)(?:的)?(?:业务模块|模块|接口|功能|页面|服务|文件|组件|调用点|流程|入口))(?:是否|有没有|有无|会不会)(?:也)?(?:存在|有|出现|发生)?(?:相同|类似|同样|同类|相似|一样)(?:的)?(?:问题|缺陷|异常|错误|故障)$/u
+
 // Independently recognise each *read-only* step. A conditional "处理" is
 // preserved for the reviewer, never converted into an edit permission.
 export function impactIntent(raw){
@@ -18,17 +22,51 @@ export function impactIntent(raw){
   const parts=raw.trim().replace(/[。！!]$/u,'').split(/[，,。；;]/u).map(s=>s.trim())
   const conditional=/^(?:有问题|有影响|发现问题|发现异常|有异常|有的话|有影响的话)(?:就)?(?:一并|一起|顺便)?处理(?:一下)?$/u.test(parts.at(-1))
   if(conditional)parts.pop()
-  if(!parts.length||parts.length>2)return
+  if(!parts.length||parts.length>3)return
   const tail=parts.pop()
+  const prior=afterChange.test(parts.at(-1))
+  const sequenced=afterCause.exec(parts.at(-1))
+  if(prior||sequenced)parts.pop()
+  if(parts.length>1)return
+  const similar=similarCheck.exec(tail)
+  if(similar&&!similar[1]&&!prior&&!sequenced)return
   const match=/^(?:请)?(?:再|然后|接着|同时|另外|也|顺便|之后)(?:再|也)?(?:帮我)?(?:看看|看一下|核实|核对|检查|排查|确认|查查|查一下)(?:一下)?(.{2,80}?)(?:是否|有没有|有无|会不会)(?:也)?(?:会)?(?:受到?|被)?(?:影响|波及)(?:到)?$/u.exec(tail)
-  const impact=match?.[1].trim()
+  const impact=similar?.[2]||match?.[1].trim()
   if(!impact||!topicPattern.test(impact)||writeOrShare.test(impact)||caution.test(impact))return
   const first=parts[0]
   if(first&&(caution.test(first)||writeOrShare.test(first)||/说|问我/u.test(first)))return
   const topic=first&&(investigate.exec(first)||postfix.exec(first))?.[1].trim()
-  if(parts.length&&!topic&&!/^(?:等)?(?:查完|查明|查清楚?|排查完|定位到?)(?:原因|问题)?(?:之|以)?后$/u.test(first))return
+  if(parts.length&&!topic)return
   if(topic&&(!topicPattern.test(topic)||/^(?:想|假定|请问|我想|要是|请解释|如果|为什么|问|请讨论|用户|他|她|有人)/u.test(topic)))return
-  return {kind:'investigate',topic,impact,conditional}
+  return {kind:'investigate',topic,impact,conditional,...similar&&{similar:true},
+    ...prior?{requires:'change'}:sequenced?.[1]?{requires:'cause'}:{}}
+}
+
+export const impactTitle=(target,similar)=>'核查'+target+(similar?'是否存在同类问题':'是否受影响')
+export const impactReason=gate=>gate==='unmet'?'已排除之前修改导致，按原要求跳过追查':
+  gate==='unknown'?'现有证据不足以确认前提，暂停追查并说明缺口':''
+
+// Consult only the original member's actual receipt. An acknowledgement,
+// restatement of the condition, speculation or the reviewer's own reason
+// must never make a conditional follow-up executable.
+export function impactGate(requires,text=''){
+  if(!requires)return
+  if(!text||sensitive.test(text)||/不确定|无法|不能|不明确|未明确|尚未|暂未|未知|不清楚|不详|不明|未查明|未定位|待(?:核实|确认|验证|查明)|(?:不|未|没(?:有)?)(?:确认|证实|复现|重现|核实|对比|比对)|可能|推测|怀疑|疑似|或许|不排除|未能|缺(?:乏|少)|不足|如果|假设|示例|引用|转述|例如|不成立|不正确|说法|并不|结论有误|证据无效|仅凭|暂时认为|[？?“”「」\x60"]/u.test(text))return 'unknown'
+  const basis=/复现|重现|回放|前后对比|对比|比对|逐行核对|日志|堆栈|调用链|差异|[a-f0-9]{7,40}\b|\bdiff\b|[a-z0-9_-]+\.[a-z]{1,8}[:：]\d+/iu.test(text)
+  if(!basis)return 'unknown'
+  if(requires==='cause'){
+    if(/并非|不是|排除|无关|未发现|没有找到|未找到|不相关|并未/u.test(text))return 'unknown'
+    return /(?:根因|原因)(?:已)?(?:是|为|在于|确认|查明|定位|[：:])|(?:查明|确认|定位到)(?:了)?(?:根因|原因)|[\p{Script=Han}a-z0-9]{2}(?:导致|造成|引发)[^。；\n]{2}/iu.test(text)?'met':'unknown'
+  }
+  if(requires!=='change')return 'unknown'
+  const prior=/(?:之前|上次|此前|先前|最近|刚才)(?:的|那次|那次的)?(?:代码)?(?:修改|改动|变更|调整|提交)/u
+  if(!prior.test(text))return 'unknown'
+  const denied=/(?:并非|并不是|不是|非由|排除|无关|不相关|未导致|没有导致|未引发|未造成|并未|未发现)/u.test(text)
+  const confirmed=/(?:确认|证实|确定|根因|原因|定位到|查明|确实)(?:了)?(?:问题|问题的根因|[：:])?(?:确实)?(?:是|为|由|系|是由)?(?:之前|上次|此前|先前|最近|刚才)(?:的|那次|那次的)?(?:代码)?(?:修改|改动|变更|调整|提交)(?:引起|导致|引发|造成|引入|带来)/u.test(text)||
+    /(?:根因|原因)(?:是|为|系|[：:])(?:之前|上次|此前|先前|最近|刚才)(?:的|那次|那次的)?(?:代码)?(?:修改|改动|变更|调整|提交)(?:[，。；]|$)/u.test(text)
+  if(denied&&confirmed)return 'unknown'
+  if(denied)return /(?:并非|不是|排除)[^，。；\n]{0,18}(?:修改|改动|变更|调整|提交)|(?:修改|改动|变更|调整|提交)(?:无关|不相关|未导致|没有导致)/u.test(text)?'unmet':'unknown'
+  return confirmed?'met':'unknown'
 }
 
 // An unambiguous, self-contained inspection can recover from a bare "收到".
@@ -75,7 +113,7 @@ export const cycleGuide='按 leaderTasks 和 leaderPlan.next 核对剩余事项�
 const titles={diagnose:'排查根因',inspect:'只读核查',impact:'核查影响范围',repair:'修复与自测',regression:'独立回归'}
 export function cyclePlan(spec,action){
   if(!spec?.cycle)return
-  return {stage:spec.cycle,title:spec.cycle==='impact'&&spec.impact?'核查'+spec.impact+'的影响':titles[spec.cycle],next:action}
+  return {stage:spec.cycle,title:spec.cycle==='impact'&&spec.impact?impactTitle(spec.impact,spec.similar):titles[spec.cycle],next:action}
 }
 
 // Recomputed from live checks on each receipt, including the one bounded
@@ -87,7 +125,7 @@ export function nextStep(payload){
     if(results.every(r=>r.actions.includes('retry')))return '核对临时失败，安全重试一次'
     return '说明阻塞和仍需确认的事项'
   }
-  if(impact)return impact.eligible?'验收根因后只读核查'+impact.target+'是否受影响':'说明未能核查影响范围的原因'
+  if(impact)return impactReason(impact.gate)||(impact.eligible?'验收根因后只读'+impactTitle(impact.target,impact.similar):'说明未能核查影响范围的原因')
   if(repair)return repair.eligible?'核实根因，通过后自动修复并验证':'说明未能接续修复的原因'
   if(regression)return regression.eligible?'核实修复和自测，通过后自动派发独立回归':'说明独立回归受阻原因'
   return '核对实际交付，汇总已完成和未完成事项'

@@ -3,6 +3,7 @@ import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
 import {assessReport} from './group-quality.js'
+import {informational,sensitive} from './completion-policy.js'
 import {dshMode} from './group-dispatch.js'
 import {mainModel} from './group-model.js'
 
@@ -13,10 +14,6 @@ const actions=['accept','ask','review','relay','rework','retry','reassign']
 const named=['review','relay','reassign']
 const repeat=action=>action==='retry'||action==='reassign'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
-// Guard obvious sensitive instructions before sharing anything with a new
-// member. Tool restrictions apply independently of this conservative check.
-const sensitive=/(?:密码|私钥|密钥|口令|验证码|凭据|身份证|银行卡|敏感资料|机密|对外发送|发送邮件|发邮件|发消息给|付款|支付|转账|下单|删除文件|清空目录|正式发布|部署|上线|推送代码|合并代码|\b(?:password|credential|secret|api[_ -]?key|access[_ -]?token|deploy|publish|git\s+(?:push|commit)|send\s+(?:an?\s+)?(?:email|message))\b)/i
-
 export {sensitive}
 export function acceptance(items){
   if(items==null)return []
@@ -191,6 +188,8 @@ export class GroupReview{
         result.decisionHint='成员自报的验收项没有缺失。当前仅允许询问用户，请说明实际需确认的范围或操作限制，勿声称系统判定证据不完整。'
       if(result.actions.includes('accept')&&result.actions.length===2&&checks.length)
         result.decisionHint='请核对已交付内容。满足原要求时用 accept 收尾，禁止转派或自动启动后续操作。只有确需用户决定才用 ask。'
+      if(!result.decisionHint&&result.actions.includes('accept')&&informational(payload.request))
+        result.decisionHint='普通问答或文稿完成后直接给出成果。已有充分依据时用 accept 收尾，无需询问是否满意、是否再写一版。确实缺少用户决定时才用 ask。'
       if(spec?.round)result.round=spec.round
       if(spec?.reviewOf)result.reviewOf=spec.reviewOf
       if(checks.length)result.checks=checks
@@ -227,7 +226,7 @@ export class GroupReview{
     if(spec.cycle==='repair')lines.push('修复成果限 source/ 或 deliverables/。')
     if(spec.cycle==='inspect')lines.push('仅只读核查原要求，禁止修改、转派或对外操作。缺少资料明确说明。')
     if(spec.cycle==='diagnose')lines.push('本阶段只读定位，禁止修改文件、执行命令、转派或对外操作。已知信息不足以确认根因时说明缺口。')
-    if(spec.userImpact)lines.push('本阶段只读核查「'+spec.impact+'」是否受影响。区分已证实、有待验证和不受影响的范围，说明样本与依据。不得修改代码、数据或对外操作。')
+    if(spec.userImpact)lines.push('本阶段只读核查「'+spec.impact+'」'+(spec.similar?'是否存在与原问题相同或类似的问题':'是否受影响')+'。区分已证实、有待验证和不受影响的范围，说明样本与依据。不得修改代码、数据或对外操作。')
     if(spec.round){
       const rows=this.sources(task,spec),read=!veto(actor,'group_history',{})
       const refs=rows.map(({id,answer,task:original})=>({member:answer.name,task:original,source:'m:'+answer.seq,
@@ -341,15 +340,16 @@ export class GroupReview{
       if(spec.cycle){
         next.cycle=repair?.testing?'regression':repair?'repair':spec.cycle
         if(!repair)Object.assign(next,{userRepair:spec.userRepair,userRegression:spec.userRegression,tester:spec.tester,
-          userImpact:spec.userImpact,impact:spec.impact,conditional:spec.conditional})
+          userImpact:spec.userImpact,impact:spec.impact,similar:spec.similar,conditional:spec.conditional})
       }
       if(repair?.impact){
         next.cycle='impact'
         next.userImpact=repair.source
         next.impactSources=repair.sources
         next.impact=repair.target
+        next.similar=repair.similar
         next.conditional=repair.conditional
-        next.acceptance=['明确是否受影响，给出核查范围和实际证据。缺少依据标记未通过']
+        next.acceptance=[(next.similar?'明确是否存在同类问题':'明确是否受影响')+'，给出核查范围和实际证据。缺少依据标记未通过']
       }else if(repair?.testing){
         next.userRegression=repair.source
         next.refs=[run,...spec.refs.filter(id=>!this.db.get('SELECT 1 FROM group_replacements WHERE previousRun=?',id))]
@@ -364,7 +364,8 @@ export class GroupReview{
         next.acceptance=['已复现原问题，给出根因和修改范围',next.tester?'已修复并提供自测证据，独立回归由测试工程师负责':'验证修复并提供测试结果，未验证项明确标记']
       }
       const requestLabel=spec.cycle?'按原问题要求，':'按用户追加要求，'
-      const text=repair?.impact?'只读核查原问题是否影响「'+repair.target+'」，报告影响范围、证据和未覆盖部分。禁止修改或对外操作。':
+      const text=repair?.impact?'只读核查'+(repair.similar?'「'+repair.target+'」是否存在与原问题相同或类似的问题':'原问题是否影响「'+repair.target+'」')+
+          '，报告影响范围、证据和未覆盖部分。禁止修改或对外操作。':
         repair?.testing?requestLabel+'依据原故障和修复交付做独立回归测试。仅执行授权范围内测试，报告实际操作、结果证据和未覆盖部分。':
         repair?requestLabel+'针对原排查问题执行修复并做'+(repair.regression?'必要自测':'回归验证')+'。'+
           (veto(member,'write',{})&&veto(member,'edit',{})?'本成员仅只读，禁止修改。仅提供修复建议和验证方法，明确标记未执行，不能声称已修复。':
@@ -381,7 +382,7 @@ export class GroupReview{
     return tasks
   }
   async decide(agent,args,signal,scope){
-    need(scope.notice&&Array.isArray(args?.decisions)&&args.decisions.length&&args.decisions.length<=16,
+    need(scope.notice&&!scope.notice.source?.summaryOnly&&Array.isArray(args?.decisions)&&args.decisions.length&&args.decisions.length<=16,
       '仅可在本次团队任务回执中逐项验收')
     const decisions=args.decisions.map(d=>{
       need(actions.includes(d?.action)&&named.includes(d.action)===(d.member!=null),'请核对判断类型和接手成员')
@@ -411,6 +412,7 @@ export class GroupReview{
       const fresh=this.plan(live,decisions,catalog)
       need(fresh.length===tasks.length&&fresh.every((t,i)=>t.hash===tasks[i].hash),stale)
       const receipts=reserve(tasks)
+      if(!tasks.length)this.group.followups.settleImpact(live,decisions)
       for(const {run,action,reason} of decisions){
         const index=tasks.findIndex(t=>t.previous===run),task=tasks[index],next=receipts[index]?.run||null
         const row=this.group.control.row(live.sid,run)

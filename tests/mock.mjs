@@ -14,6 +14,7 @@ export const finishLookup62=()=>lookup62.resolve()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
 export const leaderTurns=[]
+export const supplements99=[]
 export const skillChecks=[]
 export const letProjectsFinish=()=>queueWaiter.resolve()
 export let waitingProjects=0, cancelledDispatched=false
@@ -39,6 +40,14 @@ export const mock=http.createServer(async(req,res)=>{
     waitingProjects--
   }
   const recent=JSON.stringify(input.messages)
+  if(process.argv.includes('--supplement99')&&/SUP99-|WORK41-/.test(recent)){
+    // Probe only PNG widths, so public text in team history cannot cause
+    // false positives or expose attachment bytes in the integration report.
+    const widths=input.messages.flatMap(m=>Array.isArray(m.content)?m.content.filter(b=>b.type==='image_url'&&
+      b.image_url?.url?.startsWith('data:image/png;base64,')).map(b=>Buffer.from(b.image_url.url.split(',')[1],'base64').readUInt32BE(16)):[])
+    supplements99.push({model,widths,member:recent.includes('SUP99-MEMBER'),leader:recent.includes('SUP99-LEADER'),
+      fileRead:input.messages.some(m=>m.role==='tool'&&JSON.stringify(m).includes('SUP99-FILE-CONTENT'))})
+  }
   if(recent.includes('HANDOVER492-')){
     const personas=[...recent.matchAll(/DeepSeek Harness 中的智能体。(?:\\n)+(ROLE492-[A-Z])/g)]
     leaderTurns.push({model,persona:personas.at(-1)?.[1],history:recent.includes('HANDOVER492-one')})
@@ -100,6 +109,8 @@ export const mock=http.createServer(async(req,res)=>{
   const append=prompt.includes('APPEND-16')&&prompt.includes('核对交付依据')&&!appendSent
   if(append)appendSent=true
   const markdown=model==='vision'&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('FILE-38'))
+  const revisions99=model==='vision'&&process.argv.includes('--delivery99')&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('VERSIONS99'))&&
+    [['订单设计.md','订单查询初始方案'],['交易设计.md','交易流程修订说明'],['订单测试用例.md','支持按日期搜索'],['调试日志.md','内部记录']]
   const bundle=model==='vision'&&input.messages.some(m=>m.role==='user'&&JSON.stringify(m).includes('SEARCH-BUNDLE'))
   // Use the latest request or result only. Earlier requests remain in the
   // leader's history and must never be dispatched or summarized again.
@@ -111,13 +122,15 @@ export const mock=http.createServer(async(req,res)=>{
   if(last41.includes('【团队任务回执】')&&ask41){
     const name=ask41[1]
     reply41=last41.includes('RESULT41-'+name)?'SUMMARY41-'+name:'MISSING41-'+name
+    if(process.argv.includes('--points99')&&last41.includes('RESULT41-A')&&last41.includes('points'))
+      reply41='1. 支持分页。'+(last41.includes('missingPoints')?'\n2. 导出时需要等待。':'')
   }else if(task41&&model==='vision'){
     if(task41[1]==='A'){
       dispatch41.waiting=true
       await Promise.race([firstWorker41.promise,new Promise(r=>setTimeout(r,30000).unref())])
       dispatch41.waiting=false
     }else dispatch41.overlap=dispatch41.waiting
-    reply41='RESULT41-'+task41[1]
+    reply41='RESULT41-'+task41[1]+(process.argv.includes('--points99')?' 支持分页，导出时需要等待。':'')
   }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
   // Use the actual receipt rather than a synthetic run id. Validate that
   // the reviewer receives the report and both return to the same leader.
@@ -243,6 +256,7 @@ export const mock=http.createServer(async(req,res)=>{
   const scenario=generated&&recent.includes('INVALID-SCENARIO-53')?++scenarioFailures:0
   const cut=scenario===3
   const text = (cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+    revisions99?revisions99.map(([name])=>'`deliverables/'+name+'`').join('、'):
     bundle?'本期材料已完成，见 `deliverables/门店简报.md` 和 `deliverables/销量.csv`。':
     agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
@@ -278,6 +292,10 @@ export const mock=http.createServer(async(req,res)=>{
     const result=JSON.stringify(tool.content)
     skillChecks.push(result.includes('此技能未授权')?'denied':result.includes('official-plugins')&&!result.includes('Error: skill "official-plugins"')?'host':'other')
   }
+  if(process.argv.includes('--supplement99')&&model==='vision'&&recent.includes('SUP99-MEMBER')){
+    const path=recent.match(/shared\/note-[a-f\d-]+-cover99\.md/)?.[0]
+    if(path&&!input.messages.some(m=>m.role==='tool'))return call('read',{file_path:path})
+  }
   if(invoke62)return call(...invoke62)
   if(invoke44)return call(...invoke44)
   if(!reply44&&ask41&&!reply41){
@@ -289,6 +307,10 @@ export const mock=http.createServer(async(req,res)=>{
       '```sql','SELECT COUNT(*) FROM orders;','```','','任务编号 `WORK41-B`'
     ].join('\n'):'WORK41-'+ask41[1]
     return call('group_mention',{tasks:[{member:'报告作者',task}]})
+  }
+  if(revisions99){
+    const file=revisions99[input.messages.filter(m=>m.role==='tool').length]
+    if(file)return call('write',{file_path:'deliverables/'+file[0],content:file[1]})
   }
   if(bundle){
     const analyze=process.argv.includes('--static94')

@@ -4,6 +4,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {fixture} from './dispatch-fixture.mjs'
+import {discoverProject} from '../plugin/acceptance-discovery.js'
 import {BrowserChecks} from '../plugin/browser-check.js'
 import {scanApproved} from '../plugin/browser-generation.js'
 import {workspaceResources,resourcesFor} from '../plugin/workspace-resources.js'
@@ -75,6 +76,57 @@ test('selected frontend/backend and case files contribute to real AI requests an
   await save({repos,include:[]})
   assert.equal((await call('sources')).resourceSummary.materials,2)
   assert.equal((await scanApproved(f.room,r,project)).plan.review,true)
+})
+test('全栈 combines independently identified modules without trusting excluded paths or nested test code',async t=>{
+  const {f,r,api,put,register,save,generate,requests}=setup(t)
+  put('商城/前端/view.vue','<template>订单列表</template>')
+  put('商城/前端/vite.config.ts','export default { server: { port: 5179 } }')
+  put('商城/接口服务/main.js','app.get("/api/orders",fn); app.listen(4179)')
+  put('商城/接口服务/skip.js','app.get("/api/ignored",fn)')
+  put('商城/文档/订单设计.md','订单列表设计依据')
+  put('商城/回归/server.js','app.get("/api/fake",fn); app.listen(4001)')
+  const site=await register('商城','fullstack'),cases=await register('商城/回归','test')
+  const {files}=await api('files',{repo:site.id,role:site.role})
+  const include=files.filter(f=>f.name==='文档/订单设计.md')
+  const exclude=files.filter(f=>f.name.endsWith('/skip.js'))
+  assert.equal(include.length,1)
+  assert.equal(exclude.length,1)
+  const state=await save({repos:[site,cases],include,exclude})
+  assert.equal((await api('catalog')).repos[0].role,'fullstack')
+  const discovery=await discoverProject(f.room,r,state,{requirement:'订单列表'})
+  assert.ok(discovery.options.some(x=>x.name==='文档/订单设计.md'&&x.group==='全栈仓 · 商城'&&x.pinned))
+  assert.deepEqual(discovery.services.map(x=>[x.url,x.backend]),[['http://127.0.0.1:5179/',false],['http://127.0.0.1:4179/',true]])
+  const project=await generate(),plan=project.approved
+  assert.deepEqual(plan.design.resources.map(x=>x.list),['/api/orders'])
+  assert.ok(plan.front.some(x=>x.startsWith('全栈-')&&x.endsWith('前端/view.vue')))
+  assert.ok(plan.back.some(x=>x.startsWith('全栈-')&&x.endsWith('接口服务/main.js')))
+  assert.ok(!plan.back.some(x=>x.endsWith('前端/view.vue')))
+  assert.ok(!plan.front.some(x=>x.endsWith('接口服务/main.js')))
+  assert.ok(!JSON.stringify(requests).includes('/api/ignored'))
+  assert.equal((await scanApproved(f.room,r,project)).plan.review,false)
+  await assert.rejects(save({repos:[{...site,role:'unknown'}]}),/仓库类型无效/)
+  await save({repos:[{...site,role:'backend'},cases]})
+  assert.equal((await scanApproved(f.room,r,project)).plan.review,true)
+})
+test('a full-stack primary is scanned once and keeps its original repository identity',async t=>{
+  const {f,r,api,save,generate}=setup(t)
+  mkdirSync(join(f.path,'前端'))
+  mkdirSync(join(f.path,'后端'))
+  writeFileSync(join(f.path,'前端','entry.ts'),'const orders = 1')
+  writeFileSync(join(f.path,'后端','server.js'),'app.get("/api/orders",fn)')
+  writeFileSync(join(f.path,'后端','private.js'),'app.get("/api/private",fn)')
+  const {files}=await api('files',{repo:'work',role:'fullstack'})
+  const exclude=files.filter(x=>x.name==='后端/private.js')
+  const state=await save({repos:[{id:'work',role:'fullstack'}],exclude})
+  assert.equal(state.repo,'work')
+  assert.equal(state.exclude.length,1)
+  const discovery=await discoverProject(f.room,r,state)
+  assert.equal(discovery.summary.sources,2)
+  const plan=(await generate()).approved
+  assert.deepEqual(plan.front,['前端/entry.ts'])
+  assert.deepEqual(plan.back,['后端/server.js'])
+  assert.equal(plan.ai.repos.length,1)
+  assert.deepEqual(plan.design.resources.map(x=>x.list),['/api/orders'])
 })
 test('only selected workspace/public knowledge and the selected delivery version are provided',async t=>{
   const {f,r,api,save,generate,requests}=setup(t)

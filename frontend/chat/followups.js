@@ -19,11 +19,12 @@ function Followup62({sid,data,index,item}){
   const status=choosing?(f.choices?.length?'请选择要追加的问题':'原任务已结束或已变更，未追加，请重新选择任务'):
     f.regressionOnly&&f.kind==='cancel'?'已取消后续回归，保留已派发的修复':
     f.regressionOnly&&f.kind==='hold'?'已暂停后续回归，保留已派发的修复':
-    cancelled?'已撤销':f.state==='held'?'自动修复已暂停':
+    cancelled?'已撤销':f.state==='held'?(repair?'自动修复已暂停':'自动追查已暂停'):
+    f.state==='unmet'?'前提不成立，已跳过追查':f.state==='unknown'?'证据不足，已暂停追查':
     f.kind==='cancel'?'已取消后续自动修复':f.kind==='hold'?'自动修复已暂停':
     f.note?'补充要求 · '+(noteStatus[f.note]||'待核实'):
     test?'独立回归 · '+(test.status==='approval'?'待审批':test.receipt?.label||statusName(test.status)):
-    task?(f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
+    task?(f.kind==='investigate'?'只读核查':f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
     repair&&f.regressionCancelled&&!missed?'已登记 · 查明后修复，已撤销后续回归':
     repair&&f.regression&&!missed?'已登记 · 查明后修复，再交测试成员回归':
     missed?'修复尚未启动，请查看回复':repair?'已登记 · 查明后修复并验证':
@@ -42,6 +43,6 @@ function Followup62({sid,data,index,item}){
     test&&btn(test.status==='approval'?'处理回归审批':'查看回归',()=>openRun(sid,test),'at9-link'),
     f.restorable&&btn('恢复接续',()=>act('restore'),'at9-link',busy),
     f.canCancelRegression&&btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy),
-    (choosing||repair&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':'撤销自动修复',()=>act('cancel'),'at9-link',busy),
+    (choosing||(repair||f.impact)&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':repair?'撤销自动修复':'撤销自动追查',()=>act('cancel'),'at9-link',busy),
     error&&span('at9-error',error))
 }

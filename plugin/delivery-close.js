@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
+import {finishWithoutReview} from './completion-policy.js'
 
 const stale='交付或团队已变化，请重新核对本次结果'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -17,11 +18,16 @@ export function attachAcceptance(db,data){
     if(!rows.has(p.anchor))rows.set(p.anchor,[])
     rows.get(p.anchor).push(p)
   }
-  const summaries=new Map(),blocked=new Set()
+  const summaries=new Map(),blocked=new Set(),byRun=new Map(),additions=new Map()
   for(const m of group){
+    if(m.run&&m.kind==='user')byRun.set(m.run,{input:m})
     if(m.deleted)continue
     if(m.replyTo&&m.key.startsWith('a:')&&m.text?.trim())summaries.set(m.replyTo,m)
     const f=m.followup
+    if(m.mine&&f?.anchor&&!['cancelled','choose'].includes(f.state)){
+      if(!additions.has(f.anchor))additions.set(f.anchor,[])
+      additions.get(f.anchor).push(m)
+    }
     if(f?.anchor&&f.kind==='repair'&&(f.state==='pending'||f.blockedReason))blocked.add(f.anchor)
   }
   for(const [anchor,items] of rows){
@@ -32,15 +38,19 @@ export function attachAcceptance(db,data){
     const receipts=[]
     for(const p of live){
       const r=p.receipt,reply=messages.get('m:'+r?.replySeq)
-      if(p.status!=='done'||p.waiting||p.quality?.status==='failed'||p.execution?.leaderReview?.action==='ask'||
+      if(p.status!=='done'||p.waiting||p.summaryGap||p.quality?.status==='failed'||p.execution?.leaderReview?.action==='ask'||
         p.dispatchState&&p.dispatchState!=='done'||!r?.accepted||r.state!=='done'||r.paused||r.op==='verify'||
         !reply||reply.deleted||reply.run!==p.run||reply.agent!==p.member||reply.kind!=='reply'||!reply.text?.trim())break
+      if(byRun.has(p.run))byRun.get(p.run).reply=reply
       receipts.push([p.run,r.replySeq,reply.edited?reply.text:null,reply.fileVersions])
     }
     if(receipts.length!==live.length)continue
     const version=digest([anchor,prompt.text,answer.key,answer.text,answer.fileVersions,receipts.sort(([a],[b])=>a.localeCompare(b))])
     const record=saved.get(anchor),closed=!!(record?.closedAt&&record.version===version)
-    prompt.delivery80={version,revision:record?.revision||0,closed,closedAt:closed?record.closedAt:null}
+    // A human reopening or a superseded accepted version always wins.
+    const automatic=!record&&finishWithoutReview(prompt,answer,live,byRun,additions.get(anchor))
+    prompt.delivery80={version,revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
+      ...automatic?{automatic:true}:{}}
   }
 }
 

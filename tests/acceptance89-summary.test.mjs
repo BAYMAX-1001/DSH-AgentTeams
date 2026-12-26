@@ -99,6 +99,19 @@ test('ready project shows the saved target and review route, only selected scope
   assert.ok(p.confirmed&&p.reviewDocuments&&p.reviewCases&&!p.authorizeExecution&&!p.trusted)
 })
 
+test('全栈 source is labelled and relevant repository files are selected for review',async()=>{
+  const f=await fixture({repos:[{role:'fullstack',name:'商城'}],options:[
+    {id:'design',name:'订单设计.md',group:'全栈仓 · 商城',suggested:true},
+    {id:'tests',name:'订单验收.feature',group:'全栈仓 · 商城',test:true,suggested:true},
+    {id:'other',name:'会员等级.md',group:'全栈仓 · 商城',suggested:true}
+  ]})
+  await f.click('展开完整配置')
+  assert.ok(text(f.find('data-qa-section','repo')).includes('全栈 · 商城'))
+  await f.click('下一步 · 审核前置文档')
+  await f.click('发送给 @小鱼')
+  assert.deepEqual([...f.calls.at(-1).materials],['design','tests'])
+  assert.deepEqual([...f.calls.at(-1).testIds],['tests'])
+})
 test('missing fields link to their own editors, target validation and changed bindings block submission',async()=>{
   const empty=await fixture({repo:null,sites:[]})
   assert.equal(empty.find('data-qa-section','repo').props.hidden,false)

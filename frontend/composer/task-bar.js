@@ -28,8 +28,8 @@ function MemberWork({sid,data,input,member}){
     const field=facade(sid),state=field?.state.getSnapshot()
     if(!field||state!==input||state.phase!=='claimed'||field.editor?.isComposing?.())
       return report('草稿已变更，请再选一次。')
-    if(row&&(state.attachmentIds?.length||state.occurrences?.length||state.quotes?.length))
-      return report('原任务仅接收文字。请先移除附件或引用，或另开一单。')
+    if(row&&(!validTopicMedia79(state)||state.occurrences?.some(o=>!isPicture(o))||state.quotes?.length||field.draftSnapshot?.quotes?.length))
+      return report('请检查附件是否有效，移除其他引用后再补充。')
     const next=row?supplementClaim(sid,data,member,row.p):claim(sid,data.team,member)
     if((row||run)&&!field.beginCommand(next,{start:0,end:1,draftRev:state.draftRev}))
       return report('未能切换任务，请核对输入内容后重试。')
@@ -54,7 +54,7 @@ function MemberWork({sid,data,input,member}){
       !run&&span('at9-subtle',list&&active.length?'点选下方任务后再补充。':member.isLeader?'发到当前会话。':'发送会新建分工。')),
     run&&selected&&box('at42-target',h('b',null,'已选'),span('at9-ell at9-fill',selected.task),
       span('at9-state '+selected.p.status,selected.status),btn('查看任务',()=>openRun(sid,selected.p),'at9-link')),
-    run&&!expired&&box('at9-subtle','仅补充这项任务，下一步处理。限 4000 字，附件和多人分工请另开一单。'),
+    run&&!expired&&box('at9-subtle','仅补充所选分工。附件交给该成员，文字和文件名保留在团队记录中。最多 8 张图片（合计 6 MB）和 1 个文件（6 MB）。'),
     (issue||expired)&&h('div',{className:'at9-error',role:'alert'},issue||staleHint,' 不会自动改投。'),
     list&&box('at42-list',...active.map(order),
       past.length>0&&h('details',{open:!active.length||undefined},h('summary',null,'已结束或暂不可补充 · '+past.length),...past.map(order)),
@@ -111,8 +111,8 @@ function TaskBar({sid,data,input,useAccess}){
     const claimed=draft.phase==='claimed'&&draft.claim?.name==='agentteams-'+a.id
     if(!claimed&&(draft.phase!=='plain'||/^\s*[/@＠]/.test(draft.draft)))
       return report('请先处理当前命令或点名，再补充这项任务。')
-    if(draft.attachmentIds?.length||draft.occurrences?.length||draft.quotes?.length)
-      return report('原任务仅接收文字。请先移除附件或引用，或另开一单。')
+    if(!validTopicMedia79(draft)||draft.occurrences?.some(o=>!isPicture(o))||draft.quotes?.length||field.draftSnapshot?.quotes?.length)
+      return report('请检查附件是否有效，移除其他引用后再补充。')
     if(!field.beginCommand(supplementClaim(sid,data,a,p),{start:0,end:claimed?1:0,draftRev:draft.draftRev}))
       return report('未能选中任务，请核对草稿后重试。')
     close();expand(false);field.focus()

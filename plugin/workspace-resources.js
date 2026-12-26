@@ -6,7 +6,7 @@ import {directory,homepage,initLocations,locations,registerResourceFolder,reposi
 import {supported,limit} from './document-text.js'
 import {indexProject,canonicalRoot} from './project-index.js'
 
-export const roles={frontend:'前端',backend:'后端',test:'测试用例'}
+export const roles={frontend:'前端',backend:'后端',fullstack:'全栈',test:'测试用例'}
 const environments={local:'本地',test:'测试',staging:'预发布'}
 function saved(room,r){
   const db=room?.db
@@ -160,6 +160,7 @@ export async function workspaceResources(room,p){
   if(p.op==='status')return {...value,repo:selection.repo,homeUrl:selection.homeUrl,locationVersion:selection.locationVersion}
   if(p.op==='files'){
     const id=field(p.repo,128),role=field(p.role||'',16,true)
+    need(!role||Object.hasOwn(roles,role),'仓库类型无效')
     const path=repository(room,r,id)
     const index=await indexProject(path,{db:room.db,scope:homeKey(r)})
     current(room,p)

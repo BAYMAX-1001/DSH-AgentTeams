@@ -58,7 +58,10 @@ function deliveryArchive82(data,index){
     const group=folders.get(key)
     group.time=Math.max(group.time,item.time||0)
     if(!group.files.has(name))group.files.set(name,[])
-    group.files.get(name).push({...edition,folder:group.folder})
+    const before=job?.receipt?.op==='rework'?job.receipt.previousRun:job?.execution?.followupOf
+    const review=before&&index.runs.get(before)?.execution?.leaderReview
+    const revisionOf=trusted&&before&&(job.receipt?.op==='rework'||review?.action==='rework'&&review.nextRun===item.run)
+    group.files.get(name).push({...edition,folder:group.folder,...revisionOf&&{revisionOf:before}})
   }
   const files=[...folders.values()].sort((a,b)=>b.time-a.time).flatMap(group=>[...group.files])
   archiveCache82.set(versions,{index,files})
@@ -67,14 +70,23 @@ function deliveryArchive82(data,index){
 // A publication is a view of an immutable attachment. Neither the filename
 // nor the ordinal used by DSH to authorise reads is changed here.
 const publicationCache97=new WeakMap()
+// Only remove trailing revision notes. A business qualifier such as
+// "手机版" or "演示版" is part of the title and must stay distinct.
+function revision98(stem){
+  const suffix=stem.match(/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*(\d{1,6}(?:\.\d{1,6}){0,3})|第?\s*(\d{1,6}(?:\.\d{1,6}){0,3})\s*版|第([一二三四五六七八九十])版|初稿|修订[版稿]?|更新[版稿]|终稿|定稿|最终版|draft|revised|final)[)）]?$/iu)
+  if(!suffix?.index)return {base:stem}
+  const base=stem.slice(0,suffix.index).trimEnd()
+  const tag=suffix[1]||suffix[2]||(suffix[3]?String('一二三四五六七八九十'.indexOf(suffix[3])+1):undefined)
+  return {base,tag,marked:true}
+}
 function publication97(name,request){
   const ext=name.match(/\.[^.]+$/)?.[0]||''
-  const stem=name.slice(0,name.length-ext.length)
-  const suffix=stem.match(/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*(\d{1,6}(?:\.\d{1,6}){0,3})|第?\s*(\d{1,6}(?:\.\d{1,6}){0,3})\s*版)[)）]?$/iu)
-  const base=suffix?.index?stem.slice(0,suffix.index).trimEnd():stem
-  const tag=suffix?.[1]||suffix?.[2]
-  const asked=/(?:生成|导出|输出|交付|写出|保存|提供|制作|整理|产出|create|export|generate|deliver|write)/i.test(request)
-  const explicit=asked&&request.toLowerCase().includes(name.toLowerCase())
+  const {base,tag,marked}=revision98(name.slice(0,name.length-ext.length))
+  const output=/(?:生成|导出|输出|交付|写出|保存|提供|制作|整理|产出|create|export|generate|deliver|write)/i
+  const asked=output.test(request),text=request.normalize('NFC').toLowerCase()
+  const at=text.lastIndexOf(name.toLowerCase()),tail=text.slice(at+name.length)
+  const explicit=at>=0&&!/[a-z0-9_.-]$/.test(text.slice(0,at))&&!/^[a-z0-9_-]/.test(tail)&&
+    (output.test(text.slice(0,at))||/^[”」’》）)\s]*(?:作为|列为|是)(?:本次|正式|最终)?交付/.test(tail))
   const artifact=/调试|运行日志|过程记录|原始响应|执行证据|临时文件|(?:^|[-_. ])(?:debug|logs?|trace|evidence|stdout|stderr|snapshot|tmp|temp|raw|dump|cache)(?:[-_. ]|$)/i.test(base)
   if(artifact&&!explicit)return
   const report=/报告|简报|测试结果|验收结果|report/i.test(base)
@@ -82,31 +94,90 @@ function publication97(name,request){
   const design=/设计|架构|方案|原型|design|architecture/i.test(base)
   const docs=/需求|规格|接口文档|说明|手册|规范|清单|总结|指南|openapi|swagger|readme|requirements?|(?:^|[-_. ])prd$/i.test(base)
   const document=/^\.(?:md|markdown|mdown|mkdn?|docx?|pdf|pptx?|xlsx?|odt|ods|odp|rtf|feature)$/i.test(ext)
-  const structured=/^\.(?:txt|html?|csv|tsv|json|ya?ml|xml|drawio|xmind|svg)$/i.test(ext)
-  const format=asked&&ext.length>1&&request.toLowerCase().split(/[^a-z0-9]+/).includes(ext.slice(1).toLowerCase())
+  const structured=/^\.(?:txt|html?|csv|tsv|json|ya?ml|xml|drawio|xmind|svg|sql)$/i.test(ext)
+  const format=asked&&ext.length>1&&text.replace(/[a-z0-9_\u3400-\u9fff-]+\.[a-z0-9]+/g,' ').split(/[^a-z0-9]+/).includes(ext.slice(1).toLowerCase())
   if(!explicit&&!document&&!(structured&&(report||cases||design||docs||format)))return
-  return {name:base+ext,base,ext,tag,category:report?'报告':cases?'测试用例':design?'设计文档':explicit||format?'指定交付':'文档'}
+  const category=report?'报告':cases?'测试用例':design?'设计文档':/需求|规格|(?:^|[-_. ])prd$/i.test(base)?'需求文档':
+    /手册|指南|使用说明/.test(base)?'使用说明':explicit||format?'指定交付':'文档'
+  // Match exact subjects, not substrings or similarity scores. Only aliases
+  // with a revision marker or an explicit rework link can join below.
+  const topic=base.toLowerCase().replace(/(?<=[\u3400-\u9fff])[ _-]+(?=[\u3400-\u9fff])/gu,'')
+    .replace(/(设计|需求)(?:说明书?|文档)$/u,'$1').replace(/测试用例集$/u,'测试用例')
+  return {name:base+ext,base,ext,tag,category,topic,marked}
 }
-function formalArchive97(archive){
-  if(publicationCache97.has(archive))return publicationCache97.get(archive)
-  const files=new Map()
+function canLink98(a,b){
+  return a?.id&&b?.id&&a.id!==b.id&&a.folder.key===b.folder.key&&a.ext&&
+    a.ext.toLowerCase()===b.ext.toLowerCase()&&a.category===b.category
+}
+function formalArchive97(archive,links){
+  const cache=publicationCache97.get(archive)
+  if(cache&&cache.links===links)return cache.result
+  const files=new Map(),subjects=new Map(),byId=new Map()
   for(const [name,items] of archive){
     const {folder}=items[0]
     const info=publication97(name,folder.title)
     if(!info)continue
     const key=JSON.stringify([folder.key,info.name])
+    const subject=JSON.stringify([folder.key,info.ext.toLowerCase(),info.category,info.topic])
     for(const entry of items){
       if(entry.item.mine)continue
-      if(!files.has(key))files.set(key,[info.name,[]])
-      files.get(key)[1].push({...entry,category:info.category,tag:info.tag})
+      if(!files.has(key)){
+        files.set(key,[])
+        if(!subjects.has(subject))subjects.set(subject,[])
+        subjects.get(subject).push(files.get(key))
+      }
+      const list=files.get(key)
+      const v={...entry,category:info.category,tag:info.tag,ext:info.ext,series:info.name,marked:info.marked}
+      list.push(v)
+      if(v.id)byId.set(v.id,list)
     }
   }
-  const result=[...files.values()]
-  for(const [name,list] of result){
+  const join=(from,to,why)=>{
+    for(const v of from){
+      v.association=why
+      to.push(v)
+      if(v.id)byId.set(v.id,to)
+    }
+    from.length=0
+  }
+  for(const groups of subjects.values()){
+    if(groups.length<2)continue
+    const unmarked=groups.filter(list=>list.some(v=>!v.marked))
+    const owners=new Map()
+    // Two different titles handed in together may be independent documents.
+    let ambiguous=false
+    for(const list of groups)for(const v of list){
+      if(!v.item.key)continue
+      if(owners.has(v.item.key)&&owners.get(v.item.key)!==list)ambiguous=true
+      owners.set(v.item.key,list)
+    }
+    if(ambiguous)continue
+    const revised=groups.length===2&&groups.some((list,i)=>list.some(v=>v.revisionOf&&groups[1-i].some(other=>other.item.run===v.revisionOf)))
+    if(!revised&&unmarked.length>1)continue
+    const target=unmarked[0]||groups[0]
+    for(const list of groups)if(list!==target)join(list,target,revised?'原分工返工':'同一主题的修订稿')
+  }
+  // Manual links only reference two real immutable editions. Revalidate
+  // both on every new snapshot, never reattach by filename after withdrawal.
+  for(const pair of links||[]){
+    if(!Array.isArray(pair)||pair.length!==2)continue
+    const from=byId.get(pair[0]),to=byId.get(pair[1])
+    if(!from||!to||from===to||!canLink98(from[0],to[0]))continue
+    join(from,to,'手动关联')
+  }
+  const result=[]
+  for(const list of files.values()){
+    if(!list.length)continue
+    const name=list[0].series
+    result.push([name,list])
     const ext=name.match(/\.[^.]+$/)?.[0]||'',base=name.slice(0,name.length-ext.length)
     // Distinct filenames can carry explicit revisions. Feed time breaks
     // ties across names. Repeated exports of one revision stay distinct.
-    list.sort((a,b)=>a.item.time-b.item.time||a.f.ordinal-b.f.ordinal||a.f.index-b.f.index)
+    // Within a single batch keep a manually nominated original before
+    // its appended revisions. Host attachment indices can be alphabetical.
+    const seriesOrder=links?.length?new Map(list.map((v,i)=>[v.series,i])):null
+    list.sort((a,b)=>a.item.time-b.item.time||(seriesOrder&&seriesOrder.get(a.series)-seriesOrder.get(b.series))||
+      a.f.ordinal-b.f.ordinal||a.f.index-b.f.index)
     const reserved=new Set(list.map(v=>v.tag).filter(Boolean)),used=new Map()
     let next=1
     for(const v of list){
@@ -119,10 +190,10 @@ function formalArchive97(archive){
     }
     list.reverse()
   }
-  publicationCache97.set(archive,result)
+  publicationCache97.set(archive,{links,result})
   return result
 }
-const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息',request:'原需求'}
+const searchFields46={auto:'智能匹配',file:'文件名',category:'交付类型',author:'成员',message:'原消息',request:'原需求'}
 function filterDeliveries46(all,query='',filter='all',field='auto'){
   const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(test)])
     .filter(([,list])=>list.length)
@@ -144,11 +215,12 @@ function filterDeliveries46(all,query='',filter='all',field='auto'){
     return words.every(word=>text.includes(word))
   }
   // A single reply may name every file in the batch.
-  for(const key of field==='auto'?['file','author','message','request']:[field]){
+  for(const key of field==='auto'?['file','category','author','message','request']:[field]){
     const found=key==='file'?all.flatMap(([name,list])=>{
       const hits=matches(name)?list:list.filter(v=>matches(v.displayName)||matches(v.f.name))
       return hits.length?[[name,hits]]:[]
     }):
+      key==='category'?byEdition(all,v=>matches(v.category)):
       byEdition(all,({item,folder})=>matches(key==='author'?item.name:key==='request'?folder?.title:item.text))
     if(found.length)return {groups:category(found),matched:key}
   }
@@ -183,4 +255,4 @@ function deliveryDiff82(before,after){
   return {removed:m-table[0],added:n-table[0],lines}
 }
 
-export { edition46, deliveryGroups46, deliveryIndex46, filterDeliveries46, searchFields46, deliveryArchive82, deliveryDiff82, formalArchive97 }
+export { edition46, deliveryGroups46, deliveryIndex46, filterDeliveries46, searchFields46, deliveryArchive82, deliveryDiff82, formalArchive97, canLink98 }

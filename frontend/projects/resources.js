@@ -5,7 +5,7 @@ function WorkspaceResources({sid,data,onSaved}){
   const [listing,display]=useState(null)
   const [files,list]=useState(null),[query,filter]=useState(''),[count,show]=useState(40)
   const sequence=useRef(0)
-  const roles={frontend:'前端',backend:'后端',test:'测试用例'},environments={local:'本地',test:'测试',staging:'预发布'}
+  const roles={frontend:'前端',backend:'后端',fullstack:'全栈',test:'测试用例'},environments={local:'本地',test:'测试',staging:'预发布'}
   const call=(op,params={})=>api('workspaceResources',{session:sid,bindingId:data.bindingId,team:data.team,op,...params})
   const run=async(op,params,receive)=>{
     const ticket=++sequence.current
@@ -89,8 +89,16 @@ function WorkspaceResources({sid,data,onSaved}){
   }
   const folderRow=(id,type)=>{
     const item=form.folders.find(x=>x.id===id),primary=id===form.repo
+    // Keep pins and exclusions when correcting a code role. A tests-only
+    // folder still requires an explicit removal before it can supply code.
+    const editable=item&&type&&type!=='test'
     return h('div',{key:id,style:{marginBlock:8}},
-      h('div',{style:{overflowWrap:'anywhere'}},(primary?'主仓 · ':'')+(roles[type]||'默认')+' · '+(item?.path||'目录已失效')),
+      h('div',{style:{overflowWrap:'anywhere'}},(primary?'主仓 · ':'')+(editable?'':(roles[type]||'默认')+' · ')+(item?.path||'目录已失效')),
+      editable&&h('select',{'aria-label':'修改目录用途 · '+item.name,value:type,disabled:busy,
+        style:{width:'auto',marginRight:8},onChange:e=>{
+          change({repos:form.repos.map(x=>x.id===id?{...x,role:e.target.value}:x)})
+          list(null)
+        }},...Object.entries(roles).filter(([role])=>role!=='test').map(([role,label])=>h('option',{key:role,value:role},label))),
       item&&btn('选择文件',()=>run('files',{repo:id,role:type||''},result=>{list({...result,repo:id,name:item.name});show(40)}),'at9-link',busy),
       type&&btn('取消绑定',()=>remove(id),'at9-link',busy))
   }
@@ -101,7 +109,7 @@ function WorkspaceResources({sid,data,onSaved}){
       box('at9-actions',btn(dirty?'放弃更改并刷新':'刷新',reload,'at9-link',busy)),
       error&&box('at9-error',error),busy&&span('at9-subtle','正在处理…'),
       form&&box('at-qa at26-fields',
-        span('at9-subtle','主仓沿用当前会话设置。额外仓库按工作区共享，选择测试用例仓后只读分析，不运行仓内脚本。'),
+        span('at9-subtle','主仓沿用当前会话设置。额外仓库按工作区共享。前后端在同一目录时选「全栈」，按模块识别。测试用例仓只读分析，不运行仓内脚本。'),
         h('article',{className:'at53-location'},
           h('strong',{},'代码与用例仓库'),
           !form.repos.some(x=>x.id===form.repo)&&folderRow(form.repo),

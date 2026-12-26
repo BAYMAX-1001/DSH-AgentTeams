@@ -1,8 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {relative} from 'node:path'
 import {address,checkedImages} from './flow.js'
-import {checkedFileName} from './files.js'
-import {access,gate,signature} from './policy.js'
+import {checkedFileName,upload} from './files.js'
+import {access,gate,signature,veto} from './policy.js'
 import {mainModel} from './group-model.js'
 import {teamPresetId} from './presets.js'
 import {acceptanceIntent,requestAcceptance} from './acceptance-mention.js'
@@ -289,6 +289,49 @@ export class SessionBridge {
     return receipt
   }
 
+  // A user's command is the only source of supplementary file references.
+  // A plain control RPC, model text, paths or synthetic JSON cannot introduce
+  // uploads. Verify before reading and again inside the transaction.
+  async supplement(sid,session,team,p,attachments,signal){
+    need(p.op==='supplement'&&p.session===sid&&p.team===team&&p.confirmed===true&&p.member&&p.version&&attachments.length,denied)
+    const control=this.room.group.control
+    const route=await this.room.workspace.checkSource(sid)
+    const fresh=await this.check(sid,team)
+    need(fresh.session===session&&route?.kind==='team'&&route.team===team&&route.bindingId===p.bindingId,denied)
+    const request=field(p.requestId,180)
+    const refs=attachments.map(({type,attachment})=>({type,attachment}))
+    const stamp=createHash('sha256').update(JSON.stringify([sid,p.bindingId,team,p.thread,p.run,p.member,p.version,p.text,refs])).digest('hex')
+    const prior=this.db.get('SELECT note,stamp FROM group_note_media WHERE session=? AND request=?',sid,request)
+    if(prior){
+      need(prior.stamp===stamp,'该补充编号已经使用，请核对原任务。')
+      return {run:p.run,thread:p.thread,member:p.member,noteId:prior.note}
+    }
+    const {row,snap}=control.validate(p,session)
+    const actor=snap.agents.find(a=>a.id===row.member)
+    const image=refs.some(a=>a.type==='image'),file=refs.some(a=>a.type==='file')
+    const original=this.db.detail(row.thread).snapshot
+    const before=original.agents.find(a=>a.id===row.member)
+    need(actor?.enabled&&before&&signature(snap,actor)===signature(original,before)&&refs.every(a=>a.attachment?.attachmentId),denied)
+    need(!image||!veto(actor,'read_image',{}),actor.name+' 未获读图权限')
+    need(!file||!veto(actor,'read',{}),actor.name+' 未获文件读取权限')
+    if(image)need(modelRoute(actor,await this.room.runtime.catalog()).image,actor.name+' 的模型不支持图片，请保留草稿并更换目标。')
+    const parts=await readAttachments(this.ctx.get?.('attachments'),attachments,signal)
+    if(parts.image)checkedImages(parts.image)
+    const filename=parts.file&&checkedFileName(parts.file)
+    signal?.throwIfAborted()
+    const list=refs.map(a=>a.attachment.name||'图片').join('、')
+    const text=field(p.text,4000)
+    return control.intervene({...p,text},session,note=>{
+      need(!this.room.closing&&this.ctx.agents.get(sid)?.session===session,denied)
+      // A restricted member can read only files under this task's root.
+      // Keep the path out of the public note and never overwrite a prior upload.
+      const filePath=filename&&upload(this.db,{id:row.thread,snap},{...parts.file,
+        name:'note-'+note.slice(0,12)+'-'+filename.slice(-128)})
+      this.db.sql('INSERT INTO group_note_media VALUES(?,?,?,?,?)',note,sid,request,stamp,
+        JSON.stringify({images:refs.filter(a=>a.type==='image'),filePath}))
+    },'补充附件（仅本次分工）'+list)
+  }
+
   async post(id,p,invocation){
     const sessionId=field(id,128)
     const route=this.room.workspace.route(sessionId)
@@ -406,6 +449,11 @@ export class SessionBridge {
           const value=field(rawInput,20000)
           const p=value.startsWith('{')?JSON.parse(value):{text:value}
           need(p&&typeof p.text==='string'&&!p.mode,'请用 @ 点名一位团队成员')
+          if(p.op==='supplement'){
+            need(!source||source.kind==='user',denied)
+            const result=await this.supplement(session.id,session,team,p,attachments,signal)
+            return {kind:'success',text:JSON.stringify(result)}
+          }
           const result=await this.post(session.id,p,{team,commandId,attachments,signal,userCommand:!source||source.kind==='user'})
           // Only DSH-admitted references belong in the command receipt, never image bytes.
           const pictures=attachments.filter(a=>a.type==='image').map(a=>a.attachment)

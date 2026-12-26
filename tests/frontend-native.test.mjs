@@ -188,6 +188,32 @@ test('native @ task selection keeps the draft editable, pins A despite B, and fa
   assert.deepEqual(f.calls.filter(p=>p.action==='groupControl'),[{action:'groupControl',op:'supplement',
     session:sid,team:'a',bindingId:'bind1',member:'writer',thread:'thread-A',run:'A',version:'v-A',
     text:'已有草稿，再补一句',confirmed:true}])
+  // An upload must use the host command. A failed reply preserves both
+  // the original draft and recipient and retries with the same request ID.
+  const file={type:'file',receiptId:'file-receipt'}
+  const draftBefore=input.draft
+  input.attachmentIds=['uploaded']
+  ctx.conversation.resolveDraftAttachments=ids=>ids.map(id=>({id,kind:'file'}))
+  const old=f.command.outcome
+  f.command.outcome={kind:'error',text:'文件未就绪'}
+  await assert.rejects(fixed.submit('附件核对',sessionContext,[file]),/文件未就绪/)
+  assert.equal(input.draft,draftBefore)
+  assert.deepEqual(input.attachmentIds,['uploaded'])
+  assert.equal(input.claim,fixed)
+  const parse=args=>JSON.parse(args[1].slice(args[1].indexOf('{')))
+  const attempt=remote.shift()
+  assert.deepEqual(attempt[2],[file])
+  const payload=parse(attempt)
+  assert.equal(payload.op,'supplement')
+  assert.equal(payload.run,'A')
+  assert.ok(payload.requestId&&!payload.file&&!payload.attachments)
+  f.command.outcome={kind:'success',text:JSON.stringify({run:'A',thread:'thread-A',member:'writer',noteId:'safe'})}
+  assert.equal((await fixed.submit('附件核对',sessionContext,[file])).kind,'success')
+  assert.deepEqual(parse(remote.shift()),payload)
+  const hidden=f.slot('conversation.chat.commandview:agentteams-mention',{node:{...f.command,args:JSON.stringify(payload)}})
+  assert.equal(hidden.scope.text,'')
+  f.command.outcome=old
+  input.attachmentIds=[]
   const restore=f.triggerSources.get('agentteams-supplement')
   assert.equal(restore.trigger,'/')
   assert.equal(await restore.matchEnter({sessionId:sid},'/goal 普通命令'),undefined)

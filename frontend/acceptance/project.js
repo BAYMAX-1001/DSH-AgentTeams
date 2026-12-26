@@ -32,7 +32,7 @@ function QaProject({sid,data,id}){
       const related=row.question&&ids.includes(row.question)
       if(row.question&&!related)continue
       const relevant=terms.some(t=>row.name.toLowerCase().includes(t))
-      const repo=row.group==='代码仓库'||/^(前端|后端|测试用例)仓 · /.test(row.group)
+      const repo=row.group==='代码仓库'||/^(前端|后端|全栈|测试用例)仓 · /.test(row.group)
       if(!row.pinned&&!related&&(!repo||!row.suggested||info.questions.length>1&&!relevant))continue
       const key=row.group+'/'+row.name
       if(row.ordinal&&seen.has(key)&&!row.pinned)continue
@@ -221,7 +221,7 @@ function QaProject({sid,data,id}){
     row('repo','代码仓库',v.repo?.name||v.repo?.path,v.repo?.path,!v.repo?'请选择可读取的本地仓库，保存后重新识别。':''),
     showPart('repo')&&detail('repo',
       h('details',{open:!v.repo||section==='repo'||undefined},h('summary',null,'仓库与项目资源 · '+(v.repo?.path||'请选择代码仓库')),
-        ...v.repos.map(x=>box('at9-subtle',({frontend:'前端',backend:'后端',test:'用例仓'})[x.role]+' · '+x.name)),
+        ...v.repos.map(x=>box('at9-subtle',({frontend:'前端',backend:'后端',fullstack:'全栈',test:'用例仓'})[x.role]+' · '+x.name)),
         h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team}}),
         h(WorkspaceResources,{sid,data,onSaved:()=>{mark(true);changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}}))),
     box('at89-row',h('b',null,'验收资料'),box('at89-value',summary,

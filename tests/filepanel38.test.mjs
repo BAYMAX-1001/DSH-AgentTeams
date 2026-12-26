@@ -234,6 +234,38 @@ test('context menu offers applications for verified originals and revalidates on
   assert.equal((await f.gesture()).items.some(i=>i.id==='openWith'||i.id==='path'),false)
 })
 
+test('SQL source can be previewed and opened only through a verified original or a saved .sql copy',async t=>{
+  const filename='迁移.SQL',text='SELECT 1 AS n;'
+  const path='C:\\Files\\'+filename,relativePath='deliverables/'+filename
+  const payload=file(filename,text)
+  let loc={path,relativePath}
+  const f=fixture(t,{payload,path,original:()=>loc,desktop:true})
+  const menu=await f.gesture()
+  const item=id=>menu.items.find(i=>i.id===id)
+  item('preview').run()
+  assert.equal(f.tabs[0].params.mode,'source')
+  const {panel}=await f.show()
+  assert.equal(panel.find('pre').label,text)
+  await item('copy').run()
+  await item('relative').run()
+  assert.deepEqual(f.clipboard,[text,relativePath])
+  assert.deepEqual(f.events,[])
+  await item('openWith').children[1].run()
+  await item('reveal').run()
+  assert.deepEqual(f.events.map(e=>({...e})),[{path,application:'editor-id'},{path,action:'reveal'}])
+  loc={path:path+'.exe',relativePath}
+  await item('openWith').children[1].run()
+  assert.equal(f.events.length,2)
+  assert.ok(!(await f.gesture()).items.some(i=>i.id==='openWith'||i.id==='reveal'))
+  const copy=fixture(t,{payload,path:'C:\\Saved\\报告.sql',desktop:true})
+  await copy.gesture().items.find(i=>i.id==='saveAs').run()
+  copy.card.render()
+  assert.ok(copy.gesture().items.some(i=>i.id==='openWith'))
+  const renamed=fixture(t,{payload,path:'C:\\Saved\\报告.sql.cmd',desktop:true})
+  await renamed.gesture().items.find(i=>i.id==='saveAs').run()
+  renamed.card.render()
+  assert.ok(!renamed.gesture().items.some(i=>i.id==='openWith'))
+})
 test('native context menu supports pointer and keyboard, preview controls and save receipts',async t=>{
   const f=fixture(t,{desktop:true})
   const menu=f.gesture()

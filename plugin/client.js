@@ -1969,7 +1969,12 @@ window.__ModuleLoader__.load({
       .at97-doc-name{display:flex;min-width:0;align-items:baseline}
       .at97-suffix{color:var(--at9-sea);flex:none;font-weight:550}
       .at46-name .at9-count{flex:none}
-      .at82-baseline{overflow-wrap:anywhere}
+      .at82-baseline,.at98-origin,.at98-links{overflow-wrap:anywhere}
+      .at98-links{font-size:12px;min-width:0}
+      .at98-links summary{color:var(--at9-sea);cursor:pointer}
+      .at98-links[open] summary{margin-bottom:5px}
+      .at98-links select{min-width:0;width:100%;font-size:13px}
+      .at9 .at98-links button.at9-link{text-align:start;white-space:normal;overflow-wrap:anywhere}
       .at46-center .at46-selected{padding:0 2px 6px}
       .at46-center .at46-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px}
       .at9 .at46-actions .at9-link{font-size:13px;white-space:nowrap}
@@ -4346,16 +4351,17 @@ window.__ModuleLoader__.load({
         const tag=supplementTag.exec(token)
         if(!tag)return
         const a=data?.members?.find(a=>a.name===tag[1])
-        return {name:'agentteams-'+(a?.id||'')+':expired',token:tag[0]+' ',hint:reselect,
+        return {name:'agentteams-'+(a?.id||'')+':expired',attachments:true,token:tag[0]+' ',hint:reselect,
           async submit(){throw Error(reselect)}}
       }
       const supplementClaim=(sid,data,member,p)=>{
         const {bindingId,team}=data,{run,thread}=p,version=p.receipt.version
         const name='agentteams-'+member.id+':'+run+':'+version
-        let submitting=false
-        return {name,token:'/补充@'+member.name+'〔#'+run.slice(0,8)+'〕 ',hint:'补充原任务要求，限 4000 字',
+        let submitting=false,retry
+        return {name,attachments:true,token:'/补充@'+member.name+'〔#'+run.slice(0,8)+'〕 ',hint:'补充原任务要求，限 4000 字',
           async submit(args,actx,attachments=[]){
-            const live=latest(sid),state=facade(sid)?.state.getSnapshot(),text=args.trim()
+            const live=latest(sid),state=facade(sid)?.state.getSnapshot()
+            let text=args.trim()
             const binding=ctx.sessions.binding(sid),host=binding?.session?.getSnapshot()
             const project=live?.projects?.find(x=>x.run===run&&x.thread===thread&&x.member===member.id)
             if(submitting||state?.claim?.name!==name||binding?.ctx!==actx||host&&(host.sessionId!==sid||host.removed||host.subagent)||
@@ -4364,16 +4370,38 @@ window.__ModuleLoader__.load({
               project?.execution?.task===null||live.group?.some(m=>m.kind==='user'&&m.run===run&&m.deleted)||
               project?.receipt?.version!==version||!project?.receipt?.actions?.includes('supplement'))
               throw Error(reselect)
+            if(attachments.length!==(state.attachmentIds?.length||0)||!validTopicMedia79(state)||
+              state.occurrences?.some(o=>!isPicture(o))||state.quotes?.length||facade(sid)?.draftSnapshot?.quotes?.length)
+              throw Error('请检查附件是否有效，移除其他引用后再补充。')
+            if(state.occurrences?.some(isPicture)){
+              const images=ctx.conversation.resolveDraftAttachments(state.attachmentIds).filter(a=>a.kind==='image')
+              text=pictureCommand(text,state,images)
+            }
+            if(!text&&attachments.length)text='请结合补充的附件核对原要求。'
             if(!text||text.length>4000)throw Error('请填写 4000 字以内的补充要求。')
-            if(attachments.length||state.attachmentIds?.length||state.occurrences?.length||state.quotes?.length)
-              throw Error('原任务仅接收文字。要发送附件或引用，请先切换到「另开一单」。')
             if(live.members.some(a=>text.includes('@'+a.name)||text.includes('＠'+a.name)))
               throw Error('补充只发给所选任务。需要多人分工时，请切换到「另开一单」。')
             submitting=true
             try{
-              const result=await api('groupControl',{op:'supplement',session:sid,team,bindingId,member:member.id,
-                thread,run,version,text,confirmed:true})
-              if(!result.noteId||result.member!==member.id||result.thread!==thread||result.run!==run)
+              const body={op:'supplement',session:sid,team,bindingId,member:member.id,thread,run,version,text,confirmed:true}
+              let result
+              if(attachments.length){
+                // Only a DSH command can admit actual file uploads. The group
+                // control API cannot accept client-provided paths or references.
+                const pictures=attachments.filter(a=>a.type==='image')
+                if(attachments.some(a=>!['image','file'].includes(a.type))||attachments.length-pictures.length>1||
+                  pictures.length>8)
+                  throw Error('补充每次最多 8 张图片（共 6 MB）和一个文件。')
+                const ids=JSON.stringify(state.attachmentIds)
+                if(!retry||retry.ids!==ids||retry.text!==text)retry={id:newMessageId(),ids,text}
+                const command='/'+mentionCommand+' '+JSON.stringify({...body,requestId:retry.id})
+                const response=await ctx.remote.commands.execute(sid,command,attachments)
+                if(!response?.ok)throw Error(response?.error?.message||'补充未确认，请核对原任务。')
+                const outcome=response.value?.result
+                if(outcome?.kind!=='success')throw Error(outcome?.text||'补充未确认，请核对原任务。')
+                result=parseObject(outcome.text)
+              }else result=await api('groupControl',body)
+              if(!result?.noteId||result.member!==member.id||result.thread!==thread||result.run!==run)
                 throw Error('未能确认补充是否送达，请先核对原任务记录。')
               return {kind:'success',text:'已加入 '+member.name+' 的原任务，将在下一步处理。'}
             }finally{submitting=false;refresh(sid,true)}
@@ -4451,6 +4479,11 @@ window.__ModuleLoader__.load({
       const topicChips79=input=>(input?.occurrences||[]).filter(o=>o.source===issueSource79)
       const stale79='原任务已结束或会话已变化，请重新选择任务或独立提问。'
       const topicCache79=new WeakMap()
+      function validTopicMedia79(state){
+        if(!state.attachmentIds?.length)return true
+        const files=ctx.conversation?.resolveDraftAttachments?.(state.attachmentIds)
+        return files?.length===state.attachmentIds.length&&files.every(a=>['image','file'].includes(a.kind))
+      }
       function topics79(sid,data){
         if(!data||data.sessionId!==sid||data.kind!=='team'||!data.bindingId||!data.active||data.pending||!mayPost(data))return []
         if(topicCache79.has(data))return topicCache79.get(data)
@@ -4511,8 +4544,8 @@ window.__ModuleLoader__.load({
           if(decode79(prior[0].ref)[5]&&state.draft[prior[0].length]===' ')span.end++
           if(!input.insertText('',span))throw Error('草稿已变化，请重试。')
         }else{
-          if(anchor&&(state.attachmentIds?.length||state.occurrences?.some(o=>o.source!==issueSource79)||input.draftSnapshot?.quotes?.length))
-            throw Error('补充原问题只接收文字。附件或引用可独立提问。')
+          if(anchor&&(!validTopicMedia79(state)||state.occurrences?.some(o=>o.source!==issueSource79&&!isPicture(o))||input.draftSnapshot?.quotes?.length))
+            throw Error('请检查附件是否有效，移除其他引用后再补充。')
           // The native editor inserts a separator only if the draft doesn't
           // already start with one. Remember which space we own on removal.
           const separator=prior.length?decode79(prior[0].ref)[5]||'':state.draft.startsWith(' ')?'':' '
@@ -4541,10 +4574,11 @@ window.__ModuleLoader__.load({
           if(/^(?:[/@＠]|【追加 #)/u.test(text))throw Error('点名或发送命令前，请先取消输入框的任务关联。')
           if(!pick.key)return '新问题：'
           const prefix='【追加 #'+pick.code+'】'
-          if(state.attachmentIds?.length||state.occurrences.length>1||input.draftSnapshot?.quotes?.length||
-            body.includes('\n\n')||prefix.length+body.length>2000)throw Error('关联补充仅支持简短的纯文字。请移除空行、附件和其他引用，过长内容可拆开发送或改为独立提问。')
+          if(!validTopicMedia79(state)||state.occurrences.some(o=>o.source!==issueSource79&&!isPicture(o))||input.draftSnapshot?.quotes?.length)
+            throw Error('请检查附件是否有效，移除其他引用后再补充。')
+          if(body.includes('\n\n')||prefix.length+body.length>2000)throw Error('请移除空行，过长内容可拆开发送或改为独立提问。')
           if(/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u.test(text))throw Error('内容要求另开问题，请先切换为独立提问。')
-          return prefix
+          return !text?prefix+' 请核对补充的附件。':prefix
         }
       }
       registerSource('topic79',{trigger:'@',name:issueSource79,showGroupTitle:false,
@@ -5258,7 +5292,10 @@ window.__ModuleLoader__.load({
           const group=folders.get(key)
           group.time=Math.max(group.time,item.time||0)
           if(!group.files.has(name))group.files.set(name,[])
-          group.files.get(name).push({...edition,folder:group.folder})
+          const before=job?.receipt?.op==='rework'?job.receipt.previousRun:job?.execution?.followupOf
+          const review=before&&index.runs.get(before)?.execution?.leaderReview
+          const revisionOf=trusted&&before&&(job.receipt?.op==='rework'||review?.action==='rework'&&review.nextRun===item.run)
+          group.files.get(name).push({...edition,folder:group.folder,...revisionOf&&{revisionOf:before}})
         }
         const files=[...folders.values()].sort((a,b)=>b.time-a.time).flatMap(group=>[...group.files])
         archiveCache82.set(versions,{index,files})
@@ -5267,14 +5304,23 @@ window.__ModuleLoader__.load({
       // A publication is a view of an immutable attachment. Neither the filename
       // nor the ordinal used by DSH to authorise reads is changed here.
       const publicationCache97=new WeakMap()
+      // Only remove trailing revision notes. A business qualifier such as
+      // "手机版" or "演示版" is part of the title and must stay distinct.
+      function revision98(stem){
+        const suffix=stem.match(/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*(\d{1,6}(?:\.\d{1,6}){0,3})|第?\s*(\d{1,6}(?:\.\d{1,6}){0,3})\s*版|第([一二三四五六七八九十])版|初稿|修订[版稿]?|更新[版稿]|终稿|定稿|最终版|draft|revised|final)[)）]?$/iu)
+        if(!suffix?.index)return {base:stem}
+        const base=stem.slice(0,suffix.index).trimEnd()
+        const tag=suffix[1]||suffix[2]||(suffix[3]?String('一二三四五六七八九十'.indexOf(suffix[3])+1):undefined)
+        return {base,tag,marked:true}
+      }
       function publication97(name,request){
         const ext=name.match(/\.[^.]+$/)?.[0]||''
-        const stem=name.slice(0,name.length-ext.length)
-        const suffix=stem.match(/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*(\d{1,6}(?:\.\d{1,6}){0,3})|第?\s*(\d{1,6}(?:\.\d{1,6}){0,3})\s*版)[)）]?$/iu)
-        const base=suffix?.index?stem.slice(0,suffix.index).trimEnd():stem
-        const tag=suffix?.[1]||suffix?.[2]
-        const asked=/(?:生成|导出|输出|交付|写出|保存|提供|制作|整理|产出|create|export|generate|deliver|write)/i.test(request)
-        const explicit=asked&&request.toLowerCase().includes(name.toLowerCase())
+        const {base,tag,marked}=revision98(name.slice(0,name.length-ext.length))
+        const output=/(?:生成|导出|输出|交付|写出|保存|提供|制作|整理|产出|create|export|generate|deliver|write)/i
+        const asked=output.test(request),text=request.normalize('NFC').toLowerCase()
+        const at=text.lastIndexOf(name.toLowerCase()),tail=text.slice(at+name.length)
+        const explicit=at>=0&&!/[a-z0-9_.-]$/.test(text.slice(0,at))&&!/^[a-z0-9_-]/.test(tail)&&
+          (output.test(text.slice(0,at))||/^[”」’》）)\s]*(?:作为|列为|是)(?:本次|正式|最终)?交付/.test(tail))
         const artifact=/调试|运行日志|过程记录|原始响应|执行证据|临时文件|(?:^|[-_. ])(?:debug|logs?|trace|evidence|stdout|stderr|snapshot|tmp|temp|raw|dump|cache)(?:[-_. ]|$)/i.test(base)
         if(artifact&&!explicit)return
         const report=/报告|简报|测试结果|验收结果|report/i.test(base)
@@ -5282,31 +5328,90 @@ window.__ModuleLoader__.load({
         const design=/设计|架构|方案|原型|design|architecture/i.test(base)
         const docs=/需求|规格|接口文档|说明|手册|规范|清单|总结|指南|openapi|swagger|readme|requirements?|(?:^|[-_. ])prd$/i.test(base)
         const document=/^\.(?:md|markdown|mdown|mkdn?|docx?|pdf|pptx?|xlsx?|odt|ods|odp|rtf|feature)$/i.test(ext)
-        const structured=/^\.(?:txt|html?|csv|tsv|json|ya?ml|xml|drawio|xmind|svg)$/i.test(ext)
-        const format=asked&&ext.length>1&&request.toLowerCase().split(/[^a-z0-9]+/).includes(ext.slice(1).toLowerCase())
+        const structured=/^\.(?:txt|html?|csv|tsv|json|ya?ml|xml|drawio|xmind|svg|sql)$/i.test(ext)
+        const format=asked&&ext.length>1&&text.replace(/[a-z0-9_\u3400-\u9fff-]+\.[a-z0-9]+/g,' ').split(/[^a-z0-9]+/).includes(ext.slice(1).toLowerCase())
         if(!explicit&&!document&&!(structured&&(report||cases||design||docs||format)))return
-        return {name:base+ext,base,ext,tag,category:report?'报告':cases?'测试用例':design?'设计文档':explicit||format?'指定交付':'文档'}
+        const category=report?'报告':cases?'测试用例':design?'设计文档':/需求|规格|(?:^|[-_. ])prd$/i.test(base)?'需求文档':
+          /手册|指南|使用说明/.test(base)?'使用说明':explicit||format?'指定交付':'文档'
+        // Match exact subjects, not substrings or similarity scores. Only aliases
+        // with a revision marker or an explicit rework link can join below.
+        const topic=base.toLowerCase().replace(/(?<=[\u3400-\u9fff])[ _-]+(?=[\u3400-\u9fff])/gu,'')
+          .replace(/(设计|需求)(?:说明书?|文档)$/u,'$1').replace(/测试用例集$/u,'测试用例')
+        return {name:base+ext,base,ext,tag,category,topic,marked}
       }
-      function formalArchive97(archive){
-        if(publicationCache97.has(archive))return publicationCache97.get(archive)
-        const files=new Map()
+      function canLink98(a,b){
+        return a?.id&&b?.id&&a.id!==b.id&&a.folder.key===b.folder.key&&a.ext&&
+          a.ext.toLowerCase()===b.ext.toLowerCase()&&a.category===b.category
+      }
+      function formalArchive97(archive,links){
+        const cache=publicationCache97.get(archive)
+        if(cache&&cache.links===links)return cache.result
+        const files=new Map(),subjects=new Map(),byId=new Map()
         for(const [name,items] of archive){
           const {folder}=items[0]
           const info=publication97(name,folder.title)
           if(!info)continue
           const key=JSON.stringify([folder.key,info.name])
+          const subject=JSON.stringify([folder.key,info.ext.toLowerCase(),info.category,info.topic])
           for(const entry of items){
             if(entry.item.mine)continue
-            if(!files.has(key))files.set(key,[info.name,[]])
-            files.get(key)[1].push({...entry,category:info.category,tag:info.tag})
+            if(!files.has(key)){
+              files.set(key,[])
+              if(!subjects.has(subject))subjects.set(subject,[])
+              subjects.get(subject).push(files.get(key))
+            }
+            const list=files.get(key)
+            const v={...entry,category:info.category,tag:info.tag,ext:info.ext,series:info.name,marked:info.marked}
+            list.push(v)
+            if(v.id)byId.set(v.id,list)
           }
         }
-        const result=[...files.values()]
-        for(const [name,list] of result){
+        const join=(from,to,why)=>{
+          for(const v of from){
+            v.association=why
+            to.push(v)
+            if(v.id)byId.set(v.id,to)
+          }
+          from.length=0
+        }
+        for(const groups of subjects.values()){
+          if(groups.length<2)continue
+          const unmarked=groups.filter(list=>list.some(v=>!v.marked))
+          const owners=new Map()
+          // Two different titles handed in together may be independent documents.
+          let ambiguous=false
+          for(const list of groups)for(const v of list){
+            if(!v.item.key)continue
+            if(owners.has(v.item.key)&&owners.get(v.item.key)!==list)ambiguous=true
+            owners.set(v.item.key,list)
+          }
+          if(ambiguous)continue
+          const revised=groups.length===2&&groups.some((list,i)=>list.some(v=>v.revisionOf&&groups[1-i].some(other=>other.item.run===v.revisionOf)))
+          if(!revised&&unmarked.length>1)continue
+          const target=unmarked[0]||groups[0]
+          for(const list of groups)if(list!==target)join(list,target,revised?'原分工返工':'同一主题的修订稿')
+        }
+        // Manual links only reference two real immutable editions. Revalidate
+        // both on every new snapshot, never reattach by filename after withdrawal.
+        for(const pair of links||[]){
+          if(!Array.isArray(pair)||pair.length!==2)continue
+          const from=byId.get(pair[0]),to=byId.get(pair[1])
+          if(!from||!to||from===to||!canLink98(from[0],to[0]))continue
+          join(from,to,'手动关联')
+        }
+        const result=[]
+        for(const list of files.values()){
+          if(!list.length)continue
+          const name=list[0].series
+          result.push([name,list])
           const ext=name.match(/\.[^.]+$/)?.[0]||'',base=name.slice(0,name.length-ext.length)
           // Distinct filenames can carry explicit revisions. Feed time breaks
           // ties across names. Repeated exports of one revision stay distinct.
-          list.sort((a,b)=>a.item.time-b.item.time||a.f.ordinal-b.f.ordinal||a.f.index-b.f.index)
+          // Within a single batch keep a manually nominated original before
+          // its appended revisions. Host attachment indices can be alphabetical.
+          const seriesOrder=links?.length?new Map(list.map((v,i)=>[v.series,i])):null
+          list.sort((a,b)=>a.item.time-b.item.time||(seriesOrder&&seriesOrder.get(a.series)-seriesOrder.get(b.series))||
+            a.f.ordinal-b.f.ordinal||a.f.index-b.f.index)
           const reserved=new Set(list.map(v=>v.tag).filter(Boolean)),used=new Map()
           let next=1
           for(const v of list){
@@ -5319,10 +5424,10 @@ window.__ModuleLoader__.load({
           }
           list.reverse()
         }
-        publicationCache97.set(archive,result)
+        publicationCache97.set(archive,{links,result})
         return result
       }
-      const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息',request:'原需求'}
+      const searchFields46={auto:'智能匹配',file:'文件名',category:'交付类型',author:'成员',message:'原消息',request:'原需求'}
       function filterDeliveries46(all,query='',filter='all',field='auto'){
         const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(test)])
           .filter(([,list])=>list.length)
@@ -5344,11 +5449,12 @@ window.__ModuleLoader__.load({
           return words.every(word=>text.includes(word))
         }
         // A single reply may name every file in the batch.
-        for(const key of field==='auto'?['file','author','message','request']:[field]){
+        for(const key of field==='auto'?['file','category','author','message','request']:[field]){
           const found=key==='file'?all.flatMap(([name,list])=>{
             const hits=matches(name)?list:list.filter(v=>matches(v.displayName)||matches(v.f.name))
             return hits.length?[[name,hits]]:[]
           }):
+            key==='category'?byEdition(all,v=>matches(v.category)):
             byEdition(all,({item,folder})=>matches(key==='author'?item.name:key==='request'?folder?.title:item.text))
           if(found.length)return {groups:category(found),matched:key}
         }
@@ -5384,7 +5490,7 @@ window.__ModuleLoader__.load({
       }
       // Resolve both identities in the same live request before and after the
       // asynchronous reads. A withdrawn edition must never fall back to another.
-      async function compareEditions82(scope,base,target,signal){
+      async function compareEditions82(scope,base,target,signal,links){
         const editions=[base,target],limit=262144
         const validate=()=>{
           const data=latest(scope.sid)
@@ -5392,7 +5498,7 @@ window.__ModuleLoader__.load({
             !scope43(scope.sid,data)||!editions.every(({f})=>matchDelivery(data,{...f,...scope,owner:f.key,revision:f.version})))
             throw Error('附件已失效或会话已切换，请重新选择。')
           const files=deliveryArchive82(data,teamRounds37(data))
-          const archive=target.displayName?formalArchive97(files):files
+          const archive=target.displayName?formalArchive97(files,links):files
           if(base.id===target.id||!archive.some(([,list])=>list[0].folder.key===target.folder.key&&
             editions.every(v=>list.some(entry=>entry.id===v.id))))
             throw Error('文件归属已变化，请重新选择同一需求的版本。')
@@ -5410,18 +5516,18 @@ window.__ModuleLoader__.load({
         if(!diff.added&&!diff.removed)return {notice:files[0].raw===files[1].raw?'两版内容相同。':'仅换行格式或 UTF-8 字节顺序标记有变化。'}
         return diff
       }
-      function DeliveryDiff82({scope,base,target}){
+      function DeliveryDiff82({scope,base,target,links}){
         const [result,setResult]=useState(null),[attempt,retry]=useState(0)
         onLayout(()=>{
           const request=new AbortController()
-          compareEditions82(scope,base,target,request.signal).then(value=>{
+          compareEditions82(scope,base,target,request.signal,links).then(value=>{
             if(!request.signal.aborted)setResult(value)
           }).catch(e=>{
             if(!request.signal.aborted)setResult({error:e.message||'暂时无法读取附件。'})
             request.abort()
           })
           return ()=>request.abort()
-        },[attempt])
+        },[attempt,links])
         if(result?.error)return h('div',{className:'at9-error',role:'alert'},result.error,
           btn('重试',()=>{setResult(null);retry(attempt+1)},'at9-link'))
         if(!result||result.notice)return h('div',{className:'at9-subtle',role:'status'},result?.notice||'正在读取两个版本…')
@@ -5433,6 +5539,44 @@ window.__ModuleLoader__.load({
               h('span',null,(remove?'−':'+')+number),h('code',null,text||'↵')))),
           lines.length<added+removed&&box('at9-subtle','仅显示前 '+lines.length+' 行变化。'))
       }
+      // Save just opaque edition IDs within one live room binding. A link can
+      // change the display and comparison group only, never an attachment route.
+      function useLinks98(scope){
+        const key='agentteams.delivery98.'+scope
+        const read=()=>{
+          let links
+          try{links=JSON.parse(localStorage.getItem(key))}catch{}
+          return {key,links:Array.isArray(links)?links.filter(v=>Array.isArray(v)&&v.length===2&&v.every(id=>typeof id==='string')):[]}
+        }
+        const [state,set]=useState(read)
+        const current=state.key===key?state:read()
+        const save=links=>{
+          const next={key,links}
+          try{
+            if(links.length)localStorage.setItem(key,JSON.stringify(links))
+            else localStorage.removeItem(key)
+          }catch{next.temporary=true}
+          set(next)
+        }
+        return {...current,save}
+      }
+      function VersionLinks98({choice,list,all,links,change}){
+        const [target,select]=useState('')
+        const editions=new Map(list.map(v=>[v.id,v]))
+        const active=links.filter(([a,b])=>editions.has(a)&&editions.has(b))
+        const candidates=all.filter(([,vs])=>vs!==list&&canLink98(choice,vs[0]))
+        if(!active.length&&!candidates.length)return null
+        const candidate=candidates.find(([,vs])=>vs[0].id===target)
+        return h('details',{className:'at98-links'},
+          h('summary',null,'关联改名版本'+(active.length?' · 已关联 '+active.length+' 次':'')),
+          box('at26-fields',
+            box('at9-subtle','仅合并本需求下同类、同格式文件的版本列表，原件保留。关联保存在本浏览器。'),
+            candidates.length>0&&opts([['','选择原文档'],...candidates.map(([name,vs])=>[vs[0].id,name+' · '+vs.length+' 版'])],
+              candidate?target:'',select,'选择要关联的原文档'),
+            candidate&&btn('将本组 '+list.length+' 版并入「'+candidate[0]+'」',()=>change([...links,[choice.id,target]]),'at9-link'),
+            ...active.map(pair=>h('button',{type:'button',className:'at9-link',key:JSON.stringify(pair),
+              onClick:()=>change(links.filter(p=>p!==pair))},'解除关联 · '+editions.get(pair[0]).f.name+' 与 '+editions.get(pair[1]).f.name))))
+      }
       function DeliveryCenter({sid,data}){
         // Opening the host preview unmounts the team pane. Keep only the
         // selection and filters in this live room, never the fetched bytes.
@@ -5442,10 +5586,11 @@ window.__ModuleLoader__.load({
         const [field,setField]=useState(initial?.field||'auto'),[status,setStatus]=useState(initial?.status||'all')
         const [attachments,setAttachments]=useState(!!initial?.attachments)
         onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status,attachments}},[view,open,query,filter,field,picked,take,status,attachments])
-        if(!scope43(sid,data))return null
+        const bound=scope43(sid,data),{links,save,temporary}=useLinks98(bound)
+        if(!bound)return null
         const scope={sid,team:data.team,bindingId:data.bindingId}
         const archive=deliveryArchive82(data,teamRounds37(data))
-        const all=attachments?archive:formalArchive97(archive)
+        const all=attachments?archive:formalArchive97(archive,links)
         const filtered=!!query.trim()||filter!=='all'||status!=='all'
         const visible=status==='all'?all:all.filter(([,list])=>list[0].folder.closed===(status==='closed'))
         const {groups,matched}=filterDeliveries46(visible,query,filter,field)
@@ -5470,6 +5615,16 @@ window.__ModuleLoader__.load({
           const compare=()=>select({...picked,base:comparing?null:(list[list.indexOf(choice)+1]||list[0]).id})
           const option=v=>[v.id,label(v)]
           const description=v=>box('at9-subtle',bytes(v.f.bytes)+' · '+(v.f.mediaType||v.f.name.split('.').pop())+' · '+roundExcerpt37(messageText(v.item)))
+          const relink=next=>{
+            if(!choice||scope43(sid,latest(sid))!==bound)return
+            const updated=formalArchive97(archive,next)
+            const row=updated.find(([,items])=>items.some(v=>v.id===choice.id))
+            if(!row)return
+            save(next)
+            if(filter==='many'&&row[1].length===1)show('all')
+            more(Math.max(take,updated.indexOf(row)+1))
+            select({key:fileKey(row),id:choice.id})
+          }
           const change=base&&f.bytes-base.f.bytes
           return h('div',{key,className:'at46-file'},
             h('button',{type:'button',className:'at9-link at9-row at46-name','aria-expanded':expanded,title:shown,
@@ -5483,8 +5638,11 @@ window.__ModuleLoader__.load({
               comparing&&h('strong',null,'目标版本'),
               versions.length>1||!choice?opts([...(!choice?[['','选择版本']]:[]),...versions.map(option)],choice?.id||'',pick,'选择 '+name+' 的版本'):
                 box('at9-subtle',label(choice)),
+              choice&&choice.displayName&&box('at9-subtle at98-origin',choice.category+
+                (choice.association?' · '+choice.association:'')+(choice.f.name!==choice.displayName?' · 原件 '+choice.f.name:'')),
               choice&&description(choice),
               choice&&controls(choice,true),
+              choice&&!attachments&&!comparing&&h(VersionLinks98,{key:'links:'+choice.id,choice,list,all,links,change:relink}),
               choice&&(list.length>1||comparing)&&btn(comparing?'结束对比':'对比版本',compare,'at9-link at82-compare'),
               comparing&&box('at26-fields at82-baseline',
                 h('strong',null,'基准版本'),
@@ -5493,7 +5651,7 @@ window.__ModuleLoader__.load({
                   id=>select({...picked,base:id}),'选择 '+name+' 的基准版本'),
                 base&&description(base),base&&controls(base,false),
                 base&&box('at9-subtle',(attachments?'第 '+base.f.ordinal+' 版 → 第 '+f.ordinal+' 版':base.displayName+' → '+shown)+' · '+(change?(change>0?'增加 ':'减少 ')+bytes(Math.abs(change)):'大小相同')),
-                base&&h(DeliveryDiff82,{key:JSON.stringify([scope,base.f,f]),scope,base,target:choice}))))
+                base&&h(DeliveryDiff82,{key:JSON.stringify([scope,base.f,f]),scope,base,target:choice,links}))))
         }
         const folders=new Map()
         if(open)for(const row of groups.slice(0,take)){
@@ -5513,12 +5671,13 @@ window.__ModuleLoader__.load({
             archive.length>0&&box('at9-row at97-file-mode',
               h('strong',{className:'at9-fill'},attachments?'全部附件':'正式交付'),
               btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
+            temporary&&box('at9-subtle','浏览器未能保存版本关联，本次查看仍然有效。'),
             !all.length&&!filtered?box('at9-subtle',attachments?'暂无附件。':archive.length?'暂无正式交付。上传资料和过程文件可在全部附件中查看。':'暂无交付文档。'):
             h(React.Fragment,null,
               box('at46-search',
                 h('input',{type:'search','aria-label':'搜索共享文件',placeholder:field==='auto'?'搜索文件、成员或需求':'搜索'+searchFields46[field],value:query,
                   onChange:e=>{search(e.target.value);reset()}}),
-                opts(Object.entries(searchFields46),field,value=>{setField(value);reset()},'搜索范围')),
+                opts(Object.entries(searchFields46).filter(([id])=>!attachments||id!=='category'),field,value=>{setField(value);reset()},'搜索范围')),
               attachments&&box('at46-filters',...Object.entries({all:'全部',team:'团队交付',mine:'我上传的',many:'多版本'}).map(([id,label])=>
                 h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':filter===id,onClick:()=>{show(id);reset()}},label))),
               h('div',{className:'at46-filters at82-status',role:'group','aria-label':'按需求归档状态筛选'},
@@ -5642,7 +5801,7 @@ window.__ModuleLoader__.load({
           /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(path)||path.slice(2).includes(':')||
           path.split(/[\\/]/).some(p=>p==='.'||p==='..'))return
         const name=path.split(/[\\/]/).at(-1)
-        const ext=f.name.match(/\.(?:md|markdown|mkd|mkdn|mdown|txt|log|json|csv|tsv|pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i)?.[0]
+        const ext=f.name.match(/\.(?:md|markdown|mkd|mkdn|mdown|txt|log|sql|json|csv|tsv|pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i)?.[0]
         return ext&&name.toLowerCase().endsWith(ext.toLowerCase())?name:null
       }
       function applicationIcon(app){
@@ -6739,7 +6898,7 @@ window.__ModuleLoader__.load({
               proof.revision!==ack.revision||proof.version!==ack.version)throw Error('交付已变化，请重新核对。')
             const scope={session:sid,team:data.team,bindingId:data.bindingId,op,confirmed:true}
             if(op==='rework'){
-              if(!selected||ack.closed||draft.version!==selected.receipt.version||draft.proof!==ack.version||!draft.text.trim())
+              if(!selected||ack.closed&&!ack.automatic||draft.version!==selected.receipt.version||draft.proof!==ack.version||!draft.text.trim())
                 throw Error('请重新选择最新交付并填写修改意见。')
               await api('groupControl',{...scope,run:selected.run,thread:selected.thread,member:selected.member,version:draft.version,text:draft.text.trim()})
             }else await api('confirmDelivery',{...scope,anchor:round.anchor,version:ack.version,revision:ack.revision})
@@ -6749,11 +6908,11 @@ window.__ModuleLoader__.load({
         }
         const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,text:draft?.text||''})
         return box('at80-close',box('at80-row',
-          ack.closed?h('strong',null,'已确认归档'):h('strong',null,'待你验收'),
+          ack.automatic?h('strong',null,'已自动结束'):ack.closed?h('strong',null,'已确认归档'):h('strong',null,'待你验收'),
           ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
             !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
-          !ack.closed&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
-          draft&&!ack.closed&&box('at80-feedback',
+          (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
+          draft&&(!ack.closed||ack.automatic)&&box('at80-feedback',
             h('select',{'aria-label':'选择修改的交付',value:draft.run,disabled:busy,onChange:e=>choose(options.find(p=>p.run===e.target.value))},
               ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),
             h('textarea',{'aria-label':'修改意见',placeholder:'指出需要补充或调整的地方…',rows:3,maxLength:4000,value:draft.text,disabled:busy,onChange:e=>setDraft({...draft,text:e.target.value})}),
@@ -7052,6 +7211,11 @@ window.__ModuleLoader__.load({
             view.error?box('at9-error',view.error):!submitted&&box('at9-subtle',data?'此请求暂无进度记录，可在「测试与验收」查看历史报告。':'正在核对验收进度…'),
             progress&&progress.id===data.qaDraft?.id&&h(QaReviewSlot,{sid,id:progress.id}))
         }
+        // The intervention already appears under the selected member's work.
+        if(args?.op==='supplement'){
+          if(outcome?.kind==='success'&&receipt?.noteId)return null
+          return box('at9-subtle',outcome?.kind==='error'?outcome.text:'正在核对补充附件…')
+        }
         if(args?.thread||receipt?.task){
           // A supplementary message is an acknowledgement, not a synthetic
           // reply. Only display a personal answer after a separate new run.
@@ -7254,8 +7418,8 @@ window.__ModuleLoader__.load({
           const field=facade(sid),state=field?.state.getSnapshot()
           if(!field||state!==input||state.phase!=='claimed'||field.editor?.isComposing?.())
             return report('草稿已变更，请再选一次。')
-          if(row&&(state.attachmentIds?.length||state.occurrences?.length||state.quotes?.length))
-            return report('原任务仅接收文字。请先移除附件或引用，或另开一单。')
+          if(row&&(!validTopicMedia79(state)||state.occurrences?.some(o=>!isPicture(o))||state.quotes?.length||field.draftSnapshot?.quotes?.length))
+            return report('请检查附件是否有效，移除其他引用后再补充。')
           const next=row?supplementClaim(sid,data,member,row.p):claim(sid,data.team,member)
           if((row||run)&&!field.beginCommand(next,{start:0,end:1,draftRev:state.draftRev}))
             return report('未能切换任务，请核对输入内容后重试。')
@@ -7280,7 +7444,7 @@ window.__ModuleLoader__.load({
             !run&&span('at9-subtle',list&&active.length?'点选下方任务后再补充。':member.isLeader?'发到当前会话。':'发送会新建分工。')),
           run&&selected&&box('at42-target',h('b',null,'已选'),span('at9-ell at9-fill',selected.task),
             span('at9-state '+selected.p.status,selected.status),btn('查看任务',()=>openRun(sid,selected.p),'at9-link')),
-          run&&!expired&&box('at9-subtle','仅补充这项任务，下一步处理。限 4000 字，附件和多人分工请另开一单。'),
+          run&&!expired&&box('at9-subtle','仅补充所选分工。附件交给该成员，文字和文件名保留在团队记录中。最多 8 张图片（合计 6 MB）和 1 个文件（6 MB）。'),
           (issue||expired)&&h('div',{className:'at9-error',role:'alert'},issue||staleHint,' 不会自动改投。'),
           list&&box('at42-list',...active.map(order),
             past.length>0&&h('details',{open:!active.length||undefined},h('summary',null,'已结束或暂不可补充 · '+past.length),...past.map(order)),
@@ -7337,8 +7501,8 @@ window.__ModuleLoader__.load({
           const claimed=draft.phase==='claimed'&&draft.claim?.name==='agentteams-'+a.id
           if(!claimed&&(draft.phase!=='plain'||/^\s*[/@＠]/.test(draft.draft)))
             return report('请先处理当前命令或点名，再补充这项任务。')
-          if(draft.attachmentIds?.length||draft.occurrences?.length||draft.quotes?.length)
-            return report('原任务仅接收文字。请先移除附件或引用，或另开一单。')
+          if(!validTopicMedia79(draft)||draft.occurrences?.some(o=>!isPicture(o))||draft.quotes?.length||field.draftSnapshot?.quotes?.length)
+            return report('请检查附件是否有效，移除其他引用后再补充。')
           if(!field.beginCommand(supplementClaim(sid,data,a,p),{start:0,end:claimed?1:0,draftRev:draft.draftRev}))
             return report('未能选中任务，请核对草稿后重试。')
           close();expand(false);field.focus()
@@ -8048,6 +8212,7 @@ window.__ModuleLoader__.load({
         const allowed=useAccess?.('session/prompt')&&parts.topic79&&input.phase==='plain'
         const choices=topics79(sid,data),chip=topicChips79(input)[0]
         const current=chip&&resolve79(sid,data,chip.ref)
+        const attached=current?.key&&input.attachmentIds?.length>0
         const [menu,toggle]=useState(false),[error,report]=useState('')
         const pending=menu&&menu.rev!=null&&menu.rev===input.draftRev
         const visible=allowed&&(choices.length||chip||data.workflows?.some(w=>w.focus?.following))
@@ -8079,7 +8244,7 @@ window.__ModuleLoader__.load({
           t.status&&span('at79-state',t.status),current?.key===t.key&&glyph('check'))
         return h(React.Fragment,null,
           bar&&createPortal(h('div',{className:'at9 at-tools notranslate'},actions),bar),
-          (!bar||menu||chip&&!current||error)&&h('div',{className:'at79-scope',onKeyDown:e=>{
+          (!bar||menu||chip&&!current||attached||error)&&h('div',{className:'at79-scope',onKeyDown:e=>{
             if(e.key==='Escape'&&menu){e.stopPropagation();toggle(false);facade(sid)?.focus()}
           }},
             menu&&h('div',{className:'at79-choices',role:'group','aria-label':'选择关联任务'},
@@ -8087,6 +8252,7 @@ window.__ModuleLoader__.load({
                 btn('关闭',()=>toggle(false),'at9-link')),
               pending&&span('at9-subtle','选择后立即发送，关闭可继续编辑。'),
               choices.map(choice),choice({key:'',label:'作为独立问题'})),
+            attached&&box('at9-subtle','附件随原问题发给负责人。要直接交给成员，请选择具体分工补充。'),
             (!bar||chip&&!current)&&box('at79-row',!bar&&actions,chip&&!current&&span('at9-error',stale79)),
             error&&h('div',{className:'at9-error',role:'alert'},error)))
       }
@@ -8322,11 +8488,12 @@ window.__ModuleLoader__.load({
         const status=choosing?(f.choices?.length?'请选择要追加的问题':'原任务已结束或已变更，未追加，请重新选择任务'):
           f.regressionOnly&&f.kind==='cancel'?'已取消后续回归，保留已派发的修复':
           f.regressionOnly&&f.kind==='hold'?'已暂停后续回归，保留已派发的修复':
-          cancelled?'已撤销':f.state==='held'?'自动修复已暂停':
+          cancelled?'已撤销':f.state==='held'?(repair?'自动修复已暂停':'自动追查已暂停'):
+          f.state==='unmet'?'前提不成立，已跳过追查':f.state==='unknown'?'证据不足，已暂停追查':
           f.kind==='cancel'?'已取消后续自动修复':f.kind==='hold'?'自动修复已暂停':
           f.note?'补充要求 · '+(noteStatus[f.note]||'待核实'):
           test?'独立回归 · '+(test.status==='approval'?'待审批':test.receipt?.label||statusName(test.status)):
-          task?(f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
+          task?(f.kind==='investigate'?'只读核查':f.regressionCancelled?'已撤销回归，保留修复':f.regression?'修复后独立回归':'修复与验证')+' · '+(task.status==='approval'?'待审批':task.receipt?.label||statusName(task.status)):
           repair&&f.regressionCancelled&&!missed?'已登记 · 查明后修复，已撤销后续回归':
           repair&&f.regression&&!missed?'已登记 · 查明后修复，再交测试成员回归':
           missed?'修复尚未启动，请查看回复':repair?'已登记 · 查明后修复并验证':
@@ -8345,7 +8512,7 @@ window.__ModuleLoader__.load({
           test&&btn(test.status==='approval'?'处理回归审批':'查看回归',()=>openRun(sid,test),'at9-link'),
           f.restorable&&btn('恢复接续',()=>act('restore'),'at9-link',busy),
           f.canCancelRegression&&btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy),
-          (choosing||repair&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':'撤销自动修复',()=>act('cancel'),'at9-link',busy),
+          (choosing||(repair||f.impact)&&f.state==='pending'&&waiting)&&btn(choosing?'不追加':repair?'撤销自动修复':'撤销自动追查',()=>act('cancel'),'at9-link',busy),
           error&&span('at9-error',error))
       }
       const taskStates97={pending:'待推进',running:'执行中',review:'待负责人核对',waiting:'待你确认',blocked:'受阻',paused:'已暂停'}
@@ -8398,7 +8565,7 @@ window.__ModuleLoader__.load({
         const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
           blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
           plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
-        const label=item.delivery80?(item.delivery80.closed?'已确认归档':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+        const label=item.delivery80?(item.delivery80.automatic?'已完成':item.delivery80.closed?'已确认归档':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
           confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
         const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
           review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
@@ -11898,7 +12065,7 @@ window.__ModuleLoader__.load({
         const inFocus=qaPlan&&progress?.id===qaPlan
         const progressPlan=open&&progress&&data.canPost&&h(QaProgressPlan,{sid,data,key:progress.id,progress,focus:inFocus,nav})
         const controls=new Map((data.workControls||[]).map(row=>[row.anchor,row.mode]))
-        const outcome=new Map(chains.map(c=>[c,!c.workflow&&messages.get(c.source)?.delivery80?.closed?'已归档':chainOutcome(c,projects,controls)]))
+        const outcome=new Map(chains.map(c=>[c,!c.workflow&&messages.get(c.source)?.delivery80?.closed?(messages.get(c.source).delivery80.automatic?'已完成':'已归档'):chainOutcome(c,projects,controls)]))
         const active=chains.filter(c=>!outcome.get(c)&&(c.workflow?.focus?.following||c.workflow?.draft.length||c.workflow?.state==='active'||c.nodes.some(n=>currentRun(projects.get(n.run)?.status))))
         const match=selected&&chains.find(c=>c.nodes.some(n=>n.run===selected))
         const retained=chains.find(c=>c.key===pinned)
@@ -12232,6 +12399,7 @@ window.__ModuleLoader__.load({
         const entry=(label,reason,action='查看分工',attention=true)=>({p,label,reason,action,attention,alert})
         if(p.status==='approval')return entry('等待你的审批',p.waiting?.title||e?.approval||r?.label,'处理审批')
         if(review?.action==='ask')return entry('等待你补充',review.reason||'负责人有待确认的问题','查看追问')
+        if(p.summaryGap)return entry('汇总待核对',p.summaryGap,'查看交付')
         if(p.dispatchState==='failed')return entry('负责人汇总失败','请核对成员交付和负责人回复。','查看交付')
         if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
           quality.status==='failed'?'验收未通过':'等待你核验',quality.issues?.[0]||quality.issue||quality.label,'查看验收')
@@ -13081,7 +13249,7 @@ window.__ModuleLoader__.load({
         const [listing,display]=useState(null)
         const [files,list]=useState(null),[query,filter]=useState(''),[count,show]=useState(40)
         const sequence=useRef(0)
-        const roles={frontend:'前端',backend:'后端',test:'测试用例'},environments={local:'本地',test:'测试',staging:'预发布'}
+        const roles={frontend:'前端',backend:'后端',fullstack:'全栈',test:'测试用例'},environments={local:'本地',test:'测试',staging:'预发布'}
         const call=(op,params={})=>api('workspaceResources',{session:sid,bindingId:data.bindingId,team:data.team,op,...params})
         const run=async(op,params,receive)=>{
           const ticket=++sequence.current
@@ -13165,8 +13333,16 @@ window.__ModuleLoader__.load({
         }
         const folderRow=(id,type)=>{
           const item=form.folders.find(x=>x.id===id),primary=id===form.repo
+          // Keep pins and exclusions when correcting a code role. A tests-only
+          // folder still requires an explicit removal before it can supply code.
+          const editable=item&&type&&type!=='test'
           return h('div',{key:id,style:{marginBlock:8}},
-            h('div',{style:{overflowWrap:'anywhere'}},(primary?'主仓 · ':'')+(roles[type]||'默认')+' · '+(item?.path||'目录已失效')),
+            h('div',{style:{overflowWrap:'anywhere'}},(primary?'主仓 · ':'')+(editable?'':(roles[type]||'默认')+' · ')+(item?.path||'目录已失效')),
+            editable&&h('select',{'aria-label':'修改目录用途 · '+item.name,value:type,disabled:busy,
+              style:{width:'auto',marginRight:8},onChange:e=>{
+                change({repos:form.repos.map(x=>x.id===id?{...x,role:e.target.value}:x)})
+                list(null)
+              }},...Object.entries(roles).filter(([role])=>role!=='test').map(([role,label])=>h('option',{key:role,value:role},label))),
             item&&btn('选择文件',()=>run('files',{repo:id,role:type||''},result=>{list({...result,repo:id,name:item.name});show(40)}),'at9-link',busy),
             type&&btn('取消绑定',()=>remove(id),'at9-link',busy))
         }
@@ -13177,7 +13353,7 @@ window.__ModuleLoader__.load({
             box('at9-actions',btn(dirty?'放弃更改并刷新':'刷新',reload,'at9-link',busy)),
             error&&box('at9-error',error),busy&&span('at9-subtle','正在处理…'),
             form&&box('at-qa at26-fields',
-              span('at9-subtle','主仓沿用当前会话设置。额外仓库按工作区共享，选择测试用例仓后只读分析，不运行仓内脚本。'),
+              span('at9-subtle','主仓沿用当前会话设置。额外仓库按工作区共享。前后端在同一目录时选「全栈」，按模块识别。测试用例仓只读分析，不运行仓内脚本。'),
               h('article',{className:'at53-location'},
                 h('strong',{},'代码与用例仓库'),
                 !form.repos.some(x=>x.id===form.repo)&&folderRow(form.repo),
@@ -13660,7 +13836,7 @@ window.__ModuleLoader__.load({
             const related=row.question&&ids.includes(row.question)
             if(row.question&&!related)continue
             const relevant=terms.some(t=>row.name.toLowerCase().includes(t))
-            const repo=row.group==='代码仓库'||/^(前端|后端|测试用例)仓 · /.test(row.group)
+            const repo=row.group==='代码仓库'||/^(前端|后端|全栈|测试用例)仓 · /.test(row.group)
             if(!row.pinned&&!related&&(!repo||!row.suggested||info.questions.length>1&&!relevant))continue
             const key=row.group+'/'+row.name
             if(row.ordinal&&seen.has(key)&&!row.pinned)continue
@@ -13849,7 +14025,7 @@ window.__ModuleLoader__.load({
           row('repo','代码仓库',v.repo?.name||v.repo?.path,v.repo?.path,!v.repo?'请选择可读取的本地仓库，保存后重新识别。':''),
           showPart('repo')&&detail('repo',
             h('details',{open:!v.repo||section==='repo'||undefined},h('summary',null,'仓库与项目资源 · '+(v.repo?.path||'请选择代码仓库')),
-              ...v.repos.map(x=>box('at9-subtle',({frontend:'前端',backend:'后端',test:'用例仓'})[x.role]+' · '+x.name)),
+              ...v.repos.map(x=>box('at9-subtle',({frontend:'前端',backend:'后端',fullstack:'全栈',test:'用例仓'})[x.role]+' · '+x.name)),
               h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team}}),
               h(WorkspaceResources,{sid,data,onSaved:()=>{mark(true);changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}}))),
           box('at89-row',h('b',null,'验收资料'),box('at89-value',summary,
@@ -14179,7 +14355,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.97.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.99.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

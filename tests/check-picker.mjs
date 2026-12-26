@@ -127,6 +127,77 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
       await until("document.querySelector('.at60-today')!=null")
       assert.equal(await read("document.querySelector('.at60-mode')==null"),true)
+      if(process.argv.includes('--supplement99')){
+        const {checkSupplement99}=await import('./check-supplement99.mjs')
+        return checkSupplement99({api,save,a,lead,child,to,send,click,read,until,edit58})
+      }
+      if(process.argv.includes('--closure99')||process.argv.includes('--points99')){
+        const points=process.argv.includes('--points99')
+        const profiles=(await api('list')).profiles
+        await save({...profiles.find(p=>p.id===a),name:'报告作者'})
+        await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        // Release the normal fixture's delayed A response. Both work and
+        // the summary must still go through the real DSH dispatcher.
+        const {finishFirst41}=await import('./mock.mjs')
+        finishFirst41()
+        await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,
+          text:'请让报告作者执行 ASK41-A，介绍一下订单系统的优缺点。'+(points?'\n1. 优势\n2. 局限':''),requestId:'closure99-info'})
+        const card="document.querySelector('[data-at58-anchor] .at80-close')"
+        const button99=label=>"[..."+card+".querySelectorAll('button')].find(b=>b.innerText==="+JSON.stringify(label)+")"
+        const state=async label=>{
+          await until(card+"?.innerText.includes("+JSON.stringify(label)+")")
+          const live=await api('sessionInfo',{session:to})
+          const user=live.group.find(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('ASK41-A'))
+          assert.equal(user.key,await read(card+".closest('[data-at58-anchor]').dataset.at58Anchor"))
+          assert.equal(live.projects.filter(p=>p.anchor===user.key).length,1)
+          if(points){
+            const answers=live.group.filter(m=>m.replyTo===user.key)
+            assert.deepEqual(answers.map(m=>m.text.trim()),['1. 支持分页。','1. 支持分页。\n2. 导出时需要等待。'])
+            assert.equal(user.leaderTasks.state,'done')
+            assert.equal(user.leaderTasks.items.filter(i=>i.id.includes(':point:')).length,2)
+          }else assert.equal(live.group.filter(m=>m.text==='SUMMARY41-A').length,1)
+          assert.ok(user.delivery80)
+          if(process.argv.includes('--screenshots')){
+            await read(card+".scrollIntoView({block:'center',behavior:'instant'})")
+            await wait(200)
+            await writeFile('.sandbox/'+(points?'points':'closure')+'99-'+user.delivery80.revision+'.png',
+              Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          }
+          return user.delivery80
+        }
+        const automatic=await state('已自动结束')
+        assert.ok(automatic.automatic&&automatic.closed&&!automatic.closedAt)
+        assert.equal(automatic.revision,0)
+        if(points){
+          await click("document.querySelector('.at62-latest')")
+          await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('导出时需要等待')")
+          await wait(440)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/points99-latest.png',
+            Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await read(card+".scrollIntoView({block:'center',behavior:'instant'})")
+          await click("document.querySelector('.at75-return')")
+          await until("!document.querySelector('.at75-return')")
+          console.log('Latest reply jumps to the corrected two-point summary OK')
+        }
+        assert.equal(await read(button99('确认并归档')+'==null'),true)
+        await click(button99('提出修改'))
+        await until(card+".querySelector('textarea[aria-label=修改意见]')!=null")
+        await click(button99('取消'))
+        await click(button99('重新打开'))
+        const reopened=await state('待你验收')
+        assert.ok(!reopened.automatic&&!reopened.closed)
+        assert.equal(reopened.revision,1)
+        await send('Page.reload',{ignoreCache:true})
+        await wait(750)
+        assert.deepEqual(await state('待你验收'),reopened)
+        await click(button99('确认并归档'))
+        const accepted=await state('已确认归档')
+        assert.ok(accepted.closed&&accepted.closedAt&&!accepted.automatic)
+        assert.equal(accepted.revision,2)
+        assert.equal(accepted.version,automatic.version)
+        console.log('Informational task auto-closed without approval, reopened across refresh and explicitly archived once OK')
+        return
+      }
       if(process.argv.includes('--history97')){
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===a),name:'报告作者'})

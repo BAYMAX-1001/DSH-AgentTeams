@@ -1,4 +1,6 @@
 import {assessReport} from './group-quality.js'
+import {impactTitle,impactReason} from './leader-cycle.js'
+import {trackedPoints} from './summary-check.js'
 
 // A task has a single source of truth. Rebuild the short checklist from
 // plans, committed addenda, public dispatches and review edges on each read.
@@ -60,7 +62,7 @@ function planned(workflow,members){
   return checklist(items)
 }
 
-const titleFor=i=>'核查'+i+'是否受影响'
+const impactState=gate=>gate==='unmet'?status('done',impactReason(gate)):gate==='unknown'?waiting(impactReason(gate)):undefined
 // Feed only real, same-anchor obligations back to the reviewer. The
 // proposal from group_intent is advisory and never goes to a worker.
 export function receiptTasks(payload){
@@ -73,8 +75,11 @@ export function receiptTasks(payload){
         r.actions.includes('accept')?review(reason):blocked(reason)}
   })
   const next=(source,title,owner,reason)=>items.push({id:source+':'+title,source,title,owner,...pending(reason)})
-  if(impact)next(impact.source,titleFor(impact.target),results.length===1?results[0].member:undefined,
-    impact.conditional?'原分工验收后只读核查，有影响再确认处理范围':'原分工通过后只读核查')
+  if(impact){
+    const title=impactTitle(impact.target,impact.similar)
+    items.push({id:impact.source+':'+title,source:impact.source,title,owner:results.length===1?results[0].member:undefined,
+      ...impactState(impact.gate)||pending(impact.conditional?'原分工验收后只读核查，有影响再确认处理范围':'原分工通过后只读核查')})
+  }
   if(repair)next(repair.source,repair.readOnly?'提供修复建议和验证方法':'修复与自测',results.find(r=>r.run===repair.owner)?.member,'根因验收后继续')
   if(regression||repair?.regression)next(regression?.source||repair.source,'独立回归',regression?.member||repair.tester,'修复验收后继续')
   for(const f of followups||[])if(f.question||f.kind==='note')next(f.source,f.question?'回答追加问题':'核对补充要求','负责人','汇总时逐项核对')
@@ -86,13 +91,14 @@ export function attachLeaderTasks(data,checks=new Map()){
   const members=new Map(data.members?.map(m=>[m.id,m.name]))
   const work=new Map(data.workControls?.map(c=>[c.anchor,c]))
   const workflows=new Map(data.workflows?.map(w=>[w.anchor,w]))
-  const runs=new Map(),extras=new Map()
+  const runs=new Map(),extras=new Map(),answers=new Map()
   for(const p of data.projects){
     if(!p.dispatchState||p.parent||!p.anchor||p.receipt?.nextRun||p.receipt?.state==='replaced')continue
     if(!runs.has(p.anchor))runs.set(p.anchor,[])
     runs.get(p.anchor).push(p)
   }
   for(const m of data.group){
+    if(m.replyTo&&m.key.startsWith('a:')&&!m.deleted&&m.text?.trim())answers.set(m.replyTo,m)
     const anchor=m.followup?.anchor
     if(!m.mine||m.deleted||m.edited||!anchor||m.followup.state==='choose')continue
     if(!extras.has(anchor))extras.set(anchor,[])
@@ -115,6 +121,15 @@ export function attachLeaderTasks(data,checks=new Map()){
       next.forEach((title,n)=>items.push({id:key+':'+n,title:short(title),source:key,...n&&state.state!=='cancelled'?pending('等待前置步骤'):state}))
     }
     const last=jobs.at(-1),targets=new Set()
+    const points=trackedPoints(m,answers.get(key),byKey)
+    const covered=new Set(points.map(p=>p.source))
+    const settled=jobs.length&&jobs.every(p=>p.dispatchState==='done')&&items.every(i=>i.state==='done')
+    if(settled&&points.length){
+      for(const {n,source,title,found} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
+        title:short(n+'. '+title),...found?status('done','已定位对应说明'):blocked('未找到第 '+n+' 项的汇总说明，请核对原交付')})
+      const gaps=points.filter(p=>!p.found)
+      if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)
+    }
     for(const extra of additions){
       const f=extra.followup,source=extra.key
       const hold=f.state==='cancelled'?stopped():f.state==='held'?paused():undefined
@@ -122,16 +137,17 @@ export function attachLeaderTasks(data,checks=new Map()){
       const expired=extra.intent?.state==='expired'
       const next=expired?blocked(extra.intent.reason):pending(f.conditional?'先核实根因，有影响再确认处理范围':'等待前置交付验收')
       if(f.kind==='repair'||f.kind==='investigate'&&!f.check){
-        const title=f.impact?titleFor(f.impact):'修复与自测'
-        if(!f.nextRun&&(!f.impact||!targets.has(f.impact))){
-          append('next',title,next,jobs.length===1?jobs[0].name:undefined)
-          if(f.impact&&!hold)targets.add(f.impact)
+        const title=f.impact?impactTitle(f.impact,f.similar):'修复与自测'
+        const target=f.impact&&JSON.stringify([f.impact,f.similar,f.requires])
+        if(!f.nextRun&&(!target||!targets.has(target))){
+          append('next',title,impactState(f.state)||next,jobs.length===1?jobs[0].name:undefined)
+          if(target&&!hold)targets.add(target)
         }
         if(f.regression&&!f.regressionRun)append('test','独立回归',
           f.regressionCancelled?stopped():f.blockedReason?blocked(f.blockedReason):next)
       }
-      if(f.question||f.kind==='note'){
-        const answered=last?.dispatchState==='done'&&items.every(i=>i.state==='done')
+      if((f.question||f.kind==='note')&&!(settled&&covered.has(source))){
+        const answered=last?.dispatchState==='done'&&items.every(i=>i.state==='done')&&!points.length
         append('follow',f.question?'回答追加问题':'核对补充要求',answered?status('done','负责人已收到追加并回复'):
           pending('等待负责人结合交付核对'),members.get(data.leader))
       }

@@ -373,6 +373,8 @@ function toolDenial(ctx,db,link,exec,switching){
   if(link.workspace){
     const main=isLeader(link)
     const receipt=main&&resultTurn(exec.agent.session)
+    if(receipt?.source?.summaryOnly&&!['group_history','group_status','group_read_attachment'].includes(exec.name))
+      reason='补齐汇总只能核对本次交付，不得修改状态或重新执行'
     if(receipt&&!['group_history','group_status','group_read_attachment','group_review'].includes(exec.name))
       reason=reason||receiptDenial(ctx,db,link,exec,receipt)
     if(link.workspace.kind==='team'&&groupTool){

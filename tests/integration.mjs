@@ -73,7 +73,7 @@ try {
     await checkLocal({api,save,model:process.env.DSH_TEST_MODEL})
   }else{
   const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model,
-    ...process.argv.includes('--delivery-search')&&name==='看图'&&{policy:'custom',tools:['read','write']},
+    ...(process.argv.includes('--delivery-search')||process.argv.includes('--delivery99'))&&name==='看图'&&{policy:'custom',tools:['read','write']},
     ...(process.argv.includes('--picker')||process.argv.includes('--tester72'))&&name==='看图'&&{acceptance:true,policy:'read'}})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
   const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
@@ -93,6 +93,9 @@ try {
   if(process.argv.includes('--tester72')){
     const {checkTester}=await import('./check-tester72.mjs')
     await checkTester({home,team,api,a})
+  }else if(process.argv.includes('--delivery99')){
+    const {checkDelivery99}=await import('./check-delivery99.mjs')
+    await checkDelivery99({api,save,a,lead,host,cookie,home})
   }else if(process.argv.includes('--portal')){
     const {checkPortal}=await import('./check-portal.mjs')
     await checkPortal({home,team,api})

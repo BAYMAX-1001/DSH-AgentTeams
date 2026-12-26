@@ -44,15 +44,16 @@ function fixture(){
     }
   }
   const field=new Field(),control={current:data},parts={topic79:true}
-  const api=runInNewContext(methods,{disposed:false,parts,latest:id=>id===sid&&control.current,facade:id=>id===sid&&field,
-    ctx:{sessions:{binding:id=>id===sid&&{session:{getSnapshot:()=>host}}}},tick:()=>'',mayPost:d=>d.canPost,roundExcerpt37:s=>s})
+  const attachments=new Map()
+  const api=runInNewContext(methods,{disposed:false,parts,isPicture:o=>o.source==='agentteams-image',latest:id=>id===sid&&control.current,facade:id=>id===sid&&field,
+    ctx:{conversation:{resolveDraftAttachments:ids=>ids.map(id=>attachments.get(id)).filter(Boolean)},sessions:{binding:id=>id===sid&&{session:{getSnapshot:()=>host}}}},tick:()=>'',mayPost:d=>d.canPost,roundExcerpt37:s=>s})
   const select=key=>api.chooseTarget79(sid,key,data)
   const serialize=async(ref=state.occurrences[0].ref)=>{
     const promise=api.topicCodec79.serialize(ref)
     state.phase='sending'
     try{return await promise}finally{state.phase='plain'}
   }
-  return {...api,host,parts,data,state,calls,field,control,select,serialize}
+  return {...api,attachments,host,parts,data,state,calls,field,control,select,serialize}
 }
 test('one target per question, not per agent, and the selected question survives reordering',async()=>{
   const f=fixture(),d=f.data
@@ -148,4 +149,20 @@ test('ordinary commands and attachments never become text-only supplements, and 
     await assert.rejects(f.serialize())
     assert.equal(f.state.draft,prefix+text)
   }
+})
+
+test('a pinned follow-up retains images and ordinary uploads and stops if one is no longer available',async()=>{
+  const f=fixture()
+  f.attachments.set('image',{kind:'image'})
+  f.attachments.set('file',{kind:'file'})
+  f.state.attachmentIds=['image','file']
+  f.state.draft=''
+  f.select(B)
+  assert.match(await f.serialize(),/^【追加 #2222222222】 请核对补充的附件。/)
+  f.state.draft+='截图见附件'
+  assert.equal(await f.serialize(),'【追加 #2222222222】')
+  f.attachments.delete('file')
+  await assert.rejects(f.serialize(),/附件/)
+  assert.match(f.state.draft,/截图见附件/)
+  assert.deepEqual(f.state.attachmentIds,['image','file'])
 })

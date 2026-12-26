@@ -91,6 +91,9 @@ export class GroupControl{
         id TEXT PRIMARY KEY,run TEXT REFERENCES team_session_runs(run),body TEXT NOT NULL,
         status TEXT NOT NULL,request TEXT,branch TEXT);
       CREATE INDEX IF NOT EXISTS group_note_run ON group_notes(run,status);
+      CREATE TABLE IF NOT EXISTS group_note_media(
+        note TEXT PRIMARY KEY REFERENCES group_notes(id),session TEXT NOT NULL,request TEXT NOT NULL,
+        stamp TEXT NOT NULL,parts TEXT NOT NULL,UNIQUE(session,request));
       CREATE INDEX IF NOT EXISTS group_parent ON group_jobs(session,parent);`)
   }
   owns(run){
@@ -418,6 +421,7 @@ export class GroupControl{
     field(p.bindingId,128)
     field(p.team,50)
     need(Object.hasOwn(operations,p.op),stale)
+    if(p.op==='supplement')need(!p.attachments&&!p.file&&!p.image,'请通过输入框上传补充附件。')
     const source=await this.room.workspace.checkSource(sid)
     need(source?.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
     const {session}=await this.room.sessions.check(sid,p.team)
@@ -425,8 +429,23 @@ export class GroupControl{
     if(['verify','retry','reassign','rework','takeover'].includes(p.op))return this.restart(p,session)
     return this.intervene(p,session)
   }
-  pending(run){
-    return [...this.db.all("SELECT id,body FROM group_notes WHERE run=? AND status='queued' ORDER BY rowid",run),
+  // Keep each upload group intact. On a busy branch one simultaneous
+  // upload can be delivered per step, preserving the original order.
+  notes(run,allowMedia=true){
+    const rows=this.db.all(`SELECT n.id,n.body,a.parts FROM group_notes n LEFT JOIN group_note_media a ON a.note=n.id
+      WHERE n.run=? AND n.status='queued' ORDER BY n.rowid`,run)
+    const result=[]
+    for(const {id,body,parts} of rows){
+      if(parts&&!allowMedia)break
+      if(!parts){result.push({id,body});continue}
+      allowMedia=false
+      const {images,filePath}=JSON.parse(parts)
+      result.push({id,body:filePath?body+'\n本次补充文件（只读）'+JSON.stringify(filePath):body,parts:images})
+    }
+    return result
+  }
+  pending(run,allowMedia=true){
+    return [...this.notes(run,allowMedia),
       ...this.room.group.mail?.pending(run)||[]]
   }
   attach(run,request,notes){
@@ -457,11 +476,11 @@ export class GroupControl{
     signal.throwIfAborted()
     need(!this.isStopped(sid,run),stale)
   }
-  intervene(p,session,onNote){
+  intervene(p,session,onNote,attachmentLabel){
     const {db,room}=this
     const {op,run,thread}=p
     const stop=op==='stop'
-    const text=op==='supplement'?field(p.text,4000):''
+    const text=op==='supplement'?field(p.text,4000)+(attachmentLabel?'\n'+attachmentLabel:''):''
     let active,noteId
     db.tx(()=>{
       const {row,snap}=this.validate(p,session)
