@@ -105,7 +105,7 @@ function sourceNames(db,r,root,text,role,lean,ranker,docsOnly){
   return hints.matches.filter(f=>f.name.length<=200)
 }
 
-function deliveries(group,r,actor,text,events,trace){
+function deliveries(group,r,actor,text,events,trace,taskSources){
   if(veto(actor,'group_read_attachment',{}))return []
   // Published immutable member attachments only. Never treat forwarded
   // aliases, replies awaiting approval, or a previous run as fresh evidence.
@@ -149,17 +149,22 @@ function deliveries(group,r,actor,text,events,trace){
       rows.push(...group.media.recentUploads(r.session,older).filter(row=>trace.selected('delivery',row.source,row.idx)))
     }
   }
-  const priority=row=>Number(trace.selected('delivery',row.source,row.idx))
+  const priority=row=>Number(trace.selected('delivery',row.source,row.idx))*2+Number(!!taskSources?.has(row.source))
   const topics=new Map()
   for(const {name,source,idx,type,digest,stamp,origin} of rows.sort((a,b)=>priority(b)-priority(a)||b.time-a.time)){
+    const pinned=trace.selected('delivery',source,idx)
+    if(taskSources&&!pinned&&!taskSources.has(source))continue
     const version=stamp??group.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',r.session,source)?.version??0
     if(!trace.allowed('delivery',source,idx,version))continue
-    const pinned=trace.selected('delivery',source,idx)
     const key=name.normalize('NFC')
     if(!projectPath(name)||name.length>160||!pinned&&seen.has(key)||veto(actor,type==='image'?'read_image':'read',{}))continue
     const item={name,source,index:idx,version,pinned,digest:type==='file'?digest:null}
     latest??=item
     let {score:rank,reason}=trace.ranker.rank(name,'',pinned)
+    if(!pinned&&taskSources?.has(source)&&/交付|设计|附件|文档|验收/.test(text)){
+      rank+=100
+      reason='本题资料'
+    }
     // Generic names such as "设计文档.md" are reused across questions. Check
     // a bounded set of original human topics, never the reply or its files.
     if(!rank&&origin&&trace.ranker.keys.length&&deliveryIntent.test(text)&&
@@ -250,7 +255,7 @@ function compose(notes,links,guide,member,lean){
     guide.join('')+checks+(member?'':'派单时带上必要的文件名、来源编号和检索词。')].filter(Boolean).join('\n')
 }
 
-export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,recordStats=true,session,anchor,run}={}){
+export function projectContext(group,r,actor,text,{member=false,review=false,events,authority=text,materialsOnly=false,recordStats=true,session,anchor,run,taskSources}={}){
   if(!text?.trim()||!authority?.trim()||veto(actor,'group_history',{})||optOut.test(text)||optOut.test(authority))return ''
   // The immutable human question sets the topic. A narrow delegated step
   // can prioritize relevant layers but cannot introduce an unrelated topic.
@@ -288,7 +293,13 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
     links.documents=docs
     guide.push('用 group_knowledge 按 query 核对相关文档。')
   }else if(!notes.length&&referenceIntent.test(text))guide.push('用 group_knowledge 按主题关键词搜索授权知识。')
-  const files=deliveries(group,r,actor,topic,events,trace)
+  // A fresh question arriving during another job cannot borrow that job's
+  // files by filename similarity. Explicit workspace pins retain their grants.
+  if(!taskSources&&anchor?.startsWith('u:')&&group.db.get(`SELECT 1 FROM group_dispatches
+      WHERE session=? AND binding=? AND (anchor=? OR state IN ('pending','sent'))
+    UNION ALL SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' LIMIT 1`,
+    r.session,r.bindingId,anchor,r.session,r.bindingId,r.team))taskSources=new Set([anchor])
+  const files=deliveries(group,r,actor,topic,events,trace,taskSources)
   if(files.length){
     links.deliveries=files.map(file=>{
       const {name,source,index,version}=file
