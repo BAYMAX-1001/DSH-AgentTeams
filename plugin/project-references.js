@@ -7,7 +7,8 @@ import {filePathId,resourcesFor} from './workspace-resources.js'
 import {bindingInfo,locations,repository} from './browser-locations.js'
 import {contextStats} from './project-optimization.js'
 import {safeForRecall} from './group-memory.js'
-import {projectPath} from './project-locator.js'
+import {projectPath,projectLayer} from './project-locator.js'
+import {graphResult,versionLabel} from './project-graph.js'
 import {checkedProjectText,projectFileKind,regular,version} from './project-index-files.js'
 
 const stale='项目资料或会话已变化，请刷新后重试'
@@ -18,7 +19,12 @@ export function initReferences(db){
   db.db.exec(`CREATE TABLE IF NOT EXISTS project_references(
     id TEXT PRIMARY KEY,scope TEXT NOT NULL,run TEXT NOT NULL,anchor TEXT NOT NULL,
     actor TEXT NOT NULL,at INTEGER NOT NULL,read INTEGER NOT NULL,entry TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS project_references_task ON project_references(scope,run,anchor,at);`)
+    CREATE INDEX IF NOT EXISTS project_references_task ON project_references(scope,run,anchor,at);
+    CREATE TABLE IF NOT EXISTS project_reference_edges(
+      src TEXT REFERENCES project_references(id) ON DELETE CASCADE,
+      dst TEXT REFERENCES project_references(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,evidence TEXT NOT NULL,confidence TEXT NOT NULL,
+      PRIMARY KEY(src,dst)) WITHOUT ROWID;`)
 }
 export function sourceRepos(room,r,selection){
   const current=bindingInfo(room,r),repos=[]
@@ -33,10 +39,14 @@ export function sourceRepos(room,r,selection){
   }
   // A test folder may sit inside the main repository. Resolve a selection
   // against its own configured root to enforce it through either route.
+  const rules=sourceRules(selection)
+  return repos.map(p=>({...p,rules}))
+}
+export function sourceRules(selection){
   const rules=new Map()
   for(const entry of selection.include)if(entry.pathId)rules.set(entry.pathId,entry.version)
   for(const entry of selection.exclude)if(entry.pathId)rules.set(entry.pathId,false)
-  return repos.map(p=>({...p,rules}))
+  return rules
 }
 function match(entry,kind,key,index){
   if(entry.kind!==kind)return false
@@ -58,7 +68,7 @@ export function allowedSource(selection,kind,key,index,stamp){
 // A synchronous context callback cannot await an index build. Only read
 // small, already-located text files from a fully authorized active session.
 // Verify the path and descriptor on both sides of the read.
-export function sourceFile(root,name,excerpt=false,allowed,ranker){
+export function sourceFile(root,name,excerpt=false,allowed,ranker,prepareAnalysis){
   if(!projectPath(name)||!projectFileKind(name))return
   const path=join(root,name)
   let fd
@@ -71,7 +81,8 @@ export function sourceFile(root,name,excerpt=false,allowed,ranker){
     if(!st)return
     const stamp=version(st)
     if(allowed&&!allowed(stamp))return
-    if(!excerpt||st.size>65536n||!st.size)return {stamp}
+    const analyze=prepareAnalysis?.(stamp)
+    if(!excerpt&&!analyze||st.size>65536n||!st.size)return {stamp}
     fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
     const unchanged=()=>version(fstatSync(fd,{bigint:true}))===stamp&&version(inspect())===stamp
     if(!unchanged())return
@@ -79,7 +90,8 @@ export function sourceFile(root,name,excerpt=false,allowed,ranker){
     if(readSync(fd,buffer,0,buffer.length,0)!==buffer.length||!unchanged())return
     try{
       const text=checkedProjectText(new TextDecoder('utf-8',{fatal:true}).decode(buffer))
-      if(safeForRecall(text))return ranker?{stamp,text:ranker.passage(text,550),bodyId:fingerprint(text)}:{stamp,text:clip(text,550)}
+      analyze?.(text)
+      if(excerpt&&safeForRecall(text))return ranker?{stamp,text:ranker.passage(text,550),bodyId:fingerprint(text)}:{stamp,text:clip(text,550)}
     }catch{/* Sensitive or binary files remain name-only hints. */}
     return {stamp}
   }catch{return}
@@ -88,18 +100,23 @@ export function sourceFile(root,name,excerpt=false,allowed,ranker){
 export function sourceEntry(repo,name,stamp){
   const type=projectFileKind(name)
   const kind=type==='test'||repo.role==='test'?'test':type==='doc'?'document':'code'
-  return {kind,name,repo:repo.id,root:fingerprint(repo.path),source:safeForRecall(repo.name)?repo.name:'项目仓库',stamp}
+  const layer=kind==='code'&&repo.role==='frontend'&&type==='code'?'frontend':undefined
+  return {kind,name,repo:repo.id,root:fingerprint(repo.path),source:safeForRecall(repo.name)?repo.name:'项目仓库',stamp,layer}
 }
+const layerOf=entry=>entry.layer||(entry.kind==='code'?projectLayer(entry):entry.kind==='document'?'doc':entry.kind)
 export function traceSources(group,r,actor,{run='',anchor=''}={}){
   const selection=resourcesFor(group.room,r)||empty
+  const nodes=new Map()
   const allowed=(...args)=>allowedSource(selection,...args)
   const selected=(...args)=>selection.include.some(row=>match(row,...args))
   const record=(entry,text,reason)=>{
-    if(!anchor||!entry.name||!safeForRecall(entry.name))return
+    if(!entry.name||!safeForRecall(entry.name))return
     const home=scope(r)
     // Repeated prompt composition and subsequent tool reads coalesce for
     // the same source version. A different revision gets a separate row.
     const id=fingerprint([home,run,anchor,actor.id,entry.kind,entry.key,entry.index,entry.root,entry.name,entry.stamp])
+    nodes.set(id,{id,name:entry.name,repo:entry.repo,layer:layerOf(entry),version:versionLabel(entry.stamp)})
+    if(!anchor)return id
     const read=typeof text==='string'&&text.length>0
     let excerpt=''
     if(read&&safeForRecall(text)){
@@ -111,8 +128,19 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
         coalesce(json_extract(excluded.entry,'$.reason'),json_extract(project_references.entry,'$.reason'))),at=excluded.at
       WHERE excluded.read=1 AND (project_references.read=0 OR length(excluded.entry)>length(project_references.entry))`,
       id,home,run,anchor,actor.id,Date.now(),Number(read),value)
+    return id
   }
-  return {selection,allowed,selected,record,
+  function connect(edges){
+    if(!anchor)return
+    // IDs include task, actor, source identity and version. Only connect
+    // sources authorized and observed together in this invocation.
+    for(const {from,to,kind,evidence,confidence} of edges){
+      if(!nodes.has(from)||!nodes.has(to))continue
+      group.db.sql("INSERT INTO project_reference_edges VALUES(?,?,?,?,?) ON CONFLICT(src,dst) DO UPDATE SET kind=excluded.kind,evidence=excluded.evidence,confidence=excluded.confidence WHERE excluded.kind!='topic'",
+        from,to,kind,evidence,confidence)
+    }
+  }
+  return {selection,allowed,selected,record,nodes,connect,
     knowledge(row,text,reason){
       record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
         source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text,reason)
@@ -168,7 +196,7 @@ export async function projectReferences(room,p){
     const status=!actor?.enabled||gate(room.db,snap,actor)?'unavailable':state(group,r,actor,selection,entry,repos,attachments)
     const visible=status!=='unavailable'
     const ordinal=entry.kind==='delivery'&&attachments.find(m=>m.key===entry.key)?.fileVersions?.[entry.index]
-    const version=ordinal?'第 '+ordinal+' 版':typeof entry.stamp==='number'?'v'+entry.stamp:fingerprint(entry.stamp).slice(0,10)
+    const version=ordinal?'第 '+ordinal+' 版':versionLabel(entry.stamp)
     const item={id:row.id,kind:entry.kind,read:!!row.read,preview:status==='current'&&!!entry.excerpt,
       actor:actor?.name||'原成员',run:row.run,anchor:row.anchor,
       name:visible?entry.name:'资料已不可用',source:visible?entry.source:'',status,at:row.at,
@@ -181,5 +209,18 @@ export async function projectReferences(room,p){
   // complete, still-current task list, never on an individual excerpt.
   const optimization=!id&&items.length>0&&items.length<100&&items.every(x=>x.status==='current'&&x.anchor===items[0].anchor)&&
     contextStats(room.db,r,items[0].anchor,run)
-  return {items,...detail&&{detail},...optimization&&{optimization}}
+  let graph
+  if(!id){
+    const nodes=items.flatMap((item,i)=>{
+      if(item.status!=='current')return []
+      const entry=rows[i].entry
+      return [{id:item.id,name:item.name,version:item.version,layer:layerOf(entry),repo:entry.repo}]
+    })
+    // Never expose an edge or its evidence after either endpoint has
+    // changed, been excluded, withdrawn, or lost the original grant.
+    const ids=JSON.stringify(nodes.map(n=>n.id))
+    const edges=room.db.all('SELECT src AS "from",dst AS "to",kind,evidence,confidence FROM project_reference_edges WHERE src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))',ids,ids)
+    graph=graphResult(nodes,edges,true)
+  }
+  return {items,...detail&&{detail},...optimization&&{optimization},...graph&&{graph}}
 }

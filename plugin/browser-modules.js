@@ -4,6 +4,8 @@ import {indexProject,projectModuleTypes,cachedProject} from './project-index.js'
 import {repository} from './browser-locations.js'
 import {locateProject} from './project-locator.js'
 import {projectImpact} from './project-impact.js'
+import {allowedSource,sourceRules,sourceRepos} from './project-references.js'
+import {resourcesFor,workspaceResourceRevision} from './workspace-resources.js'
 
 // Saved test scope is a preference, never an approval to run a plan.
 function key(r,index){return fingerprint([homeKey(r),index.root])}
@@ -36,17 +38,28 @@ export function liveModuleRevision(room,r,index){
 }
 export async function projectAction(room,r,p){
   const root=repository(room,r,p.repo),opts={db:room.db,scope:homeKey(r)}
+  const selection=resourcesFor(room,r)
+  const lookup=p.op==='locate'||p.op==='impact'
+  const authorized=now=>!lookup||p.repo===now.workspaceId&&!!p.repo||
+    sourceRepos(room,now,selection).some(repo=>repo.path===root&&(!p.repo||p.repo===repo.id||p.repo===repo.alias))
+  need(authorized(r),'请先绑定要检索的项目仓库')
   const index=await indexProject(root,{...opts,refresh:p.op==='projectIndex'&&p.refresh===true})
-  const current=()=>{room.group.current(r.session,r.bindingId);need(repository(room,r,p.repo)===root,'仓库已变更，请刷新后重试')}
+  const current=()=>{
+    const now=room.group.current(r.session,r.bindingId)
+    need(homeKey(now)===opts.scope&&repository(room,now,p.repo)===root&&workspaceResourceRevision(room,now)===selection.version&&authorized(now),
+      '仓库或项目资料已变更，请刷新后重试')
+  }
   current()
   if(p.op==='projectIndex')return describeProject(room,r,index)
-  if(p.op==='locate'||p.op==='impact'){
+  if(lookup){
+    const repo={id:p.repo,path:index.root,rules:sourceRules(selection)}
+    index.files=index.files.filter(f=>allowedSource(selection,'file',repo,f.name,f.version))
     const query=field(p.query||'',400,true)
     need(query,'请输入业务关键词或文件相对路径')
     if(p.op==='locate')return locateProject(index,query,{limit:24})
     const file=field(p.file,4096)
     need(p.confirmed===true&&index.files.some(f=>f.name===file),'请选择索引中的文件进行影响分析')
-    const result=await projectImpact(index,{query,file,limit:24,guard:current})
+    const result=await projectImpact(index,{query,file,limit:24,guard:current,repo:p.repo})
     current()
     return result
   }

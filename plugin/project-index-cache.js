@@ -136,6 +136,18 @@ export function analysisCache({sql,project},tokens,signal){
   }
 }
 
+// Called only after sourceFile has checked the live root, file generation
+// and resource grant. Fetch just the structural facts, never browser excerpts.
+export function cachedReferences(db,scope,root,name,version,tag,browserTag){
+  const sql=db?.db
+  if(!sql||!fresh.has(sql)&&!sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_index_analysis'").get())return
+  const row=sql.prepare(`SELECT CASE WHEN tag=? THEN data ELSE json_extract(data,'$.references') END AS refs
+    FROM project_index_analysis JOIN project_index_files USING(project,name)
+    WHERE project=? AND name=? AND version=? AND tag IN (?,?) LIMIT 1`)
+    .get(tag,projectKey(scope,root),name,version,tag,browserTag)
+  if(row?.refs)return JSON.parse(row.refs)
+}
+
 // Synchronous prompt-time lookup never walks the source tree or reads text.
 // A missing or relocated root is a miss rather than permission to fall back.
 export function cachedProject(path,{db,scope='',terms,limit=160,budgetMs=Infinity}={}){

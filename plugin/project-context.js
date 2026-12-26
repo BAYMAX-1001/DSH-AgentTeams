@@ -11,6 +11,9 @@ import {cachedProject,projectFileKind} from './project-index.js'
 import {checkedProjectText} from './project-index-files.js'
 import {locateProject,projectLayer,projectPath} from './project-locator.js'
 import {recallRanker} from './project-recall.js'
+import {cacheKey,browserAnalysisKey,createReferences,dependencyGraph} from './project-impact.js'
+import {cachedReferences} from './project-index-cache.js'
+import {topicEdges} from './project-graph.js'
 
 const sourceIntent=/代码|仓库|源码|项目(?:结构|文件|目录|索引|模块)|架构|功能|实现|改造|重构|排查|报错|修复|联调|接口|前端|后端|开发|页面|数据库|组件|单测|测试|编译|构建|部署|逻辑|模块|函数|路由|依赖|调用链|表结构|小程序|影响范围|\b(?:git|repo|repository|project|bug|code|api|test|debug|fix|implement|build|sql|dependencies|impact|frontend|backend)\b|\.(?:[cm]?[jt]sx?|vue|svelte|java|py|go|rs|sql|css|cs|kt|php|rb|cpp|wxml)\b/i
 const deliveryIntent=/交付|上一份|上个版本|最新版本|上次的文件|刚才的文件|之前的文件|附件|刚写的|刚生成的|上次生成|继续修改|上次写的/
@@ -205,11 +208,11 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
   const presets=group.ctx.get?.('permissionPresets')??group.ctx.permissionPresets
   const full=!member&&session&&presets?.current?.(session)==='danger-full-access'&&!veto(actor,'read',{})
   const names=[],layers=[],ids=[],versions=[]
-  const seen=new Set()
+  const seen=new Set(),records=new Map(),sources=[],issues=new Map()
   // Budget excerpts across repositories so a large front end cannot hide
   // the tests and back end. Never load a file solely because it exists.
   const quota=Math.max(2,Math.ceil((lean?5:9)/repos.length))
-  let remaining=3
+  let remaining=3,analysisBudget=9
   for(const repo of repos){
     const pins=trace.selection.include.filter(f=>f.kind==='file'&&(f.repo===repo.id||f.repo===repo.alias))
     const hints=sourceNames(group.db,r,repo.path,text,member?actor.duty||actor.role:'',lean,trace.ranker,docsOnly)
@@ -221,7 +224,24 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
       if(seen.has(path)||docsOnly&&!designFile(name,trace.ranker))continue
       const match=trace.ranker.rank(name,'',trace.selected('file',repo,name))
       const relevant=match.score>0
-      const file=sourceFile(repo.path,name,full&&relevant&&remaining>0,stamp=>trace.allowed('file',repo,name,stamp),trace.ranker)
+      const hint=hints.find(f=>f.name===name)
+      const kind=repo.role==='test'?'test':hint?.kind||projectFileKind(name)
+      // Source facts have the same grant as excerpts. Member and restricted
+      // prompts only see names, never cached source facts from other grants.
+      let facts
+      const analyze=full&&relevant&&!docsOnly&&kind!=='doc'&&analysisBudget>0?stamp=>{
+        analysisBudget--
+        if(kind===projectFileKind(name)&&repo.role!=='frontend'){
+          facts=cachedReferences(group.db,homeKey(r),repo.path,name,stamp,cacheKey,browserAnalysisKey)
+          if(facts)return
+        }
+        return body=>{
+          const reader=createReferences({name,kind,role:repo.role})
+          reader.visit(body)
+          facts=reader.finish()
+        }
+      }:undefined
+      const file=sourceFile(repo.path,name,full&&relevant&&remaining>0,stamp=>trace.allowed('file',repo,name,stamp),trace.ranker,analyze)
       if(!file)continue
       seen.add(path)
       if(file.text){
@@ -232,14 +252,36 @@ function sources(group,r,actor,trace,links,text,member,lean,session,docsOnly){
         remaining--
       }
       names.push(name)
-      layers.push(repo.role==='test'?'test':hints.find(f=>f.name===name)?.layer||projectLayer({name}))
+      layers.push(repo.role==='test'?'test':repo.role==='frontend'&&kind==='code'?'frontend':hint?.layer||projectLayer({name}))
       ids.push(repo.id)
       versions.push(fingerprint(file.stamp).slice(0,10))
-      trace.record(sourceEntry(repo,name,file.stamp),file.text,match.reason||'项目目录匹配')
+      const id=trace.record(sourceEntry(repo,name,file.stamp),file.text,match.reason||'项目目录匹配')
+      if(id&&facts){
+        sources.push({id,name,repo:repo.id,module:hint?.module})
+        records.set(id,facts.refs)
+        if(facts.dynamic||facts.partial)issues.set(id,'动态请求或不完整引用需人工复核。')
+      }
       used++
     }
   }
   if(names.length)Object.assign(links,{paths:names,layers,repos:ids,versions})
+  if(names.length&&!docsOnly){
+    const graph=dependencyGraph(sources,records,issues)
+    const edges=[...graph.values()].flat()
+    const nodes=[...trace.nodes.values()]
+    edges.push(...topicEdges(nodes,edges))
+    trace.connect(edges)
+    if(edges.length){
+      const label=id=>{
+        const {name,repo}=trace.nodes.get(id)
+        return repo&&repos.length>1?repo+' / '+name:name
+      }
+      links.dependencies=edges.slice(0,lean?4:10).map(({from,to,kind,evidence,confidence})=>
+        ({from:label(from),to:label(to),kind,evidence,confidence}))
+    }
+    links.gaps=[...new Set(issues.values())]
+    links.gaps.push(records.size?'仅分析部分相关文件，动态调用和跨服务关系需复核。':'仅按名称定位，需获准分析源码后核实依赖。')
+  }
   return repos.length
 }
 
@@ -321,7 +363,7 @@ export function projectContext(group,r,actor,text,{member=false,review=false,eve
   if(!materialsOnly&&(coding||design)&&!veto(actor,'group_project',{})){
     if(sources(group,r,actor,trace,links,topic,member,lean,session,!coding)){
       guide.push('paths、layers、repos、versions 一一对应，仅为文件名和版本线索。先用 group_project 的 locate 定位，用 read 传 repo 和 file 按需核实原文。'+
-        (coding?'用 impact 核对依赖及关联测试。':'本轮只查文档。'))
+        (coding?'依赖是候选，topic 只表示主题相关。用 impact 核对上下游及关联测试。':'本轮只查文档。'))
       if(!member&&coding)guide.push('需要分阶段时按相关模块安排任务，注明写入范围和前置依赖，把受影响的测试列入验收条件。')
     }
   }
