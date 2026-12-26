@@ -8,7 +8,8 @@ async function compareEditions82(scope,base,target,signal){
       !scope43(scope.sid,data)||!editions.every(({f})=>matchDelivery(data,{...f,...scope,owner:f.key,revision:f.version})))
       throw Error('附件已失效或会话已切换，请重新选择。')
     const files=deliveryArchive82(data,teamRounds37(data))
-    if(base.id===target.id||!files.some(([,list])=>list[0].folder.key===target.folder.key&&
+    const archive=target.displayName?formalArchive97(files):files
+    if(base.id===target.id||!archive.some(([,list])=>list[0].folder.key===target.folder.key&&
       editions.every(v=>list.some(entry=>entry.id===v.id))))
       throw Error('文件归属已变化，请重新选择同一需求的版本。')
   }
@@ -55,18 +56,21 @@ function DeliveryCenter({sid,data}){
   const [open,toggle]=useState(initial?.open||false),[query,search]=useState(initial?.query||''),[filter,show]=useState(initial?.filter||'all')
   const [picked,select]=useState(initial?.picked||null),[take,more]=useState(initial?.take||8)
   const [field,setField]=useState(initial?.field||'auto'),[status,setStatus]=useState(initial?.status||'all')
-  onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status}},[view,open,query,filter,field,picked,take,status])
+  const [attachments,setAttachments]=useState(!!initial?.attachments)
+  onLayout(()=>{if(view)view.files46={open,query,filter,field,picked,take,status,attachments}},[view,open,query,filter,field,picked,take,status,attachments])
   if(!scope43(sid,data))return null
   const scope={sid,team:data.team,bindingId:data.bindingId}
-  const all=deliveryArchive82(data,teamRounds37(data))
+  const archive=deliveryArchive82(data,teamRounds37(data))
+  const all=attachments?archive:formalArchive97(archive)
   const filtered=!!query.trim()||filter!=='all'||status!=='all'
   const visible=status==='all'?all:all.filter(([,list])=>list[0].folder.closed===(status==='closed'))
   const {groups,matched}=filterDeliveries46(visible,query,filter,field)
   const reset=()=>{more(8);select(null)}
   const fileKey=([name,list])=>JSON.stringify([list[0].folder.key,name])
   const history=open&&new Map(visible.map(row=>[fileKey(row),row[1]]))
-  const label=v=>'第 '+v.f.ordinal+' 版 · '+v.item.name+' · '+format(v.item.time)
-  const controls=(v,main)=>h(DeliveryList,{key:v.id,...scope,owner:v.item.key,revision:v.item.version,files:[v.f],
+  const author=v=>v.item.name+' · '+format(v.item.time)
+  const label=v=>(v.displayName||'第 '+v.f.ordinal+' 版')+' · '+author(v)
+  const controls=(v,main)=>h(DeliveryList,{key:v.id,...scope,owner:v.item.key,revision:v.item.version,files:[v.displayName?{...v.f,downloadName:v.displayName}:v.f],
     tools:h(React.Fragment,null,btn('定位来源',()=>locate43(sid,data,v.item.key),'at9-link at46-locate'),
       main&&h(GroupMenu,{sid,data,item:v.item,edition:v.f}))})
   const card=row=>{
@@ -75,18 +79,20 @@ function DeliveryCenter({sid,data}){
     const choice=expanded&&versions.find(v=>v.id===picked.id)
     const list=history.get(key),base=choice&&list.find(v=>v.id===picked.base)
     const comparing=choice&&!!picked.base
-    const {f}=choice||versions[0]
+    const current=choice||versions[0],{f}=current
+    const shown=current.displayName||name
+    const suffix=current.displayName&&shown.match(/_v[0-9.]+(?:_r\d+)?\.[^.]+$/)?.[0]
     const pick=id=>select({key,id,base:comparing?(id===picked.base?picked.id:picked.base):null})
     const compare=()=>select({...picked,base:comparing?null:(list[list.indexOf(choice)+1]||list[0]).id})
     const option=v=>[v.id,label(v)]
     const description=v=>box('at9-subtle',bytes(v.f.bytes)+' · '+(v.f.mediaType||v.f.name.split('.').pop())+' · '+roundExcerpt37(messageText(v.item)))
     const change=base&&f.bytes-base.f.bytes
     return h('div',{key,className:'at46-file'},
-      h('button',{type:'button',className:'at9-link at9-row at46-name','aria-expanded':expanded,title:name,
+      h('button',{type:'button',className:'at9-link at9-row at46-name','aria-expanded':expanded,title:shown,
         onClick:()=>expanded?select(null):pick(versions[0].id)},
         glyph(raster(f)?'image':/\.[ct]sv$/i.test(name)?'sheet':'file'),
-        span('at9-fill',h('strong',{className:'at9-ell'},name),
-          !expanded&&h('small',{className:'at9-subtle at9-ell'},label(versions[0]))),
+        span('at9-fill',h('strong',{className:'at97-doc-name'},span('at9-ell',suffix?shown.slice(0,-suffix.length):shown),suffix&&span('at97-suffix',suffix)),
+          !expanded&&h('small',{className:'at9-subtle at9-ell'},attachments?label(current):current.category+' · '+author(current))),
         list.length>1&&span('at9-count',list.length+' 版'),glyph(expanded?'down':'chev')),
       expanded&&box('at26-fields at46-selected',
         !choice&&h('div',{className:'at9-subtle',role:'status'},'所选版本已失效，请重新选择。'),
@@ -102,7 +108,7 @@ function DeliveryCenter({sid,data}){
           opts([...(!base?[['','选择基准版本']]:[]),...list.filter(v=>v.id!==choice.id).map(option)],base?.id||'',
             id=>select({...picked,base:id}),'选择 '+name+' 的基准版本'),
           base&&description(base),base&&controls(base,false),
-          base&&box('at9-subtle','第 '+base.f.ordinal+' 版 → 第 '+f.ordinal+' 版 · '+(change?(change>0?'增加 ':'减少 ')+bytes(Math.abs(change)):'大小相同')),
+          base&&box('at9-subtle',(attachments?'第 '+base.f.ordinal+' 版 → 第 '+f.ordinal+' 版':base.displayName+' → '+shown)+' · '+(change?(change>0?'增加 ':'减少 ')+bytes(Math.abs(change)):'大小相同')),
           base&&h(DeliveryDiff82,{key:JSON.stringify([scope,base.f,f]),scope,base,target:choice}))))
   }
   const folders=new Map()
@@ -120,22 +126,27 @@ function DeliveryCenter({sid,data}){
   return h('section',{className:'at18-board at26-fields at46-center','aria-label':'交付中心'},
     toolHeading('folder','交付中心',open,()=>toggle(!open),'at46-toggle',span('at9-count',filtered?groups.length+' / '+all.length:all.length)),
     open&&box('at26-fields',
-      !all.length&&!filtered?box('at9-subtle','本群还没有共享文件。群内上传和成员交付的文件会显示在这里。'):
+      archive.length>0&&box('at9-row at97-file-mode',
+        h('strong',{className:'at9-fill'},attachments?'全部附件':'正式交付'),
+        btn(attachments?'返回正式交付':'查看全部附件',()=>{setAttachments(!attachments);reset();show('all');search('');setField('auto');setStatus('all')},'at9-link at97-file-switch')),
+      !all.length&&!filtered?box('at9-subtle',attachments?'暂无附件。':archive.length?'暂无正式交付。上传资料和过程文件可在全部附件中查看。':'暂无交付文档。'):
       h(React.Fragment,null,
         box('at46-search',
-          h('input',{type:'search','aria-label':'搜索共享文件',placeholder:field==='auto'?'搜索文件、成员、消息或需求':'搜索'+searchFields46[field],value:query,
+          h('input',{type:'search','aria-label':'搜索共享文件',placeholder:field==='auto'?'搜索文件、成员或需求':'搜索'+searchFields46[field],value:query,
             onChange:e=>{search(e.target.value);reset()}}),
           opts(Object.entries(searchFields46),field,value=>{setField(value);reset()},'搜索范围')),
-        box('at46-filters',...Object.entries({all:'全部',team:'团队交付',mine:'我上传的',many:'多版本'}).map(([id,label])=>
+        attachments&&box('at46-filters',...Object.entries({all:'全部',team:'团队交付',mine:'我上传的',many:'多版本'}).map(([id,label])=>
           h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':filter===id,onClick:()=>{show(id);reset()}},label))),
         h('div',{className:'at46-filters at82-status',role:'group','aria-label':'按需求归档状态筛选'},
           ...Object.entries({all:'全部需求',open:'未归档',closed:'已归档'}).map(([id,label])=>
-            h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':status===id,onClick:()=>{setStatus(id);reset()}},label))),
+            h('button',{type:'button',className:'at9-link',key:id,'aria-pressed':status===id,onClick:()=>{setStatus(id);reset()}},label)),
+          !attachments&&all.some(([,rows])=>rows.length>1)&&h('button',{type:'button',className:'at9-link','aria-pressed':filter==='many',
+            onClick:()=>{show(filter==='many'?'all':'many');reset()}},'多版本')),
         filtered&&box('at9-row',
           h('span',{className:'at9-subtle at9-fill',role:'status'},!groups.length?'没有匹配的文件。':
             (matched?searchFields46[matched]+'匹配 · ':'')+groups.length+' 个文件'),
           btn('清除筛选',()=>{search('');show('all');setField('auto');setStatus('all');reset()},'at9-link'))),
-      data.workspaceId&&h(QaDeliveries,{sid,data,hidden:filtered}),
+      data.workspaceId&&h(QaDeliveries,{sid,data,hidden:filtered,formal:!attachments}),
       ...[...folders].map(section),
       groups.length>take&&btn('查看更多 · 还有 '+(groups.length-take)+' 个文件',()=>more(take+8),'at9-link')))
 }

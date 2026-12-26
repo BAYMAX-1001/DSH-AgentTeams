@@ -7,12 +7,12 @@ function flowMessages75(data,{run,anchor,workflow,node}){
   const chat=p&&(p.anchor||'r:'+run)
   if(run&&anchor&&![chat,c?.key,c?.source,w?.anchor].includes(anchor))return []
   const source=c?.source||w?.anchor||anchor||chat
-  const owner=index.rounds.get(source)||index.owners.get(source)||index.rounds.get(chat)
+  const owner=index.rounds.get(chat)||index.owners.get(chat)||index.rounds.get(source)||index.owners.get(source)
   const entries=[]
   const add=(label,m)=>{
     if(m&&!m.deleted&&index.messages.get(m.key)===m&&!entries.some(row=>row.m===m))entries.push({label,m})
   }
-  if(!(chat||w?.anchor||anchor)?.startsWith('w:'))add('定位原始需求',owner?.prompt||index.messages.get(source))
+  if(!(chat||w?.anchor||anchor)?.startsWith('w:'))add('定位原始需求',owner?.prompt)
   const rows=index.byRun.get(run)||[]
   for(const m of rows)if(m.kind==='user')add('定位委派消息',m)
   const notes=rows.filter(m=>m.kind==='intervention')
@@ -43,6 +43,21 @@ function flowMessageTargets(sid,data,ref){
     }
   }))
 }
+function sourceTargets97(sid,data,runs,anchor){
+  const seen=new Set(),options=[]
+  for(const [i,run] of runs.entries()){
+    const ref={run,anchor},rows=flowMessages75(data,ref)
+    const actions=flowMessageTargets(sid,data,ref)
+    for(const [j,{m}] of rows.entries()){
+      if(seen.has(m.key)||!actions[j])continue
+      seen.add(m.key)
+      const action=actions[j],name=flowIndex75(data).runs.get(run)?.name
+      const suffix=runs.length>1&&m.run?' · '+(i+1)+' '+(name||'成员'):''
+      options.push({...action,label:action.label+suffix})
+    }
+  }
+  return options
+}
 function messageBox75(slot){
   if(!slot.classList.contains('at18-native'))return slot
   const row=slot.closest('[data-chat-flow-kind]'),prev=row?.previousElementSibling
@@ -52,9 +67,10 @@ function messageBox75(slot){
   const node=row?.querySelector(':scope > [data-slot="conversation.chat.node"]')
   return Array.from(node?.children||[]).find(el=>el.getBoundingClientRect().height>0)||row||slot
 }
-function findMessage75(host,key){
+function findMessage75(host,key,original=false){
   for(const slot of host.querySelectorAll('[data-group-message]')){
-    if(slot.dataset.groupMessage!==key||slot.closest('[data-conversation-content]')!==host)continue
+    if(original&&!slot.classList.contains('at18-native'))continue
+    if(slot.dataset.groupMessage!==key||slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
     const el=messageBox75(slot)
     if(el.getBoundingClientRect().height>0)return el
   }
@@ -93,7 +109,7 @@ function rememberFlow75(view,anchor){
   const back={scroll:port.scrollTop,anchor,fold:view.folds.get(anchor),only:view.only,reveal:view.reveal}
   // Preserve a visual anchor across a fold or a change of chat filter.
   for(const slot of host.querySelectorAll('[data-group-message]')){
-    if(slot.closest('[data-conversation-content]')!==host)continue
+    if(slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
     const rect=messageBox75(slot).getBoundingClientRect()
     if(rect.height&&rect.bottom>viewport.top&&rect.top<viewport.bottom){
       back.key=slot.dataset.groupMessage;back.top=rect.top-viewport.top
@@ -102,51 +118,98 @@ function rememberFlow75(view,anchor){
   }
   return back
 }
+// Resolve the original run in the destination room, including old detached
+// assignments. A title or another run by the same member is never a link.
+function locateTask97(sid,data,ref){
+  const live=activeFlow75(sid,data)
+  if(!live||ref.session!==sid||ref.team!==live.team||ref.bindingId!==live.bindingId)return false
+  const p=teamRounds37(live).runs.get(ref.run)
+  if(!p||p.thread!==ref.thread)return false
+  const rows=flowMessages75(live,{run:p.run})
+  const target=rows.find(t=>t.label==='定位原始需求')||rows.find(t=>t.label==='定位委派消息')||
+    rows.find(t=>t.label==='定位交付结果')
+  if(!target){
+    change43(sid,live,{jump:null,flowPreview:{key:null},flowBack:null,flowNote:null})
+    return true
+  }
+  const note=target.label==='定位原始需求'?'已定位原问题':'原问题不可用，已'+target.label
+  locate43(sid,live,target.m.key,true,{note})
+  return true
+}
+function restoreFold97(view,back){
+  if(!back?.anchor)return
+  if(back.fold==null)view.folds.delete(back.anchor)
+  else view.folds.set(back.anchor,back.fold)
+}
 function returnFlow75(sid,data){
   const live=activeFlow75(sid,data),view=live&&display43(sid,live),back=view?.flowBack
   if(!back)return
-  if(back.fold==null)view.folds.delete(back.anchor)
-  else view.folds.set(back.anchor,back.fold)
-  change43(sid,live,{flowBack:null,flowPreview:null,only:back.only,reveal:back.reveal,jump:{back}})
+  restoreFold97(view,back)
+  change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
 }
-function locate43(sid,data,key,fromFlow=false){
+function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
   const view=display43(sid,data),index=teamRounds37(data)
-  const item=index.messages.get(key),round=index.owners.get(key)
+  const item=index.messages.get(key)||index.rounds.get(key)?.prompt
   if(!view||!item||item.deleted)return
-  if(fromFlow){
+  key=item.key
+  const round=index.owners.get(key)
+  if(view.flowHost){
     hoverFlowMessage(sid,data,view.hoverRun,false)
-    view.flowBack=rememberFlow75(view,round?.anchor)
+    const previous=view.flowPreview?.loading&&view.flowBack
+    if(previous)restoreFold97(view,previous)
+    const back=rememberFlow75(view,round?.anchor)
+    view.flowBack=previous&&back?{...previous,anchor:back.anchor,fold:back.fold}:back
   }
-  if(round&&key!==round.prompt.key&&!item.replyTo)view.folds.set(round.anchor,false)
-  change43(sid,data,{only:round?.anchor===view.only?view.only:null,reveal:key,flowPreview:null,jump:{key,fromFlow}})
+  if(round&&(filter||key!==round.prompt.key&&!item.replyTo))view.folds.set(round.anchor,false)
+  // Do not narrow the chat to an unloaded question. Apply the filter once
+  // its own prompt has a real, measurable row.
+  const only=filter&&!view.flowHost?filter:round?.anchor===view.only?view.only:null
+  change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump:{key,fromFlow,filter,note,original}})
 }
 function jump43(host,sid,data,jump){
   const {key}=jump
   let frame,timer,focus,attempt=0,requested=false,stopped=false
   const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
-  // Only an explicit node action may fetch a missing page. DSH owns the
-  // event window. A session seq and a member's message seq are unrelated.
+  // A host event sequence is never a member's message sequence. Old
+  // @commands may have no hostSeq. Read older pages only while advancing.
+  let firstSeen,waiting=0,filtered=false
+  const deadline=Date.now()+20000
   const loadPage=(live,item)=>{
     const binding=ctx.sessions.binding(sid),session=binding?.session
-    const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
-    if(!Number.isSafeInteger(seq)||seq<0||binding?.sessionId!==sid||typeof session?.loadThrough!=='function')return false
+    if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
     const state=session.getSnapshot()
-    if(state.openState!=='open'||!state.hasMore||state.removed||state.loadingOlder)return false
+    if(state.openState!=='open'||!state.hasMore||state.removed)return false
+    const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
     const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
-    if(first!=null&&seq>=first)return false
+    const known=Number.isSafeInteger(seq)&&seq>=0
+    if(known&&first!=null&&seq>=first)return false
+    if(state.loadingOlder&&waiting++<100){
+      change43(sid,live,{flowPreview:{key,loading:true}})
+      timer=setTimeout(find,120)
+      return true
+    }
+    if(state.loadingOlder)return false
+    const through=known&&typeof session.loadThrough==='function'
+    if(!through&&(typeof session.loadOlder!=='function'||!Number.isSafeInteger(first)||firstSeen!=null&&first>=firstSeen))return false
+    firstSeen=first
     requested=true
-    const pending=session.loadThrough(seq)
+    const pending=through?session.loadThrough(seq):session.loadOlder()
     change43(sid,live,{flowPreview:{key,loading:true}})
     let resumed=false
-    const resume=()=>{
+    const resume=success=>{
       if(resumed||!current()||ctx.sessions.binding(sid)?.session!==session||!activeFlow75(sid,data))return
       resumed=true;clearTimeout(timer);attempt=0
-      change43(sid,live,{flowPreview:null})
+      if(success&&!through)requested=false
       frame=requestAnimationFrame(find)
     }
-    timer=setTimeout(resume,15000)
-    Promise.resolve(pending).then(resume,resume)
+    timer=setTimeout(()=>resume(false),Math.max(1,deadline-Date.now()))
+    Promise.resolve(pending).then(()=>resume(true),()=>resume(false))
     return true
+  }
+  const fail=(live,flowPreview)=>{
+    const back=display43(sid,live).flowBack
+    if(back)restoreFold97(display43(sid,live),back)
+    change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
   }
   const find=()=>{
     if(!current())return
@@ -155,27 +218,33 @@ function jump43(host,sid,data,jump){
       port.scrollTop=el?port.scrollTop+el.getBoundingClientRect().top-port.getBoundingClientRect().top-back.top:back.scroll
       return
     }
-    const live=jump.fromFlow?activeFlow75(sid,data):data
+    const live=activeFlow75(sid,data)
     if(!live)return
     const item=teamRounds37(live).messages.get(key)
     if(!item||item.deleted){
-      if(jump.fromFlow)change43(sid,live,{flowPreview:{key:null}})
+      fail(live,{key:null})
       return
     }
-    focus=findMessage75(host,key)
+    focus=findMessage75(host,key,jump.original)
     if(!focus){
-      if(jump.fromFlow&&item.anchor?.startsWith('w:')){
-        change43(sid,live,{flowPreview:{key,sidebar:true}})
+      if(item.anchor?.startsWith('w:')){
+        fail(live,{key,sidebar:true})
         return
       }
-      if(jump.fromFlow&&!requested&&attempt===1)try{if(loadPage(live,item))return}catch{/* A legacy host can still show the public record. */}
+      if(!requested&&attempt===1)try{if(loadPage(live,item))return}catch{/* A legacy host can still show the public record. */}
       if(++attempt<10){timer=setTimeout(find,55);return}
       // The host may have paged the message out of the scrollport.
       // Keep the inspected graph in place and show an explicit fallback.
-      if(jump.fromFlow)change43(sid,live,{flowPreview:{key}})
-      else openPanel(sid,{message:key,run:item.run})
+      fail(live,{key})
       return
     }
+    if(jump.filter&&!filtered){
+      filtered=true
+      change43(sid,live,{only:jump.filter})
+      frame=requestAnimationFrame(find)
+      return
+    }
+    if(display43(sid,live).flowPreview)change43(sid,live,{flowPreview:null})
     focus.setAttribute('data-at43c-focus','')
     const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
     focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})

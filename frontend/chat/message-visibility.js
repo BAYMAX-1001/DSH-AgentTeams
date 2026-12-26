@@ -58,7 +58,7 @@ function process43(rows,index,nodes){
   }
   return hidden
 }
-function mergedRows58(rows,index){
+function mergedRows58(rows,index,original){
   const hidden=new Set(),mounted=new Set(),turns=new Map()
   for(const row of rows){
     const {chatTurn:turn,chatFlowKind:kind}=row.dataset
@@ -78,6 +78,8 @@ function mergedRows58(rows,index){
     if(['assistant-step','turn-process','turn-tail','turn-trigger'].includes(kind))t.group.push(row)
   }
   for(const {group,sources,tail,unsafe} of turns.values()){
+    // Only show the requested original while its navigation is active.
+    if(original&&tail===original)continue
     const round=index.tails.get(tail)
     if(unsafe||!round?.dispatch58||!mounted.has(round.anchor)||!round.answers58.some(m=>m.key===tail&&!m.replyTo)||
       sources.some(k=>k!==round.anchor))continue
@@ -85,7 +87,7 @@ function mergedRows58(rows,index){
   }
   return hidden
 }
-function watchFilter43(host,sid,data,only,mode,chat){
+function watchFilter43(host,sid,data,only,original,chat){
   const selector='[data-chat-flow-kind]',index=teamRounds37(data)
   let marked=new Set(),process=new Set(),merged=new Set()
   const mark=(prev,next,attr)=>{
@@ -97,8 +99,8 @@ function watchFilter43(host,sid,data,only,mode,chat){
     const rows=host.dataset.conversationSession!==sid?[]:Array.from(host.querySelectorAll(selector))
       .filter(row=>row.closest('[data-conversation-content]')===host)
     if(only)marked=mark(marked,excluded43(rows,index,only),'data-at43c-skip')
-    if(mode!=='detail')merged=mark(merged,mergedRows58(rows,index),'data-at58-merged')
-    if(mode!=='detail')process=mark(process,process43(rows,index,chat?.getSnapshot()?.nodes),'data-at43c-process')
+    merged=mark(merged,mergedRows58(rows,index,original),'data-at58-merged')
+    process=mark(process,process43(rows,index,chat?.getSnapshot()?.nodes),'data-at43c-process')
   }catch{
     // On a host DOM change prefer a duplicate over a hidden message.
     parts.timeline=false

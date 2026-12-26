@@ -33,6 +33,11 @@ dialog.at76-drawer::backdrop{background:#0b1c2329}
 .at46-name:hover{background:var(--at9-wash)}
 .at46-name .ico{color:var(--at9-sea);flex:none}
 .at46-name small{display:block;margin-top:2px}
+.at97-file-mode{padding:3px 4px;font-size:13px}
+.at97-doc-name{display:flex;min-width:0;align-items:baseline}
+.at97-suffix{color:var(--at9-sea);flex:none;font-weight:550}
+.at46-name .at9-count{flex:none}
+.at82-baseline{overflow-wrap:anywhere}
 .at46-center .at46-selected{padding:0 2px 6px}
 .at46-center .at46-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px}
 .at9 .at46-actions .at9-link{font-size:13px;white-space:nowrap}

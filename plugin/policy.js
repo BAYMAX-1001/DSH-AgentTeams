@@ -2,6 +2,7 @@ import {toolEvents} from './task-evidence.js'
 import {readStamp} from './read-proof.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 import {dshMode,resultTurn} from './group-dispatch.js'
+import {rememberRejection,stepModelReason} from './group-model.js'
 import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
@@ -56,6 +57,7 @@ export function schema(d) {
     CREATE TABLE IF NOT EXISTS qq_accounts(peer TEXT PRIMARY KEY,account TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS qq_targets(peer TEXT PRIMARY KEY,scope TEXT NOT NULL,targetId TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bindings(session TEXT PRIMARY KEY,scope TEXT NOT NULL,owner TEXT,agent TEXT,thread TEXT,root TEXT,signature TEXT);
+    CREATE TABLE IF NOT EXISTS group_model_state(session TEXT PRIMARY KEY,team TEXT NOT NULL,leader TEXT NOT NULL,selection TEXT,rejection TEXT);
     UPDATE stages SET state='blocked' WHERE state='invalid' AND
       CASE WHEN json_valid(result) THEN json_extract(result,'$.decision')='blocked' ELSE 0 END;
     CREATE TABLE IF NOT EXISTS delegated(thread TEXT PRIMARY KEY,room TEXT,parentRun TEXT,member TEXT,request TEXT UNIQUE);
@@ -105,14 +107,16 @@ export function charge(db,session,ev,link) {
     WHERE run=(SELECT run FROM threads WHERE id=?) AND agent=? AND ended IS NULL
     AND EXISTS(SELECT 1 FROM stages s WHERE s.run=work_times.run AND s.request=work_times.request AND s.state IN ('running','stopping'))`,total,link.thread,link.agent)
 }
-export function gate(db,snap,a) {
+// The actor's grants and cumulative budgets always come from the profile.
+// A main session can use a different model's price and model-wide budget.
+export function gate(db,snap,a,model=a) {
   const p=db.profiles()
   const agent=p.find(m=>m.id===a.id), owner=p.find(m=>m.id===snap.id)
   if(!agent?.enabled||!owner)return '成员已停用或档案已删除'
   const checks=[[agent,'agent=?',[a.id],a.name]]
   if(snap.kind==='team')checks.push([owner,'owner=?',[owner.id],owner.name])
-  const rates=db.get('SELECT * FROM prices WHERE provider=? AND model=?',a.provider,a.model)
-  if(rates)checks.push([rates,'provider=? AND model=?',[a.provider,a.model],a.model])
+  const rates=db.get('SELECT * FROM prices WHERE provider=? AND model=?',model.provider,model.model)
+  if(rates)checks.push([rates,'provider=? AND model=?',[model.provider,model.model],model.model])
   for(const [policy,where,params,name] of checks) {
     if(!policy.budget&&!policy.costLimit)continue
     const usage=db.get('SELECT sum(tokens) tokens,sum(fee) fee FROM meter WHERE '+where,...params)
@@ -420,6 +424,7 @@ export function permissionView(ctx,db,agent,args={}){
 
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
+  const billing=new WeakMap()
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db)
   ctx.tools.guard(exec=>{
@@ -449,8 +454,9 @@ export function installPolicy(ctx,db,health) {
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
   ctx.on('session/event',(session,event)=>{
+    if(event.type==='turn/end')billing.delete(session)
     if(event.type!=='assistant/message')return
-    const link=identity(session)
+    const link=billing.get(session)||identity(session)
     if(link?.agent)charge(db,session.id,event,link)
   },{global:true})
   ctx.on('agent/pre-step', async (step,next)=>{
@@ -458,15 +464,26 @@ export function installPolicy(ctx,db,health) {
     const link=identity(agent.session)
     if(link){
       const a=link.a
-      const reason=link.denied||handoff(agent)||(!a||a.provider!==modelSelection?.provider||a.model!==modelSelection?.model?'会话模型与档案不一致':gate(db,link.snap,a))
-      if(reason){audit(db,link.thread,a?.name,'拦截请求',reason);return {kind:'reject'}}
+      const reject=reason=>{
+        rememberRejection(db,link,step,reason)
+        audit(db,link.thread,a?.name,'拦截请求',reason)
+        return {kind:'reject'}
+      }
+      const reason=link.denied||handoff(agent)||(!a?'会话模型与档案不一致':
+        await stepModelReason(ctx,health?.team,link,step)||handoff(agent)||gate(db,link.snap,a,modelSelection))
+      if(reason)return reject(reason)
+      if(isLeader(link)&&health?.team?.group?.dispatch?.admits(link,step.messages)===false)
+        return reject('原回执、负责人或审批状态已变化，请核对原交付。')
+      // A handover during a request cannot move the previous leader's
+      // charges to the new one. The model itself comes from the receipt.
+      if(isLeader(link)||link.scope==='native-team')billing.set(agent.session,{owner:link.owner,agent:link.agent,thread:link.thread})
       if(health&&(link.workspace?.kind==='team'||link.project?.kind==='team')){
         const decision=await next()
         try{
           const view=link.workspace?await health.annotate(step,decision,link.workspace):decision
           return effortNotice(db,link,agent.session,health.team?.group?.mail?.inject(step,view)??view)
         }
-        catch{return {kind:'reject'}}
+        catch{return reject('团队上下文核验失败，请刷新原会话后重试')}
       }
     }
     return next()

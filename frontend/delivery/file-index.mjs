@@ -64,6 +64,64 @@ function deliveryArchive82(data,index){
   archiveCache82.set(versions,{index,files})
   return files
 }
+// A publication is a view of an immutable attachment. Neither the filename
+// nor the ordinal used by DSH to authorise reads is changed here.
+const publicationCache97=new WeakMap()
+function publication97(name,request){
+  const ext=name.match(/\.[^.]+$/)?.[0]||''
+  const stem=name.slice(0,name.length-ext.length)
+  const suffix=stem.match(/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*(\d{1,6}(?:\.\d{1,6}){0,3})|第?\s*(\d{1,6}(?:\.\d{1,6}){0,3})\s*版)[)）]?$/iu)
+  const base=suffix?.index?stem.slice(0,suffix.index).trimEnd():stem
+  const tag=suffix?.[1]||suffix?.[2]
+  const asked=/(?:生成|导出|输出|交付|写出|保存|提供|制作|整理|产出|create|export|generate|deliver|write)/i.test(request)
+  const explicit=asked&&request.toLowerCase().includes(name.toLowerCase())
+  const artifact=/调试|运行日志|过程记录|原始响应|执行证据|临时文件|(?:^|[-_. ])(?:debug|logs?|trace|evidence|stdout|stderr|snapshot|tmp|temp|raw|dump|cache)(?:[-_. ]|$)/i.test(base)
+  if(artifact&&!explicit)return
+  const report=/报告|简报|测试结果|验收结果|report/i.test(base)
+  const cases=/测试用例|用例集|测试清单|(?:^|[-_. ])(?:test[-_ ]?)?cases?(?:[-_. ]|$)|测试场景|测试方案|用例/i.test(base)||/^\.feature$/i.test(ext)
+  const design=/设计|架构|方案|原型|design|architecture/i.test(base)
+  const docs=/需求|规格|接口文档|说明|手册|规范|清单|总结|指南|openapi|swagger|readme|requirements?|(?:^|[-_. ])prd$/i.test(base)
+  const document=/^\.(?:md|markdown|mdown|mkdn?|docx?|pdf|pptx?|xlsx?|odt|ods|odp|rtf|feature)$/i.test(ext)
+  const structured=/^\.(?:txt|html?|csv|tsv|json|ya?ml|xml|drawio|xmind|svg)$/i.test(ext)
+  const format=asked&&ext.length>1&&request.toLowerCase().split(/[^a-z0-9]+/).includes(ext.slice(1).toLowerCase())
+  if(!explicit&&!document&&!(structured&&(report||cases||design||docs||format)))return
+  return {name:base+ext,base,ext,tag,category:report?'报告':cases?'测试用例':design?'设计文档':explicit||format?'指定交付':'文档'}
+}
+function formalArchive97(archive){
+  if(publicationCache97.has(archive))return publicationCache97.get(archive)
+  const files=new Map()
+  for(const [name,items] of archive){
+    const {folder}=items[0]
+    const info=publication97(name,folder.title)
+    if(!info)continue
+    const key=JSON.stringify([folder.key,info.name])
+    for(const entry of items){
+      if(entry.item.mine)continue
+      if(!files.has(key))files.set(key,[info.name,[]])
+      files.get(key)[1].push({...entry,category:info.category,tag:info.tag})
+    }
+  }
+  const result=[...files.values()]
+  for(const [name,list] of result){
+    const ext=name.match(/\.[^.]+$/)?.[0]||'',base=name.slice(0,name.length-ext.length)
+    // Distinct filenames can carry explicit revisions. Feed time breaks
+    // ties across names. Repeated exports of one revision stay distinct.
+    list.sort((a,b)=>a.item.time-b.item.time||a.f.ordinal-b.f.ordinal||a.f.index-b.f.index)
+    const reserved=new Set(list.map(v=>v.tag).filter(Boolean)),used=new Map()
+    let next=1
+    for(const v of list){
+      while(reserved.has(String(next)))next++
+      const tag=v.tag||String(next++)
+      next=Math.max(next,parseInt(tag,10)+1)
+      const repeat=(used.get(tag)||0)+1
+      used.set(tag,repeat)
+      v.displayName=list.length===1?v.f.name:base+'_v'+tag+(repeat>1?'_r'+repeat:'')+ext
+    }
+    list.reverse()
+  }
+  publicationCache97.set(archive,result)
+  return result
+}
 const searchFields46={auto:'智能匹配',file:'文件名',author:'成员',message:'原消息',request:'原需求'}
 function filterDeliveries46(all,query='',filter='all',field='auto'){
   const byEdition=(groups,test)=>groups.map(([name,list])=>[name,list.filter(test)])
@@ -87,7 +145,10 @@ function filterDeliveries46(all,query='',filter='all',field='auto'){
   }
   // A single reply may name every file in the batch.
   for(const key of field==='auto'?['file','author','message','request']:[field]){
-    const found=key==='file'?all.filter(([name])=>matches(name)):
+    const found=key==='file'?all.flatMap(([name,list])=>{
+      const hits=matches(name)?list:list.filter(v=>matches(v.displayName)||matches(v.f.name))
+      return hits.length?[[name,hits]]:[]
+    }):
       byEdition(all,({item,folder})=>matches(key==='author'?item.name:key==='request'?folder?.title:item.text))
     if(found.length)return {groups:category(found),matched:key}
   }
@@ -122,4 +183,4 @@ function deliveryDiff82(before,after){
   return {removed:m-table[0],added:n-table[0],lines}
 }
 
-export { edition46, deliveryGroups46, deliveryIndex46, filterDeliveries46, searchFields46, deliveryArchive82, deliveryDiff82 }
+export { edition46, deliveryGroups46, deliveryIndex46, filterDeliveries46, searchFields46, deliveryArchive82, deliveryDiff82, formalArchive97 }

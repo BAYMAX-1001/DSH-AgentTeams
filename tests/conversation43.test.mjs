@@ -77,7 +77,7 @@ function fixture(data){
     const write=value=>all(render()).find(n=>n.type==='textarea').props.onChange({target:{value}})
     return {render,click,write}
   }
-  return {...f,streams,commands,calls,menu,feed:anchor=>f.GroupFeed({sid,data,anchor,direct:anchor.startsWith('r:')?anchor.slice(2):undefined})}
+  return {...f,local,streams,commands,calls,menu,feed:anchor=>f.GroupFeed({sid,data,anchor,direct:anchor.startsWith('r:')?anchor.slice(2):undefined})}
 }
 
 test('only confirmed dispatches combine, even with identical prompts, reversed receipts and partial chat windows',()=>{
@@ -100,8 +100,16 @@ test('only confirmed dispatches combine, even with identical prompts, reversed r
   const rendered=card.type(card.props)
   assert.deepEqual(by(rendered,'at9-plain').map(n=>n.children[0]),[])
   assert.equal(by(rendered,'at62-latest').length,1)
-  f.change43(sid,d,{mode:'detail'})
-  assert.notEqual(f.feed('u:A').type.name,'Delegation58')
+  const messages=[a,b,trigger,step,tail,ack]
+  assert.equal(f.mergedRows58(messages,index,'a:b').size,0)
+  assert.deepEqual([...f.mergedRows58(messages,index,'a:first')],[ack])
+  const bCard=f.feed('u:B')
+  const source=by(bCard.type(bCard.props),'at9-link').find(n=>n.children[0]==='查看原消息')
+  source.props.onClick()
+  const view=f.display43(sid,d)
+  assert.equal(view.jump.original,true)
+  assert.equal(view.jump.key,'a:b')
+  assert.equal(f.feed('u:A').type.name,'Delegation58')
 })
 test('delegation banner exposes acknowledgement, progress, approval and summary without hiding a final',()=>{
   const render=(status,dispatchState,receipt={})=>{
@@ -118,7 +126,7 @@ test('delegation banner exposes acknowledgement, progress, approval and summary 
   assert.equal(by(runningCard,'at61-progress')[0].props['data-phase'],'busy')
   assert.equal(by(runningCard,'at61-target')[0].children[0],'已委派给 作者')
   assert.equal(by(runningCard,'at9-plain')[0].children[0],'确认 B')
-  assert.equal(by(runningCard,'at61-toggle')[0].props['aria-expanded'],false)
+  assert.equal(by(runningCard,'at61-toggle').length,0)
   const state=(...args)=>by(render(...args),'at61-phase')[0].children[0].children[0]
   assert.equal(state('approval','pending'),'等待你的审批')
   assert.equal(state('done','pending'),'等待负责人汇总')
@@ -222,9 +230,8 @@ test('brief mode retains direct deliveries, files, leader answers, intervention 
   const d=room()
   d.group.push({...d.group[1],key:'m:50',mine:true,kind:'intervention',text:'补充要求'})
   const f=fixture(d),view=f.display43(sid,d)
-  assert.equal(view.mode,'team')
-  assert.equal(by(f.feed('u:A'),'at37-accepted').length,1)
-  f.change43(sid,d,{mode:'brief'})
+  assert.equal(view.mode,undefined)
+  assert.equal(by(f.feed('u:A'),'at37-accepted').length,0)
   const a=f.feed('u:A'),c=f.feed('r:C')
   assert.equal(by(a,'at18-request').length,0)
   assert.ok(all(a).some(n=>n.props['data-group-message']==='m:50'))
@@ -244,24 +251,29 @@ test('brief mode retains direct deliveries, files, leader answers, intervention 
   assert.equal(view.only,null)
   assert.equal(view.jump.key,'m:13')
   assert.equal(by(f.feed('u:B'),'at18-result').length,1)
-  f.change43(sid,d,{mode:'detail'})
-  assert.equal(by(f.feed('u:A'),'at43c-info').length,1)
+  f.filter43(sid,d,'r:C')
+  assert.equal(view.only,'r:C')
   assert.equal(by(f.feed('r:C'),'at43c-progress').length,1)
 })
 
-test('only display mode survives remount, scoped by session, team and binding',()=>{
+test('stored legacy modes are ignored and manual expansion and focus reset on remount',()=>{
   const d=room(),f=fixture(d)
-  f.change43(sid,d,{mode:'brief'})
+  const oldKey='agentteams.chat.mode.'+f.scope43(sid,d)
+  f.local.set(oldKey,'detail')
+  assert.equal(by(f.feed('u:A'),'at37-accepted').length,0)
+  f.local.set(oldKey,'team')
   f.filter43(sid,d,'u:B')
   f.streams.set(sid,{view:{data:d}})
   const restored=f.display43(sid,d)
-  assert.equal(restored.mode,'brief')
+  assert.equal(restored.mode,undefined)
+  assert.equal(restored.folds.size,0)
+  assert.equal(by(f.feed('u:A'),'at37-accepted').length,0)
   assert.equal(restored.only,undefined)
   assert.equal(restored.jump,undefined)
   for(const patch of [{team:'different'},{bindingId:'different'}]){
     const other={...d,...patch}
     f.streams.get(sid).view.data=other
-    assert.equal(f.display43(sid,other).mode,'team')
+    assert.equal(f.display43(sid,other).folds.size,0)
     assert.equal(f.display43(sid,d),undefined)
   }
   for(const patch of [{kind:'task'},{canPost:false},{denied:'denied'},{sessionId:'other'},{pending:true},{active:false},{bindingId:null}])

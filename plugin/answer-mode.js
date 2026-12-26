@@ -1,5 +1,6 @@
 import {need,field,routeKey,Notice} from './store.js'
 import {gate,audit} from './policy.js'
+import {currentModelReason,mainModel} from './group-model.js'
 
 const stale='当前团队或负责人已变化，请刷新后再设置回答模式'
 const instructions={
@@ -24,7 +25,7 @@ export class AnswerMode{
     if(!leader||!route?.bindingId)return
     return this.db.get(`SELECT mode,original,applied FROM group_answer_modes
       WHERE session=? AND binding=? AND team=? AND leader=? AND route=?`,
-      session,route.bindingId,route.team,leader.id,routeKey(leader))
+      session,route.bindingId,route.team,leader.id,routeKey(mainModel(this.group.room,session,leader)))
   }
   prompt(session,route,leader){
     const row=this.read(session,route,leader)
@@ -52,18 +53,22 @@ export class AnswerMode{
     const source=await room.workspace.checkSource(sid)
     need(source.kind==='team'&&source.team===p.team&&source.bindingId===p.bindingId,stale)
     const {session}=await room.sessions.check(sid,p.team)
-    const route=this.group.current(sid,p.bindingId),agent=ctx.agents?.get?.(sid),service=monitor.service()
+    const agent=ctx.agents?.get?.(sid),service=monitor.service()
+    need(agent?.session===session&&session.seq===p.seq,stale)
+    const reason=await currentModelReason(room,agent,monitor.stop.signal)
+    need(!reason,reason)
+    const route=this.group.current(sid,p.bindingId)
     const snap=this.db.snapshot(route.team),leader=snap.agents.find(a=>a.id===snap.leader)
     need(!monitor.stop.signal.aborted&&route.team===p.team&&leader?.enabled&&leader.id===p.leader&&
-      agent?.session===session&&!session.header?.origin&&session.seq===p.seq&&
-      room.sessions.current(room.sessions.binding(sid),session)&&routeKey(agent.model?.current?.()||{})===routeKey(leader),stale)
+      ctx.agents.get(sid)===agent&&!session.header?.origin&&session.seq===p.seq&&
+      room.sessions.current(room.sessions.binding(sid),session)&&agent.model?.current?.(),stale)
     need(agent.status==='idle'&&!agent.inbox?.nextStep?.length&&!agent.inbox?.nextTurn?.length&&
       !this.group.dispatch.summarizing(session)&&!this.db.get(`SELECT 1 FROM group_dispatches WHERE session=? AND state IN ('pending','sent')
         UNION ALL SELECT 1 FROM team_session_runs r JOIN threads t ON r.run=t.run AND r.thread=t.id
         WHERE r.session=? AND t.status IN ('running','queued','approval','recovering') LIMIT 1`,sid,sid),
       '请等待主会话、成员分工和审批全部结束后再整理')
     need(typeof service?.compactNow==='function','当前 DSH 不支持手动整理历史')
-    const denied=gate(this.db,snap,leader)
+    const denied=gate(this.db,snap,leader,agent.model.current())
     need(!denied,denied)
     let result
     try{result=await service.compactNow(agent,monitor.stop.signal)}catch{throw new Notice('DSH 未能完成整理，请在原会话核对记录。')}
@@ -79,6 +84,12 @@ export class AnswerMode{
     need(source.kind==='team'&&source.team===p.team&&source.bindingId===p.bindingId,stale)
     const {session}=await room.sessions.check(sid,p.team)
     const catalog=await room.runtime.catalog()
+    return this.apply({...p,session:sid,mode},session,catalog)
+  }
+  // The settings center has already authenticated this main session. Keep
+  // the final idle and routing checks inside its synchronous write transaction.
+  apply(p,session,catalog){
+    const {room}=this.group,sid=p.session,mode=p.mode
     const route=this.group.current(sid,p.bindingId),snap=this.db.snapshot(route.team)
     const leader=snap.agents.find(a=>a.id===snap.leader)
     need(route.team===p.team&&leader?.enabled&&leader.id===p.leader&&
@@ -86,11 +97,11 @@ export class AnswerMode{
     const agent=this.group.ctx.agents?.get?.(sid)
     need(!agent||agent.session===session,stale)
     need(!agent||agent.status==='idle','请等负责人完成当前回复后再切换回答模式')
-    const model=agent?.model?.current?.()
+    const model=mainModel(room,sid,leader)
     const prev=this.read(sid,route,leader)
-    const choices=catalog.find(m=>routeKey(m)===routeKey(leader))?.efforts||[]
+    const choices=catalog.find(m=>routeKey(m)===routeKey(model))?.efforts||[]
     const effort=preferredEffort(mode,choices)
-    const canSelect=model&&routeKey(model)===routeKey(leader)&&typeof agent.model.select==='function'
+    const canSelect=agent?.model?.current?.()&&typeof agent.model.select==='function'
     // Never overwrite a later selection made through the native model menu.
     const original=prev?.applied&&prev.applied===model?.reasoningEffort?prev.original:model?.reasoningEffort??null
     const next=effort||original
@@ -101,7 +112,7 @@ export class AnswerMode{
     }
     if(mode==='auto')this.db.sql('DELETE FROM group_answer_modes WHERE session=?',sid)
     else this.db.sql('INSERT OR REPLACE INTO group_answer_modes VALUES(?,?,?,?,?,?,?,?)',
-      sid,route.bindingId,route.team,leader.id,routeKey(leader),mode,original,canSelect&&effort||null)
+      sid,route.bindingId,route.team,leader.id,routeKey(model),mode,original,canSelect&&effort||null)
     return this.view({sessionId:sid,...route},leader)
   }
 }

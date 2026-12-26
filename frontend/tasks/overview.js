@@ -1,8 +1,17 @@
-function GroupOverview({sid,data,select,close}){
-  const [history,showHistory]=useState(false),[offset,page]=useState(0)
+function GroupOverview({sid,data,select,close,active=true,initial,scroll}){
+  const [history,showHistory]=useState(!!initial?.history),[offset,page]=useState(initial?.offset||0)
+  const [picked,mark]=useState(initial?.run),restore=useRef(initial?.top)
   const [rows,setRows]=useState(null),[version,reload]=useState(0),[issue,report]=useState('')
-  const [busy,wait]=useState(false),lock=useRef(false)
+  const [busy,wait]=useState(false),generation=useRef(0)
+  onLayout(()=>{
+    if(rows&&active&&restore.current!=null&&scroll?.current){
+      scroll.current.scrollTop=restore.current
+      restore.current=null
+    }
+  },[rows,active])
+  useEffect(()=>{wait(false);return ()=>{generation.current++}},[active,sid,data.team,data.bindingId,history,offset,version])
   useEffect(()=>{
+    if(!active)return
     let disposed=false,timer
     const read=async()=>{
       try{
@@ -14,34 +23,46 @@ function GroupOverview({sid,data,select,close}){
     }
     read()
     return ()=>{disposed=true;clearTimeout(timer)}
-  },[sid,data.bindingId,data.team,offset,history,version])
+  },[sid,data.bindingId,data.team,offset,history,version,active])
   const change=(i,old=history)=>{page(i);showHistory(old);setRows(null);report('');reload(v=>v+1)}
-  const jump=async row=>{
-    if(lock.current)return
-    lock.current=true;wait(true);report('')
+  const jump=async (row,progress=false)=>{
+    const id=++generation.current
+    wait(true);report('')
     try{
       const {session,team,bindingId,run,thread}=row
       const value=await api('groupLocate',{session,team,bindingId,run,thread})
+      if(id!==generation.current)return
       if(value.sessionId!==session||value.thread!==thread||value.run!==run)throw Error('原任务已变化，请刷新。')
-      if(session===sid){select(run);close()}
-      else await navigate(session,{run,thread})
-    }catch(e){report(e.message)}
-    finally{lock.current=false;wait(false)}
+      mark(run)
+      const ref={session,team,bindingId,run,thread}
+      if(session!==sid){
+        const taskList={history,offset,run,top:scroll?.current?.scrollTop||0}
+        await navigate(session,progress?{run,thread,fromList:taskList}:{locateTask97:ref,taskList})
+      }else if(progress){select(run);close(run)}
+      else{
+        if(!latest(sid)?.projects?.some(p=>p.run===run))await refresh(sid,true)
+        if(id===generation.current&&!locateTask97(sid,data,ref))throw Error('该任务在当前会话中已不可用，请刷新后重试。')
+      }
+    }catch(e){if(id===generation.current)report(e.message)}
+    finally{if(id===generation.current)wait(false)}
   }
   return h('section',{className:'at18-board at26-fields','aria-label':'全部团队任务'},
-    toolHeading('grid','全部团队任务',true,close,'at35-close'),
+    toolHeading('grid','全部团队任务',true,()=>close(),'at35-close'),
     box('at26-fields',
-      box('at9-subtle','仅所有者可见。查看各团队会话的分工，点击任务回到原会话。'),
+      box('at9-subtle','仅所有者可见。点击任务定位主会话原问题，查看进度可打开协作图。'),
       box('at9-links',btn('进行中',()=>change(0,false),history?'at9-link':'at9-action',busy),
         btn('历史回看',()=>change(0,true),'at35-history '+(history?'at9-action':'at9-link'),busy),
         btn('刷新',()=>change(offset),'at9-link',busy)),
       issue&&box('at9-error',issue),
       !rows&&!issue&&box('at9-subtle','正在读取…'),
       rows&&!rows.items.length&&box('at9-subtle',history?'本页没有可回看的记录。':'本页没有进行中的分支。'),
-      ...(rows?.items||[]).map(row=>h('button',{key:row.run,type:'button',className:'at35-entry',disabled:busy,
-        onClick:()=>jump(row)},span('at9-subtle',[row.workspace,row.teamName,format(row.updated)].filter(Boolean).join(' · ')),
-        h('strong',null,(row.name||'原成员')+' · '+row.label),
-        span('at9-ell',row.title),row.reason&&span('at9-subtle',row.reason))),
+      ...(rows?.items||[]).map(row=>h('div',{key:row.run,className:'at97-task-row','data-picked':picked===row.run},
+        h('button',{type:'button',className:'at35-entry',onClick:()=>jump(row)},
+          span('at9-subtle',[row.workspace,row.teamName,format(row.updated)].filter(Boolean).join(' · ')),
+          h('strong',null,(row.name||'原成员')+' · '+row.label),
+          span('at9-ell',row.title),row.reason&&span('at9-subtle',row.reason),
+          span('at9-link',row.title==='此消息已移除'?'查找关联记录 ↖':'定位原问题 ↖')),
+        btn('查看进度 ›',()=>jump(row,true),'at9-link at97-view-progress'))),
       rows&&box('at9-links',offset>0&&btn('上一页',()=>change(Math.max(0,offset-20)),'at9-link',busy),
         rows.nextOffset!=null&&btn('下一页',()=>change(rows.nextOffset),'at9-link',busy))))
 }

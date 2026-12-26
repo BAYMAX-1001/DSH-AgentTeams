@@ -17,7 +17,7 @@ const by=(e,c)=>all(e).filter(n=>n.props.className?.split(' ').includes(c))
 const text=e=>Array.isArray(e)?e.map(text).join(''):e?.type?text(e.children):typeof e==='string'?e:''
 const noop=()=>{}
 function fixture(){
-  const sid='sid',anchor='u:order',display={mode:'team',folds:new Map()}
+  const sid='sid',anchor='u:order',display={folds:new Map()}
   const projects=['one','two','other'].map((run,i)=>({run,thread:'t'+run,anchor:i===2?'u:other':anchor,
     member:'A',name:'甲',sender:'L',kind:'group',status:'running',dispatchState:'pending',
     receipt:{state:'accepted',label:'已接单',accepted:true,acceptedAt:14},
@@ -41,14 +41,14 @@ function fixture(){
     return [hooks[i],x=>{hooks[i]=typeof x==='function'?x(hooks[i]):x}]
   }
   const f=runInNewContext(
-    part('const flowCache75=','function flowLinks75(')+part('const noteStatus=','const modes43=')+
+    part('const flowCache75=','function flowLinks75(')+part('const noteStatus=','function scope43(')+
     part('const topicCache79=','function decode79(')+
     part('function Delegation58(','function WorkerLog(')+part('function WorkControls(','function QualityReview(')+
     part('function workflowState(','function workflowTimes(')+part('const phaseOf=','function phaseTimeline(')+
     ';({GroupFeed,WorkControls,TaskBody78,cardSteps78})',{
       h,btn,box,span:box,React:{Fragment:'fragment'},useState,useEffect:noop,face:noop,glyph:noop,format:noop,tick:noop,
       GroupMenu:'menu',WorkerLog:'log',Append62:'append',DeliveryFiles:'files',RunAlert80:'alert',DeliveryClose80:'close',
-      useDisplay43:()=>display,change43:noop,collapsed43:()=>false,deadlineTarget:noop,statusName:String,dutyOf:noop,
+      useDisplay43:()=>display,change43:(sid,data,patch)=>Object.assign(display,patch),collapsed43:()=>false,deadlineTarget:noop,statusName:String,dutyOf:noop,
       locate43:(sid,data,key)=>calls.push({sid,key}),mayPost:d=>d.canPost,elapsed:n=>n/1000+' 秒',
       deliveryEntries:m=>m.deliveries||[],MarkdownText:null,newMessageId:()=>'uniq',activeFlow75:()=>live,
       openPanel:(id,t)=>calls.push({id,...t}),api:async(action,p)=>calls.push({action,...p}),refresh:noop
@@ -65,7 +65,7 @@ function fixture(){
 }
 
 test('card joins by verified run and thread, targets the exact parallel branch and keeps alerts visible',()=>{
-  const {render,display,calls,setLive}=fixture()
+  const {render,calls,setLive}=fixture()
   const {body,leader}=render()
   assert.match(text(leader),/我已安排核查/)
   assert.equal(by(body,'at78-stage').length,4)
@@ -76,34 +76,46 @@ test('card joins by verified run and thread, targets the exact parallel branch a
   assert.match(text(workers[1]),/进展 two/)
   assert.doesNotMatch(text(body),/other|不匹配|private/)
   workers[1].props.onClick()
+  assert.equal(calls.length,0)
+  const trail=by(render().body,'at58-events')[0]
+  assert.match(text(trail),/派发 two.*收到委派.*进展 two/)
+  assert.doesNotMatch(text(trail),/派发 one|private|不匹配/)
+  by(trail,'at78-flow')[0].props.onClick()
   assert.equal(calls[0].focusFlow.run,'two')
   assert.equal(calls[0].focusFlow.anchor,'u:order')
   setLive(null)
   workers[0].props.onClick()
+  by(render().body,'at78-flow')[0].props.onClick()
   assert.equal(calls.length,1)
-  display.mode='brief'
+  for(const member of by(render().body,'at78-person'))member.props.onClick()
   const small=render().body
-  assert.equal(by(small,'at78-stage').length,0)
+  assert.equal(by(small,'at78-stage').length,4)
+  assert.equal(by(small,'at58-events').length,0)
   assert.deepEqual(all(small).filter(n=>n.type==='alert').map(n=>n.props.p.run),['one','two'])
   assert.equal(all(small).find(n=>n.type==='append').props.item.key,'u:order')
 })
 
-test('collapsing progress retains alerts, leader acknowledgment and a stable reopen control',()=>{
-  const {render,calls}=fixture()
-  const initial=render().body
-  by(initial,'at78-stage')[0].props.onClick()
-  assert.deepEqual(calls[0],{sid:'sid',key:'d:one'})
-  by(initial,'at78-fold')[0].props.onClick()
+test('each run folds independently, jumping to a member reveals just that record and preserves manual choices',()=>{
+  const {render,calls,display}=fixture()
   const {leader,body}=render()
+  by(body,'at78-stage')[0].props.onClick()
+  assert.deepEqual(calls[0],{sid:'sid',key:'d:one'})
   assert.match(text(leader),/我已安排核查/)
-  assert.equal(by(body,'at78-person').length,0)
-  assert.deepEqual(all(body).filter(n=>n.type==='alert').map(n=>n.props.p.run),['one','two'])
-  by(leader,'at61-toggle')[0].props.onClick()
-  const next=render()
-  assert.equal(by(next.body,'at78-person').length,2)
-  assert.equal(by(next.leader,'at61-toggle')[0].props['aria-expanded'],true)
-  by(next.leader,'at61-toggle')[0].props.onClick()
-  assert.equal(by(render().leader,'at61-toggle')[0].props['aria-expanded'],false)
+  assert.equal(by(leader,'at61-toggle').length,0)
+  assert.equal(by(body,'at78-person').length,2)
+  assert.equal(by(body,'at58-events').length,0)
+  const trails=()=>by(render().body,'at58-events').map(n=>n.props['data-at78-trail'])
+  by(body,'at78-person')[0].props.onClick()
+  assert.deepEqual(trails(),['one'])
+  display.reveal='p:two'
+  assert.deepEqual(trails(),['one','two'])
+  display.reveal=null
+  assert.deepEqual(trails(),['one'])
+  by(render().body,'at78-person')[1].props.onClick()
+  assert.deepEqual(trails(),['one','two'])
+  by(render().body,'at78-person')[0].props.onClick()
+  assert.deepEqual(trails(),['two'])
+  assert.equal(by(render().body,'at78-stage').length,4)
 })
 
 test('compact view leaves late leader reply at its native position and retains only verified attachments',()=>{
@@ -115,16 +127,52 @@ test('compact view leaves late leader reply at its native position and retains o
   const {leader}=render()
   assert.doesNotMatch(text(leader),/负责人最终汇总/)
   assert.equal(by(leader,'at62-latest').length,1)
-  assert.deepEqual(all(leader).filter(n=>n.type==='files'&&n.props.item.media).map(n=>n.props.item.key),['m:good'])
+  for(const member of by(render().body,'at78-person'))member.props.onClick()
+  assert.deepEqual(all(render().body).filter(n=>n.type==='files'&&n.props.item.media).map(n=>n.props.item.key),['m:good'])
+})
+
+test('completed and retried runs have independent receipts, files and full delivery text behind their own member rows',()=>{
+  const {data,anchor,render}=fixture()
+  for(const [i,p] of data.projects.slice(0,2).entries()){
+    p.status='done'
+    p.dispatchState='done'
+    Object.assign(p.receipt,{state:'done',replySeq:i+1,label:'已交付'})
+    data.group.push({key:'m:'+(i+1),run:p.run,thread:p.thread,anchor,kind:'reply',agent:p.member,
+      name:'甲',time:17+i,text:i?'第二份交付':'',media:[{name:p.run+'.md'}]})
+  }
+  data.projects[0].receipt.nextRun='two'
+  data.projects[1].receipt.previousRun='one'
+  data.group.push({key:'a:summary',agent:'L',replyTo:anchor,replySources:['m:1','m:2'],text:'负责人汇总的结果'})
+  const {leader,body}=render()
+  assert.equal(by(body,'at78-history').length,1)
+  assert.equal(by(body,'at78-stage').filter(n=>n.props['data-tone']==='done').length,4)
+  assert.equal(by(body,'at58-events').length,0)
+  assert.doesNotMatch(text([leader,body]),/第二份交付|派发 one|派发 two|收到委派|负责人汇总的结果/)
+  for(const button of by(body,'at78-person')){
+    const run=button.props['data-at78-run']
+    button.props.onClick()
+    const opened=render().body
+    const trails=by(opened,'at58-events')
+    assert.equal(trails.length,1)
+    assert.equal(trails[0].props['data-at78-trail'],run)
+    assert.deepEqual(by(trails,'at18-line').map(n=>n.props['data-group-message']),
+      ['d:'+run,'accepted:'+run,run==='one'?'m:1':'m:2'])
+    assert.match(text(trails),/已收到委派并接单。.*已执行完毕。/)
+    assert.doesNotMatch(text(trails),/正在执行/)
+    assert.equal(by(trails,'at37-result').length,0)
+    assert.equal(text(trails).includes('第二份交付'),run==='two')
+    assert.deepEqual(all(trails).filter(n=>n.type==='files').map(n=>n.props.item.media[0].name),[run+'.md'])
+    by(opened,'at78-person').find(n=>n.props['data-at78-run']===run).props.onClick()
+  }
 })
 
 test('expanding the raw trail does not repeat the same warning or time-extension action',()=>{
-  const {anchor,display,data,render}=fixture()
-  display.folds.set(anchor,false)
+  const {data,render}=fixture()
+  by(render().body,'at78-person')[0].props.onClick()
   const monitor=data.projects[0].execution.monitor
   Object.assign(monitor,{title:'等候过久',extension:{request:'req'}})
-  const {leader,body}=render()
-  const entry=all(leader).find(n=>n.type==='log'&&n.props.p.run==='one')
+  const {body}=render()
+  const entry=all(body).find(n=>n.type==='log'&&n.props.p.run==='one')
   assert.equal(entry.props.hasAlert,true)
   assert.equal(all(body).filter(n=>n.type==='alert'&&n.props.p.run==='one').length,1)
   const log=runInNewContext(part('function WorkerLog(','function deadlineTarget(')+';WorkerLog',{
@@ -141,6 +189,7 @@ test('latest supplement links back to the actual user turn and reports the membe
     {key:'u:two',mine:true,text:'【追加 #abcde12345】 不要批量操作',followup:{anchor,kind:'note',note:'delivered'}},
     {key:'u:three',mine:true,text:'另一项',followup:{anchor:'u:other',kind:'note',note:'queued'}})
   data.projects[1].execution.elapsedMs=42000
+  assert.match(text(render().body),/第 2 次补充 · 已送达不要批量操作/)
   const {body}=render()
   assert.match(text(body),/42 秒/)
   assert.match(text(body),/第 2 次补充 · 已送达不要批量操作/)

@@ -18,10 +18,54 @@ function planChains(data,projects){
       (p.kind==='group'&&p.dispatchState==='done'&&!p.parent&&p.anchor===c.key||
         p.kind==='mention'&&c.key==='r:'+p.run))
   }
+  if(data.dispatchPolicy?.progress==='qa'){
+    const index=teamRounds37(data)
+    let number=0
+    for(const r of index.rounds.values()){
+      if(r.prompt.deleted||index.messages.get(r.prompt.key)!==r.prompt||r.prompt.automation)continue
+      const existing=byKey.get(r.anchor)
+      if(existing?.workflow)continue
+      const chain=existing||{key:r.anchor,source:r.prompt.key,nodes:[]}
+      if(!existing)chains.push(chain)
+      chain.turn=++number
+      chain.created=r.prompt.time
+      const valid=m=>!m.deleted&&index.owners.get(m.key)===r&&m.text?.trim()
+      chain.answer=r.answers58?.findLast(valid)||index.feeds.get(r.anchor)?.items.findLast(m=>m.kind==='reply'&&valid(m))
+    }
+    return chains.sort((a,b)=>(b.turn||0)-(a.turn||0)||b.created-a.created)
+  }
+  if(data.dispatchPolicy?.progress==='plan'){
+    const rank=c=>c.workflow?.focus?.following?3:c.workflow?.draft?.length?2:c.workflow&&!c.workflow.archived?1:0
+    return chains.sort((a,b)=>rank(b)-rank(a)||b.created-a.created)
+  }
   // Keep the server's recent activity order for ordinary branches.
   const priority=c=>c.workflow?.archived?-1:c.workflow?.draft?.length?2:c.workflow&&!c.nodes.length?1:0
   return data.workflows?.length?chains.sort((a,b)=>priority(b)-priority(a)||
     (priority(a)?b.workflow.updated-a.workflow.updated:0)):chains
+}
+function SessionProgress97({sid,data}){
+  const policy=data.dispatchPolicy
+  const [busy,setBusy]=useState(false),[issue,warn]=useState('')
+  const lock=useRef(false)
+  const change=async progress=>{
+    if(lock.current||progress===policy.progress)return
+    lock.current=true;setBusy(true);warn('')
+    try{
+      await api('groupWorkflow',{op:'progressMode',session:sid,bindingId:data.bindingId,team:data.team,
+        progress,confirmed:true,version:policy.version})
+      await refresh(sid,true)
+    }catch(e){warn(e.message||'切换失败，请刷新后重试。')}
+    finally{lock.current=false;setBusy(false)}
+  }
+  return box('at97-progress',
+    box('at9-row',h('strong',{className:'at9-fill'},'本会话'),
+      h('div',{className:'at64-options',role:'group','aria-label':'会话推进方式'},
+        ...[['qa','问答轮次'],['plan','整体计划']].map(([key,text])=>h('button',{type:'button',key,
+          'data-progress-mode':key,className:'at9-link',disabled:busy,'aria-pressed':policy.progress===key,onClick:()=>change(key)},text)))),
+    box('at9-subtle',busy?'正在保存…':policy.progress==='qa'?'按提问顺序收纳回复和分工。新问题不自动建计划。':
+      policy.progress==='plan'?'按当前步骤执行，验收后手动推进。可以让负责人拟定整体计划，也可手动创建。':
+      '当前沿用委派设置。选择后只影响本会话的后续工作。'),
+    issue&&h('div',{className:'at9-error',role:'alert'},issue))
 }
 function DispatchOptions({sid,data}){
   const policy=data.dispatchPolicy
@@ -41,6 +85,11 @@ function DispatchOptions({sid,data}){
   }
   const option=(value,label)=>h('button',{type:'button',className:'at9-link',disabled:pending,
     'aria-pressed':policy.mode===value,onClick:()=>{if(policy.mode!==value)change(value,policy.autoPlan)}},label)
+  if(policy.progress==='plan')return h('details',{className:'at64-policy'},
+    h('summary',null,h('strong',null,'计划启动方式'),policy.mode==='direct'?'直接启动第一步':'启动前确认',glyph('chev')),
+    box('at9-subtle','启动方式沿用会话委派设置。后续步骤由你验收并推进。'),
+    btn('恢复默认委派设置',()=>change('inherit'),'at9-link',pending),
+    issue&&box('at9-error',issue))
   return h('details',{className:'at64-policy'},
     h('summary',{'aria-label':'委派设置'},h('strong',null,'自动多步计划'),
       span('',!policy.autoPlan?'已关闭':policy.mode==='confirm'?'委派前确认':'直接委派'),span('at9-subtle',pending?'保存中…':policy.local?'本会话':policy.workspaceOverride?'跟随工作区':'跟随团队'),

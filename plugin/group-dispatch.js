@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto'
 import {audit,gate,signature} from './policy.js'
-import {need,routeKey} from './store.js'
+import {need} from './store.js'
+import {currentModelReason,mainModel} from './group-model.js'
+import {SummaryAlerts} from './summary-alerts.js'
 import {cycleGuide} from './leader-cycle.js'
 
 const kind='agentteams-group-result'
@@ -70,6 +72,7 @@ export class GroupDispatch{
         run TEXT PRIMARY KEY REFERENCES group_dispatches(run),message TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS group_receipt_grants(
         run TEXT PRIMARY KEY REFERENCES group_dispatches(run) ON DELETE CASCADE,mode TEXT,leader TEXT NOT NULL);`)
+    this.alerts=new SummaryAlerts(this)
   }
   // Reserve the whole batch before launching any of it. A retry of a tool
   // call, including two identical calls racing each other, owns the same runs.
@@ -205,6 +208,25 @@ export class GroupDispatch{
     this.wake(agent.session.id)
   }
   summarizing(session){return this.claimed.has(session)}
+  // DSH can restore an old queued notice independently of our wake. Match
+  // its entire run set and the original sender again before admission.
+  admits(link,messages){
+    for(const m of messages||[]){
+      if(m.source?.kind!==kind)continue
+      const {anchor,runs}=m.source
+      if(!m.id||!anchor||!Array.isArray(runs)||!runs.length||this.withdrawn(link.session,anchor)||
+        this.group.control.isWorkStopped(link.session,anchor)||this.group.control.isWorkPaused(link.session,anchor))return false
+      const rows=this.db.all(`SELECT d.run FROM group_dispatches d
+        JOIN group_jobs j ON j.run=d.run AND j.session=d.session AND j.anchor=d.anchor AND j.parent IS NULL
+        JOIN team_session_runs s ON s.run=d.run AND s.session=d.session AND s.kind='group'
+        JOIN threads t ON t.run=d.run AND t.id=s.thread AND t.owner=s.team
+        WHERE d.session=? AND d.binding=? AND d.message=? AND d.anchor=? AND d.state='sent'
+          AND s.team=? AND j.sender=? AND t.status NOT IN ('approval','recovering','queued','running','cancelled')`,
+        link.session,link.workspace.bindingId,m.id,anchor,link.owner,link.agent)
+      if(rows.length!==runs.length||rows.some(r=>!runs.includes(r.run)))return false
+    }
+    return true
+  }
   idle(agent){
     if(!agent?.session||agent.session.header?.origin||this.closed)return
     this.group.followups.flush(agent.session)
@@ -253,6 +275,8 @@ export class GroupDispatch{
     const p=Promise.resolve().then(()=>this.ctx.agents?.withoutInitiator?this.ctx.agents.withoutInitiator(run):run())
       .catch(()=>{
         if(this.stopped)return
+        try{for(const batch of this.pending(sid))this.alerts.record(batch,'delivery','团队回执暂未送达，请核对原会话后重试汇总。')}
+        catch{this.ctx.logger?.warn?.('未能记录团队回执的投递状态。')}
         const prior=this.timers.get(sid)
         if(prior?.timer||prior?.retry>=3)return
         const retry=(prior?.retry||0)+1
@@ -270,7 +294,7 @@ export class GroupDispatch{
     this.waking.set(sid,p)
     return p
   }
-  pending(sid){
+  pending(sid,readOnly=false){
     const rows=this.db.all(`SELECT d.*,s.team,s.thread,s.member,t.status,g.sender
       FROM group_dispatches d JOIN group_jobs g ON g.run=d.run AND g.session=d.session AND g.anchor=d.anchor
       JOIN team_session_runs s ON s.run=d.run AND s.session=d.session AND s.kind='group'
@@ -281,7 +305,7 @@ export class GroupDispatch{
     for(const r of rows){
       if(r.state==='pending'&&(this.group.control.isStopped(sid,r.run)||r.status==='cancelled'||
         this.db.get('SELECT 1 FROM group_main_handoffs WHERE run=? UNION ALL SELECT 1 FROM group_replacements WHERE previousRun=?',r.run,r.run))){
-        this.db.sql("UPDATE group_dispatches SET state='cancelled' WHERE run=?",r.run)
+        if(!readOnly)this.db.sql("UPDATE group_dispatches SET state='cancelled' WHERE run=?",r.run)
         continue
       }
       const key=r.message||r.anchor
@@ -318,8 +342,10 @@ export class GroupDispatch{
   }
   finish(sid,message,state){
     const {db}=this
-    db.sql("UPDATE group_dispatches SET state=? WHERE session=? AND message=? AND state='sent'",state,sid,message)
-    if(state==='failed'){
+    const changed=db.sql("UPDATE group_dispatches SET state=? WHERE session=? AND message=? AND state='sent'",state,sid,message)
+    if(state==='failed'&&changed.changes){
+      const batch=db.all("SELECT run FROM group_dispatches WHERE session=? AND message=? AND state='failed' ORDER BY rowid",sid,message)
+      this.alerts.record(batch,'delivery','负责人未完成汇总，请核对原交付和负责人回复。未重新派单。')
       const row=db.get('SELECT thread FROM team_session_runs WHERE run IN (SELECT run FROM group_dispatches WHERE session=? AND message=?)',sid,message)
       audit(db,row?.thread,'调度器','负责人未完成汇总','成员结果已保存在原会话，请核对后再继续。')
     }
@@ -349,16 +375,21 @@ export class GroupDispatch{
       return
     }
     const {session}=agent
+    // A revoked selection should leave the receipt pending. A later native
+    // model/selection wakes this same outbox without launching the job again.
+    const unavailable=agent.model?.current?.()&&await currentModelReason(room,agent,agent.lifetimeSignal)
+    if(this.stopped||ctx.agents.get(sid)!==agent||agent.status!=='idle'||agent.lifetimeSignal?.aborted)return
     const current=group.current(sid,route.bindingId),snap=db.snapshot(current.team),leader=snap.agents.find(a=>a.id===snap.leader)
     need(room.sessions.current(room.sessions.binding(sid),session)&&leader?.enabled,stale)
-    const model=agent.model?.current?.()
-    if((model&&routeKey(model)!==routeKey(leader))||gate(db,snap,leader))return
+    const model=mainModel(room,sid,leader)
+    const budget=gate(db,snap,leader,model)
     const events=session.snapshotEvents()
     const queued=[...agent.inbox?.nextTurn||[],...agent.inbox?.nextStep||[]]
     for(const batch of this.pending(sid)){
       const {message,anchor,attempts}=batch[0]
-      let recheck=false
-      if(!batch.every(r=>r.binding===current.bindingId&&r.team===snap.id&&r.sender===snap.leader&&r.anchor===anchor))continue
+      let recheck=false,restore=false
+      if(!batch.every(r=>r.binding===current.bindingId&&r.team===snap.id&&r.anchor===anchor))continue
+      const former=batch.some(r=>r.sender!==snap.leader)
       const input=events.find(e=>human(e)&&'u:'+e.data.id===anchor)
       if(!input||this.withdrawn(sid,anchor)){
         for(const {run} of batch)db.sql("UPDATE group_dispatches SET state='cancelled' WHERE run=?",run)
@@ -383,18 +414,39 @@ export class GroupDispatch{
             this.finish(sid,message,state==='retry'?'failed':state)
             continue
           }
-        }else if(this.submitted.get(agent)===message)return
+        }else if(this.submitted.get(agent)===message&&!former)return
         else if(queued.length===1&&queued[0].id===message&&queued[0].source?.kind===kind){
-          // DSH restores an unconsumed claim on restart but does not wake an
-          // idle driver. Re-admit only our own notice via its public inbox.
-          this.restoring=message
-          try{if(!agent.inbox.remove?.(message))return}
-          finally{this.restoring=null}
-          queued.length=0
+          restore=true
         }else if(attempts>=2){
           this.finish(sid,message,'failed')
           continue
         }
+      }
+      // Settle a committed reply even if this final request exhausted a
+      // budget. Never send a former leader's unresolved notice to a successor.
+      if(former){
+        db.tx(()=>{
+          for(const {run} of batch)db.sql("UPDATE group_dispatches SET state='failed' WHERE run=?",run)
+          this.alerts.record(batch,'leader','负责人已更换，原分工未转交给新负责人。请核对成员交付。')
+        })
+        if(message&&queued.some(m=>m.id===message&&m.source?.kind===kind)){
+          if(this.claimed.get(session)===message)this.claimed.delete(session)
+          if(this.submitted.get(agent)===message)this.submitted.delete(agent)
+          agent.inbox.remove?.(message)
+        }
+        continue
+      }
+      if(unavailable||budget){
+        this.alerts.record(batch,unavailable?'model':'budget',unavailable||budget)
+        continue
+      }
+      if(restore){
+        // DSH restores an unconsumed claim on restart but does not wake an
+        // idle driver. Re-admit only our own notice via its public inbox.
+        this.restoring=message
+        try{if(!agent.inbox.remove?.(message))return}
+        finally{this.restoring=null}
+        queued.length=0
       }
       if(queued.length||agent.status!=='idle')return
       const limit=Math.floor(48000/batch.length)

@@ -24,37 +24,41 @@ function fixture(storage=new Map()){
     if(!(slot in state))state[slot]=typeof initial==='function'?initial():initial
     return [state[slot],value=>state[slot]=typeof value==='function'?value(state[slot]):value]
   }
-  const helpers=runInNewContext(source+'\n;({WorkspacePane,dailyContext88,useDaily60,LeaderInbox80})',{
+  const helpers=runInNewContext(source+'\n;({WorkspacePane,overviewContext88,useOverviewPins60,LeaderInbox80})',{
     localStorage,teamRounds37,leaderInbox80,currentRun:s=>['approval','running','recovering'].includes(s),
     h,box,span:box,React:{Fragment:'fragment'},useState,useRef:v=>useState({current:v})[0],
-    useEffect:noop,requestAnimationFrame:fn=>fn(),glyph:noop,directoryName:noop,routeLabel:noop,topics79:()=>[],
+    useEffect:noop,onLayout:noop,refresh:noop,requestAnimationFrame:fn=>fn(),glyph:noop,directoryName:noop,routeLabel:noop,topics79:()=>[],
     ...Object.fromEntries(['Icon','GroupOverview','AttentionCenter','CallTree','RepositoryPanel','WorkspaceResources',
-      'BrowserPanel','DeliveryCenter','Knowledge','Usage49','SelfAvatar','ReadingMode','ReviewOption59','AnswerMode55']
+      'BrowserPanel','DeliveryCenter','Knowledge','Usage49','SelfAvatar','ReviewOption59','AnswerMode55']
       .map(name=>[name,name]))
   })
-  return {read:id=>{i=0;return helpers.useDaily60(id)},context:helpers.dailyContext88,
+  return {read:id=>{i=0;return helpers.useOverviewPins60(id)},context:helpers.overviewContext88,
     pane:(data,options)=>{i=0;return helpers.WorkspacePane({sid:'s',data,options})},
-    inbox:(data,daily)=>{i=0;return helpers.LeaderInbox80({sid:'s',data,daily})}}
+    inbox:data=>{i=0;return helpers.LeaderInbox80({sid:'s',data})}}
 }
 
-test('daily is the workspace default, preserves explicit full and old pins, handles unavailable storage',()=>{
-  const storage=new Map([['agentteams.panel60.old',JSON.stringify({daily:false,pins:['plans','calls','x',null]})],
-    ['agentteams.panel60.bad','{']])
-  const f=fixture(storage)
-  assert.equal(f.read('old').daily,false)
-  assert.deepEqual([...f.read('old').pins],['calls'])
-  for(const id of ['bad','new']){
-    assert.equal(f.read(id).daily,true)
-    assert.deepEqual([...f.read(id).pins],['members'])
+test('one tab bar ignores both retired mode preferences, preserves overview pins and tolerates unavailable storage',()=>{
+  for(const daily of [true,false]){
+    const storage=new Map([['agentteams.panel60.w',JSON.stringify({daily,pins:['plans','calls','x',null]})],
+      ['agentteams.panel60.bad','{']])
+    const f=fixture(storage)
+    assert.deepEqual([...f.read('w').pins],['calls'])
+    for(const id of ['bad','new'])assert.deepEqual([...f.read(id).pins],['members'])
+    const view=fixture(storage).pane(room())
+    const tabBar=find(view,'aria-label','团队视图')
+    assert.deepEqual(nodes(tabBar).filter(n=>n.type==='button').map(n=>n.props['data-action']),['home','overview','calls','files','tools'])
+    assert.ok(!find(view,'className','at60-mode')&&!find(view,'key','日常')&&!find(view,'key','完整'))
+    assert.equal(find(view,'data-at88-tool','calls').props['data-hidden'],false)
+    assert.ok(!find(view,'data-at88-tool','members'))
+    f.read('w').change([])
+    assert.deepEqual(JSON.parse(storage.get('agentteams.panel60.w')),{pins:[]})
+    assert.deepEqual([...fixture(storage).read('w').pins],[])
   }
-  f.read('new').change({daily:false,pins:[]})
-  assert.deepEqual(JSON.parse(storage.get('agentteams.panel60.new')),{daily:false,pins:[]})
-  assert.equal(fixture(storage).read('new').daily,false)
   const blocked=fixture(null)
-  blocked.read('w').change({daily:false})
+  blocked.read('w').change(['notes'])
   assert.equal(blocked.read('w').temporary,true)
-  assert.equal(blocked.read('w').daily,false)
-  assert.equal(blocked.read('other').daily,true)
+  assert.deepEqual([...blocked.read('w').pins],['notes'])
+  assert.deepEqual([...blocked.read('other').pins],['members'])
 })
 
 test('only the latest live request suggests tools and unrelated late replies cannot replace its files',()=>{
@@ -86,50 +90,62 @@ test('current approvals, live plans, active acceptance and unread alerts survive
   }
 })
 
-test('daily shortcuts open the existing sections, keep alarms and respect explicit navigation and full mode',()=>{
+test('tab navigation isolates the selected view without moving focus or scrolling into another section',()=>{
   const f=fixture(),data=room()
   const tool=key=>find(view,'data-at88-tool',key)
   const action=key=>find(view,'data-action',key).props.onClick()
   let view=f.pane(data)
-  assert.equal(view.props['data-at88-view'],'daily')
+  assert.equal(find(view,'data-action','home').props['aria-pressed'],true)
   assert.ok(tool('calls').props['data-hidden']&&tool('attention').props['data-hidden'])
   assert.ok(tool('members'))
   action('calls')
   view=f.pane(data)
   assert.equal(tool('calls').props['data-hidden'],false)
-  let opens=0,focus=0
-  const heading={getAttribute:()=>String(opens>0),click:()=>opens++,focus:()=>focus++,scrollIntoView:noop}
+  let opens=0,focus=0,scrolls=0
+  const heading={getAttribute:()=>String(opens>0),click:()=>opens++,focus:()=>focus++,scrollIntoView:()=>scrolls++}
   find(view,'className','at9-scroll').props.ref.current={querySelector:sel=>{
     assert.match(sel,/^.+files/)
     return {querySelector:()=>heading}
   }}
   action('files');action('files')
   assert.equal(opens,1)
-  assert.equal(focus,2)
+  assert.equal(focus,0)
+  assert.equal(scrolls,0)
+  view=f.pane(data)
+  assert.equal(find(view,'data-action','files').props['aria-pressed'],true)
+  assert.ok(!tool('files').props.hidden&&tool('calls').props.hidden&&tool('repo').props.hidden)
+  assert.ok(!tool('members'))
   action('overview')
   view=f.pane(data)
-  assert.ok(nodes(view).some(n=>n.type==='GroupOverview'))
+  assert.ok(nodes(view).some(n=>n.type==='GroupOverview'&&n.props.active))
+  assert.ok(tool('calls').props.hidden&&tool('files').props.hidden)
+  assert.equal(find(view,'data-action','overview').props['aria-pressed'],true)
   action('tools')
   view=f.pane(data)
   assert.ok(find(view,'data-action','browser')&&find(view,'data-action','attention'))
+  assert.ok(nodes(view).some(n=>n.type==='GroupOverview'&&!n.props.active))
+  action('members')
+  view=f.pane(data)
+  assert.ok(tool('members')&&tool('calls').props.hidden&&tool('files').props.hidden)
+  assert.equal(find(view,'data-action','tools').props['aria-pressed'],true)
+  action('home')
   view=f.pane({...data,projects:[{run:'r',execution:{monitor:{level:'warning'}}}]},{remember:'u:1'})
   assert.ok(!tool('notes').props['data-hidden']&&!tool('attention').props['data-hidden'])
-  find(view,'key','完整').props.onClick()
-  view=f.pane(data)
-  assert.equal(view.props['data-at88-view'],'full')
-  assert.ok(!tool('repo').props['data-hidden']&&!find(view,'data-action','files'))
   for(const props of [{canPost:false},{kind:'task'},{bindingId:null},{denied:'不可用'}]){
     const inactive=fixture().pane({...data,...props})
-    assert.equal(inactive.props['data-at88-view'],'full')
+    assert.ok(!find(inactive,'aria-label','团队视图'))
     assert.ok(!find(inactive,'className','at60-mode'))
   }
 })
 
-test('switching to full keeps a daily inbox editor mounted after the user interacts with it',()=>{
+test('overview inbox opens when needed and respects manual collapse across updates',()=>{
   const f=fixture(),data={...room(),projects:[{run:'r',status:'approval'}]}
-  assert.equal(f.inbox(room(),true).props.hidden,true)
-  assert.equal(f.inbox(data,true).props.hidden,false)
-  assert.ok(!find(f.inbox(data,false),'data-at81-list','pending'))
-  find(f.inbox(data,true),'data-at81-list','pending').props.onChange()
-  assert.ok(find(f.inbox(data,false),'data-at81-list','pending'))
+  assert.equal(f.inbox(room()).props.hidden,true)
+  assert.equal(f.inbox(data).props.hidden,false)
+  const pending=()=>find(f.inbox(data),'data-at81-list','pending')
+  assert.ok(pending())
+  find(f.inbox(data),'aria-expanded',true).props.onClick()
+  assert.ok(!pending())
+  find(f.inbox(data),'aria-expanded',false).props.onClick()
+  assert.ok(pending())
 })

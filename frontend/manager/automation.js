@@ -71,7 +71,7 @@ function AutomationPanel({session,bindingId,team,changed,inspect,group}){
     const visible=reply&&reply.run===j.run&&reply.thread===j.thread
     return h('div',{key:j.run},
       visible?h('details',null,h('summary',null,j.name+' · 查看交付'),
-        box('at48-text',reply.text),btn('查看调用链 ›',()=>inspect(j),'at48-detail',busy)):
+        box('at48-text',reply.text),btn('查看任务进度 ›',()=>inspect(j),'at48-detail',busy)):
         btn(j.name+' · '+j.label+' ›',()=>inspect(j),'at48-detail',busy),
       (j.status==='blocked'||j.status==='interrupted')&&h('small',null,j.detail,' ',j.advice))
   }

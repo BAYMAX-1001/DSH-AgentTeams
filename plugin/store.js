@@ -133,12 +133,13 @@ export class Store {
     }
     return changed
   }
-  save(p, models, choices=[]) {
+  save(p, models, choices=[], checkCurrent) {
     need(p && ['agent', 'team'].includes(p.kind), '无效的档案类型')
     const name = field(p.name, 48)
     need(!/[\r\n]/.test(name), '名称不能包含换行')
     const changed=[]
     const saved=this.tx(() => {
+      checkCurrent?.()
       const id = p.id ? field(p.id, 48) : randomUUID()
       const rows = this.profiles()
       const old = rows.find(a => a.id === id)
@@ -174,9 +175,10 @@ export class Store {
         data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan,reviewEnabled,testerEnabled}
         // Provision only on an explicit request. Never change permissions on
         // a shared profile, or recreate a tester removed by the user.
-        if(p.provisionTester===true&&testerEnabled===true&&!rows.some(a=>a.enabled&&a.acceptance&&a.policy!=='none'&&p.members.some(m=>m.id===a.id))){
+        const canTest=a=>a.id!==p.leader&&a.enabled&&a.acceptance&&a.policy!=='none'
+        if(p.provisionTester===true&&testerEnabled===true&&!rows.some(a=>canTest(a)&&p.members.some(m=>m.id===a.id))){
           need(p.members.length<20,'团队成员已满，请先为已有成员开启验收权限')
-          let tester=rows.find(a=>a.testerFor===id&&a.enabled&&a.acceptance&&a.policy!=='none')
+          let tester=rows.find(a=>a.testerFor===id&&canTest(a))
           if(!tester){
             route(lead,models)
             const stem='测试工程师'

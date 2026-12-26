@@ -1,3 +1,29 @@
+const taskStates97={pending:'待推进',running:'执行中',review:'待负责人核对',waiting:'待你确认',blocked:'受阻',paused:'已暂停'}
+function remaining97(list,index,round,jobs){
+  if(!list?.items?.length)return
+  const runs=new Map(jobs.map(p=>[p.run,p])),items=[],seen=new Set(),linked=new Set()
+  let done=0,stopped=0
+  for(const task of list.items){
+    if(!task?.id||seen.has(task.id))continue
+    const job=task.run&&runs.get(task.run)
+    if(task.run&&(!job||job.execution?.leaderReview?.nextRun))continue
+    if(task.source&&task.source!==round.anchor){
+      const m=index.messages.get(task.source)
+      if(!m?.mine||m.deleted||m.edited||m.followup?.anchor!==round.anchor||m.followup.state==='choose')continue
+    }
+    seen.add(task.id)
+    if(task.state==='done'){done++;continue}
+    if(task.state==='cancelled'){stopped++;continue}
+    if(!Object.hasOwn(taskStates97,task.state))continue
+    if(job)linked.add(job.run)
+    items.push({...task,job,owner:task.owner||job?.name})
+  }
+  if(!items.length)return
+  const first=items.find(t=>t.state===list.state)||items[0]
+  return {items,first,linked,attention:['waiting','blocked','paused'].includes(first.state),
+    summary:['剩余 '+items.length+' 项',done&&'已完成 '+done+' 项',stopped&&'已停止 '+stopped+' 项'].filter(Boolean).join(' · ')}
+}
+
 // The contract is a read-only projection of one native user message. A
 // proposed next step is never evidence that a worker has received it.
 function contract93(data,item){
@@ -7,9 +33,10 @@ function contract93(data,item){
     item.followup&&item.followup.anchor!==item.key)return
   const {intent:i,scheduler:s,leaderPlan:plan}=item,context=round.context93
   if(i&&(i.source!==item.key||i.anchor!==item.key))return
-  if(!i&&!s&&!plan&&!context)return
   const jobs=round.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&
     p.receipt?.state!=='replaced'&&p.execution?.task!==null)
+  const tasks=remaining97(item.leaderTasks,index,round,jobs)
+  if(!tasks&&!i&&!s&&!plan&&!context)return
   const issue=jobs.find(p=>!p.execution?.leaderReview?.nextRun&&runIssue86(p))
   const review=issue?.execution?.leaderReview
   const ended=['cancelled','held','expired','done'].includes(i?.state)
@@ -27,8 +54,8 @@ function contract93(data,item){
     review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
   const clarify=!ended&&(confirm||blocked||review?.action==='ask')
   const cancel=!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
-  return {index,round,context,jobs,state,reason,label,next,clarify,cancel,
-    attention:!!(item.delivery80&&!item.delivery80.closed||clarify||issue||state==='expired'||state==='held')}
+  return {index,round,context,jobs,tasks,state,reason,label,next,clarify,cancel,
+    attention:!!(tasks?.attention||item.delivery80&&!item.delivery80.closed||clarify||issue||state==='expired'||state==='held')}
 }
 
 function delivery93(index,round,p){
@@ -36,6 +63,24 @@ function delivery93(index,round,p){
   const m=index.messages.get('m:'+p.receipt.replySeq)
   if(m?.kind==='reply'&&!m.deleted&&!m.edited&&m.run===p.run&&m.agent===p.member&&
     m.thread===p.thread&&index.owners.get(m.key)===round)return m
+}
+function remainingRows97({tasks,index,round},locate,inspect){
+  if(!tasks)return
+  const row=t=>{
+    const {job}=t,reply=job&&delivery93(index,round,job)
+    return h('li',{className:'at97-task',key:t.id,'data-state':t.state,'data-run':job?.run},
+      h('strong',null,taskStates97[t.state]),
+      box('at9-fill',
+        t.owner&&h('b',null,t.owner+' · '),t.title||'核对分工',
+        t.reason&&t.reason!==taskStates97[t.state]&&t.reason!==t.title&&box('at9-subtle',t.reason)),
+      job&&box('at97-links',
+        btn('查看分工',()=>inspect(job,t.id),'at9-link at97-inspect'),
+        reply&&btn('查看交付',()=>locate(reply),'at9-link at93-delivery')))
+  }
+  const items=[tasks.first,...tasks.items.filter(t=>t!==tasks.first)]
+  return box('at97-remaining',h('strong',null,tasks.summary),
+    h('ul',null,...items.slice(0,4).map(row)),
+    items.length>4&&h('details',null,h('summary',null,'其余 '+(items.length-4)+' 项'),h('ul',null,...items.slice(4).map(row))))
 }
 function context93(view,locate,inspect){
   const {index,context,round,jobs}=view
@@ -51,7 +96,7 @@ function context93(view,locate,inspect){
   }
   return h('div',{className:'at93-context'},context&&box('at9-subtle',
     context.runs+' 项分工 · '+context.records+' 条记录 · '+context.deliveries+' 条交付 · '+context.checks+' 项验收条件'),
-    ...sources,...jobs.map(p=>{
+    ...sources,...jobs.filter(p=>!view.tasks?.linked.has(p.run)).map(p=>{
       const reply=delivery93(index,round,p)
       const title=p.execution?.leaderPlan?.title||p.execution?.task||p.title||'查看分工'
       return h('div',{className:'at93-step',key:p.run,'data-run':p.run},
@@ -67,7 +112,7 @@ function TaskContract93({sid,data,item}){
   const [open,toggle]=useState(false),[busy,lock]=useState(false),[error,report]=useState('')
   const view=scope43(sid,data)&&contract93(data,item)
   if(!view)return null
-  const {state,label,reason,next,attention,clarify,cancel,context}=view
+  const {state,label,reason,next,attention,clarify,cancel,context,tasks}=view
   const {intent:i,leaderPlan:plan}=item
   const stale='任务已更新，请核对原问题后重试。'
   const act=async fn=>{
@@ -104,24 +149,32 @@ function TaskContract93({sid,data,item}){
          delivery93(now.index,now.round,p)===record):record.mine&&now.context?.sources.includes(m.key)))throw Error(stale)
     locate43(sid,live,m.key,true)
   })
-  const inspect=p=>act((live,now)=>{
+  const inspect=(p,id)=>act((live,now)=>{
     const job=now.jobs.find(v=>v.run===p.run&&v.thread===p.thread)
-    if(!job)throw Error(stale)
+    if(!job||id&&!now.tasks?.items.some(t=>t.id===id&&t.job===job))throw Error(stale)
     openRun(sid,job)
   })
   const field=(name,value)=>value&&h('div',{className:'at93-field'},h('strong',null,name),span('',value))
-  const heading=i||plan||item.scheduler?'任务约定':'任务记录'
-  const hint=reason||next||i?.goal||(context&&context.runs+' 项分工 · '+context.deliveries+' 条交付')
+  const heading=i||plan||item.scheduler?'任务约定':tasks?'任务进度':'任务记录'
+  const first=tasks?.first
+  const unassigned=i&&first?.state==='pending'&&['pending','recorded'].includes(state)
+  const phase=first&&!unassigned&&!item.delivery80&&!['confirm','expired','cancelled'].includes(state)?taskStates97[first.state]:label
+  const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||
+    (tasks.attention?first.reason||first.title:first.title||first.reason)].filter(Boolean).join(' · '):
+    reason||next||i?.goal||(context&&context.runs+' 项分工 · '+context.deliveries+' 条交付')
+  const shown=text=>text&&tasks?.items.some(t=>t.title===text||t.reason===text)
   return h('section',{className:'at9 at93-contract notranslate','data-source':item.key,'data-anchor':item.key,
     'data-state':state,'data-attention':attention,'aria-label':heading},
     h('button',{type:'button',className:'at9-link at93-toggle','aria-expanded':open,onClick:()=>toggle(!open)},
-      h('strong',null,heading),span('at93-state',label),hint&&span('at9-ell',hint)),
+      h('strong',null,heading),span('at93-state',phase),hint&&span('at9-ell',hint)),
     open&&box('at93-body',
-      reason&&field(attention?'需留意':'进展',reason),
+      remainingRows97(view,locate,inspect),
+      reason&&!shown(reason)&&field(attention?'需留意':'进展',reason),
       field('目标',i?.goal),field('范围',i?.scope?.join('、')),
       field('验收条件',i?.acceptance?.join('；')),field('禁止事项',i?.prohibitions?.join('；')),
-      field('计划步骤',i?.next?.length===1&&i.next[0]===next?null:i?.next?.join(' → ')),field('当前步骤',plan?.title),
-      field('下一步',next),
+      field('计划步骤',i?.next?.length===1&&i.next[0]===next||i?.next?.every(shown)?null:i?.next?.join(' → ')),
+      !shown(plan?.title)&&field('当前步骤',plan?.title),
+      !shown(next)&&field('下一步',next),
       i&&box('at9-subtle at93-origin',i.origin==='leader'?'负责人整理':'系统按原话识别',
         ' · 登记不会授予执行权限。',cancel&&'撤销登记不会停止已派发的分工。'),
       (clarify||cancel)&&box('at93-actions',

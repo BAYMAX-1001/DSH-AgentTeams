@@ -1,6 +1,4 @@
-// A persisted preference belongs to the exact binding. Search, focus
-// and manual exceptions are transient and die with the room stream.
-const modes43={brief:'精简',team:'协作',detail:'详细'}
+// Manual expansion and focus belong to one binding and last only for this room stream.
 function scope43(sid,data){
   return data?.sessionId===sid&&data.kind==='team'&&data.canPost&&data.active!==false&&
     !data.denied&&!data.archived&&!data.pending&&data.team&&data.bindingId&&Array.isArray(data.group)?
@@ -9,12 +7,7 @@ function scope43(sid,data){
 function display43(sid,data){
   const scope=scope43(sid,data),st=scope&&streams.get(sid)
   if(!st||scope43(sid,st.view.data)!==scope)return
-  if(st.display43?.scope!==scope){
-    const key='agentteams.chat.mode.'+scope
-    let mode
-    try{mode=localStorage.getItem(key)}catch{}
-    st.display43={scope,key,mode:Object.hasOwn(modes43,mode)?mode:'team',folds:new Map()}
-  }
+  if(st.display43?.scope!==scope)st.display43={scope,folds:new Map()}
   return st.display43
 }
 function useDisplay43(sid,data){
@@ -30,16 +23,11 @@ function useDisplay43(sid,data){
 function change43(sid,data,patch){
   const view=display43(sid,data)
   if(!view)return
-  if(patch.mode){
-    view.folds.clear()
-    try{localStorage.setItem(view.key,patch.mode)}catch{}
-  }
   Object.assign(view,patch)
   fire('teamDisplay43',view.scope)
 }
 function collapsed43(round,view){
-  return !!(view&&round?.complete&&(view.folds.get(round.anchor)??
-    (view.mode==='brief'||view.mode==='team'&&round.old)))
+  return !!(view&&round?.complete&&view.folds.get(round.anchor)!==false)
 }
 function branch43(sid,data,item){
   const scope=scope43(sid,data)

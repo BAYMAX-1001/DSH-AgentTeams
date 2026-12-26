@@ -4,6 +4,7 @@ import { writeFileSync,renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import {checkPath,uiCheck} from './ui-check.js'
+import {archiveInbox} from './inbox-archive.js'
 import {confirmDelivery} from './delivery-close.js'
 import {projectReview} from './project-review.js'
 import {setContextMode} from './workspace-efficiency.js'
@@ -12,6 +13,7 @@ import { Store, need, Notice, field } from './store.js'
 import { DshRuntime } from './runtime.js'
 import { Flow } from './flow.js'
 import {bindSession,installPolicy,pricing,stats,memo} from './policy.js'
+import {groupModelCheck,profileModel,rememberModel} from './group-model.js'
 import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
 import {qqSessions,qqStatus,watchQQRoutes,qqRouteStatus} from './qq-sessions.js'
@@ -30,10 +32,11 @@ import {installAcceptance,acceptanceLibrary} from './acceptance-agent.js'
 import {draftFor,handbook,proposalFor} from './acceptance-launch.js'
 import {acceptanceSettings} from './acceptance-settings.js'
 import {teamSettings} from './team-settings.js'
+import {deliveryAction} from './main-delivery.js'
 import {RequirementReview} from './requirement-review.js'
 import {qaProgress} from './acceptance-progress.js'
 import {repositoryBinding} from './repository-binding.js'
-import {sessionActivity} from './session-activity.js'
+import {listActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -70,6 +73,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     }
   }
   const afterSave=async id=>{
+    env.team?.group?.dispatch?.alerts?.recheckBudget(id)
     try{ await env.presets?.serialize(()=>env.presets.syncAll()) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：同步预设失败：'+(e?.message||e)) }
     const saved=db.profiles().find(x=>x.id===id)
     if(saved?.kind==='team')try{ await env.team?.ensureRoom?.(id,saved) }catch(e){ env.ctx?.logger?.warn?.('智能体与团队：准备团队工作区失败：'+(e?.message||e)) }
@@ -79,13 +83,14 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'acceptanceHandbook': return {text:handbook}
     case 'browserCheck': return env.browser.handle(p)
     case 'acceptanceSettings': return acceptanceSettings(env.team,p)
-    case 'teamSettings': return teamSettings(env.team,p)
+    case 'teamSettings': return teamSettings(env.team,p,afterSave)
+    case 'groupDelivery': return deliveryAction(env.team.group,p)
     case 'requirementReview': return env.team.group.requirements.act(p)
     case 'workspaceResources': return workspaceResources(env.team,p)
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
     case 'repositoryBinding': return repositoryBinding(env.team,p)
-    case 'sessionActivity': return sessionActivity(env.team,p.sessions)
+    case 'sessionActivity': return listActivity(env.team,p.sessions)
     case 'projectReview': return projectReview(env.team,p)
     case 'contextMode': return setContextMode(env.team,p)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
@@ -139,12 +144,15 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupCompact': return env.team.group.monitor.compact(p)
     case 'groupExtendDeadline': return env.team.group.monitor.extend(p)
     case 'groupAnswerMode': return env.team.group.answer.change(p)
+    case 'groupModelCheck': return groupModelCheck(env.team,p,signal)
+    case 'groupSummaryWake': return env.team.group.dispatch.alerts.act(p)
     case 'groupCompactMain': return env.team.group.answer.compact(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)
     case 'groupFollowup': return env.team.group.followups.act(p)
     case 'groupIntent': return env.team.group.intents.act(p)
+    case 'archiveInbox': return archiveInbox(env.team.group,p)
     case 'confirmDelivery': return confirmDelivery(env.team.group,p)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p)
@@ -227,7 +235,9 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     }
     case 'price': {
       need((await runtime.catalog()).some(m=>m.provider===p.provider&&m.model===p.model),'请选择已注册模型')
-      pricing(db,p);return {}
+      pricing(db,p)
+      env.team?.group?.dispatch?.alerts?.recheckBudget()
+      return {}
     }
     case 'upload': {
       const d=db.detail(field(p.id,50))
@@ -274,7 +284,7 @@ export function handler(call) {
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
           params.action==='browserCheck'?'浏览器验收仅向本机 DSH 所有者开放':params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
-      if(params.action==='generateAgent'||params.action==='groupWorkflow'&&params.op==='suggest'){
+      if(params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)
@@ -342,6 +352,16 @@ export function apply(ctx) {
   }, 'teams.store')
   setTeamsState(state)
   ctx.on('session/event',(session,event)=>{
+    if(event.type==='model/selection'&&rememberModel(db,session,event.data)){
+      // A previously unavailable choice may have left a delivery waiting.
+      queueMicrotask(()=>{
+        if(team.closing)return
+        const agent=ctx.agents.get(session.id)
+        if(agent?.status==='idle'&&agent.session===session&&
+          db.get("SELECT 1 FROM group_dispatches WHERE session=? AND state IN ('pending','sent')",session.id))
+          team.group.dispatch.wake(session.id)
+      })
+    }
     if(event.type==='user/message'&&event.data?.source?.kind==='user'){
       try{team.group.workflow.focus.observe(session,event.data)}
       catch{ctx.logger?.warn?.('未能记录计划步骤，请在调用链核对当前轮次。')}
@@ -433,7 +453,9 @@ export function apply(ctx) {
       }
       if(source!=='startup'&&nativeTeam&&bound)team.workspace.syncLeader(agent)
       if(source!=='startup'||(bound&&!scoped))return
-      agent.model.select({provider:profile.provider,model:profile.model,...(profile.effort?{reasoningEffort:profile.effort}:{})})
+      const model=profileModel(profile)
+      agent.model.select(model)
+      if(nativeTeam)rememberModel(db,session,model)
     }catch(e){ ctx.logger?.warn?.('智能体与团队：设置预设模型失败：'+(e?.message||e)) }
   }
   ctx.on('agent/created',configure,{global:true})

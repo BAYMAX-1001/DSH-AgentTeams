@@ -1,19 +1,27 @@
 function GroupFeed({sid,data,anchor,direct,question}){
   const display=useDisplay43(sid,data)
   const index=display&&teamRounds37(data),round=index?.rounds.get(anchor)
-  const detail=display?.mode==='detail',merged=!detail&&round?.dispatch58
+  const merged=round?.dispatch58
   const folded=!merged&&collapsed43(round,display)
   const feed=index?.feeds.get(anchor)
   const items=index?feed?.items??[]:data.group.filter(m=>m.anchor===anchor)
   const projects=index?feed?.projects??[]:data.projects.filter(p=>p.anchor===anchor||!p.anchor&&p.run===direct)
   const workflow=anchor.startsWith('u:')?
     (index?index.plans.get(anchor):data.workflows?.find(w=>w.anchor===anchor)):undefined
-  const planCard=!detail&&workflow&&round&&!round.prompt.deleted&&data.bindingId&&
+  const planCard=workflow&&round&&!round.prompt.deleted&&data.bindingId&&
     (workflow.tasks?.length||workflow.draft?.length)&&index.owners.get(anchor)===round
   if(round?.prompt.followup&&!round.prompt.deleted&&!items.length&&!workflow)
     return h(Followup62,{sid,data,index,item:round.prompt})
   if(!items.length&&!workflow&&!merged)return null
-  const rows=[]
+  // Build each member's transcript from the same ordered rows as the
+  // standalone feed. A retry and a concurrent job can have the same actor.
+  const rows=[],trails=merged||planCard?new Map():null
+  const record=(p,row)=>{
+    if(!trails||!p){rows.push(row);return}
+    if(index.runs.get(p.run)!==p)return
+    if(!trails.has(p.run))trails.set(p.run,[])
+    trails.get(p.run).push(row)
+  }
   if(!merged&&data.reviewRows&&projects.length)rows.push(h(ExecutionSummary59,{key:'summary59',sid,data,anchor,projects}))
   if(round?.complete&&!round.prompt.deleted&&!merged&&!planCard){
     const toggle=()=>{
@@ -22,7 +30,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
     }
     rows.push(h('div',{key:'round',className:'at43c-round'},
       h('button',{type:'button',className:'at9-link at43c-fold','aria-expanded':!folded,
-        onClick:toggle},(folded?'展开':'收起')+'协作过程 · '+round.projects.length+' 项分工')))
+        onClick:toggle},(folded?'展开':'收起')+'分工记录 · '+round.projects.length+' 项分工')))
   }
   if(workflow&&!planCard)rows.push(h('button',{key:'workflow',type:'button',className:'at9-link',
     onClick:()=>openPanel(sid,{workflow:workflow.id})},(workflow.draft.length?'查看并确认计划':'查看任务依赖')+' · '+workflow.goal.slice(0,56)))
@@ -57,12 +65,14 @@ function GroupFeed({sid,data,anchor,direct,question}){
     const r=p.receipt
     if(!Number.isFinite(r?.acceptedAt)||!r.accepted)continue
     const reply=replies.get('m:'+r.replySeq)
-    const done=p.status==='done'&&r.state==='done'&&reply?.run===p.run&&reply.agent===p.member&&!reply.deleted&&reply.text?.trim()
+    const done=p.status==='done'&&r.state==='done'&&reply?.run===p.run&&reply.agent===p.member&&!reply.deleted&&
+      (!reply.thread||reply.thread===p.thread)&&(reply.text?.trim()||reply.media?.length)
     if(done)completed.add(reply.key)
-    if((p.isLeader??(p.member===data.leader||by(p.member)?.isLeader))||!(done||p.status==='running'&&r.state==='accepted'))continue
+    const active=p.status==='running'&&r.state==='accepted'
+    if((p.isLeader??(p.member===data.leader||by(p.member)?.isLeader))||!trails&&!done&&!active)continue
     const input=inputs.get(p.plan&&!r.previousRun?p.plan.slice(2):p.run)
     if(!input||input.deleted)continue
-    acknowledged.add(p.run)
+    if(done||active)acknowledged.add(p.run)
     timeline.push({kind:'accepted',run:p.run,time:r.acceptedAt,key:'accepted:'+p.run})
   }
   // Equal timestamps are common on local branches. Place a receipt after
@@ -76,7 +86,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
     const pending=['running','queued','recovering'].includes(p.status)
     const label=p.status==='done'?'待核对':r?.label||(p.status==='running'?'等待接单':statusName(p.status))
     const reason=['blocked','failed','interrupted','cancelled','rejected'].includes(p.status)?r?.detail:null
-    rows.push(h('div',{key:'state:'+p.run,className:'at18-progress'},
+    record(p,h('div',{key:'state:'+p.run,className:'at18-progress'},
       pending&&span('at18-check',runBars()),span('',(p.stage?'第 '+p.stage+' 步 · ':'')+who.name+' · '+label),
       reason&&reason!==label&&reason!==p.execution?.monitor?.detail&&span('at9-subtle',reason),inspect(p),
       p.sessionId&&p.execution?.monitor?.level==='danger'&&original(p),trace(p)))
@@ -87,7 +97,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
     const collapse=!planCard&&folded&&(m.kind==='accepted'||index.owners.get(m.key)===round&&!m.mine&&m.kind!=='intervention')
     if(collapse&&(m.kind==='accepted'||m.kind==='user'||m.kind==='progress'))continue
     if(m.deleted){
-      rows.push(h('div',{key:m.key,className:'at9-subtle at18-removed','data-group-message':m.key},'此消息已移除'))
+      record(p,h('div',{key:m.key,className:'at9-subtle at18-removed','data-group-message':m.key},'此消息已移除'))
       continue
     }
     const who={...by(m.agent),name:m.name,isLeader:m.isLeader??by(m.agent)?.isLeader}
@@ -98,11 +108,11 @@ function GroupFeed({sid,data,anchor,direct,question}){
       // A receipt is synthetic. It can open its run, never edit or
       // delete the original assignment on behalf of the member.
       const receipt=display&&{...m,thread:p.thread,agent:p.member,name:dest.name,anchor}
-      rows.push(say(m.key,dest,box('at37-receipt','收到委派，正在执行。',running&&inspect(p)),
+      record(p,say(m.key,dest,box('at37-receipt',trails&&!running?'已收到委派并接单。':'收到委派，正在执行。',running&&inspect(p)),
         h(React.Fragment,null,latest&&box('at9-subtle at37-progress',latest),running&&trace(p)),receipt,m.time,'at37-accepted'))
     }else if(m.kind==='progress'){
-      if(merged||planCard||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
-        rows.push(h('div',{key:m.key,className:'at18-progress at43c-progress','data-group-message':m.key},
+      if(merged||planCard||display?.only===anchor||display?.reveal===m.key||!display&&p.status==='running'&&progress.get(p.run)===m)
+        record(p,h('div',{key:m.key,className:'at18-progress at43c-progress','data-group-message':m.key},
           span('at9-subtle',who.name+' · '+tick(m.time)),span('at37-progress',m.text),menu(m)))
     }else if(m.kind==='intervention'){
       const note=m.noteId&&p.receipt?.supplements?.find(n=>n.id===m.noteId)
@@ -122,7 +132,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
         box('at18-markdown',h(MarkdownDelegateProvider,null,h(MarkdownText,{
           text:m.text.replaceAll('![','!\u200b['),labels:markdownLabels
         }))):m.text
-      rows.push(say(m.key,who,box('at18-order',btn('@'+dest.name,()=>viewRun(sid,p),'at18-tag'),body,files(m)),
+      record(p,say(m.key,who,box('at18-order',btn('@'+dest.name,()=>viewRun(sid,p),'at18-tag'),body,files(m)),
         null,m,m.time,'at18-request'))
     }else if(m.kind==='reply'){
       const answer=box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text))
@@ -130,12 +140,11 @@ function GroupFeed({sid,data,anchor,direct,question}){
       if(collapse&&round.summary&&!leader&&p.kind==='group'&&m.agent===p.member&&!m.media?.length)continue
       const body=leader?answer:box('at37-delivery',
         box('at37-receipt',done&&'已执行完毕。',original(p),
-          round&&!round.prompt.deleted&&btn('定位原问题',()=>locate43(sid,data,round.prompt.key),'at9-link at43c-ref'),
-          detail&&btn('执行详情',()=>openRun(sid,p),'at9-link at43c-info')),
-        h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
+          round&&!round.prompt.deleted&&btn('定位原问题',()=>locate43(sid,data,round.prompt.key),'at9-link at43c-ref')),
+        trails?answer:h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
           open:display?.reveal===m.key||undefined},h('summary',null,done?'查看结果':'查看回复'),answer),
         done&&trace(p))
-      rows.push(say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),
+      record(leader?null:p,say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),
         leader&&box('at9-links',original(p))),m,m.time,'at18-result'))
     }
     if(m.kind==='user'){
@@ -144,8 +153,8 @@ function GroupFeed({sid,data,anchor,direct,question}){
       }else status(p)
     }
   }
-  if(planCard)return h(PlanCard78,{sid,data,round,display,workflow,rows})
-  if(merged)return h(Delegation58,{sid,data,round,display,rows})
+  if(planCard)return h(PlanCard78,{sid,data,round,display,workflow,rows,trails})
+  if(merged)return h(Delegation58,{sid,data,round,display,rows,trails})
   return h(TeamRound37,{sid,data,anchor,direct},h('div',{className:'at9 at9-message at18-feed notranslate',
     'aria-label':'群内协作','data-at43c-anchor':round?.anchor},...rows))
 }

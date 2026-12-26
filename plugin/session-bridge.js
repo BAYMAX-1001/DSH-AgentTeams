@@ -3,6 +3,7 @@ import {relative} from 'node:path'
 import {address,checkedImages} from './flow.js'
 import {checkedFileName} from './files.js'
 import {access,gate,signature} from './policy.js'
+import {mainModel} from './group-model.js'
 import {teamPresetId} from './presets.js'
 import {acceptanceIntent,requestAcceptance} from './acceptance-mention.js'
 import {field,need,Notice,route as modelRoute} from './store.js'
@@ -238,7 +239,7 @@ export class SessionBridge {
     const rpcId='leader-'+createHash('sha256').update(JSON.stringify([sid,route.bindingId,request])).digest('hex')
     const store=this.ctx.get?.('attachments')
     const content=[{type:'text',text:'@'+actor.name+' '+text}]
-    if(parts.image)need(modelRoute(actor,await this.room.runtime.catalog()).image,actor.name+' 的模型不支持图片，请点名视觉成员')
+    const catalog=parts.image||attachments.some(a=>a.type==='image')?await this.room.runtime.catalog():null
     if(attachments.length){
       for(const {type,attachment} of attachments)content.push({type,attachment})
     }else{
@@ -261,7 +262,9 @@ export class SessionBridge {
     const fresh=this.room.workspace.route(sid)
     need(!this.room.closing&&agent?.session===session&&fresh?.bindingId===route.bindingId&&fresh.kind==='team'&&
       !fresh.denied&&!fresh.pending&&leader?.enabled&&leader.id===actor.id&&signature(current,leader)===signature(snap,actor),denied)
-    const why=gate(this.db,current,leader)
+    const model=mainModel(this.room,sid,leader)
+    if(catalog)need(modelRoute(model,catalog).image,actor.name+' 的模型不支持图片，请点名视觉成员')
+    const why=gate(this.db,current,leader,model)
     need(!why,why)
     if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sid,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
     signal?.throwIfAborted()
@@ -339,7 +342,7 @@ export class SessionBridge {
     if(p.quote?.indices!=null){
       need(!parts.image&&!parts.file&&Array.isArray(p.quote.indices)&&p.quote.indices.length>0,'请单独选择要转交的原消息附件')
       parts=await this.room.group.media.parts(sessionId,p.quote.key,actor,{
-        indices:p.quote.indices,version:p.quote.version,signal:invocation?.signal,catalog:await this.room.runtime.catalog()})
+        indices:p.quote.indices,version:p.quote.version,signal:invocation?.signal,mainTarget:actor.id===snap.leader,catalog:await this.room.runtime.catalog()})
     }
     if(route?.kind==='team'&&member?.id===snap.leader){
       if(leaderPlan&&text.slice(1).startsWith(actor.name))text=text.slice(actor.name.length+1).trimStart()

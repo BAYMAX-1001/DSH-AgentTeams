@@ -122,7 +122,7 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
     const message=live&&(accepted?item:teamRounds37(live).messages.get(item.key))
     if(!message||message.version!==item.version||!flowLinks75(sid,live,message).some(link=>
        JSON.stringify(link.focus)===JSON.stringify(target))){
-      pinFlow(false);report('消息或调用链已更新，请重新选择。');return
+      pinFlow(false);report('消息或任务进度已更新，请重新选择。');return
     }
     close()
     openPanel(sid,{focusFlow:{...target,team:live.team,bindingId:live.bindingId,nonce:newMessageId()}})
@@ -152,8 +152,8 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
           if(e.key!=='ArrowRight'&&e.key!=='Enter'&&e.key!==' ')return
           e.preventDefault();pinFlow(true)
           requestAnimationFrame(()=>submenu.current?.querySelector('button')?.focus({preventScroll:true}))
-        }},h('span',{'aria-hidden':true,style:{float:'right'}},'›'),'在调用链中查看'),
-      showFlow&&flow.length>0&&h('div',{ref:submenu,role:'menu','aria-label':'在调用链中查看',className:'at9 at18-menu at75-flow notranslate',
+        }},h('span',{'aria-hidden':true,style:{float:'right'}},'›'),'在任务进度中查看'),
+      showFlow&&flow.length>0&&h('div',{ref:submenu,role:'menu','aria-label':'在任务进度中查看',className:'at9 at18-menu at75-flow notranslate',
         style:{width:flow.length>3?'min(310px,calc(100vw - 16px))':undefined,maxHeight:'min(410px,calc(100dvh - 16px))',overflowWrap:'anywhere'},
         onKeyDown:e=>{
           if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return

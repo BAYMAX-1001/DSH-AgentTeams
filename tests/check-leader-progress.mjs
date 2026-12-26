@@ -35,18 +35,17 @@ export async function checkLeaderProgress({send,read,click,until,button}){
   }finally{letProjectsFinish()}
   await until(row+'==null')
   await click("document.querySelector('button[aria-label=团队面板]')")
-  await until("document.querySelector('.at26-toggle')!=null")
+  await until("document.querySelector('.at88-quick [data-action=tools]')!=null")
   assert.equal(await read("document.querySelector('.at35-open,.at35-close,.at28-mail')===null"),true)
-  await click("document.querySelector('.at26-toggle')")
-  await click("document.querySelector('.at35-open')")
+  await click("document.querySelector('.at88-quick [data-action=overview]')")
   await until("document.querySelector('.at35-history')!=null")
   await click("document.querySelector('.at35-history')")
   await until("document.querySelector('section[aria-label=全部团队任务]')?.innerText.includes('历史回看')")
   await screenshot('team-overview57')
   await click("document.querySelector('.at35-close')")
   await until("document.querySelector('.at35-history')==null")
-  console.log('Team-wide tasks hidden by default. More → overview → history → close OK')
-  await click("document.querySelector('.at26-toggle')")
+  console.log('Team-wide tasks hidden by default. overview → history → close OK')
+  await click("document.querySelector('.at88-quick [data-action=tools]')")
   const choices="document.querySelector('.at55-answers [aria-label=负责人回答模式]')"
   const selected=choices+"?.querySelector('button[aria-pressed=true]')?.innerText"
   await until(selected+"==='智能'")
@@ -64,12 +63,19 @@ export async function checkLeaderProgress({send,read,click,until,button}){
     assert.ok(await read(choices+'.scrollWidth<='+choices+'.clientWidth'))
   }
   console.log('Answer mode defaults to smart. Switching fast, deep and smart OK')
-  await click(button('详细'))
+  assert.equal(await read("document.querySelector('[aria-label=会话显示模式]')==null"),true)
+  const replay=async()=>{
+    const select="document.querySelector('select[aria-label=筛选问题]')"
+    await until(select+"?.options.length>1")
+    await read("(()=>{const s="+select+";s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}))})()")
+  }
+  await replay()
   await until(row+'?.innerText.includes("本轮已完成")')
   await click(row+'.querySelector("summary")')
   assert.ok(await read(row+'.innerText.includes("首次正文")'))
   await screenshot('leader-detailed')
   await send('Page.reload')
+  await replay()
   await until(row+'?.innerText.includes("本轮已完成")')
   assert.equal(await read("document.querySelectorAll('.at55-leader').length"),1)
   assert.ok(await read(row+'.textContent.includes("首次正文")'))

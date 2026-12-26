@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
-import {cycleIntent,cyclePlan,explicitRepair,nextStep,diagnosis} from './leader-cycle.js'
+import {cycleIntent,cyclePlan,explicitRepair,impactIntent,nextStep,diagnosis,readIntent} from './leader-cycle.js'
+import {receiptTasks} from './leader-tasks.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
@@ -10,8 +11,8 @@ const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.i
 const textOf=m=>m.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()||''
 const requestOf=m=>m.source?.rpcId?.startsWith?.('leader-')?textOf(m).replace(/^@\S+\s+/,''):textOf(m)
 const humanInputs=events=>new Map(events.filter(human).map(e=>['u:'+e.data.id,e.data]))
-const labels={repair:'查明原因后修复并验证',hold:'修复前等我确认',cancel:'取消自动修复',question:'跟进追问',note:'补充排查要求'}
-const intentOf=(row,m)=>row.anchor===row.source?cycleIntent(requestOf(m)):followIntent(requestOf(m))
+const labels={repair:'查明原因后修复并验证',investigate:'核查影响范围',hold:'暂停后续操作',cancel:'取消后续操作',question:'跟进追问',note:'补充排查要求'}
+const intentOf=(row,m)=>row.anchor===row.source?cycleIntent(requestOf(m))||readIntent(requestOf(m)):followIntent(requestOf(m))
 // Deliberately narrow. Similar topics, pasted examples and member output never
 // authorize a change. Issue IDs are routing hints, not permission tokens.
 export function followIntent(raw){
@@ -19,6 +20,8 @@ export function followIntent(raw){
   const pin=raw.match(/^【追加 #([a-f0-9]{10})】\s*/u)
   const text=raw.slice(pin?.[0].length||0).trim()
   if(!text||!pin&&/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/.test(text))return
+  const impact=impactIntent(text)
+  if(impact)return {...impact,pin:pin?.[1]}
   const clauses=text.split(/[。！!；;\n]+|[，,](?=顺便|另外还|同时|还有|再确认)/u).map(s=>s.trim()).filter(Boolean)
   const compact=clauses[0]?.replace(/[\s，,]/g,'')||''
   // Only a complete imperative suffix grants a second hand-off. Do not
@@ -27,12 +30,13 @@ export function followIntent(raw){
   const explicit=explicitRepair(clauses[0])
   const separate=regression.test(compact)||!!explicit?.regression
   const command=separate?compact.replace(regression,'修复'):compact
-  const stop=/(?:别|不必|不用|不要|无需|取消|暂停|撤销|撤回|停止|先不|暂不|等我|确认后|先问我|先确认|禁止|只查|只排查|只分析|不允许|不修|不改)/
+  const stop=/(?:别|不必|不用|不要|无需|取消|暂停|撤销|撤回|停止|停一下|先停|先不|暂不|等我|确认后|先问我|先确认|禁止|只查|只排查|只分析|不允许|不修|不改)/
   const repair=/^(?:请)?(?:你)?(?:等(?:你|他|她|成员)?|待)?(?:查到|查明|查清楚?|排查完(?:成)?|查完|定位(?:到)?|找到|确认|弄清|分析完(?:成)?)(?:了)?(?:对应的?|具体的?|这个|该|上述|相关的?)?(?:问题|原因|根因|异常|故障|问题原因|问题的原因)?(?:了)?(?:(?:之|以)?后|就)(?:请|就|你|再|直接|立即|马上|自动|帮我|去)*(?:(?:启动|进入|开启|执行|走|运行|开始)(?:自动)?修复(?:工作流|流程)(?:去修复)?|(?:开始|进行)?修复?(?:该问题|这个问题|它|一下)?|修好(?:它)?)$/u
   const question=s=>/^(?:顺便|同时|也请|再确认|还有|另外还|查(?:到|完|明).{0,12}后.{0,4}顺便)/.test(s)&&
     /[？?]|吗$|是否|有没有|受不受|告诉我|影响范围|哪些|多少|什么|怎么|为什么/.test(s)
   let kind
-  if(stop.test(text)&&/(?:修复|改代码|改好|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|别改|不改|取消刚才的指令|回归测试|回归验证|后续回归|自动接续|^(?:暂停|取消|停止|撤销|撤回)(?:后续|执行|任务|分工|接续)?[。！!]?$)/.test(text))
+  const halt=/^(?:算了[，,]?)?(?:请)?(?:刚才的)?(?:先)?(?:暂停|取消|停止|停一下|撤销|撤回|别|不要)(?:后续)?(?:执行|任务|分工|接续|操作|处理|动|继续|排查|核查|推进|做|一下)?(?:了)?(?:[，,。！!]|$)/u
+  if(stop.test(text)&&(halt.test(text)||/(?:修复|改代码|改好|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|别改|不改|取消刚才的指令|回归测试|回归验证|后续回归|自动接续)/.test(text)))
     kind=/(?:取消|撤销|撤回|不用|停止|无需|不必)/.test(text)?'cancel':'hold'
   else if((repair.test(command)||explicit)&&clauses.slice(1).every(question)&&
     !sensitive.test(text)&&!stop.test(text)&&!/[“”「」‘’"'〈〉《》\x60]|示例|举例|比如|假设|引用|讨论|是否修复|能否修复|[勿禁]|仅分析|只读|等确认|不许|不可|不得|不能改|不要改/.test(text))kind='repair'
@@ -63,8 +67,11 @@ export class GroupFollowups{
   cycle(session,anchor){
     const input=session.snapshotEvents().find(e=>human(e)&&'u:'+e.data.id===anchor)?.data
     if(input?.content?.length!==1||input.content[0].type!=='text'||session.header?.origin)return
-    const intent=cycleIntent(requestOf(input))
-    if(intent)return {...intent,digest:hash(textOf(input))}
+    const intent=cycleIntent(requestOf(input))||this.group.scheduler?.readClaim(session,anchor)
+    if(intent){
+      if(intent.impact&&this.reserved(session.id,this.group.room.workspace.route(session.id)?.bindingId,anchor))return
+      return {...intent,digest:hash(textOf(input))}
+    }
   }
   automatic(sid,binding,snap){
     const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
@@ -78,18 +85,24 @@ export class GroupFollowups{
     if(!autoPlan)return
     need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
     need(!this.group.workflow.focus.active(sid),'逐步验收正在进行，先确认当前步骤。')
-    need(tasks.length===1&&!tasks[0].member.acceptance&&!tasks[0].source,'只派一位开发成员排查原问题，核实后自动接续修复和测试。')
+    need(tasks.length===1&&!tasks[0].member.acceptance&&!tasks[0].source,'只派一位成员只读排查原问题，核实后按授权接续。')
     const [task]=tasks
-    need(!veto(task.member,'write',{})||!veto(task.member,'edit',{}),'该成员没有本地修复权限。请选择有权限的开发成员，或向用户说明限制。')
+    if(intent.kind==='repair')need(!veto(task.member,'write',{})||!veto(task.member,'edit',{}),'该成员没有本地修复权限。请选择有权限的开发成员，或向用户说明限制。')
     need(!this.db.get('SELECT 1 FROM group_jobs g JOIN team_session_runs s ON g.run=s.run WHERE g.session=? AND g.anchor=? AND s.request<>?',sid,anchor,task.request),'此问题已登记排查，请等待原分工回执。')
     need(task.spec.acceptance.length<8||task.spec.acceptance.includes(diagnosis),'请为根因验收预留一个条件。')
+    if(intent.check){
+      task.spec.acceptance.push('给出实际核查依据和结论，无法核实的项目明确标为未通过')
+      task.spec.cycle='inspect'
+      task.text=field('仅只读核查「'+from.userText+'」。本轮禁止修改、运行命令、转派或对外操作。'+task.text,4000)
+      return
+    }
     if(!task.spec.acceptance.includes(diagnosis))task.spec.acceptance.push(diagnosis)
     task.spec.cycle='diagnose'
     task.text=field('仅只读排查「'+intent.topic+'」，核实根因并报告依据。本轮禁止修改、转派或对外操作。排查范围：'+task.text,4000)
   }
   register({sid,binding,anchor},intent){
-    need(this.db.sql("INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,'repair',?,?,'pending',NULL,NULL)",
-      sid,binding,anchor,intent.digest,anchor,JSON.stringify([anchor])).changes,stale)
+    need(this.db.sql("INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL)",
+      sid,binding,anchor,intent.digest,intent.kind,anchor,JSON.stringify([anchor])).changes,stale)
   }
   prepare(session,m){
     if(!session||session.header?.origin||m?.source?.kind!=='user'||!m.id||!m.content?.every(b=>b.type==='text'))return
@@ -109,7 +122,15 @@ export class GroupFollowups{
     const previous=[...inputs.keys()].at(-1)
     const prior=this.db.get('SELECT anchor FROM group_addenda WHERE session=? AND binding=? AND source=?',sid,binding,previous)
     const matches=intent.pin?choices.filter(a=>hash(a).startsWith(intent.pin)):choices
-    const safeTopic=intent.kind!=='repair'||/查|定位|原因|分析|排除|问题|故障|异常|调查|核实|诊断/.test(textOf(inputs.get(matches[0])||{}))
+    const original=textOf(inputs.get(matches[0])||{})
+    const topic=intent.topic?.replace(/^(?:这个|那个|该)/u,'').replace(/的?问题$/u,'')
+    // Never silently attach a named independent investigation to whichever
+    // job happened to be active. Deictic follow-ups require a unique target.
+    if(intent.topic&&!intent.pin&&!/^(?:这个|那个|该)/u.test(intent.topic)&&
+      (!topic||!choices.some(a=>textOf(inputs.get(a)).includes(topic))))return
+    const safeTopic=(!topic||original.includes(topic))&&(!['repair','investigate'].includes(intent.kind)||
+      /查|定位|原因|分析|排除|问题|故障|异常|调查|核实|诊断|漏数据|漏单|缺失|报错|失败/.test(original)||
+      intent.kind==='investigate'&&!!readIntent(requestOf(inputs.get(matches[0])||{})))
     const selected=matches.length===1&&!!(intent.pin||safeTopic&&(matches[0]===previous||matches[0]===prior?.anchor))
     const anchor=selected?matches[0]:null
     return {sid,binding,source,choices:intent.pin?matches:choices,anchor,kind:intent.kind,digest:hash(text),regressionOnly:intent.regressionOnly}
@@ -128,6 +149,7 @@ export class GroupFollowups{
     if(!row.choices.length)return '所选原任务已结束或已变更，本次追加未送达。请用户重新选择目标，不能猜测、派单或声称已安排。'
     if(!row.anchor)return '这条追加消息的目标不唯一。请用户在消息下选择原问题，不能猜测、派单或声称已安排。'
     const action=row.kind==='repair'?'已识别查明后直接修复。交付核实后由调度器接续修复和验证，先说明等待排查，不能声称已启动。':
+      row.kind==='investigate'?'原分工验收后接续只读影响核查。后续处理范围不明时不得擅自修改。':
       row.regressionOnly?'用户已叫停后续独立回归。已派发的修复保留。':
       row.kind==='note'?'补充将按实际成员接收状态显示。':labels[row.kind]+'。'
     return '本条追加属于 '+row.anchor+'。'+action+' 简短回复，不重复新建分工。'
@@ -162,12 +184,19 @@ export class GroupFollowups{
       // An ambiguous stop puts candidate continuations on hold rather than
       // letting an irreversible action win a race with the user's choice.
       if(!regressionOnly&&['hold','cancel'].includes(kind))for(const a of choices)
-        db.sql("UPDATE group_addenda SET state='held' WHERE session=? AND binding=? AND anchor=? AND kind='repair' AND state='pending'",sid,binding,a)
+        db.sql("UPDATE group_addenda SET state='held' WHERE session=? AND binding=? AND anchor=? AND kind IN ('repair','investigate') AND state='pending'",sid,binding,a)
       return
     }
     if(!regressionOnly&&['repair','cancel','hold'].includes(kind)){
-      db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? AND kind='repair' AND state IN ('pending','held') AND source<>?",
-        kind==='hold'?'held':'cancelled',sid,binding,anchor,source)
+      db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? AND (kind='repair' OR kind='investigate' AND ?!='repair') AND state IN ('pending','held') AND source<>?",
+        kind==='hold'?'held':'cancelled',sid,binding,anchor,kind,source)
+    }
+    if(kind==='investigate'){
+      // Repeating an already running check does not create another job.
+      const target=followIntent(requestOf(m))?.impact,inputs=humanInputs(session.snapshotEvents())
+      const prior=this.rows(sid,binding,anchor).find(r=>r.kind==='investigate'&&r.state==='started'&&r.nextRun&&
+        this.valid(r,inputs)&&intentOf(r,inputs.get(r.source))?.impact===target)
+      if(prior)this.started({sid,binding,anchor},source,prior.nextRun)
     }
     if(this.group.requirements){
       try{this.group.requirements.schedule(sid,binding,this.group.current(sid,binding).team,anchor)}catch{}
@@ -198,9 +227,10 @@ export class GroupFollowups{
   current(sid,binding,anchor,events){
     const inputs=humanInputs(events)
     return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)&&
-      (r.kind!=='repair'||intentOf(r,inputs.get(r.source))?.kind==='repair')).map(r=>{
+      (!['repair','investigate'].includes(r.kind)||intentOf(r,inputs.get(r.source))?.kind===r.kind)).map(r=>{
       const text=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
       return {source:r.source,kind:r.kind,text,question:intent?.question||undefined,regression:intent?.regression,
+        ...intent?.impact?{impact:intent.impact,conditional:intent.conditional}:{},
         ...intent?.regression&&this.regressionStopped(r)?{regressionCancelled:true}:{}}
     })
   }
@@ -227,7 +257,7 @@ export class GroupFollowups{
   }
   original(run){
     const spec=this.group.review.spec(run)
-    return (spec?.round===0||spec?.cycle==='diagnose')&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
+    return (spec?.round===0||['diagnose','inspect','impact'].includes(spec?.cycle))&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
       !this.db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"verify-only\",%' UNION ALL SELECT 1 FROM group_replacements WHERE run=? AND op='verify'",run,run)
   }
   regressionStopped(row){
@@ -259,6 +289,20 @@ export class GroupFollowups{
     if(!row||this.regressionStopped(row)||!this.valid(row,inputs)||!intentOf(row,inputs.get(row.source))?.regression)return
     return {source:row.source,owner:run,testing:true,tester:spec.tester}
   }
+  // The notice supplies only a route. Re-read the committed human request
+  // on each side of the catalogue lookup and again in the reservation.
+  impact(sid,binding,anchor,items,runs,snap){
+    const next=items.find(r=>r.kind==='investigate'&&r.impact)
+    if(!next||!runs.every(run=>this.original(run)))return
+    const workers=runs.filter(run=>{
+      const member=this.group.control.row(sid,run)?.member
+      return snap.agents.some(m=>m.id===member&&m.enabled&&!m.acceptance&&m.policy!=='none')
+    })
+    const owner=workers.length===1&&workers[0]
+    if(!owner||!this.automatic(sid,binding,snap))return
+    const matching=items.filter(r=>r.impact===next.impact)
+    return {source:next.source,owner,target:next.impact,conditional:matching.some(r=>r.conditional),sources:matching.map(r=>r.source)}
+  }
   decorate(payload,sid,binding,events,snap){
     const {anchor,results}=payload
     const valid=!sensitive.test(payload.request)&&results.every(r=>r.status==='done'&&r.actions.includes('relay')&&!r.reviewOf)
@@ -270,19 +314,39 @@ export class GroupFollowups{
     const items=this.current(sid,binding,payload.anchor,events)
     const extras=items.filter(r=>r.source!==anchor)
     if(extras.length)payload.followups=extras
+    const pending=items.find(r=>r.kind==='investigate'&&r.impact)
+    const impact=pending&&this.impact(sid,binding,anchor,items,results.map(r=>r.run),snap)
+    if(pending&&!regression)payload.impact={source:pending.source,target:pending.impact,conditional:impact?.conditional??pending.conditional,eligible:!!impact&&valid}
     const repair=items.findLast(r=>r.kind==='repair')
-    if(repair&&!regression){
+    if(repair&&!regression&&!pending){
       const {owner,tester}=this.owners(sid,results.map(r=>r.run),snap,repair.regression)
-      const eligible=valid&&!!owner&&this.automatic(sid,binding,snap)&&results.every(r=>this.original(r.run))
+      const who=owner&&this.group.control.row(sid,owner)?.member
+      const member=snap.agents.find(m=>m.id===who)
+      const readOnly=!!member&&!!veto(member,'write',{})&&!!veto(member,'edit',{})
+      // A legacy follow-up may request a proposed fix from its original
+      // read-only author. It retains that profile. A staged local edit must
+      // have a writable developer at admission and again upon review.
+      const eligible=valid&&!!member&&(!this.group.review.spec(owner)?.cycle||!member.acceptance&&!readOnly)&&
+        this.automatic(sid,binding,snap)&&results.every(r=>this.original(r.run))
       payload.repair={source:repair.source,eligible,owner,
+        ...readOnly?{readOnly:true}:{},
         ...repair.regression&&!repair.regressionCancelled?{regression:true,tester:tester?.name}:{}}
     }
     const spec=this.group.review.spec(results[0].run)
-    if(spec?.cycle){
+    if(spec?.cycle||payload.impact){
       // A model cannot replace an anchored continuation with a free-form relay.
       for(const result of results)result.actions=result.actions.filter(a=>a!=='relay')
-      payload.leaderPlan=cyclePlan(spec,nextStep(payload))
+      payload.leaderPlan=cyclePlan(spec?.cycle?spec:{cycle:'diagnose'},nextStep(payload))
+      if(spec?.conditional&&!payload.impact&&!payload.repair&&results.every(r=>r.actions.includes('accept')))
+        payload.leaderPlan.next='未发现影响则验收并说明依据，有影响则说明处理范围并请用户确认，禁止自行修改。'
+    }else if(!payload.repair&&!payload.regression&&this.automatic(sid,binding,snap)&&
+      results.some(r=>!r.actions.includes('accept')&&r.actions.some(a=>a==='retry'||a==='rework'))){
+      // A failed ordinary assignment also needs a decision, even if its
+      // siblings passed. Reuse the outbox's one bounded review reminder.
+      payload.leaderPlan={stage:'review',title:'核对未完成分工',
+        next:'逐项验收，保留已通过交付。缺证据退回原成员补齐，仅符合安全重试条件的临时失败可重试一次。'}
     }
+    payload.leaderTasks=receiptTasks(payload)
   }
   repair(from,decisions){
     if(!decisions.length||!decisions.every(d=>d.action==='accept'))return
@@ -290,7 +354,15 @@ export class GroupFollowups{
     const session=this.group.ctx.agents.get(sid)?.session
     if(!session)return
     const events=session.snapshotEvents()
-    if(!notice.source?.repairSource&&!notice.source?.regressionSource)return
+    if(!notice.source?.repairSource&&!notice.source?.regressionSource){
+      const source=notice.source
+      if(!source?.cycle)return
+      const items=this.current(sid,binding,anchor,events)
+      const impact=this.impact(sid,binding,anchor,items,decisions.map(d=>d.run),snap)
+      if(!impact||impact.sources.some(s=>s!==anchor&&!source.followups?.includes(s)||soloRequest(session,s))||
+        veto(actor,'team_dispatch',{})||veto(actor,'group_mention',{}))return
+      return {...impact,impact:true}
+    }
     const testing=notice.source.regressionSource
     const row=testing?decisions.length===1&&this.regression(sid,binding,anchor,events,decisions[0].run):
       this.current(sid,binding,anchor,events).findLast(r=>r.kind==='repair')
@@ -347,7 +419,7 @@ export class GroupFollowups{
     for(const p of data.projects)if(p.dispatchState&&p.anchor&&messages.has(p.anchor))
       messages.get(p.anchor).issueCode=hash(p.anchor).slice(0,10)
     const rows=this.rows(sid,binding)
-    const plans=new Map(rows.filter(r=>r.source===r.anchor).map(r=>[r.anchor,r]))
+    const plans=new Map(rows.filter(r=>r.anchor&&['repair','investigate'].includes(r.kind)).map(r=>[r.anchor,r]))
     for(const p of data.projects){
       const row=plans.get(p.anchor)
       if(!row||!messages.has(p.anchor)||!p.execution||!p.dispatchState||!this.valid(row,inputs))continue
@@ -355,7 +427,7 @@ export class GroupFollowups{
       if(!spec?.cycle)continue
       const review=p.execution.leaderReview,stopped=['cancelled','held'].includes(row.state)
       const next=review?.nextRun?'已提交后续分工':review?.action==='ask'?'等待用户确认':
-        stopped?'已暂停或撤销自动修复':p.status==='approval'?'等待用户审批':
+        stopped?'已暂停或撤销后续操作':p.status==='approval'?'等待用户审批':
         ['running','queued','recovering'].includes(p.status)?'等待成员交付':
         p.status!=='done'?'核对未完成的分工':review?.action!=='accept'?
           (p.dispatchState==='done'?'负责人未提交验收判断，请核对交付':'等待负责人验收'):
@@ -370,6 +442,8 @@ export class GroupFollowups{
       const intent=intentOf(row,inputs.get(row.source))
       const state=row.state==='regression-cancelled'?'started':row.state
       m.followup={anchor:row.anchor,kind:row.kind,label:labels[row.kind],state,nextRun:row.nextRun,note,
+        ...intent?.check?{check:true,label:'只读核查'}:{},
+        ...intent?.impact?{impact:intent.impact,conditional:intent.conditional}:{},
         question:intent?.question,regression:intent?.regression,regressionOnly:intent?.regressionOnly,
         ...intent?.regression?this.regressionStatus(row):{},
         restorable:this.restorable(row)||undefined,

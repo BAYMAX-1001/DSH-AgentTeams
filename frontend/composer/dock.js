@@ -23,9 +23,17 @@ function Dock({sid,input,session,useAccess}){
   useEffect(()=>{
     const entry=team&&intents.get(sid)
     if(!entry)return
+    const ref=entry.options.locateTask97
+    if(ref&&!data)return
     intents.delete(sid)
-    if(entry.until>Date.now())requestAnimationFrame(()=>openPanel(sid,entry.options))
-  },[team,sid])
+    if(entry.until>Date.now())requestAnimationFrame(()=>{
+      if(ref){
+        if(!activeFlow75(sid,data))return
+        openPanel(sid,{taskList:entry.options.taskList})
+        if(!locateTask97(sid,data,ref))change43(sid,data,{flowPreview:{key:null},jump:null})
+      }else openPanel(sid,entry.options)
+    })
+  },[team,sid,!!data])
   const projects=data?.projects||[]
   const ongoing=route?[...(data?.tasks||[]),...(route.kind==='team'?projects:[])]:projects
   const busyCount=ongoing.filter(p=>currentRun(p.status)||p.queued).length
@@ -135,6 +143,7 @@ function Dock({sid,input,session,useAccess}){
     bar&&controls?createPortal(controls,bar):controls,
     picker&&createPortal(picker,anchor.current?.ownerDocument.body||document.body),
     data?.kind==='team'&&data.team===team&&canPost&&allowed&&h(GroupRows,{key:sid,sid,root,data}),
+    showBar&&h(MainDelivery96,{key:'delivery:'+JSON.stringify([sid,team,data.bindingId,data.leader]),sid,data,input,useAccess}),
     showBar&&h(TaskBar,{key:JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess}),
     showBar&&h(TopicDock79,{key:'topic:'+JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess,bar}),
     showBar&&data.qaDiscovery&&h(QaProject,{key:data.qaDiscovery.id,sid,data,id:data.qaDiscovery.id}),

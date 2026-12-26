@@ -44,6 +44,18 @@ export function refreshTeamRoots(db,changed=null){
     if(b.scope==='ws-team'&&typeof former[2]==='string'&&(former[2]!==next.name||b.agent!==next.id)){
       db.sql('INSERT INTO group_leader_history(session,through,agent,name) VALUES(?,?,?,?)',b.session,Date.now(),b.agent,former[2])
     }
+    // Persist a reset even for a cold session. The previous leader's last
+    // model/selection must not become an explicit choice for the new one.
+    const updatedProfile=JSON.parse(next.key)
+    if(b.agent!==next.id||former.slice(5).some((v,i)=>v!==updatedProfile[i+5])){
+      const state=db.get('SELECT selection FROM group_model_state WHERE session=? AND team=? AND leader=?',b.session,b.owner,b.agent)
+      const selected=state?.selection&&JSON.parse(state.selection)
+      if(b.agent!==next.id||!selected||selected.provider===former[5]&&selected.model===former[6]){
+        db.sql('INSERT OR REPLACE INTO group_model_state VALUES(?,?,?,NULL,NULL)',b.session,b.owner,next.id)
+        if(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_answer_modes'"))
+          db.sql('DELETE FROM group_answer_modes WHERE session=?',b.session)
+      }
+    }
     db.sql('UPDATE bindings SET agent=?,signature=? WHERE session=?',next.id,next.key,b.session)
     if(b.scope==='ws-team')db.sql('UPDATE conversation_routes SET leader=? WHERE session=?',next.id,b.session)
     updated.push(b.session)

@@ -100,7 +100,7 @@ function GroupControls({sid,data,p,command}){
       edit(null)
       await refresh(sid,true)
       if(result?.run&&result.run!==p.run)openRun(sid,result)
-    }catch(e){report(e.message||'操作未确认，请核对调用链。');refresh(sid,true)}
+    }catch(e){report(e.message||'操作未确认，请核对任务进度。');refresh(sid,true)}
     finally{lock.current=false;working(false)}
   }
   const begin=op=>{

@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import {writeFile} from 'node:fs/promises'
+import {setTimeout as wait} from 'node:timers/promises'
+
+// Force an actual DSH history page boundary, not a hidden DOM node.
+export async function checkHistory97({api,send,click,read,until,session,child,lead,from}){
+  const post=(text,i)=>api('sessionPost',{session,bindingId:child.bindingId,team:child.team,target:lead,text,requestId:'history97-'+i})
+  const room=()=>api('sessionInfo',{session})
+  const shot=async name=>{
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/history97-'+name+'.png',
+      Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+  }
+  const q=sel=>'document.querySelector('+JSON.stringify(sel)+')'
+  const tab=k=>q('.at88-quick [data-action='+k+']')
+  const active=q('.at9-scroll[data-at97-view]')
+  const old='请让报告作者执行 ASK41-B，核对历史订单导出的验收报告'
+  await post(old,0)
+  let first
+  for(let i=0;i<100;i++){
+    first=await room()
+    if(first.group.some(m=>m.text?.includes('SUMMARY41-B')))break
+    await wait(150)
+  }
+  const prompt=first.group.find(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('ASK41-B'))
+  assert.ok(prompt&&Number.isSafeInteger(prompt.hostSeq))
+  const original=q('.at18-native[data-group-message="'+prompt.key+'"]')
+  const run=first.projects.find(p=>p.anchor===prompt.key)?.run
+  assert.ok(run)
+  const newer=await api('sessionPost',{session,bindingId:child.bindingId,team:child.team,
+    target:first.projects.find(p=>p.run===run).member,text:'核对后续任务的交付清单',requestId:'history97-newer'})
+  assert.notEqual(newer.run,run)
+  console.log('Delegation and original prompt linked. Preparing historic turns.')
+  for(let i=1;i<=29;i++){
+    const before=(await room()).group.filter(m=>m.key.startsWith('a:')).length
+    await post('核对第 '+i+' 份验收资料，不需要再委派。',i)
+    let replied=false
+    for(let poll=0;poll<80;poll++){
+      if((await room()).group.filter(m=>m.key.startsWith('a:')).length>before){replied=true;break}
+      await wait(100)
+    }
+    assert.ok(replied,'round '+i)
+  }
+  const sid=q('[data-conversation-session]')+'?.dataset.conversationSession'
+  const sessionRow=id=>q('[data-row-key="session:'+id+'"]')
+  await click(sessionRow(from))
+  await until(sid+'==='+JSON.stringify(from))
+  await send('Page.reload',{})
+  await wait(1200)
+  await until(sessionRow(session)+'?.clientWidth>0')
+  await click(sessionRow(session))
+  await until(sid+'==='+JSON.stringify(session))
+  await until(q('.at18-native')+'!=null')
+  await wait(600)
+  if(!await read(tab('overview')+'?.clientWidth>0'))await click(q('button[aria-label=团队面板]'))
+  await until(tab('overview')+'?.clientWidth>0')
+  await click(tab('overview'))
+  await click(q('.at35-history'))
+  await until(q('.at35-entry')+'?.clientWidth>0')
+  const pos=q('[data-conversation-scroll]')
+  const bottom="(()=>{const el="+pos+";return el.scrollHeight-el.clientHeight-el.scrollTop})()"
+  const prev=await read(bottom)
+  await shot('before')
+  assert.equal(await read(original+'==null'),true,'must actually be paged out')
+  const pick="[...document.querySelectorAll('.at35-entry')].find(e=>e.innerText.includes('核对订单导出'))"
+  await click(pick)
+  await shot('attempt')
+  await until(original+'!=null')
+  await until("!!document.querySelector('[data-conversation-content] [data-at43c-focus]:not(.at75-linked)')")
+  assert.equal(await read(active+'.dataset.at97View'),'overview')
+  assert.equal(await read(q('.at75-linked')+'==null'),true)
+  await shot('landed')
+  await click(q('.at75-return'))
+  await until(q('.at75-back')+'==null')
+  const restored=await read(bottom)
+  console.log('Unloaded historic task located, highlighted and returned without leaving the list',prev,restored)
+  assert.ok(Math.abs(restored-prev)<100,'reading position')
+  const choice=q('select[aria-label=筛选问题]')
+  const close=q('.at75-return')
+  const reload=async()=>{
+    await send('Page.reload',{})
+    await wait(1400)
+    await until(sid+'==='+JSON.stringify(session))
+    await until(choice+"?.options.length>25")
+    assert.equal(await read(original+'==null'),true)
+  }
+  await reload()
+  await read("(()=>{const el="+choice+";el.value="+JSON.stringify(prompt.key)+";el.dispatchEvent(new Event('change',{bubbles:true}))})()")
+  await until(choice+".value==="+JSON.stringify(prompt.key))
+  await until(original+"?.closest('[data-chat-flow-kind]')?.clientHeight>0")
+  await shot('filtered')
+  await click(close)
+  await until(choice+".value===''")
+  console.log('Early question filter and restoration OK')
+  await click(sessionRow(from))
+  await until(sid+'==='+JSON.stringify(from))
+  await wait(650)
+  if(!await read(tab('overview')+'?.clientWidth>0'))await click(q('button[aria-label=团队面板]'))
+  await until(tab('overview')+'?.clientWidth>0')
+  await click(tab('overview'))
+  if(!await read(q('.at35-history.at9-action')+'!=null'))await click(q('.at35-history'))
+  await until(pick+'?.clientWidth>0')
+  await click(pick)
+  await until(sid+'==='+JSON.stringify(session))
+  await wait(550)
+  await shot('other')
+  await until(active+'?.dataset.at97View==="overview"')
+  await until(original+"?.closest('[data-chat-flow-kind]')?.clientHeight>0")
+  await until(close+'?.clientWidth>0')
+  assert.ok(await read(q('.at35-history.at9-action')+'?.clientWidth>0'))
+  console.log('Cross-session history selection preserved the list and reached the original question')
+  assert.ok(await read("document.querySelectorAll('.at97-task-row').length>=2"))
+  await click(pick+".parentElement.querySelector('.at97-view-progress')")
+  await until(q('.at50-node[data-call-run="'+run+'"]')+'?.clientWidth>0')
+  const boundary=q('.at50-node[data-call-run="'+run+'"]')+".closest('.at19-chain').querySelector('button[data-boundary]')"
+  await click(boundary)
+  await click(boundary)
+  await click(boundary)
+  await until(q('.at97-source')+'?.clientWidth>0')
+  await read(boundary+".closest('.at19-chain').scrollIntoView({block:'center',behavior:'instant'})")
+  await shot('flow')
+  await read(boundary+".dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))")
+  const menu=label=>"[...document.querySelectorAll('.at75-popup .at75-choice')].find(b=>b.innerText.trim()==="+JSON.stringify(label)+")"
+  await until(menu('定位主会话')+'?.clientWidth>0')
+  await click(menu('定位主会话'))
+  await click(menu('定位交付结果'))
+  await until("!!document.querySelector('[data-group-message][data-at43c-focus]:not(.at75-linked)')")
+  assert.equal(await read(active+'.dataset.at97View'),'calls')
+  const trail=q('.at58-events[data-at78-trail="'+run+'"]')
+  assert.ok(await read(trail+"?.querySelector('[data-at43c-focus]')?.innerText.includes('RESULT41-B')"))
+  await shot('delivery')
+  await click(close)
+  await until(trail+'==null')
+  assert.equal(await read(active+'.dataset.at97View'),'calls')
+  console.log('Boundary context menu locates the exact inline result and restores its closed member row')
+}

@@ -2,21 +2,28 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [latestQa,setQa]=useState(null)
   const qa=latestQa?.sid===sid&&latestQa.binding===data.bindingId?latestQa.row:null
   const window=data.kind==='task'
-  const pref=useDaily60(data.workspaceId)
+  const pref=useOverviewPins60(data.workspaceId)
   const available=!!data.workspaceId&&!!scope43(sid,data)
-  const daily=pref.daily&&available
-  const context=daily?dailyContext88(data,qa):{}
-  const [tools,setTools]=useState(false),[manual,keep]=useState({})
-  const show=k=>!daily||pref.pins.includes(k)||!!context[k]||!!manual[k]
+  const context=available?overviewContext88(data,qa):{}
+  const [view,setView]=useState('home'),[manual,keep]=useState({})
+  const hasUsage=data.mainUsage?.missing||Number.isFinite(data.mainUsage?.tokens)&&data.mainUsage.tokens>=0||data.projects.some(p=>p.run&&p.receipt)
+  const active=!available?'home':view==='usage'&&!hasUsage?'tools':view
+  const home=active==='home'
+  const inTools=!['home','overview','calls','files'].includes(active)
+  const show=k=>!available||pref.pins.includes(k)||!!context[k]||!!manual[k]
+  // Keep filters, unsaved editors and disclosure state mounted. Only the
+  // overview uses pins and suggestions. An explicit tab always wins.
   const tool=(k,node,required=false)=>h('div',{key:k,className:'at60-part','data-at88-tool':k,
-    'data-hidden':!show(k==='resources'?'repo':k)&&!required},node)
+    hidden:!home&&active!==k,'data-hidden':home&&!show(k==='resources'?'repo':k)&&!required},node)
   const t=data.currentTask,allowed=!data.denied&&!data.pending&&data.active!==false
   const canManage=data.kind==='team'&&allowed&&data.canPost
   const {tasks=[],receipts=[]}=data
   const [probe,setProbe]=useState(false),[probing,checking]=useState(false)
-  const scroll=useRef(null)
+  const scroll=useRef(null),taskScroll=useRef(0)
+  const [returnList,enableReturn]=useState(false)
   const [busy,setBusy]=useState(false),[issue,report]=useState(''),[selected,setSelected]=useState(options?.run)
-  const link=options?.focusFlow
+  const [listLink,showLink]=useState(null)
+  const link=listLink||options?.focusFlow
   const focusFlow=link?.team===data.team&&link?.bindingId===data.bindingId?link:null
   const qaPlan=options?.qaCurrent&&options.qaCurrent!==data.qaProgress?.id?null:options?.qaPlan
   const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run||options?.workflow||qaPlan||focusFlow)
@@ -26,22 +33,34 @@ function WorkspacePane({sid,data,options,nav,hide}){
     if(run&&data.group)revealCalls()
   }
   const [showArchive,expand]=useState(false),[all,more]=useState(false)
-  const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
+  const [fallbackTools,showFallbackTools]=useState(false)
+  const [fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
   const [overview,showOverview]=useState(false)
+  const overviewVisible=available?active==='overview':overview
   const [center,showCenter]=useState(null)
   const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
-  const toolsButton=useRef(null),quickButton=useRef(null),listTitle=useRef(null)
+  const quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
-  useEffect(()=>{showCenter(null)},[centerKey])
+  useEffect(()=>{showCenter(null);showFallbackTools(false)},[centerKey])
   useEffect(()=>{
-    showExtras(false)
-    setTools(false)
-    showOverview(false)
-    if(options?.run)select(options.run)
+    showFallbackTools(false)
+    setView(options?.remember||options?.summarize?'notes':
+      options?.run||options?.workflow||qaPlan||focusFlow?'calls':'home')
+    showOverview(!!options?.taskList)
+    enableReturn(!!options?.fromList)
+    if(options?.fromList)showOverview(true)
+    taskScroll.current=options?.taskList?.top||options?.fromList?.top||0
+    if(options?.taskList)setView('overview')
+    showLink(null)
+    if(options?.run&&!options?.fromList)select(options.run)
+    if(options?.fromList&&options.run)inspectProgress(options.run)
     if(options?.workflow)revealCalls()
     if(focusFlow||qaPlan){setSelected(null);revealCalls()}
-  },[nav,options?.run,options?.workflow,qaPlan,focusFlow?.nonce,sid,data.bindingId])
+  },[nav,options?.run,options?.workflow,options?.remember,options?.summarize,qaPlan,options?.focusFlow?.nonce,sid,data.bindingId])
+  onLayout(()=>{
+    if(scroll.current)scroll.current.scrollTop=active==='overview'?taskScroll.current:0
+  },[active])
   useEffect(()=>{if(scroll.current&&(!data.group||options?.message))scroll.current.scrollTop=0},[data.group?null:selected,options?.message])
   useEffect(()=>{
     if(!options?.list)return
@@ -124,16 +143,16 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const pinned=data.group?.filter(m=>m.pin&&!m.deleted)||[]
   const linked=options?.message&&data.group?.find(m=>m.key===options.message&&!m.deleted)
   const board=data.group&&h(React.Fragment,null,
-    linked&&box('at18-board',h('b',null,linked.name+' · 引用的消息'),box('at18-anchor',messageText(linked)),h(GroupMenu,{sid,data,item:linked})),
-    pinned.length>0&&box('at18-board',h('strong',null,'置顶消息'),
+    home&&linked&&box('at18-board',h('b',null,linked.name+' · 引用的消息'),box('at18-anchor',messageText(linked)),h(GroupMenu,{sid,data,item:linked})),
+    home&&pinned.length>0&&box('at18-board',h('strong',null,'置顶消息'),
       ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
         onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
-    !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
+    home&&!data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
     h('div',{'data-at88-tool':'calls',className:'at88-calls',
-      'data-hidden':!show('calls')&&!selected&&!options?.workflow&&!focusFlow&&!qaPlan,
-      onClickCapture:e=>{if(!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
+      hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!selected&&!options?.workflow&&!focusFlow&&!qaPlan,
+      onClickCapture:e=>{if(home&&!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
       h(CallTree,{key:sid,sid,data,selected,select,nav,qa,qaPlan,focusFlow,focus:options?.workflow,open:callsOpen,
-        toggleSection:()=>{toggleCalls();keep(v=>({...v,calls:!callsOpen}))}})))
+        toggleSection:()=>{toggleCalls();if(home)keep(v=>({...v,calls:!callsOpen}))}})))
   const groupTools=data.group&&data.canPost
   const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&
     ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
@@ -141,101 +160,114 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const directory=directoryName(data)
   const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
   const extra=(icon,label,fn,cls='',disabled=false)=>h('button',{type:'button',className:'at9-link '+cls,
-    onClick:()=>{showExtras(false);return fn()},disabled},glyph(icon),label)
-  const openOverview=()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0}
-  const jump=key=>{
-    setTools(false)
-    if(key==='overview')return openOverview()
-    if(key==='calls'||key==='members'){
-      keep(v=>({...v,[key]:true}))
-      if(key==='calls')revealCalls()
-      else revealMembers()
-    }else{
-      // Use the existing, scoped disclosure button. Its own component
-      // remains the sole owner of loading, filters and unsaved edits.
+    onClick:()=>{if(!available)showFallbackTools(false);return fn()},disabled},glyph(icon),label)
+  const inspectProgress=run=>{
+    const index=flowIndex75(data),node=index.tasks.get(run),chain=index.chains.get(run)
+    if(!chain&&!node){select(run);return}
+    setSelected(null)
+    showLink({...node,run,view:'node',anchor:chain?.key||index.runs.get(run)?.anchor,
+      team:data.team,bindingId:data.bindingId,nonce:newMessageId()})
+    revealCalls()
+  }
+  const openView=key=>{
+    if(active==='overview'&&scroll.current)taskScroll.current=scroll.current.scrollTop
+    if(key!=='calls')enableReturn(false)
+    if(available)setView(key)
+    if(available&&key==='tools')refresh(sid,true)
+    if(key==='overview'){
+      showOverview(true)
+      if(!available&&scroll.current)scroll.current.scrollTop=0
+    }else if(key==='calls')revealCalls()
+    else if(key==='members')revealMembers()
+    else if(key!=='home'&&key!=='tools'){
+      // Each existing tool owns its editor, data loading and disclosure.
       const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
       const heading=section?.querySelector(':scope > section > button.at26-tool, :scope > section > button.at16-head')
       if(heading?.getAttribute('aria-expanded')==='false')heading.click()
+      if(!available)heading?.scrollIntoView({block:'start'})
     }
-    requestAnimationFrame(()=>{
-      const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
-      const heading=section?.querySelector('.at26-fold,.at26-tool,.at16-head')
-      heading?.focus({preventScroll:true})
-      heading?.scrollIntoView({block:'start',inline:'nearest'})
-    })
   }
-  const quickAction=(key,icon,label)=>h('button',{type:'button',className:'at9-link','data-action':key,
-    onClick:()=>jump(key)},glyph(icon),label)
+  const quickAction=(key,icon,label)=>h('button',{type:'button',className:key==='tools'?'at9-link at97-open-tools':'at9-link','data-action':key,
+    'aria-pressed':key==='tools'?inTools:active===key,ref:key==='tools'?quickButton:null,
+    onClick:()=>openView(key)},glyph(icon),label)
   const leaveCenter=target=>{
     showCenter(null)
     if(target==='team')return openRecord(sid,{settings:true})
-    if(target==='browser')return jump('browser')
-    if(target==='context'||target==='answer'){
-      showExtras(true)
-      const selector=target==='context'?'.at60-lean':'.at55-answers button[aria-pressed=true]'
-      requestAnimationFrame(()=>toolsButton.current?.closest('.at9-sideTop')?.querySelector(selector)?.focus())
-    }else toolsButton.current?.focus()
+    if(target==='browser')return openView('browser')
+    const selector=target==='context'?'.at60-lean':target==='answer'?'.at55-answers button[aria-pressed=true]':'.at90-open'
+    const control=scroll.current?.querySelector(selector)
+    if(control&&!control.disabled)control.focus()
+    else quickButton.current?.focus()
   }
-  const quickTools=daily&&!extras&&h(React.Fragment,null,
-    h('nav',{className:'at88-quick','aria-label':'常用操作'},
-      quickAction('overview','grid','全部任务'),quickAction('calls','branch','调用链'),
-      quickAction('files','folder','交付'),
-      h('button',{type:'button',className:'at9-link',ref:quickButton,'data-action':'tools','aria-expanded':tools,
-        onClick:()=>setTools(!tools)},glyph('down'),'工具')),
-    tools&&h('nav',{className:'at88-tools','aria-label':'团队工具'},
+  const quickTools=available&&h('nav',{className:'at88-quick','aria-label':'团队视图'},
+    quickAction('home','panel','概览'),quickAction('overview','grid','全部任务'),
+    quickAction('calls','branch','任务进度'),quickAction('files','folder','交付'),quickAction('tools','settings','工具'))
+  // Legacy and standalone task panes have no tab bar. Expose only the
+  // management actions and preferences already available for that pane.
+  const toolsOpen=available?active==='tools':fallbackTools
+  const section=(label,cls,...children)=>h('section',{'aria-label':label},
+    h('h3',null,label),box(cls,...children))
+  const directoryTools=toolsOpen&&h('div',{className:'at26-tools'},
+    available&&section('常用工具','at88-tools',
       quickAction('members','team','固定成员'),quickAction('notes','book','知识库'),
       quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
       quickAction('browser','panel','测试与验收'),
       canManage&&quickAction('attention','clock','提醒与自动化'),
-      (data.mainUsage?.missing||Number.isFinite(data.mainUsage?.tokens)&&data.mainUsage.tokens>=0||data.projects.some(p=>p.run&&p.receipt))?
-        quickAction('usage','chart','成员用量'):null))
+      hasUsage?quickAction('usage','chart','成员用量'):null,
+      extra('branch','配置中心',()=>showCenter(centerKey),'at90-open')),
+    !available&&groupTools&&extra('grid','全部团队任务',()=>openView('overview'),'at35-open'),
+    window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
+    (groupTools||available)&&section('会话偏好','at97-preferences',
+      groupTools&&data.workspaceId&&h(ReviewOption59,{key:data.workspaceId,data}),
+      groupTools&&data.workspaceId&&h(ContextMode60,{key:'context-'+data.workspaceId,sid,data}),
+      available&&h('details',{className:'at60-options'},h('summary',null,'固定到概览'),
+        box('at60-pins',...Object.entries(shortcuts60).map(([k,label])=>h('label',{key:k},
+          h('input',{type:'checkbox',checked:pref.pins.includes(k),onChange:e=>pref.change(e.target.checked?[...pref.pins,k]:pref.pins.filter(x=>x!==k))}),label)))),
+      groupTools&&h(AnswerMode55,{key:sid,sid,data})))
   return h('aside',{className:'at9 at9-side at10-space notranslate',lang:'zh-CN',translate:'no','aria-label':'团队工作区',
-    'data-at88-view':daily?'daily':'full',
     onKeyDown:e=>{
-      if(extras&&e.key==='Escape'){e.preventDefault();e.stopPropagation();showExtras(false);toolsButton.current?.focus()}
-      else if(tools&&e.key==='Escape'){e.preventDefault();e.stopPropagation();setTools(false);quickButton.current?.focus()}
+      if(toolsOpen&&e.key==='Escape'&&!e.defaultPrevented){
+        e.preventDefault();e.stopPropagation()
+        if(available)setView('home')
+        else showFallbackTools(false)
+        quickButton.current?.focus()
+      }
     }},
     box('at9-sideTop',
       box('at9-row at26-headline',span('at26-emblem',h(Icon,{size:20})),
         box('at9-fill',h('h2',{className:'at9-ell',title:data.name},data.name),
           h('div',{className:'at9-subtle at9-ell',title:data.workspace},subtitle)),
-        h('nav',{className:'at26-nav','aria-label':'会话与任务'},
-          available&&box('at60-mode',...[['日常',true],['完整',false]].map(([label,value])=>
-            h('button',{type:'button',key:label,'aria-pressed':daily===value,onClick:()=>{setTools(false);pref.change({daily:value})}},label))),
-          h('button',{type:'button',className:'at9-link at26-toggle',ref:toolsButton,'aria-expanded':extras,
-            title:window?'更多操作':'更多操作、团队设置与工作区管理',
-            onClick:()=>{setTools(false);showExtras(!extras)}},'更多',glyph('down'))),
+        !available&&h('button',{type:'button',className:'at9-link at97-open-tools',ref:quickButton,
+          'data-action':'tools','aria-expanded':fallbackTools,onClick:()=>showFallbackTools(!fallbackTools)},glyph('settings'),'工具'),
         hide&&h('button',{type:'button',title:'收起团队面板','aria-label':'收起团队面板',className:'at9-icon',onClick:hide},glyph('right'))),
       quickTools,
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
-      extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
-        box('at88-manage',
-          available&&extra('branch','配置中心',()=>showCenter(centerKey),'at90-open'),
-          !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
-          !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'),
-          groupTools&&extra('grid','全部团队任务',openOverview,'at35-open'),
-          window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
-          extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy)),
-        h(SelfAvatar,{place:'tools',size:19}),
-        groupTools&&h(ReadingMode,{sid,data}),
-        groupTools&&data.workspaceId&&h(ReviewOption59,{key:data.workspaceId,data}),
-        groupTools&&data.workspaceId&&h(ContextMode60,{key:'context-'+data.workspaceId,sid,data}),
-        available&&h('details',{className:'at60-options'},h('summary',null,'固定到日常视图'),
-          box('at60-pins',...Object.entries(shortcuts60).map(([k,label])=>h('label',{key:k},
-            h('input',{type:'checkbox',checked:pref.pins.includes(k),onChange:e=>pref.change({pins:e.target.checked?[...pref.pins,k]:pref.pins.filter(x=>x!==k)})}),label)))),
-        groupTools&&h(AnswerMode55,{key:sid,sid,data}))),
+      !available&&directoryTools),
     center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
-    h('div',{className:'at9-scroll',ref:scroll},
-      overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
-      pref.temporary&&box('at9-subtle','当前浏览器仅本次记住视图。'),
-      groupTools&&h(Daily60,{sid,data,daily,last:context.last}),
+    h('div',{className:'at9-scroll',ref:scroll,'data-at97-view':active},
+      available&&directoryTools,
+      inTools&&active!=='tools'&&h('button',{type:'button',className:'at9-link at97-back-tools',
+        onClick:()=>openView('tools')},glyph('chev'),'全部工具'),
+      active==='calls'&&returnList&&btn('‹ 返回任务列表',()=>openView('overview'),'at9-link at97-back-list'),
+      overview&&groupTools&&h('div',{className:'at26-toolbox at97-overview',hidden:!overviewVisible},
+        h(GroupOverview,{key:sid+data.bindingId,sid,data,active:overviewVisible,select:available?inspectProgress:select,initial:options?.taskList||options?.fromList,scroll,
+          close:run=>{
+            if(!available||!run)showOverview(false)
+            if(available){
+              if(run)enableReturn(true)
+              openView(run?'calls':'home')
+              if(!run)taskScroll.current=0
+            }
+          }})),
+      home&&pref.temporary&&box('at9-subtle','概览固定项仅在本次打开面板期间有效。'),
+      groupTools&&h(OverviewInbox60,{sid,data,last:context.last,hidden:!home}),
       canManage&&box('at26-toolbox at88-attention',
         tool('attention',h(AttentionCenter,{key:sid,native:true,
           workerAction:p=>deadlineAction(sid,data,p),workerAlerts,
           automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
           sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)}),workerAlerts.length>0)),
       board,
-      data.group&&(show('members')||probe||probing||fullTeam)&&roster,
+      data.group&&(active==='members'||home&&(show('members')||probe||probing||fullTeam))&&roster,
       groupTools&&box('at26-toolbox at88-modules',
         data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
         data.workspaceId&&tool('resources',h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))})),
@@ -246,7 +278,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       issue&&box('at9-error',issue),
       data.denied&&box('at9-error',data.denied),
       window&&t&&h(WindowContent,{key:t.thread,sid,data,options,nav,busy,act,archive}),
-      !window&&(!data.group||tasks.length>0||options?.list)&&h('section',{className:'at26-tasks'},
+      home&&!window&&(!data.group||tasks.length>0||options?.list)&&h('section',{className:'at26-tasks'},
         h('h3',{tabIndex:-1,ref:listTitle},glyph('panel'),data.group?'独立任务':'本会话的任务',span('at9-count',items.length)),
         !items.length&&box('at9-empty','暂无历史任务。需要分开处理时，请在 DSH 新建会话并选择团队。'),
         ...liveItems.map(card),

@@ -8,7 +8,7 @@ import {prepare} from '../plugin/files.js'
 import {dispatch} from '../plugin/index.js'
 import {confirmDelivery} from '../plugin/delivery-close.js'
 import {teamRounds37} from '../frontend/chat/round-index.mjs'
-import {deliveryArchive82,deliveryDiff82,filterDeliveries46} from '../frontend/delivery/file-index.mjs'
+import {formalArchive97,deliveryArchive82,deliveryDiff82,filterDeliveries46} from '../frontend/delivery/file-index.mjs'
 
 const source=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 const slice=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)))
@@ -23,6 +23,18 @@ const reply=(ordinal,anchor='u:a')=>attachment('m:'+ordinal,ordinal,{kind:'reply
 const room=()=>({sessionId:'main',kind:'team',team:'team',bindingId:'b',canPost:true,members:[],
   group:[attachment('u:a',1,{delivery80:{closed:true,closedAt:7}}),attachment('u:b',2),reply(3)],
   projects:[{run:'job',member:'a',anchor:'u:a',thread:'t'}]})
+test('formal handoffs group revisions per request without altering originals or naming uploaded evidence as deliverables',()=>{
+  const file=(name,time,key='a',title='生成订单设计文档',mine=false)=>[name,[{f:{name},folder:{key,title},item:{time,mine}}]]
+  const raw=[file('设计.md',1),file('设计_v2.md',2),file('设计（第 3 版）.md',3),file('设计_v2.md',4),file('设计.md',5,'b'),
+    file('image.png',6),file('evidence.json',7),file('临时文件.md',8),file('我上传的文档.md',9,'a','上传',true),
+    file('测试用例.csv',10),file('report.html',11),file('results.json',12,'b','请输出 results.json')]
+  const original=structuredClone(raw)
+  const list=formalArchive97(raw)
+  assert.deepEqual(list.map(([n])=>n),['设计.md','设计.md','测试用例.csv','report.html','results.json'])
+  assert.deepEqual(list[0][1].map(r=>r.displayName),['设计_v2_r2.md','设计_v3.md','设计_v2.md','设计_v1.md'])
+  assert.deepEqual(raw,original)
+})
+
 function client(latest,api){
   return runInNewContext(shipped+'\n;compareEditions82',{right:null,latest,api,teamRounds37,atob,TextDecoder})
 }

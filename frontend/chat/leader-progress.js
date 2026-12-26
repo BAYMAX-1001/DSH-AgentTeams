@@ -136,7 +136,7 @@ function LeaderLine55({item,approval}){
       h('ol',null,...item.log.map((e,i)=>h('li',{key:i},h('time',null,duration55(e.time-item.start)),e.label))),
       item.truncated&&span('at55-hint','仅显示最近 32 项进度。')))
 }
-function LeaderRows55({sid,root,only,data,detail}){
+function LeaderRows55({sid,root,only,data}){
   const binding=ctx.sessions.binding(sid)
   const [lines,show]=useState(null)
   onLayout(()=>{
@@ -154,7 +154,7 @@ function LeaderRows55({sid,root,only,data,detail}){
             approval:!!approval&&item.end==null&&!item.pending&&
               (!approval.callId||item.calls.has(approval.callId))})
         }
-        if(detail)for(const [key,seat] of seats){
+        if(only)for(const [key,seat] of seats){
           const item=timeline.finished.get(key)
           if(item)add(item,seat)
         }
@@ -195,7 +195,7 @@ function LeaderRows55({sid,root,only,data,detail}){
     const off=source.subscribe(update),offSession=session?.subscribe?.(sync),offApproval=pendingActions55?.subscribe?.(sync)
     timeline.read(source.getSnapshot());sync();scan()
     return ()=>{off?.();offSession?.();offApproval?.();observer.disconnect()}
-  },[sid,binding,root,detail])
+  },[sid,binding,root,only])
   if(lines?.binding!==binding||!lines)return null
   return lines.rows.map(({item,seat,approval})=>{
     if(only&&only!==item.anchor||item.anchor&&data.group.some(m=>m.key===item.anchor&&m.deleted))return null

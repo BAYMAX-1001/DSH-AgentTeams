@@ -31,14 +31,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/at93-|at94-|at90-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at61-toggle/.test(s)){
+      if(/at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
-        await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
+        await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
       }
       const point=await read("(()=>{const e="+s+";e.scrollIntoView({block:e.closest('.at58-turn,.at-qa-request,.at93-contract')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
       for(const type of ['mouseMoved','mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1})
       await wait(370)
+    }
+    const panelView=async key=>{
+      const press=action=>click("document.querySelector('.at9-side [data-action="+action+"]')")
+      if(!['home','overview','calls','files','tools'].includes(key))await press('tools')
+      await press(key)
+      await until("document.querySelector('.at9-side .at9-scroll')?.dataset.at97View==="+JSON.stringify(key))
     }
     await until("['工作组','界面测试组'].includes("+ws+"?.innerText)")
     if(await read(button('继续')+'!=null'))await click(button('继续'))
@@ -96,6 +102,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       console.log('Image and text preserved through both workspace and preset changes OK')
       const sid='document.querySelector("[data-conversation-session]").dataset.conversationSession'
       const from=await read(sid)
+      if(process.argv.includes('--delivery96')){
+        const {checkDelivery96}=await import('./check-delivery96.mjs')
+        return checkDelivery96({api,send,click,read,until,session:from,edit58,button})
+      }
       await click(edit58)
       await send('Input.insertText',{text:' 请确认收到'})
       for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
@@ -109,21 +119,53 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       console.log('Fork',child.kind,child.canPost,child.team===parent.team,child.workspaceId===parent.workspaceId)
       assert.equal(child.kind,'team')
       assert.ok(child.canPost&&child.team===parent.team&&child.workspaceId===parent.workspaceId&&child.bindingId!==parent.bindingId)
+      if(process.argv.includes('--navigation97')){
+        const key=JSON.stringify('agentteams.panel60.'+child.workspaceId)
+        await read("localStorage.setItem("+key+",JSON.stringify({daily:false,pins:['plans','members']}))")
+      }
       await click("document.querySelector('button[aria-label=团队面板]')")
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
-      const more="document.querySelector('.at9-side .at26-toggle')"
       await until("document.querySelector('.at60-today')!=null")
-      assert.equal(await read("document.querySelector('.at60-mode button').getAttribute('aria-pressed')"),'true')
+      assert.equal(await read("document.querySelector('.at60-mode')==null"),true)
+      if(process.argv.includes('--history97')){
+        const profiles=(await api('list')).profiles
+        await save({...profiles.find(p=>p.id===a),name:'报告作者'})
+        await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        const {checkHistory97}=await import('./check-history97.mjs')
+        return checkHistory97({api,send,click,read,until,session:to,child,lead,from})
+      }
+      if(process.argv.includes('--popup97')){
+        const {checkPopup97}=await import('./check-popup97.mjs')
+        await panelView('calls')
+        const job=await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,
+          target:a,text:'测试打开成员会话并返回',requestId:'popup97'})
+        await until("document.querySelector('.at19-tree [data-call-run]')?.dataset.callState==='done'")
+        const data=await api('sessionInfo',{session:to})
+        assert.equal(data.projects[0].run,job.run)
+        return checkPopup97({click,until,read,send,data,session:to})
+      }
+      if(process.argv.includes('--progress97')){
+        const {checkProgress97}=await import('./check-progress97.mjs')
+        const profiles=(await api('list')).profiles
+        await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        return checkProgress97({api,send,click,read,until,session:to,child,target:a,button})
+      }
+      if(process.argv.includes('--navigation97')){
+        const {checkNavigation97}=await import('./check-navigation97.mjs')
+        return checkNavigation97({api,send,click,read,until,session:to,child,target:a})
+      }
+      if(process.argv.includes('--settings95')){
+        const {checkSettings95}=await import('./check-settings95.mjs')
+        return checkSettings95({api,send,click,read,until,session:to,child,from})
+      }
       if(process.argv.includes('--settings90')){
         const {checkSettings}=await import('./check-settings90.mjs')
         return checkSettings({api,send,click,read,until,session:to,child,from})
       }
       await until("document.querySelectorAll('.at80-inbox').length===1&&document.querySelector('.at60-today .at80-inbox[hidden]')!=null&&document.querySelector('.at88-quick')!=null")
-      await click("document.querySelector('.at60-mode button:last-child')")
-      await until("!document.querySelector('.at60-today')")
+      await panelView('browser')
       assert.equal(await read("document.querySelectorAll('.at80-inbox').length"),1)
       const browser="[...document.querySelectorAll('.at9-side .at26-tool')].find(b=>b.innerText.includes('测试与验收'))"
-      await click(browser)
       await until("document.querySelector('.at73-checks')!=null")
       const qaPrefs="document.querySelector('section[aria-label=测试与验收] .at77-prefs')"
       await until(qaPrefs+"?.querySelectorAll(':scope > label [role=switch]').length===5")
@@ -136,6 +178,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(editPermission)
       await until(editPermission+"?.checked===true")
       await click(qaPrefs+".querySelector('details summary')")
+      await until(qaPrefs+"?.querySelector('select')?.value==='isolated'")
       assert.equal(await read(qaPrefs+".querySelector('select').value"),'isolated')
       assert.equal(await read(button('一键启动测试智能体')+'!=null'),false)
       const learn="document.querySelector('.at77-prefs input[aria-label=自动沉淀测试经验]')"
@@ -150,13 +193,14 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(learn)
       await until(learn+"?.checked===true")
       await click(browser)
-      console.log('Daily and full view, acceptance readiness panel OK')
-      await click(more)
+      await panelView('home')
+      console.log('Team tools, acceptance readiness panel and return to overview OK')
+      await panelView('tools')
       await click("document.querySelector('.at60-lean')")
       await until("document.querySelector('.at60-lean')?.checked")
       assert.equal((await api('sessionInfo',{session:to})).leanContext,true)
       await click("document.querySelector('.at59-enable')")
-      await click(more)
+      await panelView('home')
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
@@ -165,6 +209,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         return checkCycle({api,send,click,read,until,session:to,child,lead})
       }
       if(process.argv.includes('--focus77')){
+        await panelView('calls')
         const scope={session:to,team:child.team,bindingId:child.bindingId}
         const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
         const p=await act('draft',{goal:'订单筛选缺陷',tasks:['需求确认','开发','测试'].map((name,i)=>({
@@ -251,7 +296,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const {finishFirst41}=await import('./mock.mjs')
       for(const model of ['coder','vision'])await api('price',{provider:'lab',model,inRate:1,outRate:1})
       const post=tag=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,target:lead,
-        text:'请让报告作者执行 ASK41-'+tag,requestId:'async58-'+tag})
+        text:'请让报告作者执行 ASK41-'+tag+(tag==='A'&&process.argv.includes('--inbox-layout')?
+          '，核对订单系统的网络配置、服务启动顺序以及前端筛选逻辑，并补充订单导出缺失的原因与复测报告。':''),
+        requestId:'async58-'+tag})
       const waitFor=async text=>{
         for(let i=0;i<100;i++){
           const result=await api('sessionInfo',{session:to})
@@ -267,12 +314,15 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await until(merged+".length===1")
         const live=merged+"[0]?.querySelector('.at61-progress')"
         await until(live+"?.innerText.includes('正在处理')")
-        await until(merged+"[0]?.querySelector('.at86-progress [data-at86-run]')?.clientWidth>0")
+        const member=merged+"[0].querySelector('.at78-person')"
+        await until(member+"?.clientWidth>0")
+        assert.equal(await read(merged+"[0].querySelectorAll('.at78-stage').length"),4)
+        assert.equal(await read(member+".getAttribute('aria-expanded')"),'false')
         await until(merged+"[0]?.innerText.includes('ACK41-A')")
         assert.match(await read(live+'.innerText'),/已委派给 报告作者/)
         assert.equal(await read("getComputedStyle("+live+".querySelector('.at61-target')).fontSize"),'16px')
         assert.equal(await read(live+".scrollWidth<="+live+".clientWidth+1"),true)
-        assert.match(await read(live+'.innerText'),/展开查看/)
+        assert.doesNotMatch(await read(live+'.innerText'),/展开查看|收起过程/)
         assert.equal(await read(merged+"[0].querySelector('.at18-order')===null"),true)
         if(process.argv.includes('--screenshots')){
           await read(live+".scrollIntoView({block:'center'})")
@@ -291,18 +341,31 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             assert.doesNotMatch(await read(merged+"[0].innerText"),/只看此问题|筛选此问题及回复/)
           }
         }
-        await doubleToggle(live+".querySelector('.at61-toggle')")
-        console.log('Same-location double click toggles the active chain without filtering OK')
-        await click(live+".querySelector('.at61-toggle')")
+        await doubleToggle(member)
+        console.log('Same-location double click toggles one member without filtering OK')
+        await click(member)
         await until(merged+"[0].querySelector('.at18-order')?.innerText.includes('WORK41-A')")
         assert.equal(await read("getComputedStyle("+merged+"[0].querySelector('.at18-order')).fontSize"),'16px')
+        const pending97="document.querySelector('.at93-contract .at93-toggle')"
+        await until(pending97+"?.innerText.includes('剩余')")
+        if(await read(pending97+".getAttribute('aria-expanded')")==='false')await click(pending97)
+        const item97="document.querySelector('.at97-remaining .at97-task[data-state=running]')"
+        await until(item97+"?.innerText.includes('WORK41-A')")
+        assert.match(await read(item97+".innerText"),/查看分工/)
+        if(process.argv.includes('--screenshots')){
+          await read(item97+".scrollIntoView({block:'center',behavior:'instant'})")
+          const shot=await send('Page.captureScreenshot',{format:'png'})
+          await writeFile('.sandbox/pending97.png',Buffer.from(shot.data,'base64'))
+        }
+        await click(pending97)
+        console.log('Leader checklist, running member work and action visible OK')
         await post('B')
         await waitFor('SUMMARY41-B')
         await until("document.body.innerText.includes('SUMMARY41-B')")
-        assert.equal(await read(live+".querySelector('button').getAttribute('aria-expanded')"),'true')
+        assert.equal(await read(member+".getAttribute('aria-expanded')"),'true')
         assert.match(await read(merged+"[0].querySelector('.at18-order').innerText"),/WORK41-A/)
-        await click(live+".querySelector('button')")
-        await until(live+"?.innerText.includes('展开查看')")
+        await click(member)
+        await until(member+".getAttribute('aria-expanded')==='false'")
         console.log('Live delegation notice, preview and per-request expansion OK')
       }finally{finishFirst41()}
       const result=await waitFor('SUMMARY41-A')
@@ -310,6 +373,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until("document.body.innerText.includes('SUMMARY41-A')")
       await until("!document.querySelector('.at61-progress')")
       await until("document.body.innerText.includes('有新结果')")
+      const previousDisplay='agentteams.chat.mode.'+JSON.stringify([to,child.team,child.bindingId])
+      await read("localStorage.setItem("+JSON.stringify(previousDisplay)+",'detail')")
       await send('Page.reload',{ignoreCache:true})
       await wait(850)
       await until("document.querySelector('.at62-notice')?.innerText.includes('有新结果')")
@@ -317,12 +382,38 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until("!document.querySelector('.at62-notice')")
       await until("document.body.innerText.includes('SUMMARY41-A')")
       console.log('Unread result survived reload and was acknowledged OK')
+      // Old detailed mode must no longer override compact display. Temporarily
+      // revealing one native reply cannot unmerge the next question.
+      const ackTail=tag=>{
+        const key=result.group.find(m=>m.key.startsWith('a:')&&m.text==='ACK41-'+tag)?.key
+        assert.ok(key)
+        return "document.querySelector("+JSON.stringify('.at18-native[data-group-message="'+key+'"]')+")?.closest('[data-chat-flow-kind]')"
+      }
+      const ackA=ackTail('A'),ackB=ackTail('B')
+      const hiddenAck=tail=>tail+"?.hasAttribute('data-at58-merged')"
+      await until(hiddenAck(ackA)+"&&"+hiddenAck(ackB))
+      const tools=turns+"[0].querySelector('.at86-tools')"
+      await click(tools+".querySelector('summary')")
+      await click("[..."+tools+".querySelectorAll('button')].find(b=>b.innerText==='查看原消息')")
+      await until("!"+hiddenAck(ackA)+"&&"+hiddenAck(ackB)+"&&document.querySelector('[data-at43c-focus]')?.innerText.includes('ACK41-A')")
+      await click("document.querySelector('.at75-return')")
+      await until(hiddenAck(ackA)+"&&"+hiddenAck(ackB))
+      await click(tools+".querySelector('summary')")
+      console.log('Stored detailed mode ignored, exact native reply and return to compact chat OK')
       // Two jobs use the same member and finish in reverse order. Acceptance must
       // survive refresh and must not consume the other job's receipt.
       const firstCard80=turns+'[0]',secondCard80=turns+'[1]'
       const action80=(card,label)=>"[..."+card+".querySelectorAll('.at80-close button')].find(b=>b.innerText==="+JSON.stringify(label)+")"
       await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
       await until(secondCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
+      const badge97=async text=>{
+        const selector='[data-row-key="session:'+to+'"]'
+        const element="document.querySelector("+JSON.stringify(selector)+")"
+        const value="("+element+"?.dataset.at56Blank||"+element+"?.querySelector('[data-at56-status]')?.innerText)"
+        await until(value+'==='+JSON.stringify(text))
+        console.log('Sidebar badge and owner inbox:',text)
+      }
+      await badge97('待验收 2')
       const press80=async(label)=>{
         const button=action80(firstCard80,label)
         await until(button+'?.disabled===false')
@@ -333,10 +424,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await press80('确认并归档')
       await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('已确认归档')")
       assert.ok(await read(secondCard80+".querySelector('.at80-close').innerText.includes('待你验收')"))
+      await badge97('待验收 1')
       await press80('重新打开')
       await until(firstCard80+".querySelector('.at80-close')?.innerText.includes('待你验收')")
+      await badge97('待验收 2')
       const inbox80="document.querySelector('.at80-inbox')"
-      await click(inbox80+".querySelector('button[aria-expanded]')")
+      await until(inbox80+".querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')==='true'")
       await until(inbox80+".querySelectorAll('.at80-item .at80-close').length===2")
       const pending81=inbox80+".querySelectorAll('[data-at81-list=pending] [data-at81-anchor]')"
       assert.equal(await read(pending81+'.length'),2)
@@ -349,6 +442,77 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await writeFile('.sandbox/questions81.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       }
       console.log('Leader inbox shows both independent original questions exactly once OK')
+      const archived97=inbox80+".querySelector('.at97-archive-list')"
+      const subject97=await read(pending81+'[0].dataset.at81Anchor')
+      await click(pending81+"[0].querySelector('.at97-archive')")
+      await until(pending81+'.length===1&&'+archived97+'!=null')
+      await badge97('待验收 1')
+      assert.notEqual(await read(pending81+'[0].dataset.at81Anchor'),subject97)
+      await click(archived97+".querySelector('summary')")
+      const hidden97=archived97+".querySelector('.at97-archived')"
+      await until(hidden97+'?.clientWidth>0')
+      assert.equal(await read(hidden97+'.dataset.at81Anchor'),subject97)
+      const waiting97=inbox80+".querySelector('[data-at81-list=pending]')"
+      await click(waiting97+".querySelector('summary')")
+      await until('!'+waiting97+'.open&&'+archived97+'.open')
+      assert.equal(await read(pending81+'[0].clientWidth'),0)
+      await click(waiting97+".querySelector('summary')")
+      await until(waiting97+'.open&&'+archived97+'.open')
+      assert.ok(await read('Math.abs('+waiting97+'.getBoundingClientRect().left-'+archived97+'.getBoundingClientRect().left)<1'))
+      if(process.argv.includes('--screenshots')){
+        await read(archived97+".scrollIntoView({block:'center',behavior:'instant'})")
+        await writeFile('.sandbox/archive97.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      }
+      await click(hidden97+".querySelector('.at97-archive')")
+      await until(pending81+'.length===2&&!'+archived97)
+      assert.equal(await read(inbox80+".querySelectorAll('.at80-item .at80-close').length"),2)
+      await badge97('待验收 2')
+      console.log('Archive and restore one inbox question without accepting or losing its sibling OK')
+      if(process.argv.includes('--inbox-layout')){
+        await click(pending81+"[0].querySelector('.at97-archive')")
+        await until(pending81+'.length===1')
+        await click(pending81+"[0].querySelector('.at97-archive')")
+        await until(pending81+'.length===0&&'+archived97+".querySelectorAll('.at97-archived').length===2")
+        await badge97('已完成')
+        if(!await read(archived97+'.open'))await click(archived97+".querySelector('summary')")
+        for(const width of [660,360,280,216]){
+          const clip=await read(`(()=>{
+            const list=${archived97}
+            const box=${inbox80}
+            box.style.cssText='position:fixed;top:15px;left:15px;width:${width}px;max-width:none;z-index:1000;background:white'
+            const b=box.getBoundingClientRect()
+            return {x:b.x,y:b.y,width:b.width,height:b.height,scale:1.25}
+          })()`)
+          await wait(200)
+          assert.equal(await read(`(()=>{
+            const parent=${inbox80},archive=${archived97},summary=archive.querySelector('summary')
+            const header=parent.querySelector('.at26-tool')
+            return summary.getBoundingClientRect().left>header.getBoundingClientRect().left+12&&
+              summary.clientWidth<header.clientWidth&&getComputedStyle(archive).borderLeftWidth!=='0px'&&
+              getComputedStyle(summary).backgroundColor!==getComputedStyle(header).backgroundColor
+          })()`),true)
+          const rows=await read(`Array.from(${archived97}.querySelectorAll('.at97-archived'),row=>{
+            const [jump,restore]=row.querySelectorAll('button')
+            const left=jump.getBoundingClientRect(),right=restore.getBoundingClientRect()
+            return {a:left.left,b:right.left,dy:Math.abs(left.top-right.top),end:row.getBoundingClientRect().right-right.right,
+              width:row.clientWidth,overflow:row.scrollWidth-row.clientWidth,chars:row.querySelector('strong').textContent.length}
+          })`)
+          assert.ok(rows[0].chars!==rows[1].chars)
+          for(const row of rows){
+            assert.ok(row.dy<1&&row.end>=0&&row.end<=16&&row.overflow<=1,JSON.stringify(row))
+            assert.ok(Math.abs(rows[0].a-row.a)<1&&Math.abs(rows[0].b-row.b)<1)
+          }
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/inbox-width-'+width+'.png',
+            Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+          console.log('Aligned archived controls, width',width,rows[0].width,rows[0].end)
+        }
+        await read(inbox80+".style.cssText=''")
+        await click(hidden97+".querySelector('.at97-archive')")
+        await until(pending81+'.length===1')
+        await click(hidden97+".querySelector('.at97-archive')")
+        await until(pending81+'.length===2&&!'+archived97)
+        return
+      }
       await click(inbox80+".querySelector('button[aria-expanded]')")
       await press80('提出修改')
       await until(firstCard80+".querySelector('.at80-feedback textarea')!=null")
@@ -372,12 +536,34 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.doesNotMatch(await read(block+'.innerText'),/SUMMARY41|WORK41|收到委派/)
         assert.match(await read(block+'.innerText'),new RegExp('ACK41-'+tag))
         assert.equal(await read('document.body.innerText.split("ACK41-'+tag+'").length'),2)
-        const toggle=block+".querySelector('button[aria-expanded]')"
+        const toggle=block+".querySelector('.at78-person')"
+        assert.equal(await read(block+".querySelectorAll('.at78-stage').length"),4)
+        assert.equal(await read(toggle+".getAttribute('aria-expanded')"),'false')
+        assert.doesNotMatch(await read(block+".innerText"),/展开协作过程|收起协作过程|RESULT41/)
+        const shootCard=async name=>{
+          if(!process.argv.includes('--screenshots')||tag!=='A')return
+          await send('Emulation.setDeviceMetricsOverride',{width:1850,height:1500,deviceScaleFactor:1,mobile:false})
+          try{
+            await wait(300)
+            const clip=await read("(()=>{const e="+block+".querySelector('.at78-card');e.scrollIntoView({block:'center',behavior:'instant'});const {x,y,width,height}=e.getBoundingClientRect();return {x:x-6,y:y-6,width:width+12,height:height+12,scale:1.5}})()")
+            await writeFile('.sandbox/trails97-'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+          }finally{
+            await send('Emulation.clearDeviceMetricsOverride')
+            await wait(400)
+          }
+        }
+        await shootCard('closed')
         const where=await read("(()=>{const e="+toggle+";e.scrollIntoView({block:'center',behavior:'instant'});const b=e.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
         await click(toggle)
         await until(block+'.innerText.includes("WORK41-'+tag+'")')
         assert.match(await read(block+'.innerText'),new RegExp('ACK41-'+tag))
         assert.equal(await read("document.elementFromPoint("+where.x+","+where.y+")?.closest('button')==="+toggle),true)
+        const trail=block+".querySelector('.at78-person[aria-expanded=true]+[data-at78-trail]')"
+        await until(trail+'?.innerText.includes("RESULT41-'+tag+'")')
+        assert.ok(await read(trail+".innerText.includes('已收到委派并接单')&&"+trail+".innerText.includes('已执行完毕')"))
+        assert.ok(await read(trail+".scrollWidth<="+trail+".clientWidth+1"))
+        assert.equal(await read(block+".innerText.split('WORK41-"+tag+"').length"),2)
+        await shootCard('open')
         if(tag==='B'){
           const order=block+".querySelector('.at18-order')"
           await until(order+"?.querySelector('table td')!=null")
@@ -445,6 +631,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const summary=turns+"[0].querySelector('.at59-summary summary')"
       await click(summary)
       await until("document.querySelector('.at59-worker')!=null")
+      assert.ok(await read("[...document.querySelectorAll('.at59-worker')].every(el=>!el.textContent.includes('管理分工'))"))
       await click(summary)
       const answerKey=result.group.find(m=>m.text==='SUMMARY41-B').key
       const tail="[...document.querySelectorAll('.at18-native')].find(el=>el.dataset.groupMessage==="+JSON.stringify(answerKey)+").closest('[data-chat-flow-kind]')"
@@ -518,6 +705,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       // must not be executed again or counted as a second chain.
       if(!await read("!!document.querySelector('.at19-tree')"))await click("document.querySelector('button[aria-label=团队面板]')")
       await until("!!document.querySelector('.at19-tree')")
+      await panelView('calls')
       assert.equal(await read("document.querySelector('.at9-side [aria-label=多步计划]')===null"),true)
       const direct63=await api('sessionPost',{session:branch.sessionId,bindingId:branch.bindingId,team:branch.team,
         target:a,text:'浏览器联调 63 · 排查分页问题',requestId:'chain63'})
@@ -592,8 +780,13 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(trace63+".querySelector('dialog[open]')!=null")
       await click(memberNode)
       await until(memberDetail+"?.closest('dialog[open]')!=null")
+      assert.equal(await read(memberDetail+".querySelector('.at37-actions').innerText"),'管理分工')
       await click(memberDetail+".querySelector('.at37-actions')")
       await until(trace63+".querySelector('.at19-info')!=null&&!"+trace63+".querySelector('dialog[open]')")
+      await until(memberDetail+"?.querySelector('.at37-actions')?.innerText==='收起管理'")
+      await click(memberDetail+".querySelector('.at37-actions')")
+      await until("!"+trace63+".querySelector('.at19-info')")
+      await click(memberDetail+".querySelector('.at37-actions')")
       await click(trace63+".querySelector('[aria-label=关闭分工操作]')")
       await click(memberNode)
       await until("!"+memberDetail)
@@ -642,6 +835,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
       console.log('Plan inside original chain: draft, adjust, approve, verify, graph, no duplicate runs OK')
       const settings="document.querySelector('.at64-policy')"
+      await until(settings+"?.querySelector('summary')?.clientWidth>0")
       await click(settings+".querySelector('summary')")
       const auto=settings+".querySelector('input')"
       await click(settings+".querySelectorAll('.at64-options button')[1]")
@@ -823,7 +1017,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click(menuChoice('查看执行日志'))
       await until("document.querySelector('.at75-record [data-log-run]')?.dataset.logRun==="+JSON.stringify(priorRun))
       await click("document.querySelector('.at75-record button')")
-      await click(oldNode+".parentElement.querySelector('.at75-more')")
+      await until("document.querySelector('.at75-record')==null")
+      await click(oldNode+"?.parentElement.querySelector('.at75-more')")
       await click(menuChoice('定位主会话'))
       await until(menuChoice('定位交付结果')+'!=null')
       assert.ok(await read("[...document.querySelectorAll('.at75-popup')].every(e=>{const b=e.getBoundingClientRect();return b.left>=0&&b.right<=innerWidth&&b.top>=0&&b.bottom<=innerHeight})"))
@@ -851,7 +1046,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.ok(!await read("document.querySelector('.at75-back')!=null"))
       const zoomSpot=await place(latestNode)
       await send('Input.dispatchMouseEvent',{type:'mouseWheel',...zoomSpot,deltaX:0,deltaY:-100})
-      await until(inside('[aria-label=还原缩放]')+'!=null')
+      await wait(200)
+      assert.equal(await read(inside('[data-diagram=step] .at50-area > div')+'.style.transform'),'scale(1)')
+      assert.equal(await read(inside('[aria-label=还原缩放]')+'!=null'),false)
       const surface=inside('[data-diagram=step] .at50-surface')
       const dragPoint=await read("(()=>{const el="+surface+";el.scrollTop=0;const b=el.getBoundingClientRect();return {x:b.left+4,y:b.top+120}})()")
       await send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...dragPoint})
@@ -861,7 +1058,6 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.equal(await read(latestNode+".getAttribute('aria-pressed')"),'true')
       for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...dragPoint})
       await until(latestNode+".getAttribute('aria-pressed')==='false'")
-      await click(inside('[aria-label=还原缩放]'))
       await click(inside('[data-diagram=step] .at50-open'))
       await until(inside('dialog[open]')+'!=null')
       await contextClick(latestNode)
@@ -933,9 +1129,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       return checkClipboard({send,read,click,until,home,api,editor:"document.querySelector('[data-composer-card] [contenteditable=true]')"})
     }
     await click("document.querySelector('button[aria-label=团队面板]')")
-    await until("document.querySelector('.at60-mode button:last-child')!=null")
-    await click("document.querySelector('.at60-mode button:last-child')")
-    await until("document.body.innerText.includes('测试与验收')")
+    await until("document.querySelector('.at88-quick [data-action=home]')?.clientWidth>0")
     if(process.argv.includes('--delivery-search')){
       const session=await read("document.querySelector('[data-conversation-session]').dataset.conversationSession")
       const {bindingId,team}=await api('sessionInfo',{session})
@@ -971,11 +1165,13 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const view=await api('sessionInfo',{session})
       const attachments=view.group.find(m=>m.run===job.run&&m.kind==='reply')?.media
       assert.equal(attachments?.length,2)
-      await click("document.querySelector('.at9-side .at26-toggle')")
-      await click("document.querySelector('.at9-side .at26-refresh')")
-      await click("document.querySelector('.at46-toggle')")
+      await panelView('tools')
+      await panelView('files')
       const input="document.querySelector('.at46-center input[type=search]')"
       const names="Array.from(document.querySelectorAll('.at46-name'),b=>b.title)"
+      await until(names+'.length===1')
+      assert.deepEqual(await read(names),['门店简报.md'])
+      await click("document.querySelector('.at97-file-switch')")
       await until(names+'.length===2')
       await click(input)
       const find=async(text,expected)=>{
@@ -1044,7 +1240,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       assert.deepEqual(notes.map(v=>v.name).sort(),['库存预警说明','库存预警规范'].sort())
       assert.ok(notes.every(v=>v.read&&v.reason))
       assert.ok(refs.optimization.duplicates>=1&&refs.optimization.savedChars>0)
-      await click("document.querySelector('.at46-toggle')")
+      await panelView('calls')
       const chain="[...document.querySelectorAll('.at19-chain')].find(c=>c.innerText.includes('SEARCH-BUNDLE'))"
       if(await read(chain+"?.querySelector('.at19-root')?.getAttribute('aria-expanded')==='false'"))
         await click(chain+".querySelector('.at19-root')")
@@ -1067,9 +1263,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     }
     if(process.argv.includes('--repositories')){
       const {checkRepositories}=await import('./check-repositories.mjs')
-      return checkRepositories({home,click,read,until,send,button,api,first})
+      return checkRepositories({home,click,read,until,send,button,api,first,panelView})
     }
-    await click("[...document.querySelectorAll('button')].find(e=>e.innerText.includes('测试与验收'))")
+    await panelView('browser')
     await until("document.querySelector('.at73-checks')!=null")
     assert.ok(!await read("document.body.innerText.includes('一键启动测试智能体')"))
     console.log('Actual browser panel opens')
@@ -1096,6 +1292,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await until(within+"?.querySelectorAll('.at73-check').length>=9")
       await until(within+"?.querySelectorAll('.at77-prefs > label [role=switch]').length===5")
       const mentionQa=async(text,quick=false)=>{
+        await panelView('home')
         await click("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')")
         await click(edit58)
         await send('Input.insertText',{text})
@@ -1135,14 +1332,14 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         console.log('Detected local project and dismissed confirmation without saving')
       }
       const resources="document.querySelector('section[aria-label=项目资源]')"
-      await click(resources+".querySelector('button')")
+      await panelView('resources')
       await until(resources+".querySelector('summary')!=null")
       await click(resources+".querySelector('summary')")
       await read("(()=>{const el="+resources+".querySelector('input[type=url]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,"+JSON.stringify(d.url)+");el.dispatchEvent(new Event('input',{bubbles:true}))})()")
       await until(button('保存项目资源')+"?.disabled===false")
       await click(button('保存项目资源'))
       await until(resources+".innerText.includes('已保存到当前工作区')")
-      await click(resources+".querySelector('button')")
+      await panelView('browser')
       await until(within+"?.innerText.includes("+JSON.stringify(d.url)+")")
       const ready=async()=>{
         for(let i=0;i<65;i++){
@@ -1279,7 +1476,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.deepEqual(d.rows.map(x=>x.id),['1','2'])
         assert.equal((await api('acceptanceLibrary',access)).items[0]?.status,'通过')
         const delivery="document.querySelector('section[aria-label=交付中心]')"
-        await click(delivery+".querySelector('button')")
+        await panelView('files')
         await click(delivery+".querySelector('.at72-library summary')")
         await until(delivery+".innerText.includes('report.html')")
         const trace=delivery+".querySelector('.at72-trace')"
@@ -1290,7 +1487,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await click("[..."+trace+".querySelectorAll('.at72-flow button')].find(b=>b.innerText.includes('UI'))")
         await click(button('查看截图'))
         await until(trace+".querySelector('img')?.naturalWidth>0")
-        for(const name of ['cases.md','report.md','design.md','evidence.json','report.html']){
+        assert.ok(!await read(delivery+".innerText.includes('evidence.json')"))
+        for(const name of ['cases.md','report.md','design.md','report.html']){
           if(!await read(delivery+"?.querySelector('.at72-library')?.clientWidth"))await click(delivery+".querySelector('button')")
           await until(delivery+"?.querySelector('.at72-library')!=null")
           await until(delivery+".querySelector('.at72-library')?.open")
@@ -1378,7 +1576,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.ok(await read(within+".innerText.includes('请在 DSH 启用')"))
       }
       const knowledge="document.querySelector('section[aria-label=知识库]')"
-      await click(knowledge+".querySelector('.at26-knowledge')")
+      await panelView('notes')
       await until(knowledge+"?.querySelector('input[type=file]')?.disabled===false")
       await read("(()=>{const el="+knowledge+".querySelector('input[type=file]');const d=new DataTransfer();for(const name of ['规范.md','项目笔记.txt'])d.items.add(new File(['项目使用'+name+'记录单位'],name));el.files=d.files;el.dispatchEvent(new Event('change',{bubbles:true}))})()")
       await until(button('确认导入 · 2')+'?.disabled===false')
@@ -1395,11 +1593,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       const meter="document.querySelector('section[aria-label=本群成员用量]')"
       await until(meter+"?.innerText.includes('万 Token')")
-      await click(meter+".querySelector('button')")
+      await panelView('usage')
       await until(meter+".innerText.includes('负责人 · 主会话')")
       assert.ok(await read(meter+".innerText.includes('<0.01 万 Token')"))
       console.log('Live DSH usage from the mock provider is counted in the main session')
-      if(!await read(button('从主会话总结')+'!=null'))await click(knowledge+".querySelector('.at26-knowledge')")
+      await panelView('notes')
       await click(button('从主会话总结'))
       const summary="[...document.querySelectorAll('button')].find(e=>e.innerText.startsWith('生成知识草稿')&&!e.disabled)"
       await click(summary)

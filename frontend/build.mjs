@@ -20,6 +20,12 @@ export function composeClient(root = here) {
     if (!sources.delete(path)) throw Error('Missing or duplicate frontend part: '+path)
     parts.push(path)
     let source = read(resolve(root, path)).replace(/\n$/, '')
+    // Inline this one audited, dependency-free module. Do not resolve imports
+    // from arbitrary frontend files or introduce a runtime module loader.
+    if (path === 'panel/inbox-model.mjs' && root === here) {
+      if (!source.endsWith("export { leaderInbox80 } from '../../plugin/inbox-model.js'")) throw Error('Invalid inbox entry')
+      source = read(resolve(here, '../plugin/inbox-model.js')).trimEnd()
+    }
     if (path.endsWith('.css')) {
       // These styles live inside existing template literals. Fail on interpolation.
       if (source.includes('`') || source.includes('${') || source.includes('\\'))

@@ -63,6 +63,7 @@ window.__ModuleLoader__.load({
       // @part styles/layout.css
       // @part styles/team-pane.css
       // @part styles/settings-center.css
+      // @part styles/main-delivery.css
       // @part styles/task-window.css
     `
     const changes=new EventTarget()
@@ -115,6 +116,7 @@ window.__ModuleLoader__.load({
       // @part chat/message-visibility.js
       // @part chat/display-mode.js
       // @part composer/target-picker.js
+      // @part composer/main-delivery.js
       // @part chat/followups.js
       // @part chat/contract.js
       // @part chat/unread.js
@@ -217,7 +219,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.94.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.97.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

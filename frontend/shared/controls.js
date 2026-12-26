@@ -1,4 +1,5 @@
 const iconPaths={
+  pencil:'M4 16 16.5 3.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L8 20l-5 1 1-5ZM14.5 5.5l4 4',
   expand:'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5',minus:'M5 12h14',
   backStep:'M19 5 9 12l10 7ZM5 5v14',
   image:'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M15 8h.01',
@@ -157,7 +158,8 @@ function SelfAvatar({size=26,place}){
   if(!place)return myFace(avatar,size)
   return h(React.Fragment,null,
     h('button',{type:'button',className:'at-self-'+place,'aria-label':'更换我的头像',title:'更换我的头像','aria-haspopup':'dialog',
-      onClick:e=>{e.stopPropagation();start(avatar)}},myFace(avatar,size),place==='tools'?'我的头像':null),
+      onClick:e=>{e.stopPropagation();start(avatar)}},myFace(avatar,size),
+      place==='home'&&h(React.Fragment,null,'我的头像',glyph('pencil'))),
     editing!==null&&h(SelfEditor,{initial:editing,dismiss:()=>start(null)}))
 }
 function PortraitEditor({agent,change,report,personal=false,wait}){

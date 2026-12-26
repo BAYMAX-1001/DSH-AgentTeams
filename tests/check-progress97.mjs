@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import {writeFile} from 'node:fs/promises'
+import {setTimeout as wait} from 'node:timers/promises'
+
+export async function checkProgress97({api,send,click,read,until,session,child,target,button}){
+  const pane="document.querySelector('.at10-space')"
+  const pick=s=>pane+'.querySelector('+JSON.stringify(s)+')'
+  const press=k=>click(pick('[data-action="'+k+'"]'))
+  const shot=async name=>{
+    if(!process.argv.includes('--screenshots'))return
+    await wait(200)
+    const clip=await read(`(()=>{const b=${pane}.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:Math.min(900,b.height),scale:1.25}})()`)
+    await writeFile('.sandbox/progress97-'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+  }
+  const wheelTest=async mode=>{
+    const graph='[data-diagram='+mode+']'
+    const surface=pick(graph+' > .at50-surface')
+    const wheel=async(el,deltaY)=>{
+      const point=await read("(()=>{const b="+el+".getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()")
+      assert.ok(await read(el+'.contains(document.elementFromPoint('+point.x+','+point.y+'))'))
+      await send('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:0,deltaY})
+      await wait(220)
+    }
+    await until(surface+'?.clientWidth>0')
+    await read(surface+".scrollIntoView({block:'center'})")
+    await wait(200)
+    const dims=surface+".querySelector('.at50-area>div').style.transform"
+    const original=await read(dims)
+    assert.equal(original,'scale(1)')
+    await wheel(surface,65)
+    assert.equal(await read(dims),original)
+    await wheel(surface,-65)
+    assert.equal(await read(dims),original)
+    await click(pick(graph+' .at50-open'))
+    const wide=pick(graph+' dialog[open] .at50-surface')
+    await until(wide+'?.clientWidth>0')
+    const zoom=wide+".querySelector('.at50-area>div').style.transform"
+    const before=await read(zoom)
+    await wheel(wide,-100)
+    const after=await read(zoom)
+    assert.notEqual(before,after)
+    await click(pick(graph+' dialog[open] [aria-label=关闭调用链]'))
+    await until(surface+"?.querySelector('.at50-area>div')?.style.transform==='scale(1)'")
+    console.log(mode,'inline wheel unchanged, expanded wheel',before,after,'closed at 100%')
+  }
+  const scope={session,bindingId:child.bindingId,team:child.team}
+  const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
+  const data=()=>api('sessionInfo',{session})
+  const set=async mode=>{
+    await click(pick('[data-progress-mode='+mode+']'))
+    await until(pick('[data-progress-mode='+mode+']')+"?.getAttribute('aria-pressed')==='true'")
+    assert.equal((await data()).dispatchPolicy.progress,mode)
+  }
+  await press('calls')
+  await set('qa')
+  assert.equal(await read(button('新建计划')+'!=null'),false)
+  await api('sessionPost',{...scope,target,text:'核对本轮交付清单',requestId:'qa97'})
+  await until(pick('.at19-tree [data-call-run]')+"?.dataset.callState==='done'")
+  await until(pick('.at97-round')+'?.clientWidth>0')
+  await shot('qa')
+  await wheelTest('dispatch')
+  await set('plan')
+  const draft=await act('draft',{goal:'订单筛选与导出',tasks:['需求确认','开发验证'].map((title,i)=>({
+    id:'Task'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Task0']:[]
+  }))})
+  const current=async()=> (await data()).workflows.find(w=>w.id===draft.id)
+  await act('confirm',{id:draft.id,version:draft.version,confirmed:true})
+  // The fixture created this plan via RPC, outside this tab.
+  await press('tools')
+  await press('calls')
+  const stage=pick('.at97-stage')
+  const badge=async(state,text)=>{
+    const el="document.querySelector('[data-at56-status="+state+"]')"
+    await until(el+"?.closest('[data-row-key]')?.dataset.rowKey==="+JSON.stringify('session:'+session))
+    const label=await read(el+'.dataset.at56Blank||'+el+'.innerText')
+    assert.equal(label,text)
+    console.log('Session badge:',label)
+    if(process.argv.includes('--screenshots')){
+      const clip=await read("(()=>{const b="+el+".closest('[data-row-key]').getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height,scale:1.5}})()")
+      await writeFile('.sandbox/progress97-badge-'+state+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+    }
+  }
+  const ready=async label=>{
+    await until(stage+"?.innerText.includes("+JSON.stringify(label)+")&&"+stage+"?.innerText.includes('待验收')")
+    assert.equal((await current()).focus.accepted,false)
+  }
+  const verify=async()=>{
+    await click(pick('[data-step-review] summary'))
+    await until(pick('[data-step-accept]')+'?.disabled===false')
+    await click(pick('[data-step-accept]'))
+  }
+  await ready('需求确认')
+  await badge('review','待验收 1/2')
+  await wheelTest('step')
+  await click(pick('[data-flow-plan]'))
+  await wheelTest('plan')
+  await click(pick('[data-flow-live]'))
+  assert.ok(!(await current()).tasks[1].run)
+  await verify()
+  await until(stage+"?.textContent.includes('待推进')")
+  await badge('advance','待推进 1/2')
+  await read(pick('.at9-scroll')+'.scrollTop=0')
+  await shot('advance')
+  await click(pick('[data-step-next]'))
+  await ready('开发验证')
+  const runs=(await current()).tasks.map(t=>t.run)
+  await click(button('回退至需求确认'))
+  await read(stage+".scrollIntoView({block:'center'})")
+  await shot('back')
+  await click(button('确认回退'))
+  await ready('需求确认')
+  await verify()
+  await click(pick('[data-step-next]'))
+  await ready('开发验证')
+  assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
+  await verify()
+  await until(stage+"?.textContent.includes('待归档')")
+  await badge('archive','待归档 2/2')
+  await click(button('完成并归档'))
+  assert.equal((await current()).focus.notice,'已归档')
+  console.log('Question rounds, step review, manual advance, return, no replay and archive OK')
+}

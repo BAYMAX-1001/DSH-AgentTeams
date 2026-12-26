@@ -86,7 +86,7 @@ function blankRows56(){
         el.style.removeProperty('--at56-tone')
         return
       }
-      el.dataset.at56Blank=tones56[row.state][0]+(row.count>1&&row.state!=='done'?' '+row.count:'')
+      el.dataset.at56Blank=tones56[row.state][0]+activitySuffix56(row)
       el.dataset.at56Status=row.state
       el.style.setProperty('--at56-tone',tone56(row.state))
     }
@@ -112,15 +112,26 @@ const tones56={
   approval:['待审批','panel','#995206','#ffc078'],summary:['汇总中','branch','#6745b7','#c5adff'],
   paused:['已暂停','pause','#826112','#ebc65e'],stopped:['已停止','stop','#606976','#b4becd'],
   alert:['异常','info','#b04915','#ffad74'],failed:['失败','info','#bf3a43','#ff9c9c'],
+  input:['待补充','chat','#9a5106','#ffc078'],review:['待验收','panel','#935609','#ffcc7a'],
+  advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
+  attention:['待处理','panel','#935609','#ffcc7a'],checking:['核对中','clock','#606976','#b4becd'],
   done:['已完成','check','#177865','#78d8c2']
 }
 function tone56(state){
   const [,,light,dark]=tones56[state]
   return 'light-dark('+light+','+dark+')'
 }
+function activitySuffix56(row){
+  if(row.step)return ' '+row.step+(row.pending>1?' · 待处理 '+row.pending:'')
+  if(row.pending){
+    if(['attention','approval','input','review','advance','archive'].includes(row.state))return ' '+row.pending
+    return ' · 待处理 '+row.pending
+  }
+  return row.count>1&&row.state!=='done'?' '+row.count:''
+}
 function badge56(row){
   const [label,icon]=tones56[row.state]
-  const count=row.count>1&&row.state!=='done'?' '+row.count:''
+  const count=activitySuffix56(row)
   return h('span',{'data-at56-status':row.state,'aria-label':'团队'+label+count,style:{
     display:'inline-flex',alignItems:'center',gap:3,fontSize:11,fontWeight:550,lineHeight:'18px',
     whiteSpace:'nowrap',borderRadius:6,padding:'0 5px',fontVariantNumeric:'tabular-nums',
@@ -138,6 +149,7 @@ function TeamStatusHover({sessionId}){
   const line={display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}
   return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
     h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
+    row.pending>0&&h('div',{style:line},h('strong',null,'待我处理'),h('span',null,row.pending+' 个问题 · 负责人待办')),
     ...row.items.map(({state,name,detail},key)=>h('div',{key,style:line},
       h('span',{style:{maxWidth:116,whiteSpace:'nowrap',textOverflow:'ellipsis',overflow:'hidden'}},name),
       h('span',{style:{color:tone56(state)}},detail))),

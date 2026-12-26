@@ -2,12 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
+import {attachLeaderTasks} from '../plugin/leader-tasks.js'
 
 const sources=['chat/round-index.mjs','chat/reading.js','chat/contract.js']
   .map(path=>readFileSync(new URL('../frontend/'+path,import.meta.url),'utf8').replace(/export \{.*\}/,'')).join('\n')
 const h=(type,props,...children)=>({type,props:props||{},children})
 const all=n=>Array.isArray(n)?n.flatMap(all):n?.type?[n,...all(n.children)]:[]
 const by=(n,name)=>all(n).filter(el=>el.props.className?.split(' ').includes('at93-'+name))
+const checklist=(n,name)=>all(n).filter(el=>el.props.className?.split(' ').includes('at97-'+name))
 const label=n=>Array.isArray(n)?n.map(label).join(''):n?.type?label(n.children):typeof n==='string'?n:''
 const click=(n,name)=>by(n,name)[0].props.onClick()
 const original='u:original'
@@ -115,5 +117,97 @@ test('task memory links only explicit human sources, matched steps and accepted 
     f.setLive(x)
     await click(view,'delivery')
     assert.equal(f.calls.length,4)
+  }
+})
+
+test('live dispatches and follow-ups share one compact checklist under their original question',async()=>{
+  const d=room('started')
+  d.projects.push(
+    {run:'run1',thread:'th1',anchor:original,name:'小周',member:'z',dispatchState:'sent',status:'running',
+      execution:{task:'排查根因'}},
+    {run:'run2',thread:'th2',anchor:original,name:'小王',member:'w',dispatchState:'failed',status:'blocked',
+      execution:{task:'核查边界'},receipt:{advice:'需要复现步骤'}},
+    {run:'run3',thread:'th3',anchor:'u:other',name:'小周',member:'z',dispatchState:'sent',status:'running',
+      execution:{task:'另一个问题的分工'}})
+  d.group.push({key:'u:add',mine:true,text:'还要回归',
+    followup:{anchor:original,kind:'repair',state:'pending',regression:true}})
+  attachLeaderTasks(d)
+  const f=fixture(d),collapsed=f.render()
+  assert.equal(by(collapsed,'contract').length,1)
+  assert.equal(checklist(collapsed,'task').length,0)
+  assert.equal(collapsed.props['data-attention'],true)
+  assert.match(label(collapsed),/受阻.*剩余 4 项.*小王.*需要复现步骤/)
+  const full=f.open()
+  assert.equal(checklist(full,'task').length,4)
+  assert.equal(checklist(full,'inspect').length,2)
+  assert.match(label(full),/受阻.*小王.*核查边界.*需要复现步骤.*执行中.*小周.*排查根因.*待推进.*修复与自测.*独立回归/)
+  assert.doesNotMatch(label(full),/另一个问题的分工/)
+  assert.equal(by(full,'job').length,0)
+  const action=checklist(full,'inspect')[0]
+  await action.props.onClick()
+  assert.deepEqual(f.calls,['run2'])
+  for(const patch of [{thread:'new'},{anchor:'u:other'},{execution:{task:null}},{receipt:{nextRun:'retry'}}]){
+    const next=structuredClone(d)
+    Object.assign(next.projects[1],patch)
+    f.setLive(next)
+    await action.props.onClick()
+  }
+  const next=structuredClone(d)
+  next.group[0].leaderTasks.items.find(t=>t.run==='run2').state='done'
+  f.setLive(next)
+  await action.props.onClick()
+  assert.deepEqual(f.calls,['run2'])
+  assert.match(label(f.render()),/任务已更新/)
+})
+
+test('workflow previews work without an intent and completed or cancelled records add no extra panels',()=>{
+  const d=room()
+  attachLeaderTasks(d)
+  const proposal=fixture(d).open()
+  assert.match(label(proposal),/已登记 · 未派发.*待推进/)
+  assert.equal(checklist(proposal,'inspect').length,0)
+  delete d.group[0].intent
+  delete d.group[0].leaderTasks
+  assert.equal(fixture(d).render(),null)
+  d.members.push({id:'x',name:'张工'})
+  d.workflows=[{id:'w',anchor:original,tasks:[],draft:[
+    {id:'a',task:'核对原始资料',member:'x'},{id:'b',task:'评估影响',member:'x'}
+  ]}]
+  attachLeaderTasks(d)
+  assert.match(label(fixture(d).open()),/任务进度待你确认.*剩余 2 项.*张工.*计划草案待用户确认/)
+  const item=d.group[0]
+  item.leaderTasks={state:'paused',items:[
+    {id:'1',state:'done',title:'已交付'},
+    {id:'2',state:'cancelled',title:'已撤销'},
+    {id:'3',state:'paused',title:'核对报告',reason:'等待恢复'},
+    ...Array.from({length:6},(_,n)=>({id:'p'+n,state:'pending',title:'任务 '+n}))
+  ]}
+  const panel=fixture(d).open()
+  assert.match(label(panel),/已暂停.*剩余 7 项.*等待恢复.*已完成 1 项.*已停止 1 项/)
+  assert.match(label(panel),/其余 3 项/)
+  assert.equal(checklist(panel,'inspect').length,0)
+  item.leaderTasks.items=item.leaderTasks.items.slice(0,2)
+  assert.equal(fixture(d).render(),null)
+  item.intent={kind:'task',source:original,anchor:original,state:'done',goal:'清理旧记录'}
+  assert.equal(checklist(fixture(d).open(),'remaining').length,0)
+})
+
+test('invalid links and edited additions cannot contribute checklist text or assignment controls',()=>{
+  const d=room()
+  const extra={key:'u:extra',mine:true,followup:{anchor:original}}
+  d.group.push(extra)
+  d.projects.push({run:'foreign',thread:'x',anchor:'u:other',status:'queued'})
+  d.group[0].leaderTasks={state:'review',items:[
+    {id:'a',state:'review',title:'等待核对',source:extra.key},
+    {id:'b',state:'waiting',title:'不应跨问题出现',run:'foreign'},
+    {id:'c',state:'pending',title:'不应复用已删除来源',source:'u:missing'}
+  ]}
+  const panel=fixture(d).open()
+  assert.match(label(panel),/待负责人核对.*剩余 1 项.*等待核对/)
+  assert.doesNotMatch(label(panel),/不应/)
+  for(const patch of [{edited:true},{deleted:true},{mine:false},{followup:{anchor:'u:other'}},{followup:{anchor:original,state:'choose'}}]){
+    const next=structuredClone(d)
+    Object.assign(next.group.at(-1),patch)
+    assert.equal(checklist(fixture(next).open(),'remaining').length,0)
   }
 })

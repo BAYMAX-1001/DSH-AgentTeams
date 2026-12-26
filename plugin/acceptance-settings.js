@@ -39,7 +39,7 @@ export function limitSuite(suite,grants){
     return r
   })
 }
-function validated(patch){
+export function validateQaPatch(patch){
   need(patch&&typeof patch==='object'&&!Array.isArray(patch)&&Object.keys(patch).length,'请选择要修改的验收设置')
   for(const [name,value] of Object.entries(patch)){
     need(Object.hasOwn(defaults,name),'不支持此验收设置')
@@ -56,7 +56,7 @@ function readSettings(room,r){
     db.get('SELECT version,content FROM acceptance_settings WHERE home=?',homeKey(r))
   if(!row)return {settings:{...defaults,version:''},revisions:{}}
   const {revisions={},...values}=JSON.parse(row.content)
-  return {settings:{...defaults,...validated(values),version:row.version},revisions}
+  return {settings:{...defaults,...validateQaPatch(values),version:row.version},revisions}
 }
 export const settingsFor=(room,r)=>readSettings(room,r).settings
 
@@ -68,24 +68,27 @@ export async function acceptanceSettings(room,p){
   if(p.op==='status')return settingsFor(room,r)
   if(p.op==='notes')return {items:browserNotes(room.db,r)}
   need(p.op==='save','未知的验收设置操作')
-  const patch=validated(p.patch)
-  return room.db.tx(()=>{
-    const {settings:{version,...old},revisions}=readSettings(room,r)
-    need(version===p.version,'工作区验收设置已更新，请核对后再修改')
-    if(Object.keys(patch).every(k=>patch[k]===old[k]))return {...old,version}
-    const next={...old,...patch},id=randomUUID()
-    const changed=Object.keys(patch).filter(k=>(Object.hasOwn(qaPermissions,k)||k==='mode')&&old[k]!==next[k])
-    if(changed.length){
-      // Settings belong to the workspace. Its active job can belong to a
-      // different team or session that shares this same workspace.
-      for(const scope of room.browser?.jobs?.keys()||[]){
-        const [workspaceId,workspace]=JSON.parse(scope)
-        need(homeKey({workspaceId,workspace})!==homeKey(r),'请先停止当前工作区验收并核实数据清理，再更改权限')
-      }
-      for(const k of changed)revisions[k]=id
+  return room.db.tx(()=>writeQaSettings(room,r,p))
+}
+
+// Caller checks the main session and holds the workspace write transaction.
+export function writeQaSettings(room,r,p){
+  const patch=validateQaPatch(p.patch)
+  const {settings:{version,...old},revisions}=readSettings(room,r)
+  need(version===p.version,'工作区验收设置已更新，请核对后再修改')
+  if(Object.keys(patch).every(k=>patch[k]===old[k]))return {...old,version}
+  const next={...old,...patch},id=randomUUID()
+  const changed=Object.keys(patch).filter(k=>(Object.hasOwn(qaPermissions,k)||k==='mode')&&old[k]!==next[k])
+  if(changed.length){
+    // Settings belong to the workspace. Its active job can belong to a
+    // different team or session that shares this same workspace.
+    for(const scope of room.browser?.jobs?.keys()||[]){
+      const [workspaceId,workspace]=JSON.parse(scope)
+      need(homeKey({workspaceId,workspace})!==homeKey(r),'请先停止当前工作区验收并核实数据清理，再更改权限')
     }
-    room.db.db.exec('CREATE TABLE IF NOT EXISTS acceptance_settings(home TEXT PRIMARY KEY,version TEXT NOT NULL,content TEXT NOT NULL)')
-    room.db.sql('INSERT OR REPLACE INTO acceptance_settings VALUES(?,?,?)',homeKey(r),id,JSON.stringify({...next,revisions}))
-    return {...next,version:id}
-  })
+    for(const k of changed)revisions[k]=id
+  }
+  room.db.db.exec('CREATE TABLE IF NOT EXISTS acceptance_settings(home TEXT PRIMARY KEY,version TEXT NOT NULL,content TEXT NOT NULL)')
+  room.db.sql('INSERT OR REPLACE INTO acceptance_settings VALUES(?,?,?)',homeKey(r),id,JSON.stringify({...next,revisions}))
+  return {...next,version:id}
 }

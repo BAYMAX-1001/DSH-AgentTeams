@@ -2,9 +2,57 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {sessionActivity} from '../plugin/session-activity.js'
 import {fixture} from './dispatch-fixture.mjs'
 
 const action=(id,member,phase='A',after=[])=>({id,task:'核查 '+id,member,phase,after})
+test('plan progress follows verification gates, returns without replay and ends only on explicit archive',async t=>{
+  const {f,plan,act,change,start,finish,focus,accept}=followScenario(t)
+  const policy=()=>f.room.group.workflow.policy('main',f.room.workspace.route('main').bindingId,f.db.snapshot(f.team))
+  const mode=progress=>act('progressMode',{progress,version:policy().version})
+  const state=()=>sessionActivity(f.room,['main']).entries[0]
+  const move=async(op,target,snapshot)=>{
+    const {phase,revision,stamp}=snapshot||await focus()
+    return change(op,{target,phase,revision,stamp})
+  }
+  await mode('plan')
+  assert.equal(policy().progress,'plan')
+  await start([action('one',f.a),action('two',f.b,'B',['one'])])
+  assert.equal((await focus()).phase,'A')
+  await assert.rejects(mode('qa'))
+  await finish(['one'])
+  assert.equal(plan().tasks[1].run,undefined)
+  assert.equal(state().state,'review')
+  assert.equal(state().step,'1/2')
+  const first=await focus()
+  await assert.rejects(move('advanceStep','B'))
+  await accept(first)
+  assert.equal(state().state,'advance')
+  await assert.rejects(move('finishStep'))
+  await move('advanceStep','B')
+  await assert.rejects(move('advanceStep','B',first))
+  await assert.rejects(move('backStep','A'))
+  await finish(['two'])
+  assert.equal(state().step,'2/2')
+  assert.equal(state().state,'review')
+  const runs=plan().tasks.map(t=>t.run)
+  await move('backStep','A')
+  assert.equal(state().step,'1/2')
+  assert.equal(state().state,'review')
+  await accept(await focus())
+  assert.equal(state().state,'advance')
+  await move('advanceStep','B')
+  assert.deepEqual(plan().tasks.map(t=>t.run),runs)
+  assert.equal(state().state,'review')
+  await accept(await focus())
+  assert.equal(state().state,'archive')
+  await move('finishStep')
+  assert.equal(state().state,'done')
+  await mode('qa')
+  assert.equal(policy().progress,'qa')
+  await assert.rejects(act('draft',{goal:'新计划',tasks:[action('three',f.a)]}),/问答轮次/)
+})
+
 function scenario(t){
   const f=fixture(t)
   const workflow=()=>f.room.group.workflow

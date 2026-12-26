@@ -16,7 +16,7 @@ const label=v=>Array.isArray(v)?v.map(label).join(''):v?.type?label(v.children):
 // Only the view and its host are simulated. Both preview and save go to the real service.
 async function center(t){
   const {room}=fixture(t,{approval:true})
-  const data={...await room.sessionInfo('main'),answerMode:{mode:'deep'}}
+  const data=await room.sessionInfo('main')
   const streams=new Map([['main',{view:{data}}],['other',{view:{data:await room.sessionInfo('other')}}],
     ['foreign',{view:{data:{...data,team:'foreign'}}}]])
   const dialog={showModal(){this.open=true},close(){this.open=false}}
@@ -29,6 +29,7 @@ async function center(t){
   }
   const component=runInNewContext(source+'\nSettingsCenter90',{
     h,box,span:box,glyph:()=>null,directoryName:()=>data.workspaceId,streams,AbortController,setTimeout,clearTimeout,
+    MainModel95:({disabled})=>h('button',{'data-model':true,disabled}),
     btn:(label,onClick,className,disabled)=>h('button',{className,onClick,disabled},label),
     useState,useRef:v=>useState({current:v})[0],onLayout:fn=>{mount=fn},refresh:id=>refreshes.push(id),
     api:(action,p,signal)=>{
@@ -59,7 +60,8 @@ test('settings center previews the server decision, saves once and restores inhe
   const ui=await center(t)
   const {calls,scope,preset,save,effective}=ui
   assert.match(effective(),/当前生效自动推进 · 来自团队默认/)
-  assert.match(label(ui.render()),/团队审批开启测试与验收隔离浏览器精简上下文关闭回答模式深度/)
+  assert.match(label(ui.render()),/回答模式快速智能深度/)
+  assert.match(label(ui.render()),/团队审批已开启/)
   assert.ok(save().disabled)
   const pending=preset('simple')
   await preset('confirm')
@@ -106,6 +108,8 @@ test('stale confirmation blocks resubmission until refresh and a new preview',as
   await ui.preset('auto')
   assert.notEqual(ui.calls.at(-1).version,version)
   ui.scope('workspace')
+  assert.match(label(ui.find('role','alert')),/尚未保存/)
+  ui.find('className','at9-primary at95-discard').props.onClick()
   assert.ok(ui.save().disabled)
   assert.doesNotMatch(ui.effective(),/保存后/)
 })
@@ -127,13 +131,77 @@ test('changed bindings and unmounted dialogs cannot apply old actions or consume
   assert.equal(next.dialog.open,false)
 })
 
-test('secondary settings navigate without implicitly saving the preview',async t=>{
+test('answer and preset edits stay in the dialog and closing asks before discarding',async t=>{
   const ui=await center(t)
   await ui.preset('simple')
-  const links=nodes(ui.render()).filter(el=>el.type==='button')
-  const answer=links.find(el=>label(el).startsWith('回答模式'))
-  answer.props.onClick()
-  assert.deepEqual(ui.links,['answer'])
-  assert.equal(ui.dialog.open,false)
-  assert.deepEqual(ui.calls.map(c=>c.op),['status','preview'])
+  await ui.find('data-answer','deep').props.onClick()
+  assert.equal(ui.find('data-model',true).props.disabled,true)
+  ui.find('aria-label','关闭配置中心').props.onClick()
+  assert.match(label(ui.find('role','alert')),/2 项更改尚未保存/)
+  ui.find('className','at9-link at95-back').props.onClick()
+  assert.deepEqual(ui.links,[])
+  assert.equal(ui.dialog.open,true)
+  assert.deepEqual(ui.calls.map(c=>c.op),['status','preview','preview'])
+  await ui.save().onClick()
+  assert.equal((await ui.room.sessionInfo('main')).answerMode.mode,'deep')
+  assert.equal(ui.find('data-model',true).props.disabled,false)
+  assert.equal((await ui.room.sessionInfo('other')).answerMode.mode,'auto')
+  await ui.preset('inherit')
+  ui.render().props.onCancel({preventDefault(){}})
+  ui.find('className','at9-primary at95-discard').props.onClick()
+  assert.ok(!ui.dialog.open)
+  assert.equal((await ui.room.sessionInfo('main')).dispatchPolicy.autoPlan,false)
+})
+
+test('the tester warning leads to an editable team preview with scoped confirmation',async t=>{
+  const ui=await center(t)
+  const set=(key,value)=>ui.find('data-setting',key).props.onChange({target:{checked:value,value:String(value)}})
+  await ui.find('className','at9-link at95-test').props.onClick()
+  assert.ok(ui.find('data-scope','team').props['aria-pressed'])
+  assert.equal(ui.find('data-setting','tester').props.checked,true)
+  assert.equal(ui.find('data-preset','inherit'),undefined)
+  await set('timeout',4)
+  assert.ok(ui.save().disabled)
+  assert.match(label(ui.find('role','alert')),/单步超时/)
+  await set('timeout',1200)
+  await set('review',true)
+  await set('approval',false)
+  await ui.save().onClick()
+  const decision=label(ui.find('role','alert'))
+  assert.match(decision,/启用团队测试角色/)
+  assert.match(decision,/关闭分工/)
+  assert.equal(ui.calls.filter(c=>c.op==='save').length,0)
+  ui.find('className','at9-link at95-back').props.onClick()
+  await set('approval',true)
+  await ui.save().onClick()
+  assert.doesNotMatch(label(ui.find('role','alert')),/关闭分工/)
+  await ui.find('className','at9-primary at95-grant').props.onClick()
+  assert.ok(ui.calls.at(-1).confirmation)
+  const team=ui.room.db.snapshot(ui.calls.at(-1).team)
+  assert.ok(team.testerEnabled&&team.approval&&team.reviewEnabled)
+  assert.equal(team.timeout,1200)
+  assert.ok(ui.dialog.open)
+  assert.deepEqual(ui.refreshes,['main','other'])
+})
+
+test('workspace settings are edited together and permission increases require confirmation',async t=>{
+  const ui=await center(t)
+  const set=(key,value)=>ui.find('data-setting',key).props.onChange({target:{checked:value,value:String(value)}})
+  ui.scope('workspace')
+  await set('lean',true)
+  await set('qa.allowDelete',false)
+  await set('qa.maxRetests',1)
+  await set('qa.mode','paired')
+  assert.match(label(ui.render()),/只读检查/)
+  await ui.save().onClick()
+  assert.match(label(ui.find('role','alert')),/配对 Chrome/)
+  await ui.find('className','at9-primary at95-grant').props.onClick()
+  assert.ok((await ui.room.sessionInfo('other')).leanContext)
+  assert.equal(ui.find('data-setting','qa.maxRetests').props.value,1)
+  assert.equal(ui.find('data-setting','qa.allowDelete').props.checked,false)
+  await set('qa.allowDelete',true)
+  ui.find('className','at9-link at95-undo').props.onClick()
+  assert.ok(ui.save().disabled)
+  assert.equal(ui.find('data-setting','qa.allowDelete').props.checked,false)
+  assert.deepEqual(ui.refreshes,['main','other','foreign'])
 })

@@ -19,9 +19,18 @@
 .at93-contract .at93-job{flex:1}
 .at93-contract .at93-job strong{max-width:35%}
 .at93-contract .at93-delivery{flex:none}
+.at97-remaining{padding-block:3px 6px;margin-bottom:3px;border-bottom:1px solid var(--at9-border)}
+.at97-remaining ul{padding:0;margin:0;list-style:none}
+.at97-remaining summary{cursor:pointer;color:var(--at9-sea);font-size:12px}
+.at97-task{display:flex;gap:5px 10px;align-items:baseline;padding-block:5px;min-width:0}
+.at97-task>strong{color:var(--at9-sea);font-size:12px;min-width:4.8em}
+.at97-task:is([data-state=blocked],[data-state=waiting],[data-state=paused])>strong{color:light-dark(#904605,#ffbf84)}
+.at97-task .at97-links{display:flex;flex-wrap:wrap;gap:3px}
 @container (max-width:390px){
   .at9.at93-contract .at93-toggle{flex-wrap:wrap;gap:2px 7px}
   .at93-contract .at93-toggle .at9-ell{flex-basis:100%;padding-inline-start:17px}
   .at93-contract .at93-step{flex-wrap:wrap;gap:0}
   .at93-contract .at93-step .at93-job{flex-basis:100%}
+  .at97-task{flex-wrap:wrap}
+  .at97-task .at97-links{flex:1 0 100%;padding-inline-start:4.8em}
 }

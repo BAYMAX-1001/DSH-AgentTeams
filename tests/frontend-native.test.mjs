@@ -318,7 +318,9 @@ test('ordinary nodes isolate inspection, logs and management by run even with th
     assert.equal(f.opens.at(-1),p.sessionId)
   }
   assert.ok(!pick('b').find('at50-info'))
-  await press(childView(f,pick('a'),'WorkerLog'),'at37-actions')
+  const actions=childView(f,pick('a'),'WorkerLog')
+  assert.equal(actions.find('at37-actions').label,'管理分工')
+  await press(actions,'at37-actions')
   pane.render()
   const selected=childView(f,pane,'CallTree')
   assert.ok(selected.find('at19-info'))
@@ -1085,9 +1087,8 @@ test('call tree is a compact summary and opens only the actual member session on
   await press(detail,'at35-confirm')
   assert.deepEqual(calls.find(c=>c.action==='groupCompact'),{action:'groupCompact',session:f.sid,team:'a',bindingId:'bind1',
     branch:'branch',thread:'p',run:'r',version:'v1',seq:8,confirmed:true})
-  await press(pane,'at26-toggle')
-  assert.equal(pane.find('at35-open').label,'全部团队任务')
-  await press(pane,'at35-open')
+  pane.scope.nodes.find(n=>n.props['data-action']==='overview').props.onClick()
+  pane.render()
   const view=childView(f,pane,'GroupOverview')
   await flush();view.render()
   await press(view,'at35-history')
@@ -1344,7 +1345,7 @@ test('workspaces opt in to review separately without dispatching a command or to
   const f=workspaceFixture(t,'team',{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)})
   f.feed.group=[]
   const pane=await f.side()
-  await press(pane,'at26-toggle')
+  await press(pane,'at97-open-tools')
   const option=childView(f,pane,'ReviewOption59')
   assert.equal(option.find('at59-enable').props.checked,false)
   assert.equal(f.calls.some(c=>c.reviewWorkspace),false)
@@ -1412,7 +1413,7 @@ test('stale compose hints cannot re-open the retired team task form',async t=>{
   const f=workspaceFixture(t)
   f.feed.approval=true
   const pane=await f.side({compose:true,seed:'旧任务草稿'})
-  await press(pane,'at26-toggle')
+  await press(pane,'at97-open-tools')
   assert.doesNotMatch(pane.scope.text,/创建并打开|旧任务草稿|新任务|高级工作台|验收要求与附件/)
   assert.ok(!pane.find('at10-new')&&!pane.find('at10-start'))
   assert.ok(!f.calls.some(c=>c.action==='createTask'))
@@ -1563,7 +1564,7 @@ test('stopped and unsuccessful legacy plans fold even if still marked active, li
   assert.equal(tree.scope.nodes.filter(n=>n.props.className==='at19-root'&&!n.props['aria-expanded']).length,2)
 })
 
-test('reading modes live under More, leaving a blank composer clear and the question filter in the session header',async t=>{
+test('only compact chat remains, with a clear composer and a question filter in the session header',async t=>{
   const f=workspaceFixture(t)
   Object.assign(f.feed,{group:[],groupDelegate:true})
   const dock=await f.dock(),rows=childView(f,dock,'GroupRows')
@@ -1571,18 +1572,15 @@ test('reading modes live under More, leaving a blank composer clear and the ques
   assert.equal(rows.scope.nodes.some(n=>n.type==='select'),false)
   const pane=await f.side()
   assert.equal(pane.scope.nodes.some(n=>n.type?.name==='ReadingMode'),false)
-  await press(pane,'at26-toggle')
-  const modes=childView(f,pane,'ReadingMode')
-  const active=view=>view.scope.nodes.find(n=>n.props['aria-pressed'])?.label
-  assert.equal(active(modes),'协作')
-  for(const label of ['详细','精简']){
-    modes.scope.nodes.find(n=>n.type==='button'&&n.label===label).props.onClick()
-    modes.render()
-    assert.equal(active(modes),label)
-  }
-  await press(pane,'at26-toggle')
-  await press(pane,'at26-toggle')
-  assert.equal(active(childView(f,pane,'ReadingMode')),'精简')
+  await press(pane,'at97-open-tools')
+  assert.ok(!pane.scope.nodes.some(n=>n.type?.name==='ReadingMode'))
+  assert.ok(pane.scope.nodes.some(n=>n.type?.name==='ReviewOption59'))
+  assert.ok(pane.scope.nodes.some(n=>n.type?.name==='AnswerMode55'))
+  await pane.scope.nodes.find(n=>n.props['data-action']==='home').props.onClick()
+  pane.render()
+  assert.ok(!pane.find('at26-tools'))
+  await press(pane,'at97-open-tools')
+  assert.ok(!pane.scope.nodes.some(n=>n.type?.name==='ReadingMode'))
   const item=dock.scope.nodes.find(n=>n.type?.name==='GroupRows')
   const data={...f.feed,group:[{key:'u:demo',mine:true,text:'测试问题',time:100}]}
   f.slot('conversation.session.header.utilities:local-agent-teams')
@@ -2138,7 +2136,7 @@ test('manual validation sends only a scoped ticket on confirmation, then require
   assert.equal(source.find('at12-apply').props.disabled,true)
 })
 
-test('team pane prioritizes its call tree and fixed members, with settings and workspace management under more',async t=>{
+test('team pane prioritizes its call tree and fixed members, with settings and workspace management under tools',async t=>{
   const f=workspaceFixture(t)
   const panels=[]
   f.ctx.layout.selectPanel=name=>panels.push(name)
@@ -2149,20 +2147,18 @@ test('team pane prioritizes its call tree and fixed members, with settings and w
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')>=0)
   assert.ok(nodes.findIndex(n=>n.type?.name==='CallTree')<nodes.indexOf(view.find('at26-members')))
   assert.ok(!nodes.some(n=>n.type?.name==='WorkflowPanel'),'plans have no second panel below members')
-  assert.match(view.find('at26-headline').label,/内容团队.*north · 团队会话.*更多/)
+  assert.match(view.find('at26-headline').label,/内容团队.*north · 团队会话$/)
   assert.match(view.find('at26-members').label,/固定成员7.*小鲸.*成员4/s)
   assert.doesNotMatch(view.scope.text,/成员3|插件负责提供能力|高级工作台|工作区管理|团队设置/)
   assert.equal(view.find('at10-assistant'),undefined)
   assert.doesNotMatch(view.scope.text,/私聊助手|转为任务/)
   await press(view,'at26-allMembers')
   assert.match(view.scope.text,/成员3/)
-  assert.equal(view.find('at26-toggle').props['aria-expanded'],false)
-  await press(view,'at26-toggle')
-  assert.ok(view.find('at26-settings'))
-  assert.equal(view.find('at26-toggle').props['aria-expanded'],true)
-  await press(view,'at10-manageWorkspaces')
-  assert.deepEqual(panels,['local-agent-teams-workspaces'])
-  assert.equal(view.find('at26-tools'),undefined)
+  assert.ok(!view.find('at26-tools'))
+  await press(view,'at97-open-tools')
+  assert.ok(!view.find('at26-settings')&&!view.find('at10-manageWorkspaces')&&!view.find('at26-refresh'))
+  assert.deepEqual(panels,[])
+  assert.ok(view.find('at26-tools'))
 })
 
 test('panel folds are independent, scoped and persistent, with temporary reveal for explicit task navigation',async t=>{
@@ -2185,7 +2181,7 @@ test('panel folds are independent, scoped and persistent, with temporary reveal 
   f.feed.callChains.push({key:'r:r',created:1,nodes:[{run:'r',via:'mention'}]})
   pane.render()
   assert.equal(calls().find('at19-chains').props.hidden,true)
-  assert.match(calls().find('at26-fold').label,/调用链1.*1 条进行中/)
+  assert.match(calls().find('at26-fold').label,/任务进度1.*1 条进行中/)
   f.feed.projects[0].status='approval'
   pane=await f.side()
   assert.match(calls().find('at26-fold').label,/1 条待审批/)
@@ -2227,7 +2223,7 @@ test('the sidebar separates live activity from health checks and keeps the quest
     callChains:[{key:'u:1',source:'u:1',captain:true,created:1,nodes:[{run:'r',via:'dispatch'}]}],
     workControls:[{anchor:'u:1',allRuns:['r'],released:[],version:2}]})
   const pane=await f.side()
-  assert.equal(pane.find('at26-headline').label,'内容团队团队会话日常完整更多')
+  assert.equal(pane.find('at26-headline').label,'内容团队团队会话')
   assert.deepEqual(pane.scope.nodes.filter(n=>n.props.className==='at26-presence').map(n=>n.label),['空闲','执行中'])
   assert.equal(pane.find('at17-member').props.title,'local · 未检测')
   assert.ok(control(pane,'点名 小鱼'))
@@ -2261,7 +2257,7 @@ test('task pane preserves historical list and team routes without a creation or 
   const view=await f.side()
   assert.ok(view.find('at10-back'))
   assert.equal(view.find('at10-full'),undefined)
-  await press(view,'at26-toggle')
+  await press(view,'at97-open-tools')
   assert.equal(view.find('at10-assistant'),undefined)
   assert.ok(view.find('at10-team'))
   for(const name of ['at10-new','at10-full'])assert.equal(view.find(name),undefined)

@@ -18,11 +18,14 @@ import {GroupQuality} from './group-quality.js'
 import {GroupMail,mailGuide} from './group-mail.js'
 import {GroupMonitor} from './group-monitor.js'
 import {AnswerMode} from './answer-mode.js'
+import {mainModel} from './group-model.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
 import {GroupFollowups} from './group-followups.js'
 import {LeaderScheduler} from './leader-scheduler.js'
+import {deliveryView} from './main-delivery.js'
 import {GroupIntent,intentGuide} from './group-intent.js'
 import {cycleHint,cycleIntent} from './leader-cycle.js'
+import {inboxVersions} from './inbox-archive.js'
 import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
@@ -232,7 +235,11 @@ export class GroupChat{
     if(data.kind!=='team'||!data.active||!data.canPost)return data
     const {group,events}=await this.readFeed(data.sessionId,data.bindingId)
     data.mainUsage=mainSessionUsage(events)
+    const delivery=deliveryView(this.db,data.sessionId,data.bindingId,events)
+    if(delivery)data.mainDelivery=delivery
     const runs=new Map(data.projects.map(p=>[p.run,p]))
+    const summaryAlerts=this.dispatch.alerts.read(data.sessionId,data.bindingId,data.team,runs)
+    if(summaryAlerts.length)data.summaryAlerts=summaryAlerts
     for(const g of this.db.all(`SELECT g.run,g.sender,g.anchor,g.parent,d.state AS dispatchState
       FROM group_jobs g LEFT JOIN group_dispatches d ON d.run=g.run AND d.session=g.session
         AND d.binding=? AND d.anchor=g.anchor WHERE g.session=?`,data.bindingId,data.sessionId)){
@@ -263,6 +270,7 @@ export class GroupChat{
     this.followups.view(data,events)
     this.scheduler.view(data)
     attachAcceptance(this.db,data)
+    inboxVersions(this.db,data)
     const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
     data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
     data.answerMode=this.answer.view(data,leader)
@@ -422,15 +430,19 @@ export class GroupChat{
   leaderPrompt(team,sid,binding){
     const snap=this.db.snapshot(team)
     const leader=snap.agents.find(a=>a.id===snap.leader)
+    const current=mainModel(this.room,sid,leader)
     const policy=this.workflow.policy(sid,binding,snap)
-    const planning=policy.autoPlan?
+    const planning=policy.progress==='plan'?
+      '当前会话采用整体计划。先用 group_plan list 查已有计划。未建计划时根据用户目标拟定步骤、成员、依赖和验收条件，用 group_plan draft 提交。每步用 phase 和 phaseTitle 标明，协作成员共用同一阶段。'+
+      '已有计划时只处理当前步骤的工作和补充，不要重复建计划或提前派发后续步骤。每一步都由用户确认交付后手动推进，不能自行验收。'+
+      (policy.mode==='confirm'?'新计划先交给用户确认。':'确认用户意图后只启动第一步。'):policy.autoPlan?
       '简单问题直接回答，独立工作直接分派。分析调研、数据核对、文档编写或开发等复杂任务，主动拆清交付、验收和汇总责任，不等待用户逐步催促。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
       '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
       '涉及从需求澄清或缺陷分析到开发、测试的大任务，按实际范围标注清晰的阶段标题和应验收的文件。逐步验收时只处理本阶段，用户确认交付并明确推进后由调度器放行。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 16 项。'+
       '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤，多个目标先问清。已有计划用原 id 和 version 编辑或追加。用户只要方案或要求先确认时传 draftOnly=true。'+
-      (policy.mode==='confirm'?'草案须由用户在调用链确认。':'新计划默认按依赖自动执行。')+
-      '依据实际回执简述进度，草案引导用户在调用链确认，不重复委派。':
+      (policy.mode==='confirm'?'草案须由用户在任务进度确认。':'新计划默认按依赖自动执行。')+
+      '依据实际回执简述进度，草案引导用户在任务进度确认，不重复委派。':
       '本会话关闭了自动多步计划。即使任务复杂也不要创建、追加或修改计划，需要分工时用 group_mention 将完整需求和验收条件一次交给合适成员。'
     return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
       (!veto(leader,'group_intent',{})?intentGuide:'')+
@@ -442,7 +454,8 @@ export class GroupChat{
       '已登记的查明后直接修复按接续指令处理，不重复建计划。原问题已指定只派排查时，按本轮接续要求执行。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
       '已核实的附件会自动展示可点击入口，交付时写明文件名即可，不要拼接本地路径或虚构链接。不要调用 team_dispatch 或原生子智能体工具。名单及分工如下。\n'+
-      JSON.stringify(snap.agents.filter(a=>a.enabled).map(a=>({name:a.name,role:a.duty||a.role,model:a.model,vision:a.vision,...a.acceptance&&{验收:true}})))
+      JSON.stringify(snap.agents.filter(a=>a.enabled).map(a=>({name:a.name,role:a.duty||a.role,
+        ...a===leader?{provider:current.provider,model:current.model}:{model:a.model,vision:a.vision},...a.acceptance&&{验收:true}})))
   }
   scope(agent,ctx){
     need(!this.room.workspace.switching?.has(agent),stale)
@@ -453,7 +466,7 @@ export class GroupChat{
     need(link&&!link.denied&&link.owner===r.team&&link.a?.enabled,stale)
     const actor=snap.agents.find(a=>a.id===link.agent)
     need(actor?.enabled&&signature(snap,actor)===signature(link.snap,link.a),stale)
-    const why=gate(this.db,snap,actor)
+    const why=gate(this.db,snap,actor,ctx?actor:mainModel(this.room,sid,actor))
     need(!why,why)
     if(!ctx){
       need(link.scope==='ws-team'&&actor.id===snap.leader&&this.room.sessions.current(this.room.sessions.binding(sid),live),stale)
@@ -547,7 +560,7 @@ export class GroupChat{
     })
     const images=tasks.some(t=>t.image)?(await readAttachments(this.ctx.get?.('attachments'),from.images,signal)).image:null
     for(const t of tasks){
-      t.parts=t.source?await this.media.parts(sid,t.source,t.member,{sender:actor,signal,catalog,
+      t.parts=t.source?await this.media.parts(sid,t.source,t.member,{sender:actor,mainSender:!ctx,signal,catalog,
         indices:t.indices,images:t.images}):t.image?{image:images}:{}
     }
     signal.throwIfAborted()
@@ -717,7 +730,7 @@ export class GroupChat{
           return trace
         }
         check()
-        const value=await this.media.read(sid,source,actor,{index,offset,signal,version,leaderMain:!ctx&&!notice,catalog:await this.room.runtime.catalog()})
+        const value=await this.media.read(sid,source,actor,{index,offset,signal,version,leaderMain:!ctx&&!notice,mainTarget:!ctx,catalog:await this.room.runtime.catalog()})
         signal.throwIfAborted()
         const trace=check()
         if(value.type==='text'){

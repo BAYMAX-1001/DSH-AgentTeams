@@ -5,7 +5,7 @@ import {writeFile} from 'node:fs/promises'
 export async function checkCycle({api,send,click,read,until,session,child,lead}){
   const access={session,team:child.team,bindingId:child.bindingId}
   assert.equal((await api('sessionInfo',{session})).dispatchPolicy.mode,'direct')
-  await click("document.querySelector('.at60-mode button')")
+  await until("document.querySelector('.at88-quick [data-action=home]')?.getAttribute('aria-pressed')==='true'")
   await api('sessionPost',{...access,target:lead,text:'排查订单导出数据缺失的问题，找到原因后修复并测试',requestId:'order-cycle-87'})
   let data
   for(let i=0;i<160;i++){

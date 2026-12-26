@@ -41,7 +41,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
     select(op||selected!==run?run:null)
   }
   // Inspecting a graph node must not open the intervention form or scroll the sidebar.
-  const [inspected,inspect]=useState(null)
+  const [inspected,inspect]=useState(null),[pinned,pin]=useState(null)
+  const [boundary,showBoundary]=useState(null)
   useEffect(()=>{if(selected)inspect(selected)},[selected,nav])
   const target=useRef(null)
   const projects=new Map(data.projects.map(p=>[p.run,p]))
@@ -52,6 +53,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
     if(m.kind==='user')requests.set(m.run,m)
   }
   const chains=planChains(data,projects)
+  const byQuestion=data.dispatchPolicy?.progress==='qa'
+  const byPlan=data.dispatchPolicy?.progress==='plan'
   const progress=data.qaProgress?.history?.find(p=>p.id===qaPlan)||data.qaProgress
   const qaChain=progress&&chains.find(c=>!c.workflow&&c.nodes.length===1&&c.nodes[0].run===(progress.run||progress.preparation))
   const inFocus=qaPlan&&progress?.id===qaPlan
@@ -60,10 +63,14 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
   const outcome=new Map(chains.map(c=>[c,!c.workflow&&messages.get(c.source)?.delivery80?.closed?'已归档':chainOutcome(c,projects,controls)]))
   const active=chains.filter(c=>!outcome.get(c)&&(c.workflow?.focus?.following||c.workflow?.draft.length||c.workflow?.state==='active'||c.nodes.some(n=>currentRun(projects.get(n.run)?.status))))
   const match=selected&&chains.find(c=>c.nodes.some(n=>n.run===selected))
+  const retained=chains.find(c=>c.key===pinned)
+  useEffect(()=>{
+    if(match){pin(match.key);showBoundary(null)}
+  },[match?.key,selected])
   const focused=chains.find(c=>c.workflow&&!c.workflow.archived&&c.workflow.id===(saved||focus)&&(!outcome.get(c)||c.workflow.id===focus))
   const linked=focusFlow&&chains.find(c=>focusFlow.workflow?c.workflow?.id===focusFlow.workflow:
     c.key===focusFlow.anchor&&c.nodes.some(n=>n.run===focusFlow.run))
-  const visible=new Set([...active,!outcome.get(chains[0])&&chains[0],match,focused,linked,
+  const visible=new Set([...active,...(byQuestion?chains.filter(c=>c.turn):[]),!outcome.get(chains[0])&&chains[0],match,retained,focused,linked,
     (inFocus||!outcome.get(qaChain))&&qaChain].filter(Boolean))
   useEffect(()=>{
     if(!inFocus||!qaChain)return
@@ -73,6 +80,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
   useEffect(()=>{
     if(!linked)return
     onSaved(null)
+    showBoundary(null)
+    pin(null)
     inspect(focusFlow.run||null)
     setFold(prev=>{const next=new Map(prev);next.delete(linked.key);return next})
     showOriginal(linked.key,!focusFlow.workflow&&!!linked.workflow)
@@ -153,7 +162,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
     }
     const folded=fold.get(c.key)
     const revision=[c.nodes.length,plan?.id,plan?.version].join('/')
-    const expanded=!!chosen||(folded?.size===revision?!folded.closed:visible.has(c))
+    const expanded=!!chosen||(folded?.size===revision?!folded.closed:visible.has(c)&&(!c.turn||c===chains[0]||active.includes(c)||linked===c||retained===c))
     const toggle=()=>{
       if(chosen)select(null)
       if(c.nodes.some(n=>n.run===inspected))inspect(null)
@@ -163,7 +172,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
     const passed=states.filter(s=>s==='done'||s==='review').length
     const stepsDone=passed+' / '+states.length
     const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
-      plan.focus?.following&&plan.focus.ready?[plan.focus.accepted?'等待推进':'等待验收','approval']:
+      plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
       plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
       plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:
       plan.focus&&!plan.focus.following?['已暂停归入','waiting']:
@@ -172,9 +181,9 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
       states.includes('running')?['执行中 · '+stepsDone,'running']:
       plan.state==='done'?['已完成 · '+stepsDone,'done']:['等待中 · '+stepsDone,'waiting']
     const qaOwner=c===qaChain
-    const summary=qaOwner?progress.label:planStatus?planStatus[0]:approval?approval+' 项待审批':waitingCount?(busy-waitingCount)+' 执行 · '+waitingCount+' 等待':
+    const summary=qaOwner?progress.label:c.turn&&!c.nodes.length?(c.answer?'已回复':'暂无回复'):planStatus?planStatus[0]:approval?approval+' 项待审批':waitingCount?(busy-waitingCount)+' 执行 · '+waitingCount+' 等待':
       busy?busy+' 项执行中'+(queued?' · '+queued+' 等待':''):problem?problem+' 项需处理':queued?queued+' 等待接力':done+' / '+done+' 完成'
-    const tone=qaOwner?({error:'blocked',hold:'approval'}[progress.tone]||progress.tone):planStatus?planStatus[1]:approval?'approval':busy||queued?'running':problem?'blocked':done?'done':'history'
+    const tone=c.turn&&c.answer&&!c.nodes.length?'done':qaOwner?({error:'blocked',hold:'approval'}[progress.tone]||progress.tone):planStatus?planStatus[1]:approval?'approval':busy||queued?'running':problem?'blocked':done?'done':'history'
     const label=origin?.deleted?'此消息已移除':brief(qaOwner&&progress.requirement||(!plan?.anchor?.startsWith('w:')&&origin?.text)||plan?.goal||projects.get(c.nodes[0]?.run)?.title||'群内协作')
     const visibleRuns=c.nodes.filter(n=>{
       const p=projects.get(n.run)
@@ -205,10 +214,17 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
       if(fromLead.length)roots.push({id:leadId,caption:'负责人',boundary:true,member:leader.id,name:leader.name,
         after:[],task:label,displayState:['done','已派发']})
       const tasks=[...roots,...branches]
-      const activeRun=chosen?.run||inspected
+      for(const root of roots){
+        root.sources=branches.filter(t=>!t.hidden&&t.after.includes(root.id)).map(t=>t.run)
+        root.description=origin&&!origin.deleted&&origin.text||label
+      }
+      const activeRun=chosen?.run||(boundary?.key===c.key?boundary.id:inspected)
       const pick=run=>{
-        if(chosen)select(null)
-        inspect(run===activeRun?null:run)
+        if(chosen){pin(c.key);select(null)}
+        const next=run===activeRun?null:run
+        const isSource=roots.some(t=>t.id===next)
+        showBoundary(isSource?{key:c.key,id:next}:null)
+        inspect(isSource?null:next)
       }
       const log=(t,close,actions)=>{
         const job=projects.get(t.run)
@@ -245,12 +261,16 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
         h('button',{type:'button',className:'at19-root','aria-expanded':expanded,onClick:toggle,title:label},
         origin?.automation?h(Icon,{size:26}):source?face(source,26):null,
         span('at19-body',span('at19-line',h('strong',{className:'at9-ell'},origin?.automation?'团队自动化':source?.name||'我'),
-          plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
+          c.turn?span('at9-role','第 '+c.turn+' 轮'):plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
           span('at19-status '+(ended?'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
         span('at19-message',label)))),
       plan&&h('div',{hidden:!expanded},
         h(WorkflowPanel,{key:plan.id,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,selectedRun:chosen?.run,
           manage,inactive:showBasis,focusFlow:linked===c?focusFlow:null})),
+      expanded&&c.turn>0&&box('at97-round',
+        c.answer&&box('at9-plain',roundExcerpt37(c.answer.text)),
+        box('at9-links',btn('定位提问',()=>locate43(sid,data,c.source),'at9-link'),
+          c.answer&&btn('查看回复',()=>locate43(sid,data,c.answer.key),'at9-link'))),
       expanded&&qaOwner&&!showBasis&&progressPlan,
       expanded&&(!plan&&!qaOwner||showBasis)&&ordinary(),
       expanded&&(plan||qaOwner)&&visibleRuns.length>0&&btn(showBasis?(qaOwner?'返回验收进度':'返回分步计划'):'查看原始委派',()=>{
@@ -281,18 +301,19 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,qa,qaPl
     progress?.tone==='hold'&&progress.phase!=='cancel'?span('at19-status approval',progress.label):
     drafts?span('at19-status approval',drafts+' 份计划待确认'):awaiting?span('at19-status approval',awaiting+' 条待审批'):
     active.length?span('at19-status running',active.length+' 条进行中'):null
-  return h('section',{className:'at18-board at19-tree','aria-label':'群聊调用链'},
+  return h('section',{className:'at18-board at19-tree','aria-label':'任务进度'},
     sectionHeading(h('svg',{viewBox:'0 0 24 24','aria-hidden':true},h('path',{d:'M6 8v8c0 1.1.9 2 2 2h6M6 8v1c0 1.1.9 2 2 2h6'}),
       h('circle',{cx:6,cy:5,r:3}),h('rect',{x:14,y:8,width:7,height:5,rx:1.4}),h('rect',{x:14,y:16,width:7,height:5,rx:1.4})),
-      '调用链',chains.length+(progress&&!qaChain?1:0),open,toggleSection,
-      earlier>0&&btn(history?'仅看当前':'全部会话 · '+chains.length,()=>showHistory(!history),'at9-link at19-history'),notice),
+      '任务进度',chains.length+(progress&&!qaChain?1:0),open,toggleSection,
+      earlier>0&&btn(history?'仅看当前':'全部会话 · '+chains.length,()=>{if(history)pin(null);showHistory(!history)},'at9-link at19-history'),notice),
     // Keep in-progress intervention drafts mounted when the whole tree folds.
     h('div',{className:'at19-chains',hidden:!open},
-      data.canPost&&data.dispatchPolicy&&h(DispatchOptions,{key:'policy',sid,data}),
+      data.canPost&&data.dispatchPolicy&&h(SessionProgress97,{sid,data}),
+      !byQuestion&&data.canPost&&data.dispatchPolicy&&h(DispatchOptions,{key:'policy',sid,data}),
       !qaChain&&progressPlan,
       open&&qa&&qa.id!==progress?.trace?.id&&data.canPost&&h(QaTrace,{key:qa.id,sid,data,row:qa}),
-      data.canPost&&data.groupDelegate&&h(WorkflowPanel,{key:'creator',sid,data,onSaved,sources:chains.flatMap(c=>c.sources||[])}),
+      !byQuestion&&!(byPlan&&chains.some(c=>c.workflow?.focus?.following||c.workflow?.draft.length))&&data.canPost&&data.groupDelegate&&h(WorkflowPanel,{key:'creator',sid,data,onSaved,sources:chains.flatMap(c=>c.sources||[])}),
       !history&&earlier>0&&!visible.size&&box('at9-empty','暂无进行中的分工，点击「全部会话」查看历史计划和已停止的任务。'),
-      !chains.length&&!qa&&!progress&&box('at9-empty',data.dispatchPolicy?.autoPlan===false?'委派后可在这里跟进成员进度。':'可以直接说「先排查，再修复并验证」。在这里查看分工和进度。'),
+      !chains.length&&!qa&&!progress&&box('at9-empty',byQuestion?'每次提问和对应回复会在这里显示。':byPlan?'还没有整体计划。请说明目标，或点击「新建计划」。':data.dispatchPolicy?.autoPlan===false?'委派后可在这里跟进成员进度。':'可以直接说「先排查，再修复并验证」。在这里查看分工和进度。'),
       openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain)))
 }

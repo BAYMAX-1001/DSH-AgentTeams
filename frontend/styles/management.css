@@ -19,11 +19,29 @@
 .at-between{justify-content:space-between}
 .at-fill{flex:1;min-width:0;overflow-wrap:anywhere}
 .at-sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
-.at-nav{display:flex;gap:24px;border-bottom:1px solid var(--line);margin:22px 0}
+.at-library-head>.at-fill{flex-basis:min(238px,100%)}
+@container(max-width:900px){
+  .at-library-head{justify-content:flex-start}
+  .at-library-head>.at-fill{flex-basis:100%;margin-bottom:5px}
+}
+.at-nav{display:flex;gap:16px;border-bottom:1px solid var(--line);margin:22px 0}
+.at-nav-tabs{display:flex;flex-wrap:wrap;gap:2px 24px;min-width:0}
 .at-home .at-nav button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:9px 0;color:var(--muted)}
 .at-home .at-nav button.on{color:inherit;border-color:#149c84;font-weight:650}
-.at-home .at-nav button.at-self-home{margin-left:auto;padding:4px;align-self:center;border-radius:9px;border:0}
-.at-home .at-nav button.at-self-home:hover{background:var(--pale)}
+.at-home .at-nav button.at-self-home{display:inline-flex;align-items:center;gap:9px;align-self:center;flex:none;
+  margin:0 0 6px auto;padding:4px 11px 4px 4px;font-size:14px;font-weight:600;color:var(--accent);
+  border:1px solid color-mix(in srgb,var(--accent) 24%,transparent);border-radius:12px;background:var(--pale)}
+.at-home .at-nav button.at-self-home .ico{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.at-home .at-nav button.at-self-home:is(:hover,:focus-visible){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent)}
+@container(max-width:640px){
+  .at-nav{flex-direction:column-reverse}
+  .at-nav-tabs{column-gap:14px}
+  .at-home .at-nav button.at-self-home{margin-bottom:0}
+}
+@container(max-width:388px){
+  .at-nav-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .at-home .at-nav-tabs button{overflow:hidden;text-overflow:ellipsis}
+}
 .at-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
 .at-card,.at-box{border:1px solid var(--line);border-radius:16px;padding:19px;min-width:0;overflow-wrap:anywhere}
 .at59-review summary{cursor:pointer;line-height:1.65}
@@ -83,7 +101,7 @@
 .at-home .at-section[open] summary{margin-bottom:12px}
 .at-home .at-node{padding:7px 12px;border-left:2px solid #2e9683;background:var(--wash);border-radius:0 8px 8px 0}
 .at-home progress{width:100%;accent-color:#137964;height:8px}
-.at-home .at-nav{overflow:auto;flex-shrink:0}
+.at-home .at-nav{flex-shrink:0}
 .at-home .at-stack button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .at-home code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .at-home button.at-choose{padding:3px;display:inline-flex;align-items:center;gap:6px}

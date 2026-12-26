@@ -49,7 +49,7 @@ function harness(data=room()){
   const noop=()=>{}
   const h=(type,props,...children)=>({type,props:props||{},children})
   const api=runInNewContext(part('const messageText=m=>','function DeliveryFiles(')+part('function GroupReceipt(','function GroupRows(')+
-    ';({flowLinks75,flowMessageTargets,hoverFlowMessage,GroupMenu,display43,jump43,returnFlow75,FlowRecord75})',{
+    ';({flowLinks75,flowMessageTargets,hoverFlowMessage,GroupMenu,display43,jump43,returnFlow75,FlowRecord75,locateTask97,filter43,locate43,sourceTargets97})',{
     streams,latest:()=>state.view.data,fire:noop,right:{mounted:{getSnapshot:()=>mounted}},
     ctx:{sessions:{binding:id=>id===sid?binding:null}},newMessageId:()=>++nonce,openPanel:(id,params)=>opened.push(plain({id,params})),
     h,React:{Fragment:'fragment'},btn:h,span:h,box:(name,...children)=>h('div',{className:name},...children),
@@ -263,4 +263,74 @@ test('do not fetch history for a loaded row, covered sequence, wrong binding, mi
     const f=paged();init(f);f.go('定位交付结果');f.finish()
     assert.deepEqual(f.loads,[])
   }
+})
+
+const task97={session:sid,team:'team',bindingId:'binding',thread:'t-old',run:'old'}
+test('task list uses its exact question, or a verified assignment if deleted, even with duplicate titles',()=>{
+  const f=harness()
+  for(const k of ['session','team','bindingId','thread','run']){
+    assert.equal(f.api.locateTask97(sid,f.data,{...task97,[k]:'mismatch'}),false)
+    assert.equal(f.view.jump,undefined)
+  }
+  assert.ok(f.api.locateTask97(sid,f.data,task97))
+  assert.equal(f.view.jump.key,anchor)
+  f.item(anchor).deleted=true
+  assert.ok(f.api.locateTask97(sid,f.data,task97))
+  assert.equal(f.view.jump.key,'m:req-old')
+  assert.match(f.view.flowNote,/原问题不可用/)
+  f.item('m:req-old').deleted=true
+  assert.ok(f.api.locateTask97(sid,f.data,task97))
+  assert.equal(f.view.jump.key,'m:done-old')
+  f.item('m:done-old').deleted=true
+  f.api.locateTask97(sid,f.data,task97)
+  assert.equal(f.view.flowPreview.key,null)
+  assert.equal(f.opened.length,0)
+})
+test('a history selection never applies the question filter before the prompt exists',async()=>{
+  for(const mode of ['cancel','supersede','finish','failed']){
+    const f=paged()
+    f.row('u:other',45)
+    f.api.filter43(sid,f.data,anchor)
+    f.jump();f.tick()
+    assert.deepEqual(f.loads,[14])
+    assert.ok(!f.view.only)
+    if(mode==='cancel')f.api.returnFlow75(sid,f.data)
+    if(mode==='supersede')f.api.locate43(sid,f.data,'u:other')
+    const hit=mode==='failed'?null:f.row(anchor,400)
+    f.deferred.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
+    f.finish()
+    assert.equal(!!hit?.scrolled,mode==='finish')
+    assert.equal(f.view.only===anchor,mode==='finish')
+    if(mode==='failed')assert.equal(f.view.flowPreview.key,anchor)
+    assert.equal(f.opened.length,0)
+  }
+})
+test('old mentions lacking a host sequence page until visible and stop if an older page makes no progress',async()=>{
+  for(const stalled of [true,false]){
+    const f=paged()
+    delete f.item(anchor).hostSeq
+    let first=250,count=0,hit
+    f.binding.eventSource.getSnapshot=()=>({entries:[{event:{seq:first}}]})
+    f.binding.session.loadOlder=async()=>{
+      if(!stalled)first-=50
+      if(++count===2)hit=f.row('m:done-old',330)
+    }
+    f.api.locate43(sid,f.data,'m:done-old')
+    f.jump();f.tick()
+    for(let i=0;i<3;i++){await new Promise(resolve=>setImmediate(resolve));f.finish()}
+    assert.equal(count,stalled?1:2)
+    assert.equal(!!hit?.scrolled,!stalled)
+    assert.equal(f.opened.length,0)
+  }
+})
+test('a shared source menu deduplicates the original prompt and keeps parallel member actions distinct',()=>{
+  const f=harness()
+  const options=f.api.sourceTargets97(sid,f.data,['old','audit'],anchor)
+  assert.equal(options.filter(o=>o.label.startsWith('定位原始需求')).length,1)
+  const orders=options.filter(o=>o.label.startsWith('定位委派消息'))
+  assert.equal(orders.length,2)
+  assert.notEqual(orders[0].label,orders[1].label)
+  orders[1].action()
+  assert.equal(f.view.jump.key,'m:req-audit')
 })

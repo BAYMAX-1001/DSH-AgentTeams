@@ -309,7 +309,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
         check('自动多步计划',a.autoPlan!==false,autoPlan=>change({autoPlan})),
         a.autoPlan!==false&&field('计划委派方式',opts([['direct','直接委派'],['confirm','委派前确认']],a.dispatchMode||'direct',
           dispatchMode=>change({dispatchMode}),'计划委派方式')),
-        hint('团队会话默认沿用这里的设置，可在调用链单独切换。普通分工照常直接委派。'),
+        hint('团队会话默认沿用这里的设置，可在任务进度单独切换。普通分工照常直接委派。'),
         check('分工执行前和最终交付前由我审批',a.approval,approval=>change({approval})),
         a.approval&&hint('团队审批始终生效，直接委派也需要审批。')):grants(a),
       section(team?'团队长期记忆':'个人长期记忆',input(a.memory,memory=>change({memory}),team?'该团队所有新任务可用，适合存放团队规范':'个人独立对话共用，不自动带入团队',12000,true)),
@@ -424,7 +424,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
     const add=()=>team&&!agents.length?create('agent'):create(view)
     const addText=team&&agents.length?'＋ 新建团队':'＋ 新建智能体'
     return box('',
-      line(box('at-fill',h('h1',null,'智能体与团队'),hint('使用 DSH 中的模型，单独对话或交给固定团队。')),
+      box('at-row at-between at-library-head',box('at-fill',h('h1',null,'智能体与团队'),hint('使用 DSH 中的模型，单独对话或交给固定团队。')),
         btn('加载检查',()=>window.open('/plugins/dsh-agent-teams-local/diagnostics','_blank','noopener'),'border'),
         btn('刷新',()=>action(reload),'border',busy),
         view==='agent'&&btn('AI 创建智能体',build,'at-green',busy||!ready),
@@ -432,7 +432,8 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
           policy:'read',channel:'web',allowDelegate:false,acceptance:true,
           role:'根据已批准的测试用例执行浏览器与接口验收。核对测试范围，给出步骤证据、覆盖缺口和待修复项，遇到环境或授权问题先报告。'}),'border',busy||!ready),
         ['agent','team'].includes(view)&&btn(addText,add,'primary',busy||!ready)),
-      box('at-nav',...Object.entries(modes).map(([key,name])=>btn(name+(key==='usage'?'':' '+(key==='log'?threads.length:profiles.filter(a=>a.kind===key).length)),()=>back(key),view===key?'on':'',busy)),h(SelfAvatar,{place:'home',size:26})),
+      box('at-nav',box('at-nav-tabs',...Object.entries(modes).map(([key,name])=>btn(name+(key==='usage'?'':' '+(key==='log'?threads.length:profiles.filter(a=>a.kind===key).length)),()=>back(key),view===key?'on':'',busy))),
+        h(SelfAvatar,{place:'home',size:34})),
       alert,
       !ready?hint('正在读取 DSH 模型和本地档案…'):view==='usage'?budget():h(React.Fragment,null,
         team&&enterNative&&h(WorkspaceManager,{profiles,renderFactorySlot,open,createTeam:add}),

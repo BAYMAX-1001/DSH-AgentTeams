@@ -67,9 +67,8 @@ function GroupReceipt({sid,data,anchor}){
 function filter43(sid,data,anchor){
   const view=display43(sid,data)
   if(!view)return
-  if(!anchor)return change43(sid,data,{only:null,jump:null,reveal:null})
+  if(!anchor)return change43(sid,data,{only:null,jump:null,reveal:null,flowNote:null,flowBack:null,flowPreview:null})
   const round=teamRounds37(data).rounds.get(anchor)
   if(!round||round.prompt.deleted)return
-  view.folds.set(anchor,false)
-  change43(sid,data,{only:anchor,jump:{key:round.prompt.key},reveal:null})
+  locate43(sid,data,round.prompt.key,true,{filter:anchor})
 }

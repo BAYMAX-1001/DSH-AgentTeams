@@ -26,7 +26,7 @@
   border:0;background:none;border-radius:7px;padding:6px;line-height:1.3;white-space:nowrap;flex:none}
 .at50-wrap .at50-open,.at50-wrap .at50-control:enabled:hover{color:var(--run);background:color-mix(in srgb,var(--run) 10%,transparent)}
 .at50-wrap .at50-control:disabled{opacity:.38;cursor:default}
-.at50-surface{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;display:flex;scrollbar-width:thin;
+.at50-surface{min-height:0;min-width:0;overflow:auto;display:flex;scrollbar-width:thin;
   scrollbar-color:color-mix(in srgb,var(--idle) 48%,transparent) transparent;
   background:radial-gradient(var(--dots) .85px,transparent 1px) center/14px 14px,var(--canvas)}
 .at50-area{flex:none;margin:auto;overflow:clip;position:relative}
@@ -46,6 +46,8 @@
   .at75-anchor .at50-tag{display:none}
 }
 .at75-popup.at18-menu{width:min(196px,calc(100vw - 16px));font-size:13px;display:grid;gap:1px}
+.at75-popup .at75-choice:has(+.at75-close){padding-inline-end:32px}
+.at75-popup .at75-close{position:absolute;top:10px;right:9px}
 .at75-popup .ico{width:16px;height:16px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
 .at75-popup button.at75-choice{display:flex;align-items:center;gap:9px;text-align:left;font:inherit;cursor:pointer;color:inherit;
   background:none;border:0;border-radius:7px;padding:8px 10px;min-height:34px;width:100%}
@@ -111,7 +113,7 @@
 .at50-meter i[data-tone=wait]{background:#34455d}
 .at50-zoom{margin-inline-start:auto;gap:2px;background:#101d31;border:1px solid #30415a;border-radius:8px}
 .at50-zoom .at50-control:nth-child(2){font:12px ui-monospace,Consolas,monospace;width:48px}
-.at50-dialog .at50-surface{flex:1;min-height:154px;
+.at50-dialog .at50-surface{overscroll-behavior:contain;flex:1;min-height:154px;
   background:radial-gradient(ellipse at 50% 50%,#133c6c33,transparent 75%),
     radial-gradient(var(--dots) .95px,transparent 1px) center/18px 18px,var(--canvas)}
 .at50-dialog .at50-node{border-radius:13px;justify-content:space-between;padding:12px 14px 13px;gap:5px;

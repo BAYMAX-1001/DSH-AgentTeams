@@ -29,7 +29,6 @@
 .at58-turn .at58-state{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;font-size:15px;line-height:1.6;
   margin-block:6px;color:light-dark(#142f30,#eefdfa)}
 .at58-turn .at58-state strong{color:var(--at9-sea);font-size:15px;font-weight:650}
-.at58-turn .at58-state .at9-link,.at58-turn .at61-progress .at9-link{font-weight:600;font-size:14px}
 .at58-turn .at58-events{display:flex;flex-direction:column;gap:12px;padding:8px 0 8px 12px;border-inline-start:2px solid var(--at9-border)}
 .at58-turn .at58-result+.at58-result{margin-top:14px;border-top:1px solid var(--at9-border);padding-top:12px}
 .at58-turn .at58-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;margin-top:6px}
@@ -40,24 +39,15 @@
   background:color-mix(in srgb,var(--tone) 8%,transparent)}
 .at58-turn .at61-progress[data-phase=attention]{--tone:light-dark(#984004,#ffc883);--ink:light-dark(#482716,#fff3de)}
 .at58-turn .at61-progress[data-phase=paused]{--tone:light-dark(#3f5274,#c3d6fb);--ink:light-dark(#182941,#eef5ff)}
-.at58-turn button.at61-toggle{background:none;border:0;margin:0;padding:2px 0;cursor:pointer;color:inherit;
-  display:inline-flex;align-items:center;text-align:start;min-width:0;font:inherit;position:static}
-.at61-progress .at61-toggle::before{content:'';position:absolute;inset:0;border-radius:10px}
-.at61-progress>.at9-link{position:relative}
 .at58-turn button[aria-expanded]{scroll-margin-block:90px}
-.at58-turn .at61-toggle:focus-visible{outline:2px solid var(--tone);outline-offset:3px;border-radius:4px}
 .at61-progress .at61-copy{display:grid;gap:4px;flex:1 1 300px;min-width:0;line-height:1.55}
 .at61-progress .at61-heading,.at61-progress .at61-phase{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
 .at61-progress .at61-phase{color:var(--tone);font-size:16px;gap:7px}
 .at61-progress .at61-phase strong{font-size:16px;font-weight:700;color:inherit}
 .at58-turn .at61-target{font-size:16px;font-weight:700;overflow-wrap:anywhere}
 .at61-progress .at61-target{color:var(--ink)}
-.at61-progress .at61-meta,.at61-progress .at61-brief{font-size:15px;color:var(--ink);overflow-wrap:anywhere}
+.at61-progress .at61-meta{font-size:15px;color:var(--ink);overflow-wrap:anywhere}
 .at61-progress .at61-meta{font-weight:550}
-.at61-progress .at61-action{color:var(--tone);display:inline-flex;align-items:center;font-size:15px;font-weight:650;gap:8px;white-space:nowrap}
-.at61-toggle:hover .at61-action{text-decoration:underline;text-underline-offset:3px}
-.at61-action::after{content:'';width:6px;height:6px;border-right:1.6px solid;border-bottom:1.6px solid;transform:translateY(-2px) rotate(45deg);margin-inline-end:2px}
-.at61-toggle[aria-expanded=true] .at61-action::after{transform:translateY(2px) rotate(225deg)}
 .at61-phase::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
 .at61-progress[data-phase=busy] .at61-phase::before{width:11px;height:11px;border:2px solid currentColor;border-inline-end-color:transparent;background:none}
 @media(prefers-reduced-motion:no-preference){.at61-progress[data-phase=busy] .at61-phase::before{animation:at61-spin 1s linear infinite}}

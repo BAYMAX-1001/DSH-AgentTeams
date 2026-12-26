@@ -26,7 +26,7 @@ function NextStep59({sid,data,p}){
   const risk=p.execution?.tools?.some(t=>['running','interrupted'].includes(t.state))||receipt?.toolCount>0||p.execution?.toolCount>0
   const alert=monitor?.level==='danger'||monitor?.level==='warning'
   const advice=p.status==='approval'?'正在等你审批，确认前不会继续。':
-    receipt?.state==='paused'?'后续步骤已暂停，可从管理分工中核对并继续。':
+    receipt?.state==='paused'?'后续步骤已暂停，可在「任务进度」中打开对应分工，核对后继续。':
     p.execution?.leaderReview?.action==='ask'?'负责人正在等待你补充信息，请查看原问题下的追问。':
     p.dispatchState==='failed'&&p.status==='done'?'成员已交付，负责人汇总未完成。先核对下方原结果，无需再次派单。':
     receipt?.state==='stopped'||p.status==='cancelled'?'已停止。请核对停止前已执行的操作。':
@@ -36,7 +36,7 @@ function NextStep59({sid,data,p}){
   const last=monitor?.lastProgressAt,deadline=monitor?.deadlineAt
   return box('at59-worker',
     box('at9-row',h('strong',null,p.name||'成员'),p.execution?.label||receipt?.label||statusName(p.status),
-      btn(p.status==='approval'?'处理审批':'管理分工',()=>openRun(sid,p),'at9-link'),
+      p.status==='approval'&&btn('处理审批',()=>openRun(sid,p),'at9-link'),
       p.sessionId&&btn('原会话 ↗',()=>viewRun(sid,p),'at9-link')),
     box('',[monitor?.lastSuccess?'最后成功 · '+monitor.lastSuccess:null,last?'最近进展 '+tick(last):null,
       active&&deadline?(deadline>Date.now()?'剩余 '+elapsed(deadline-Date.now()):'已到预计时限，等待状态更新'):null,

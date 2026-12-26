@@ -31,8 +31,11 @@
 .at26-choices button[aria-pressed=true]{color:var(--at9-sea);border-color:var(--at9-sea);font-weight:600}
 .at26-fields{display:grid;gap:8px;min-width:0;font-size:13px;overflow-wrap:anywhere}
 .at35-execution{padding:10px;border:1px solid var(--at9-border);border-radius:10px;gap:5px}
-.at9 .at35-entry{display:grid;gap:3px;text-align:left;min-width:0;padding:9px;border-radius:9px;color:inherit;background:var(--at9-wash);border:1px solid transparent;cursor:pointer}
-.at9 .at35-entry:hover,.at9 .at35-entry:focus-visible{border-color:var(--at9-sea)}
+.at9 .at97-task-row{position:relative;min-width:0;background:var(--at9-wash);border:1px solid transparent;border-radius:9px}
+.at9 .at97-task-row:hover,.at9 .at97-task-row:focus-within,.at9 .at97-task-row[data-picked=true]{border-color:var(--at9-sea)}
+.at9 .at35-entry{display:grid;width:100%;gap:4px;text-align:left;min-width:0;padding:10px;color:inherit;border:0;background:transparent;cursor:pointer}
+.at9 .at35-entry>.at9-link{justify-self:start;margin-right:76px;pointer-events:none}
+.at9 .at97-view-progress{position:absolute;right:10px;bottom:10px}
 .at26-fields :is(textarea,select,input:not([type=checkbox])){box-sizing:border-box;background:var(--at9-wash);border:1px solid var(--at9-border);border-radius:8px;width:100%;color:inherit;font:inherit;padding:8px;min-width:0;resize:vertical}
 .at26-fields label{display:flex;align-items:flex-start;gap:6px;min-width:0;cursor:pointer}
 .at26-fields input[type=checkbox]{flex:none;margin:3px 0;accent-color:var(--at9-sea)}

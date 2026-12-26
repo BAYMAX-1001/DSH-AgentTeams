@@ -26,6 +26,7 @@ export class WorkflowFocus{
       CREATE UNIQUE INDEX IF NOT EXISTS focus_by_binding ON group_workflow_focus(session,binding,team) WHERE following=1;
       CREATE TABLE IF NOT EXISTS group_step_commands(session TEXT,binding TEXT,team TEXT,source TEXT,notice TEXT,
         PRIMARY KEY(session,binding,team,source));
+      CREATE TABLE IF NOT EXISTS group_step_returns(workflow TEXT,phase TEXT,PRIMARY KEY(workflow,phase));
       CREATE TABLE IF NOT EXISTS group_step_handoffs(workflow TEXT,phase TEXT,source TEXT,stamp TEXT,refs TEXT,
         PRIMARY KEY(workflow,phase))`)
   }
@@ -90,9 +91,16 @@ export class WorkflowFocus{
     const stamp=digest([plan.id,plan.version,focus.phase,tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
     const blocked=inflight||!tasks.length||plan.draft.length||plan.held||!tasks.every(done)
     const stage=tasks[0]&&title(tasks[0])||focus.phase
-    const next=this.targets(plan,focus).map(id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))}))
+    const label=id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))})
+    const ids=stages(plan)
+    const prior=this.db.get('SELECT phase FROM group_step_handoffs WHERE workflow=? ORDER BY rowid DESC LIMIT 1',plan.id)
+    const resume=this.db.get('SELECT phase FROM group_step_returns WHERE workflow=? ORDER BY rowid DESC LIMIT 1',plan.id)
+    const next=(resume?[resume.phase]:this.targets(plan,focus)).filter(id=>ids.includes(id)&&id!==focus.phase).map(label)
+    const previous=prior&&ids.includes(prior.phase)&&prior.phase!==focus.phase?label(prior.phase):null
+    const canBack=!!previous&&!inflight&&!plan.held&&!plan.draft.length&&
+      !plan.tasks.some(t=>t.run&&['running','approval','queued','recovering'].includes(t.status))
     return {phase:focus.phase,stage,revision:focus.revision,following:!!focus.following,notice:focus.notice,
-      stamp,accepted:!blocked&&focus.accepted===stamp,ready:!blocked,next,keys:messages.map(m=>m.key)}
+      previous,canBack,returning:!!resume,stamp,accepted:!blocked&&focus.accepted===stamp,ready:!blocked,next,keys:messages.map(m=>m.key)}
   }
   handoff(w,node){
     if(!this.get(w))return ''
@@ -123,6 +131,20 @@ export class WorkflowFocus{
     const refs=group.filter(m=>m.mine&&m.key.startsWith('u:')&&view.keys.includes(m.key)).map(m=>[m.key,digest(stampOf(m))])
     return {view,plan,refs}
   }
+  // Both the main chat and the panel pass the same gate inside the caller's
+  // transaction. Re-entering a finished phase never replays its side effects.
+  advance(w,focus,view,refs,id,source){
+    need(view.accepted,'请先核对并确认当前步骤的最新交付。')
+    if(id==null){
+      need(w.state==='done'&&!view.next.length&&!view.returning,'还有步骤未完成，暂不能归档。')
+      this.db.sql("UPDATE group_workflow_focus SET following=0,notice='已归档',revision=revision+1 WHERE workflow=?",w.id)
+    }else{
+      need(view.next.some(n=>n.id===id),'目标步骤暂不能推进，请核对依赖和当前进度。')
+      this.start(w,id)
+      this.db.sql('DELETE FROM group_step_returns WHERE workflow=? AND phase=?',w.id,id)
+    }
+    this.db.sql('INSERT OR REPLACE INTO group_step_handoffs VALUES(?,?,?,?,?)',w.id,focus.phase,source,view.stamp,JSON.stringify(refs))
+  }
   act(w,p,session){
     const focus=this.get(w)
     need(p.confirmed===true&&(focus?.revision||0)===p.revision,stale)
@@ -142,9 +164,20 @@ export class WorkflowFocus{
       if(p.op==='pauseStep')this.db.sql("UPDATE group_workflow_focus SET following=0,revision=revision+1,notice='' WHERE workflow=?",w.id)
       else{
         need(focus.following,stale)
-        const {view}=this.inspect(w,focus,session)
-        need(view.ready&&view.stamp===p.stamp,stale)
-        this.db.sql("UPDATE group_workflow_focus SET accepted=?,revision=revision+1,notice='' WHERE workflow=?",view.stamp,w.id)
+        const {view,refs}=this.inspect(w,focus,session)
+        need(view.stamp===p.stamp,stale)
+        if(p.op==='backStep'){
+          need(view.canBack&&view.previous.id===p.target,'请先处理进行中的任务、审批或计划调整，再回退。')
+          this.db.sql('INSERT OR REPLACE INTO group_step_returns VALUES(?,?)',w.id,focus.phase)
+          this.db.sql('DELETE FROM group_step_handoffs WHERE workflow=? AND phase=?',w.id,p.target)
+          this.start(w,p.target)
+        }else if(p.op==='advanceStep'||p.op==='finishStep'){
+          this.advance(w,focus,view,refs,p.op==='finishStep'?null:field(p.target,32),'panel:'+focus.revision)
+          return {id:w.id,version:w.version,state:w.state}
+        }else{
+          need(p.op==='acceptStep'&&view.ready,stale)
+          this.db.sql("UPDATE group_workflow_focus SET accepted=?,revision=revision+1,notice='' WHERE workflow=?",view.stamp,w.id)
+        }
       }
     }
     return {id:w.id,version:w.version}
@@ -187,16 +220,15 @@ export class WorkflowFocus{
           const candidates=view.next.filter(n=>['下一步','下个阶段'].includes(to)||n.id===to||n.name.includes(to)||
             kinds[to]&&plan.tasks.some(t=>phase(t)===n.id&&t.kind===kinds[to]))
           if(!candidates.length&&to==='归档'&&w.state==='done'){
-            this.db.sql("UPDATE group_workflow_focus SET following=0,notice='已归档',revision=revision+1 WHERE workflow=?",w.id)
+            this.advance(w,focus,view,refs,null,source)
             notice='已归档'
           }else{
             need(candidates.length===1,'没有唯一可推进的步骤。请核对依赖，或使用「进入步骤 编号」。')
             id=candidates[0].id
-            this.start(w,id)
+            this.advance(w,focus,view,refs,id,source)
             notice='已进入步骤 '+id+' · '+candidates[0].name
             wake=true
           }
-          this.db.sql('INSERT OR REPLACE INTO group_step_handoffs VALUES(?,?,?,?,?)',w.id,focus.phase,source,view.stamp,JSON.stringify(refs))
         }catch(e){
           notice=e instanceof Notice?e.message:'暂时无法核对交付，请刷新后重试。'
           if(focus.accepted&&!checked){

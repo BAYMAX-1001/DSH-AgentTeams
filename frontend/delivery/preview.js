@@ -211,7 +211,7 @@ function useDelivery(scope,root){
           if(text===undefined)throw Error('此附件不是 UTF-8 文本，请下载原文件。')
           await navigator.clipboard.writeText(text)
           message='已复制全文'
-        }else message=await saveDelivery(root.current.ownerDocument,f,raw,op,current,controller.signal)
+        }else message=await saveDelivery(root.current.ownerDocument,f.downloadName?{...f,name:f.downloadName}:f,raw,op,current,controller.signal)
       }
       if(current()&&message){
         if(typeof message==='string')tell(message)

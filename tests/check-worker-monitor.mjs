@@ -15,12 +15,11 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
   const folded=section=>section+'?.getAttribute("aria-expanded")==="false"'
   try{
     await click("document.querySelector('button[aria-label=团队面板]')")
-    await until("document.querySelector('.at60-mode button:last-child')!=null")
-    await click("document.querySelector('.at60-mode button:last-child')")
-    const more="document.querySelector('.at9-side .at26-toggle')"
-    await click(more)
+    const home="document.querySelector('.at88-quick [data-action=home]')"
+    await until(home+"?.getAttribute('aria-pressed')==='true'")
+    await click("document.querySelector('.at88-quick [data-action=tools]')")
     await click("document.querySelector('.at59-enable')")
-    await click(more)
+    await click(home)
     await click("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')")
     await click("document.querySelector('[data-composer-card] [contenteditable=true]')")
     await send('Input.insertText',{text:'QUEUE-HOLD-11 等待用户指定资料'})
@@ -37,6 +36,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     assert.match(await read(calls+'.innerText'),/进行中/)
     await click("document.querySelector('.at18-feed .at18-execution')")
     await until('document.querySelector(".at19-tree .at19-info")?.clientHeight>0')
+    await click(home)
     assert.ok(await read(folded(members)))
     const badge=state=>'document.querySelector("[data-at56-status='+state+']")!=null'
     await until(badge('running'))

@@ -226,7 +226,7 @@ function QaTrace({sid,data,row,resume}){
             try{await resume({confirmed:true,id:row.id,root})}catch(e){warn(e.message)}
           },'at9-primary'))))
 }
-function QaDeliveries({sid,data,hidden,sidebar=false}){
+function QaDeliveries({sid,data,hidden,sidebar=false,formal=false}){
   const display=display43(sid,data)
   const view=sidebar&&display?(display.qaHistory??={}):display
   const [state,set]=useState(null),[error,warn]=useState(''),[page,go]=useState(view?.qaPage||0),[revision,reload]=useState(0)
@@ -256,7 +256,7 @@ function QaDeliveries({sid,data,hidden,sidebar=false}){
         await api('browserCheck',{...scope72(sid,data),...params,op:'resume',version:state.version})
         refresh(sid,true)
       }}),
-      box('at76-files',...(row.documentOnly?['cases.md','design.md']:Object.keys(qaDocuments).filter(qaReport)).map(doc=>
+      box('at76-files',...(row.documentOnly?['cases.md','design.md']:Object.keys(qaDocuments).filter(doc=>qaReport(doc)&&(!formal||doc!=='evidence.json'))).map(doc=>
         h(QaFile,{key:doc,sid,data,doc,id:row.id}))))),
     box('at9-links',!!page&&btn('上一页',()=>go(page-1),'at9-link'),state?.more&&btn('下一页',()=>go(page+1),'at9-link')))
 }

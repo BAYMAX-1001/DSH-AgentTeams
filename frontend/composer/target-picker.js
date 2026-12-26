@@ -11,11 +11,11 @@ function ambiguous79(state){
 // Several panes may share the same shell. Restore its own descriptor
 // only after the final view detaches, never displacing another plugin.
 const gates79=new WeakMap()
-function gate79(sid,field,notify){
+function gate79(sid,field,notify,inspect){
   if(!field||typeof field.submit!=='function')return
   let gate=gates79.get(field)
   if(!gate){
-    const original=Object.getOwnPropertyDescriptor(field,'submit'),submit=field.submit,views=new Set()
+    const original=Object.getOwnPropertyDescriptor(field,'submit'),submit=field.submit,views=new Set(),checks=new Set()
     const guarded=function(...args){
       const state=field.state.getSnapshot()
       if(!disposed&&views.size&&!args[2]&&ambiguous79(state)&&!field.editor?.isComposing?.()&&
@@ -23,17 +23,22 @@ function gate79(sid,field,notify){
         for(const show of views)show({rev:state.draftRev,args})
         return
       }
+      const check=checks.values().next().value
+      if(!disposed&&check&&state.phase==='plain'&&!args[2]&&!field.editor?.isComposing?.()&&
+        (state.draft.trim()||state.attachmentIds?.length||field.draftSnapshot?.quotes?.length))
+        return check(state,()=>submit.apply(this,args))
       return submit.apply(this,args)
     }
     try{Object.defineProperty(field,'submit',{value:guarded,writable:true,configurable:true})}
     catch{return}
-    gate={original,guarded,views}
+    gate={original,guarded,views,checks}
     gates79.set(field,gate)
   }
-  gate.views.add(notify)
+  if(notify)gate.views.add(notify)
+  if(inspect)gate.checks.add(inspect)
   return ()=>{
-    gate.views.delete(notify)
-    if(gate.views.size)return
+    gate.views.delete(notify);gate.checks.delete(inspect)
+    if(gate.views.size||gate.checks.size)return
     gates79.delete(field)
     if(field.submit!==gate.guarded)return
     if(gate.original)Object.defineProperty(field,'submit',gate.original)

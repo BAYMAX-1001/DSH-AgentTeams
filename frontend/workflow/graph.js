@@ -4,15 +4,70 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
   const {sid,data,workflow,anchor,manage,past}=flow
   const {t,project:p}=row
   const history=mode==='plan'&&!(t.phaseRound>1)?null:flow.history
-  const root=useRef(null),sub=useRef(null),trigger=useRef(null)
+  const root=useRef(null),sub=useRef(null),trigger=useRef(null),detach=useRef(null),closed=useRef(false)
   const [nested,nest]=useState(false),[record,view]=useState(null)
   const doc=menu.target.ownerDocument,win=doc.defaultView
-  const targets=flowMessageTargets(sid,data,{run:t.run,anchor,workflow,node:t.sourceNode||t.id})
+  // Switching sessions can suspend the old sidebar before React commits
+  // pop(null). Detach our own portal host synchronously, never React's children.
+  const [layer]=useState(()=>doc.createElement('div'))
+  const mounted=right?.mounted
+  const current=()=>!closed.current&&menu.target.isConnected&&!doc.hidden&&
+    (!mounted||mounted.getSnapshot()===sid)
+  const targets=t.boundary?sourceTargets97(sid,data,t.sources,anchor):
+    flowMessageTargets(sid,data,{run:t.run,anchor,workflow,node:t.sourceNode||t.id})
   const files=t.run?(data.group||[]).filter(m=>m.run===t.run&&!m.deleted&&deliveryEntries(m)?.length):[]
   const ops=(!past&&manage&&data.canPost&&t.run&&p?.run===t.run&&p.receipt?.version===menu.version&&p.receipt?.actions||[])
     .filter(op=>Object.hasOwn(groupOps,op)&&(op!=='reassign'||replacementMembers(data,p).length))
-  const exit=()=>{dismiss();menu.target.focus({preventScroll:true})}
+  const hide=()=>{
+    if(closed.current)return
+    closed.current=true
+    detach.current?.()
+    dismiss()
+  }
+  const exit=()=>{
+    const restore=current()
+    hide()
+    if(restore)menu.target.focus({preventScroll:true})
+  }
   onLayout(()=>{
+    if(!current()){hide();return}
+    const modal=menu.target.closest('dialog[open]')
+    layer.dataset.at75Layer=''
+    layer.style.display='contents'
+    ;(modal||doc.body).append(layer)
+    const validate=()=>{if(!current())hide()}
+    const off=mounted?.subscribe?.(validate)
+    const away=e=>{if(!layer.contains(e.target))hide()}
+    const escape=e=>{
+      if(e.key!=='Escape')return
+      e.preventDefault();e.stopPropagation()
+      if(sub.current){nest(false);trigger.current?.focus({preventScroll:true})}else exit()
+    }
+    doc.addEventListener('pointerdown',away,true)
+    doc.addEventListener('keydown',escape,true)
+    doc.addEventListener('visibilitychange',validate)
+    modal?.addEventListener('close',hide)
+    win.addEventListener('resize',hide)
+    win.addEventListener('pagehide',hide)
+    win.addEventListener('blur',hide)
+    const cleanup=()=>{
+      if(detach.current!==cleanup)return
+      detach.current=null
+      layer.remove()
+      off?.()
+      doc.removeEventListener('pointerdown',away,true)
+      doc.removeEventListener('keydown',escape,true)
+      doc.removeEventListener('visibilitychange',validate)
+      modal?.removeEventListener('close',hide)
+      win.removeEventListener('resize',hide)
+      win.removeEventListener('pagehide',hide)
+      win.removeEventListener('blur',hide)
+    }
+    detach.current=cleanup
+    return cleanup
+  },[layer,mounted,sid])
+  onLayout(()=>{
+    if(!current()){hide();return}
     const el=root.current
     const clamp=(n,b)=>Math.max(8,Math.min(n,b-8))
     el.style.left=clamp(menu.x,win.innerWidth-el.offsetWidth)+'px'
@@ -24,36 +79,25 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
       v.style.top=clamp(trigger.current.getBoundingClientRect().top-6,win.innerHeight-v.offsetHeight)+'px'
     }
   })
-  onLayout(()=>{root.current?.querySelector('button')?.focus({preventScroll:true})},[record])
-  useEffect(()=>{
-    const outside=e=>{if(!root.current?.contains(e.target)&&!sub.current?.contains(e.target))dismiss()}
-    const escape=e=>{
-      if(e.key!=='Escape')return
-      e.preventDefault();e.stopPropagation()
-      if(nested){nest(false);trigger.current?.focus({preventScroll:true})}else exit()
-    }
-    doc.addEventListener('pointerdown',outside,true)
-    doc.addEventListener('keydown',escape,true)
-    win.addEventListener('resize',dismiss)
-    return ()=>{
-      doc.removeEventListener('pointerdown',outside,true)
-      doc.removeEventListener('keydown',escape,true)
-      win.removeEventListener('resize',dismiss)
-    }
-  },[nested])
+  onLayout(()=>{if(current())root.current?.querySelector('button')?.focus({preventScroll:true})},[record])
   const keys=e=>{
     if(e.key==='ArrowLeft'&&nested){e.preventDefault();nest(false);trigger.current?.focus();return}
     if(e.key==='ArrowRight'&&e.target===trigger.current){
-      e.preventDefault();nest(true);win.requestAnimationFrame(()=>sub.current?.querySelector('button')?.focus());return
+      e.preventDefault();nest(true);win.requestAnimationFrame(()=>{if(current())sub.current?.querySelector('button')?.focus()});return
     }
-    if(e.key==='Tab'){dismiss();return}
+    if(e.key==='Tab'){hide();return}
     if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return
     e.preventDefault();e.stopPropagation()
     const items=Array.from(e.currentTarget.querySelectorAll('[role=menuitem]'))
     const i=e.key==='Home'?0:e.key==='End'?items.length-1:items.indexOf(e.target)+(e.key==='ArrowUp'?-1:1)
     items[(i+items.length)%items.length]?.focus()
   }
-  const run=(fn,leave=true)=>()=>{dismiss();if(leave)leaveWide();fn()}
+  const run=(fn,leave=true)=>()=>{
+    if(!current()||!detach.current){hide();return}
+    hide()
+    if(leave)leaveWide()
+    return fn()
+  }
   const show=type=>()=>{nest(false);view(type)}
   const choice=(label,icon,onClick,extra={})=>h('button',{type:'button',key:label,className:'at75-choice',role:'menuitem',
     onMouseEnter:()=>nest(false),onClick,...extra},glyph(icon),label,extra.ref&&glyph('chev','at75-next'))
@@ -61,6 +105,8 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
   const attrs={className:'at9 at18-menu at75-popup notranslate',role:'menu',onKeyDown:keys,onContextMenu:e=>e.preventDefault()}
   const popup=h('div',{...attrs,ref:root,'aria-label':'节点操作',onScroll:()=>nest(false)},
     choice(mode==='plan'?'查看步骤与轮次':'查看任务详情','info',run(details,false)),
+    h('button',{type:'button',role:'menuitem',className:'at9-icon at75-close','aria-label':'关闭节点操作',
+      title:'关闭菜单（Esc）',onClick:exit},glyph('x')),
     p?.execution?.monitor&&p.execution.task!==null&&choice('查看执行日志','pulse',show('log')),
     p?.sessionId&&openSource&&choice('打开成员会话','chat',run(()=>openSource(p))),
     (targets.length>0||files.length>0||history&&mode!=='plan')&&sep(),
@@ -78,14 +124,14 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
       btn('关闭',exit,'at9-link')),
     record==='log'?p?.execution?.monitor&&h(WorkerLog,{sid,data,p,initialOpen:true}):
       files.map(item=>h(DeliveryFiles,{key:item.key,item,sid,data})))
-  return createPortal(panel||h(React.Fragment,null,popup,extra),menu.target.closest('dialog[open]')||doc.body)
+  return createPortal(panel||h(React.Fragment,null,popup,extra),layer)
 }
 function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='计划总图',mode='plan',openSource,dispatchTools,openStep,flowContext}){
   const [width,size]=useState(320),surface=useRef(null),dialog=useRef(null),viewport=useRef(null)
   const [wide,expand]=useState(false),[space,measure]=useState([1100,530]),[zoom,magnify]=useState(null)
   const [at,seek]=useState(null),[playing,play]=useState(false)
-  const [popup,pop]=useState(null),[hover,over]=useState(null),[inlineZoom,resizeInline]=useState(1)
-  const drag=useRef(null),pinch=useRef(null)
+  const [popup,pop]=useState(null),[hover,over]=useState(null)
+  const drag=useRef(null),pinch=useRef(null),menuSerial=useRef(0)
   const rows=tasks.map(t=>{
     const project=t.aggregate||(t.run?projectOf(t.sourceNode?{...t,id:t.sourceNode}:t,t.run):null)
     const state=workflowState(t,project,plan.draft.includes(t))
@@ -96,7 +142,7 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
   const times=mode==='step'?[]:workflowTimes(rows)
   const frame=wide?times.indexOf(at):-1,replaying=frame>=0
   const rewind=()=>{play(false);seek(null)}
-  const close=()=>{pop(null);dialog.current?.close();expand(false);rewind();magnify(null)}
+  const close=()=>{pinch.current=null;pop(null);dialog.current?.close();expand(false);rewind();magnify(null)}
   const slide=i=>{play(false);seek(times[i]??null)}
   useEffect(()=>{rewind()},[plan.version])
   useEffect(()=>{
@@ -117,7 +163,9 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
   const lines=hovering?workflowRelations(tasks,hover):relations
   const liveMenu=popup&&byId.get(popup.id)
   const menu=liveMenu&&liveMenu.t.run===popup.run&&!liveMenu.t.hidden&&!replaying&&flowContext&&
-    h(FlowMenu,{key:popup.id,menu:popup,row:liveMenu,flow:flowContext,mode,openSource,
+    popup.sid===flowContext.sid&&popup.binding===flowContext.data.bindingId&&popup.team===flowContext.data.team&&
+    popup.wide===wide&&popup.thread===liveMenu.project?.thread&&popup.target.isConnected&&
+    h(FlowMenu,{key:popup.serial,menu:popup,row:liveMenu,flow:flowContext,mode,openSource,
       dismiss:()=>pop(null),details:()=>{if(selected?.t.id!==popup.id)pick(popup.id,wide)},leaveWide:()=>{if(wide)close()}})
   useEffect(()=>{
     if(popup&&!menu)pop(null)
@@ -153,22 +201,23 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
   // On narrow screens start at a readable size. Only fit the entire
   // plan at a smaller scale when requested explicitly.
   const fit=Math.max(.05,Math.min(1.2,(space[0]-12)/layout.width,(space[1]-12)/layout.height))
-  const scale=wide?(zoom===null?Math.max(.85,fit):zoom||fit):inlineZoom
+  const scale=wide?(zoom===null?Math.max(.85,fit):zoom||fit):1
   const minZoom=Math.min(.4,fit)
-  // Keep the point under the cursor still, including when the diagram
-  // changes from centered to scrollable. Touch keeps native panning.
+  // Inline graphs always use the native node size. Leave the wheel to
+  // the panel and anchor zoom under the cursor only in the open dialog.
   onLayout(()=>{
-    const el=(wide?viewport:surface).current
+    if(!wide)return
+    const el=viewport.current
     if(!el)return
     const wheel=e=>{
       if(e.ctrlKey||e.metaKey||!e.deltaY||popup)return
-      const next=Math.min(2,Math.max(wide?minZoom:.4,scale*Math.exp(-Math.sign(e.deltaY)*.13)))
+      const next=Math.min(2,Math.max(minZoom,scale*Math.exp(-Math.sign(e.deltaY)*.13)))
       if(next===scale)return
       const area=el.querySelector('.at50-area')?.getBoundingClientRect()
       if(!area)return
       e.preventDefault()
       pinch.current={x:e.clientX,y:e.clientY,dx:(e.clientX-area.left)/scale,dy:(e.clientY-area.top)/scale}
-      ;(wide?magnify:resizeInline)(next)
+      magnify(next)
     }
     el.addEventListener('wheel',wheel,{passive:false})
     return ()=>el.removeEventListener('wheel',wheel)
@@ -258,22 +307,25 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
     const code=t.caption||t.stageId||t.id
     const activity=!replaying&&row.activity
     const job=dispatch&&!t.boundary,expanded=selected?.t.id===t.id
-    const interactive=flowContext&&!t.boundary&&!t.hidden&&!replaying
+    const source=dispatch&&t.boundary&&!!t.sources
+    const interactive=flowContext&&(!t.boundary||source)&&!t.hidden&&!replaying
     const display=event=>{
       event.preventDefault();event.stopPropagation()
       const target=event.currentTarget,b=target.getBoundingClientRect()
       const pointer=event.type==='contextmenu'&&(event.clientX||event.clientY)
-      pop({target,x:pointer?event.clientX:b.right-16,y:pointer?event.clientY:b.bottom,id:t.id,run:t.run,version:row.project?.receipt?.version})
+      pop({target,x:pointer?event.clientX:b.right-16,y:pointer?event.clientY:b.bottom,id:t.id,run:t.run,version:row.project?.receipt?.version,
+        serial:++menuSerial.current,sid:flowContext.sid,team:flowContext.data.team,binding:flowContext.data.bindingId,wide,thread:row.project?.thread})
     }
     const metrics=job&&!replaying&&!activity&&t.metrics
     const title=[code,name,row.state[1],t.task,t.duty,activity,metrics,job&&(expanded?'收起详情':'查看详情')].filter(Boolean).join(' · ')
     return h('div',{key:t.id,className:'at75-anchor',style:{left:e.x,top:e.y,width:layout.w,height:layout.h},
       onMouseEnter:()=>{if(!t.boundary&&!popup)over(t.id)},onMouseLeave:()=>over(null)},
-      h(t.boundary?'div':'button',{type:t.boundary?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
+      h(t.boundary&&!source?'div':'button',{type:t.boundary&&!source?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
       'data-workflow-pick':t.boundary?undefined:t.id,'data-relation':r?.side,'data-distance':r?.depth,
       'data-current':mode==='plan'&&!replaying&&(t.current||row.state[0]==='running')||undefined,
       ...job?{'data-call-run':t.run,'data-call-state':t.status,'aria-expanded':expanded}:{},
-      ...t.boundary?{'data-boundary':t.id}:{'aria-pressed':expanded,onClick:()=>pick(t.id,wide)},
+      ...t.boundary?{'data-boundary':t.id}:{},
+      ...!t.boundary||source?{'aria-pressed':expanded,onClick:()=>pick(t.id,wide)}:{},
       ...interactive?{onContextMenu:display,onKeyDown:e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')display(e)}}:{}},
       span('at50-id',span('at9-ell',code),status(row.state)),
       span('at50-title',t.duty||t.task),
@@ -304,6 +356,8 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       parents.length>0&&span('at50-up','直接上游'),...parents.map(id=>jump(id,'up')),
       children.length>0&&span('at50-down','直接下游'),...children.map(s=>jump(s.id,'down')))
     if(dispatch&&!replaying){
+      if(t.boundary)return h('div',{className:'at50-info at65-detail at97-source',key:t.id},
+        h('strong',null,t.caption+' · '+t.name),box('at50-text',t.description||t.task),adjacent)
       const closeDialog=wide?close:null
       const stats=[jobs.length>1&&member(selected),t.model?'模型 '+t.model:'未知模型',
         (selected.activity||clipped.includes('at65-metrics'))&&t.metrics].filter(Boolean)
@@ -345,7 +399,6 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
   return h('div',{className:'at50-wrap','data-diagram':mode},
     box('at50-row at50-summary',glyph('branch'),h('strong',{className:'at9-ell'},label),
       span('at9-fill',done+' / '+jobs.length+(mode==='plan'?' 步':' 项')),
-      inlineZoom!==1&&control('reset','还原缩放',()=>resizeInline(1),false,Math.round(inlineZoom*100)+'%'),
       h('button',{type:'button',className:'at50-control at50-open',
         'aria-haspopup':'dialog',onClick:()=>expand(true)},glyph('expand'),'展开')),
     menu,

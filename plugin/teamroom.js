@@ -7,7 +7,9 @@ import { need, field, Notice } from './store.js'
 import { access, audit, bindSession, canDelegate, gate, signature } from './policy.js'
 import { GroupChat } from './group-chat.js'
 import { SessionBridge } from './session-bridge.js'
+import {activityRevision,rememberActivity} from './session-activity.js'
 import { TeamWorkspaces } from './workspace.js'
+import { mainModel } from './group-model.js'
 
 export class TeamRoom {
   constructor(db, runtime, presets, ctx, workspaceRegistry) {
@@ -31,7 +33,11 @@ export class TeamRoom {
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
   async sessionInfo(session,run,reviewWorkspace){
     const result=await this.sessions.info(session,run)
-    if(!run)await this.group.decorate(result,reviewWorkspace)
+    if(!run){
+      const stamp=activityRevision(this,result)
+      await this.group.decorate(result,reviewWorkspace)
+      if(stamp)rememberActivity(this,result,stamp)
+    }
     return result
   }
   sessionPost(session,p){return this.sessions.post(session,p)}
@@ -300,7 +306,7 @@ export class TeamRoom {
     const link=access(this.ctx,this.db,session)
     need(canDelegate(link,teamId),'只有获得委派授权的当前负责人可以提交')
     need(this.sessions.current(this.sessions.binding(session.id),session),'仅允许身份有效的负责人主会话委派')
-    const why=gate(this.db,link.snap,link.a)
+    const why=gate(this.db,link.snap,link.a,link.scope==='native-team'?mainModel(this,session.id,link.a):link.a)
     need(!why,why)
     const member=batch?link.a:link.snap.agents.find(a=>a.id!==link.agent&&a.name===name)
     const batchPlan=batch?plan(JSON.stringify({tasks:args?.tasks}),link.snap.agents.filter(a=>a.id!==link.agent))

@@ -9,9 +9,13 @@
 .at19-tree .at64-policy[open]>summary>svg{transform:rotate(90deg)}
 .at64-policy .at26-fields{padding:9px 8px 5px;gap:9px}
 .at64-policy .at9-row{flex-wrap:wrap;gap:6px}
-.at64-policy .at64-options{display:flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--at9-wash);border-radius:9px}
-.at9 .at64-policy .at64-options button{font-size:13px;padding:4px 9px;color:inherit;border-radius:7px}
-.at64-policy .at64-options button[aria-pressed=true]{color:var(--at9-sea);background:var(--at9-pale);font-weight:650}
+.at97-progress,.at97-stage,.at97-round{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;overflow-wrap:anywhere;padding:10px 12px;border-radius:10px;background:var(--at9-wash)}
+.at97-progress{background:none;padding:6px 0 10px}
+.at97-round{margin:8px 10px}
+.at97-stage{background:var(--at9-pale)}
+:is(.at64-policy,.at97-progress) .at64-options{display:flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--at9-wash);border-radius:9px}
+.at9 :is(.at64-policy,.at97-progress) .at64-options button{font-size:13px;padding:4px 9px;color:inherit;border-radius:7px}
+.at9 :is(.at64-policy,.at97-progress) .at64-options button[aria-pressed=true]{color:var(--at9-sea);background:var(--at9-pale);font-weight:650}
 .at64-policy .at26-fields label{align-items:center}
 .at64-policy input[type=checkbox]{appearance:none;border:0;padding:3px;width:35px;height:21px;border-radius:14px;
   background:light-dark(#8b959c,#737b81);cursor:pointer;display:flex;align-items:center}
@@ -34,9 +38,9 @@
 .at65-ordinary .at50-wrap>.at65-detail{border-top:1px solid var(--hair);padding:7px 12px}
 .at65-detail .at65-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
 .at65-detail .at50-muted{white-space:normal;overflow-wrap:anywhere}
-.at66-actions{align-items:center;display:flex;flex-wrap:nowrap;gap:10px;min-width:0}
+.at66-actions{align-items:center;display:flex;flex-wrap:wrap;gap:2px 10px;min-width:0}
 .at9 :is(.at66-actions,.at65-detail .at55-head) .at9-link{padding:3px 0;font-size:12.5px;white-space:nowrap}
-.at66-actions .at37-actions,.at65-detail .at37-actions{order:5;margin-left:auto}
+.at66-actions .at37-actions,.at65-detail .at37-actions{order:2;flex:none}
 .at66-actions .at37-original,.at65-detail .at37-original{order:-1}
 .at66-actions .at55-toggle,.at65-detail .at55-toggle{flex:none}
 .at50-wrap .at50-node[data-current=true]{background:linear-gradient(125deg,color-mix(in srgb,var(--run) 12%,transparent),transparent 80%),var(--tile);border:2px solid var(--run)}
@@ -118,8 +122,6 @@
 .at19-tree .at19-personal button.at-self-chain{position:absolute;z-index:1;top:11px;left:11px;display:grid;place-items:center;
   padding:0;background:none;border:0;border-radius:7px;cursor:pointer}
 .at19-tree .at19-personal .at-self-chain:is(:hover,:focus-visible){box-shadow:0 0 0 2px var(--at9-sea)}
-.at10-space .at26-tools button.at-self-tools{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:0;background:none;border-radius:7px}
-.at10-space .at26-tools button.at-self-tools:hover{background:var(--at9-wash)}
 .at19-tree .at19-root:focus-visible{outline:2px solid var(--at9-sea);outline-offset:-2px}
 .at19-root>img{margin-top:1px}
 .at19-tree .at19-body{display:block;min-width:0;flex:1;line-height:1.5}
@@ -172,3 +174,6 @@
 .at18-board .at9-ell{display:block}
 .at18-anchor{max-height:10em;overflow:auto;white-space:pre-wrap}
 .at-native-sender,.at-native-dock{display:flex;align-items:center;gap:8px;color:inherit;font:600 14px/1.4 system-ui;border:0;background:none;padding:0;margin:0 0 7px;text-align:left;overflow-wrap:anywhere}
+
+.at50-wrap button.at50-node[data-boundary]{cursor:pointer}
+.at50-wrap .at97-source .at50-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}

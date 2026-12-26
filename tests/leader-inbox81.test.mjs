@@ -83,7 +83,7 @@ test('only current plan branches count, with ordinary scheduling waits separate 
 })
 
 const source=readFileSync(new URL('../frontend/panel/leader-inbox.js',import.meta.url),'utf8')
-function render(data,daily=true){
+function render(data){
   const calls=[]
   const h=(type,props,...children)=>typeof type==='function'?type(props):{type,props:props||{},children}
   const box=(className,...children)=>h('div',{className},...children)
@@ -96,14 +96,14 @@ function render(data,daily=true){
     locate43:(sid,data,key)=>calls.push([sid,key]),openRun:(sid,p)=>calls.push([sid,p.thread,p.run]),
     openPanel:(sid,target)=>calls.push([sid,target.workflow])
   })
-  const root=component({data,sid:'s',daily})
+  const root=component({data,sid:'s'})
   const all=e=>Array.isArray(e)?e.flatMap(all):e?.type?[e,...all(e.children)]:[]
   const nodes=all(root)
   return {nodes,calls,text:nodes.flatMap(n=>n.children.filter(v=>typeof v==='string')).join(' '),
     click:label=>nodes.find(n=>n.type==='button'&&n.children[0]===label).props.onClick()}
 }
 
-test('daily view exposes exact approvals, a direct mention and a standalone plan without confirming anything',()=>{
+test('overview exposes exact approvals, a direct mention and a standalone plan without confirming anything',()=>{
   const data=room()
   data.projects=[{...job('direct','queued',null),execution:{label:'排队中',reason:'等待乙交付',progress:'已核对输入',elapsedMs:500}},
     job('B','approval','u:b')]
@@ -111,7 +111,6 @@ test('daily view exposes exact approvals, a direct mention and a standalone plan
   data.workflows=[{id:'w',anchor:'w:only',goal:'独立计划',draft:[{}]}]
   const wrong={...data,projects:[{...data.projects[0],thread:'another'}]}
   assert.equal(inspect(wrong).tracking.length,0)
-  assert.equal(render(data,false).nodes.some(n=>n.type==='section'),false)
   const {nodes,text,calls,click}=render(data)
   assert.equal(nodes.filter(n=>n.type==='section').length,3)
   assert.match(text,/等待乙交付/)

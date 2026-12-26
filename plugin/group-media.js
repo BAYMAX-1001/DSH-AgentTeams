@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,opendirSync,readSync,realpathSync} from 'node:fs'
 import {extname,join,relative} from 'node:path'
 import {gate,signature,veto} from './policy.js'
+import {mainModel} from './group-model.js'
 import {need,Notice,route} from './store.js'
 
 const limit=6*1024*1024
@@ -446,11 +447,13 @@ export class GroupMedia{
     for(const who of [target,...sender?[sender]:[]]){
       const actor=snap.agents.find(a=>a.id===who?.id)
       need(actor?.enabled&&signature(snap,actor)===signature(snap,who),stale)
-      const denied=gate(this.db,snap,actor)
+      const main=actor.id===snap.leader&&(who===sender?selection.mainSender:selection.mainTarget)
+      const model=main?mainModel(this.group.room,sid,actor):actor
+      const denied=gate(this.db,snap,actor,model)
       need(!denied,denied)
       need(!picture||!veto(actor,'read_image',{}),actor.name+' 未获读图权限')
       need(!file||!veto(actor,'read',{}),actor.name+' 未获文件读取权限')
-      if(actor.id===target.id&&picture)need(route(actor,catalog).image,actor.name+' 的模型不支持图片')
+      if(actor.id===target.id&&picture)need(route(model,catalog).image,actor.name+' 的模型不支持图片')
     }
     for(const id of new Set([key,...rows.flatMap(row=>row.parents)])){
       const mark=this.db.get('SELECT version,data FROM group_marks WHERE session=? AND item=?',sid,id)
@@ -517,7 +520,8 @@ export class GroupMedia{
     // their order in the original message. Keep lineage in that same order.
     rows.sort((a,b)=>Number(a.type==='file')-Number(b.type==='file'))
     const catalog=options.catalog||await this.group.room.runtime.catalog()
-    const selection={sid,binding:r.bindingId,team:r.team,key,version:msg.version,rows,signal,catalog,target,sender}
+    const selection={sid,binding:r.bindingId,team:r.team,key,version:msg.version,rows,signal,catalog,target,sender,
+      mainTarget:options.mainTarget,mainSender:options.mainSender}
     this.validate(selection)
     const parts={},pictures=[]
     for(const row of rows){
@@ -558,9 +562,9 @@ export class GroupMedia{
     return this.parts(sid,'m:'+row.seq,target,options)
   }
 
-  async read(sid,key,actor,{index=0,offset=0,signal,catalog,version,leaderMain=false}={}){
+  async read(sid,key,actor,{index=0,offset=0,signal,catalog,version,leaderMain=false,mainTarget=leaderMain}={}){
     need(Number.isSafeInteger(offset)&&offset>=0,'请输入正确的起始字符位置')
-    const parts=await this.parts(sid,key,actor,{indices:[index],signal,catalog,version})
+    const parts=await this.parts(sid,key,actor,{indices:[index],signal,catalog,version,mainTarget})
     if(parts.image){
       need(!offset,'图片不支持字符分页')
       return {type:'image',...parts.image}

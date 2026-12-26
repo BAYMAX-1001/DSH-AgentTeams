@@ -1,0 +1,9 @@
+.at95-model{display:grid;gap:6px;padding-block:12px;border-top:1px solid var(--at9-border);min-width:0}
+.at95-model select{box-sizing:border-box;border:1px solid var(--at9-border);border-radius:9px;color:inherit;background:var(--at9-wash);padding:8px;max-width:100%;min-width:0;font:inherit}
+.at96-delivery{max-height:30dvh;overflow:auto;overscroll-behavior:contain;flex:1 1 100%;min-width:0;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.at96-delivery .at9-row{flex-wrap:wrap}
+.at96-delivery .at96-problem,.at96-history{padding:8px 12px;border-radius:10px;background:light-dark(#fff6e5,#372e20);color:light-dark(#824505,#ffd59e);margin-block:4px}
+.at96-history summary{font-weight:600;cursor:pointer}
+.at96-item{border-top:1px solid var(--at9-border);padding:6px 0;margin-top:6px}
+.at96-item .at9-link,.at96-problem .at9-link{font-weight:600;min-height:28px}
+.at96-delivery .at9-subtle{overflow-wrap:anywhere}

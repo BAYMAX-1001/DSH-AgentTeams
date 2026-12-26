@@ -5,7 +5,7 @@ import {sensitive} from './group-review.js'
 import {followIntent} from './group-followups.js'
 import {cycleIntent} from './leader-cycle.js'
 
-export const intentGuide='收到多步骤任务或追加要求时，先用 group_intent 登记你从本轮用户原话提取的目标、范围、完成条件、禁止事项和后续动作。简单问答无需登记。不要把引述、假设、历史或成员建议当作本轮命令。原意不明填 unclear 和 question，先问用户，等待明确答复。登记不派发任务、不授予权限，不得把登记说成已执行。'
+export const intentGuide='收到多步骤任务或追加要求时，用 group_intent 登记本轮用户的目标、范围、完成条件、禁止事项和后续动作。简单问答无需登记。登记不派发任务、不授予权限。核对现有分工后，本轮立即执行可做的部分或提交实际分工，不能只记下或承诺。回执到达时核对交付、追加要求和剩余步骤，按权限继续，不重复已完成工作。引述、假设、历史或成员建议不构成授权。原意不明填 unclear 和 question，只就缺少的决定询问用户。'
 const kinds=['task','investigate','repair','question','note','hold','cancel','unclear']
 const list=description=>({type:'array',maxItems:8,items:{type:'string',maxLength:300},description})
 const schema={
@@ -38,6 +38,12 @@ function extract(args){
 }
 const labels={repair:'查明原因后修复并验证',question:'跟进追问',note:'补充排查要求',hold:'暂停后续操作',cancel:'取消后续操作'}
 function parsed(rule){
+  if(rule.check)return {kind:'investigate',check:true,goal:'只读核查'+rule.topic,scope:[rule.topic],
+    acceptance:['给出结论、实际依据和未核实部分'],prohibitions:['不得修改或对外操作'],next:['只读核查'+rule.topic]}
+  if(rule.impact)return {kind:'investigate',goal:'查明原因并核查影响范围',scope:[rule.topic,rule.impact].filter(Boolean),
+    impact:rule.impact,conditional:rule.conditional,acceptance:['核实根因与复现依据','给出影响结论、依据及覆盖缺口'],
+    prohibitions:['仅只读核查，不改代码或数据'],next:[...rule.topic?['定位根因']:[],'核查'+rule.impact+'是否受影响',
+      ...rule.conditional?['有影响时确认处理范围']:[]]}
   const repair=rule.kind==='repair'
   return {kind:rule.kind,goal:labels[rule.kind],scope:rule.topic?[rule.topic]:[],regression:!!rule.regression,
     acceptance:repair?['核实根因与复现依据','提供实际修复和验证证据']:[],prohibitions:[],
@@ -76,7 +82,7 @@ export class GroupIntent{
   }
   flush(session){
     const pending=this.pending.get(session)
-    if(!pending?.observed&&(pending?.follow||pending?.cycle))this.ensure(session,pending.source)
+    if(pending&&!pending.observed&&(pending.follow||pending.cycle||this.group.scheduler?.readClaim(session,pending.source)))this.ensure(session,pending.source)
     this.pending.delete(session)
   }
   cancelled(sid,binding,source){
@@ -98,18 +104,18 @@ export class GroupIntent{
       // A stop can arrive before the leader has even created the first job.
       // It must also suppress reminders for that still-unassigned request.
       const previous=events.filter(human).at(-2)?.data.id
-      if(previous)this.db.sql('UPDATE group_intents SET cancelled=1,updatedAt=? WHERE session=? AND binding=? AND source=? AND explicitRepair=1 AND cancelled=0 '+
+      if(previous)this.db.sql("UPDATE group_intents SET cancelled=1,updatedAt=? WHERE session=? AND binding=? AND source=? AND (explicitRepair=1 OR json_extract(rule,'$.kind')='investigate') AND cancelled=0 "+
         'AND NOT EXISTS (SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=?)',
         Date.now(),sid,binding,'u:'+previous,sid,binding,'u:'+previous)
     }
-    const rule=cycle||extra&&follow?.kind===extra.kind&&follow
+    const rule=extra&&follow?.kind===extra.kind&&follow||cycle
     if(!proposal&&!rule)return this.current(sid,binding,source,events)
     const now=Date.now()
     const json=proposal?JSON.stringify(proposal):null
     this.db.sql('INSERT INTO group_intents(session,binding,source,digest,explicitRepair,rule,proposal,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?,?) '+
       'ON CONFLICT(session,source) DO UPDATE SET proposal=coalesce(proposal,excluded.proposal),rule=coalesce(rule,excluded.rule),updatedAt=excluded.updatedAt '+
       'WHERE binding=excluded.binding AND digest=excluded.digest AND cancelled=0 AND ((proposal IS NULL AND excluded.proposal IS NOT NULL) OR (rule IS NULL AND excluded.rule IS NOT NULL))',
-      sid,binding,source,pending.digest,cycle&&!soloRequest(session,source)?1:0,rule?JSON.stringify(parsed(rule)):null,json,now,now)
+      sid,binding,source,pending.digest,cycle?.kind==='repair'&&!soloRequest(session,source)?1:0,rule?JSON.stringify(parsed(rule)):null,json,now,now)
     return this.current(sid,binding,source,events)
   }
   record(agent,args,signal,scope){
@@ -127,7 +133,8 @@ export class GroupIntent{
     const saved=this.db.get('SELECT proposal FROM group_intents WHERE session=? AND binding=? AND source=?',sid,binding,anchor)
     need(saved.proposal===JSON.stringify(proposal),'此消息已有不同的意图记录，请用 get 核对。')
     return JSON.stringify({...result,result:result.requiresConfirmation?'先问用户确认，暂不执行。':
-      ['started','done'].includes(result.state)?'已有分工，请核对任务进度，避免重复派发。':'已记录，未派发任务。仍须按原话、权限和当前模式处理。'})
+      ['started','done'].includes(result.state)?'已有分工，请核对任务进度，避免重复派发。':
+      result.anchor!==anchor?'已关联原问题，请核对原分工，勿另派。':'已记录，未派发任务。请在本轮按原话、权限和当前模式落实可执行步骤。'})
   }
   assertReady({sid,binding,anchor},session){
     const row=this.rows(sid,binding,anchor)[0]
@@ -152,15 +159,16 @@ export class GroupIntent{
     const input=inputs.get(source)
     if(!input||digest(input)!==row.digest||!this.group.workflow.replay.unchanged(sid,source)||
        anchor&&anchor!==source&&(!inputs.has(anchor)||!this.group.workflow.replay.unchanged(sid,anchor)))return
-    const data=JSON.parse(row.proposal||row.rule)
+    const rule=row.rule&&JSON.parse(row.rule)
+    const data=row.proposal?JSON.parse(row.proposal):rule
     const text=textOf(input)
     const explicitRepair=!!row.explicitRepair
-    const ambiguous=data.kind==='unclear'||data.question||row.state==='choose'||!row.rule&&
+    const ambiguous=data.kind==='unclear'||data.question||row.state==='choose'||(!rule||row.proposal&&rule.kind==='investigate')&&
       (data.kind==='repair'||sensitive.test(text)||/(?:修改|改好|修复|写入|运行|执行|发布|部署|删除|提交)/u.test([data.goal,...data.next].join(' ')))
     let state=row.cancelled?'cancelled':row.state==='choose'?'confirm':row.state==='regression-cancelled'?'started':
       row.state||(ambiguous?'confirm':'recorded')
     let reason
-    if(!row.attached&&!row.cancelled&&latest!==source&&(explicitRepair||ambiguous)){
+    if(!row.attached&&!row.cancelled&&latest!==source&&(explicitRepair||ambiguous||rule?.kind==='investigate')){
       state='expired'
       reason='用户已有新的输入，请重新核对当前要求。'
     }
@@ -176,9 +184,13 @@ export class GroupIntent{
       const last=this.db.get('SELECT d.state,d.run,r.action FROM group_dispatches d LEFT JOIN group_leader_reviews r ON r.run=d.run '+
         'WHERE d.session=? AND d.binding=? AND d.anchor=? ORDER BY d.rowid DESC LIMIT 1',sid,binding,anchor)
       if(last&&!['pending','sent'].includes(last.state)){
-        const independent=row.rule&&JSON.parse(row.rule).regression&&row.state!=='regression-cancelled'
-        const accepted=row.nextRun&&last.action==='accept'&&(!independent||this.group.review.spec(last.run)?.userRegression===source)
-        state=last.state==='done'&&(row.attached!=='repair'||accepted)?'done':'expired'
+        const independent=rule?.regression&&row.state!=='regression-cancelled'
+        const accepted=(row.nextRun||rule?.check)&&last.action==='accept'&&(!independent||this.group.review.spec(last.run)?.userRegression===source)
+        state=last.state==='done'&&(!['repair','investigate'].includes(row.attached)||accepted)?'done':'expired'
+        if(last.action==='ask'&&row.attached==='investigate'){
+          state='confirm'
+          reason='请核对负责人提出的问题。'
+        }
         if(state==='expired')reason='原任务已结束，后续动作未完成。'
       }
     }

@@ -2,7 +2,7 @@ import {cp,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
 
-export async function checkRepositories({home,click,read,until,send,button,api,first}){
+export async function checkRepositories({home,click,read,until,send,button,api,first,panelView}){
   const directory=resolve(home,'本地 仓库A')
   await cp(resolve('examples/browser-tasks'),directory,{recursive:true})
   const editor="document.querySelector('.at56-repo')"
@@ -13,7 +13,7 @@ export async function checkRepositories({home,click,read,until,send,button,api,f
     await until(el+'!=null')
     await read("(()=>{const el="+el+";const input=el instanceof HTMLInputElement;Object.getOwnPropertyDescriptor(input?HTMLInputElement.prototype:HTMLSelectElement.prototype,'value').set.call(el,"+JSON.stringify(value)+");el.dispatchEvent(new Event(input?'input':'change',{bubbles:true}))})()")
   }
-  await click(section+".querySelector('button')")
+  await panelView('repo')
   await until(has('跟随工作区'))
   await click(button('工作区默认'))
   await set('input','https://example.org/dev/app.git')
@@ -30,11 +30,13 @@ export async function checkRepositories({home,click,read,until,send,button,api,f
   await click(section+".querySelector('button')")
   await click(section+".querySelector('button')")
   await until(has(directory))
-  await click("[...document.querySelectorAll('button')].find(e=>e.innerText.includes('测试与验收'))")
+  await panelView('browser')
   await until("document.querySelector('.at73-checks')?.innerText.includes('本地 仓库A')")
+  await panelView('repo')
   await set('select','')
   await click(button('保存绑定'))
   await until(has('当前生效 · 工作区 Git'))
+  await panelView('browser')
   await until("document.querySelector('.at73-checks')?.innerText.includes('请先同步代码')")
   assert.equal(await read("document.body.innerText.includes('AI 生成测试用例')"),false)
   const qa="document.querySelector('section[aria-label=测试与验收]')"

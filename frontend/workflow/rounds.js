@@ -1,7 +1,8 @@
 function runMenu(p,expanded,toggle){
   if(!p||!(p.receipt?.actions?.length||p.quality||p.status==='approval'||p.compact?.allowed||p.execution?.leaderReview||p.execution?.followupOf))return null
-  return h('button',{type:'button',className:'at9-link at37-actions',title:'分工操作','aria-label':p.name+' 的分工操作',
-    'aria-expanded':expanded,onClick:toggle},glyph('more'))
+  const label=expanded?'收起管理':'管理分工'
+  return h('button',{type:'button',className:'at9-link at37-actions','aria-label':label+' · '+(p.name||'成员'),
+    'aria-expanded':expanded,onClick:toggle},label)
 }
 const phaseOf=t=>t.phase||t.stageId||t.id
 // A plan version also changes when editing a draft. Only executions can

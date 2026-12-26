@@ -15,7 +15,9 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const previewBox=useRef(null)
   const kinds=[['general','一般'],['develop','开发'],['fix','修复'],['verify','验证'],['review','评审']]
   const w=chain?.workflow
-  const stepwise=!!w&&!w.tasks.length&&(stepOption&&stepOption.version===w.version?stepOption.checked:!!w.stepwiseDefault)
+  const overall=data.dispatchPolicy?.progress==='plan'
+  const [backToken,askBack]=useState(null)
+  const stepwise=!!w&&!w.tasks.length&&(overall||(stepOption&&stepOption.version===w.version?stepOption.checked:!!w.stepwiseDefault))
   const otherFocus=plans.find(plan=>plan.id!==w?.id&&followingStep(plan))
   const conflict=otherFocus&&'请先暂停其他计划的归入，再跟进本计划。'
   const people=data.members.filter(a=>a.enabled)
@@ -34,13 +36,16 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   },[focus,nav,w?.id])
   const act=async body=>{
     if(lock.current)return
-    const stepCommand=['followStep','pauseStep','acceptStep'].includes(body.op)
+    const stepCommand=['followStep','pauseStep','acceptStep','backStep','advanceStep','finishStep'].includes(body.op)
     lock.current=true;wait(true);report('')
     try{
       const result=await api('groupWorkflow',{...body,session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
       if(body.op==='rerun'&&(result.id!==body.id||!(result.version>body.version)))
         throw Error('未能确认重跑结果，请刷新计划查看当前进度。')
-      if(stepCommand)changeView(null)
+      if(stepCommand){
+        changeView(null)
+        if(body.op!=='finishStep')requestAnimationFrame(()=>root.current?.querySelector?.('.at97-stage')?.scrollIntoView?.({block:'nearest'}))
+      }
       else clear()
       if(['applyRevision','confirm','rerun','discard'].includes(body.op)){inspect(null);expandHistory(false)}
       if(['linkTurn','unlinkTurn'].includes(body.op))changeView({phase:body.phase})
@@ -432,6 +437,30 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       span('at9-role',count?'共 '+count+' 轮':w.archived?'未执行':'尚未开始')),
       ...rounds.map(roundLine),historyNote))
   const stepAction=op=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp})
+  const stageControl=()=>{
+    const f=w.focus
+    if(!data.canPost||!f?.following||w.held==='本次工作已停止')return null
+    const token=JSON.stringify([w.id,w.version,f.phase,f.revision,f.stamp])
+    const move=(op,target)=>act({...action(op),phase:f.phase,revision:f.revision,stamp:f.stamp,...(target?{target}:{})})
+    const ids=[...new Set(w.tasks.map(t=>t.phase||t.stageId||t.id))]
+    const last=w.state==='done'&&!f.returning&&!f.next.length
+    const status=f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':'等待交付'
+    return box('at97-stage',
+      box('at9-row',h('strong',{className:'at9-fill'},'第 '+(ids.indexOf(f.phase)+1)+' / '+ids.length+' 步 · '+f.stage),
+        span('at9-role',status)),
+      box('at9-links',
+        (overview||pinned!==f.phase)&&claim('返回当前步骤',()=>changeView(null),true),
+        f.previous&&claim('回退至'+f.previous.name,()=>askBack(token),true,!f.canBack),
+        !f.accepted?claim(last?'完成并归档':'推进下一步',()=>{},false,true):
+          last?claim('完成并归档',()=>move('finishStep')):
+          f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-action',disabled:pending,
+            'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},'推进至'+n.name))),
+      !f.accepted&&box('at9-subtle',f.ready?'请先展开步骤验收单，确认最新交付。':'当前步骤交付并验收后可推进。'),
+      f.previous&&!f.canBack&&box('at9-subtle','请先处理执行中的任务、审批或计划调整，再回退。'),
+      backToken===token&&f.canBack&&box('at26-fields',
+        box('at9-plain','回退到「'+f.previous.name+'」后需重新验收。保留文件和历史轮次，不自动重跑。'),
+        box('at9-links',claim('取消',()=>askBack(null),true),claim('确认回退',()=>move('backStep',f.previous.id)))))
+  }
   const reviewStep=()=>{
     const f=w.focus
     const keys=new Set(f.keys)
@@ -447,14 +476,14 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const status=!f.following?'已暂停归入':f.accepted?'已验收':f.ready?'待验收':'等待交付'
     const hint=!f.following?'新消息暂不归入，已启动的任务继续执行。后续步骤仍需验收并明确推进。':
       f.accepted?followHint:!f.ready?'暂停归入只影响新消息，不会启动后续步骤。':
-      seen?'确认交付后，在主会话发出指令再推进。':'请展开验收单，核对后再确认最新交付。'
+      seen?'确认交付后，可在本页推进或通过主会话发出指令。':'请展开验收单，核对后再确认最新交付。'
     return box('at26-fields at-step-review',
       box('at9-row',h('strong',{className:'at9-fill'},'验收文件 · '+status),
         f.following?claim('暂停归入',()=>stepAction('pauseStep'),true):
           claim('继续归入',()=>stepAction('followStep'),true,!!conflict||!!w.held)),
       !f.following&&conflict&&box('at9-error',conflict),
       f.notice&&box('at9-error',f.notice),
-      f.following&&f.accepted&&box('at75-guide',advanceHint(w)),
+      f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
       box('at9-subtle',hint),
       ...files.map(item=>h(DeliveryFiles,{key:item.key,sid,data,item})),
       h('details',{key:token,'data-step-review':'',onToggle:e=>{if(e.currentTarget.open)markReviewed(token)}},
@@ -591,6 +620,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     box('at9-subtle',tasks.length?'未执行的历史草案，仅供查阅。':'未执行的历史草案，旧记录没有保存步骤快照。'),execution())
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+    !previewing&&stageControl(),
     w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
     started&&h('div',{className:'at9-subtle',role:'status'},started),
     !previewing&&execution(),
@@ -602,7 +632,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           h('strong',null,(t.stageId||t.id)+' · '+who(t.member)),box('at9-plain',t.task),
           t.duty&&box('at9-plain',t.duty),t.acceptance.length>0&&box('at9-subtle','验收 · '+t.acceptance.join('、'))))),
       data.canPost&&!proposal&&!w.tasks.length&&box('',
-        tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),
+        overall?h('strong',null,'整体计划 · 逐步验收'):tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),
         box('at9-subtle',stepwise?'补充自动归入当前步骤，确认交付并明确推进后才执行下一步。':'按计划依赖自动执行后续步骤。'),
         stepwise&&conflict&&box('at9-error',conflict)),
       data.canPost&&!proposal&&box('at9-links',btn(w.tasks.length?'确认追加':w.basis?'确认后续 '+draftCount+' 步':'确认并启动',

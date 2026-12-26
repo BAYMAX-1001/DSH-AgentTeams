@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {relative} from 'node:path'
 import {audit,bindSession} from './policy.js'
+import {restoreModel} from './group-model.js'
 import {field,need,Notice} from './store.js'
 import {teamPresetId} from './presets.js'
 import {refreshTeamRoots,teamFork,workspaceRoot,workspaceRoute} from './workspace-access.js'
@@ -37,6 +38,7 @@ export class TeamWorkspaces {
       for(const sid of sessions){
         const agent=this.ctx.agents?.get?.(sid)
         if(agent)this.syncLeader(agent)
+        this.room.group?.dispatch?.wake(sid)
       }
     }
   }
@@ -49,7 +51,7 @@ export class TeamWorkspaces {
       const sid=agent.session.id,b=this.room.sessions.binding(sid)
       if(!['ws-team','native-team'].includes(b?.scope)||!this.room.sessions.current(b,agent.session))return
       const leader=this.db.snapshot(b.owner).agents.find(a=>a.id===b.agent)
-      agent.model?.select?.({provider:leader.provider,model:leader.model,...(leader.effort?{reasoningEffort:leader.effort}:{})})
+      restoreModel(this.db,agent,leader)
     }catch(e){this.ctx.logger?.warn?.('智能体与团队：同步负责人模型失败：'+e.message)}
   }
 
@@ -140,6 +142,8 @@ export class TeamWorkspaces {
         this.db.sql("DELETE FROM bindings WHERE session=? AND scope='ws-team'",id)
         this.db.sql('DELETE FROM workspace_bindings WHERE id=? AND active=2',old.binding)
         this.db.sql('DELETE FROM workspace_member_checks WHERE session=?',id)
+        this.db.sql('DELETE FROM group_model_state WHERE session=?',id)
+        this.db.sql('DELETE FROM group_answer_modes WHERE session=?',id)
       })
     }
     if(!team||this.db.get('SELECT 1 FROM links WHERE session=? UNION SELECT 1 FROM conversation_routes WHERE session=?',id,id))return

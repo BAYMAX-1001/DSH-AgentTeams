@@ -22,16 +22,16 @@ function cardSteps78(data,projects,workflow,finals){
     return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:approval?'待审批':'暂停',running:'进行中'})[tone]}
   })
 }
-function TaskBody78({sid,data,round,projects,workflow,finals=[],expanded,active,display}){
+function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map(),display}){
   const anchor=round.anchor
-  // Keep the diagnostic view handy on a live warning. Routine progress
-  // needs only the current milestone and the work still in flight.
-  const warning=projects.some(p=>['warning','danger'].includes(p.execution?.monitor?.level))
-  const full=expanded||display.mode!=='brief'&&active&&warning&&display.folds.get(anchor)!==true
-  const steps=full||active?cardSteps78(data,projects,workflow,finals):[]
-  const current=steps.find(t=>t.current)||steps.find(t=>!['done','wait'].includes(t.tone))
+  const steps=cardSteps78(data,projects,workflow,finals)
   const byId=id=>data.members.find(a=>a.id===id)
-  const index=(active||full)&&flowIndex75(data)
+  const index=flowIndex75(data)
+  const current=new Set(projects.map(p=>p.run))
+  const history=round.projects.filter(p=>!current.has(p.run)&&trails.has(p.run))
+  const pending=new Map(pendingResults86(teamRounds37(data),round,projects,finals).map(m=>[m.run,m.key]))
+  const counts=new Map()
+  for(const p of projects)counts.set(p.member,(counts.get(p.member)||0)+1)
   const note=round.extras62?.at(-1),f=note?.followup
   const receipt=f&&(f.state==='cancelled'?'已撤销':f.state==='held'?'已暂停':noteStatus[f.note]||f.label)
   const prefix='【追加 #'+round.prompt.issueCode+'】'
@@ -60,61 +60,63 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],expanded,active,
     if(step.key<2){
       const order=step.key===0&&index.byRun.get(round.dispatch58?.run)?.find(m=>m.kind==='user'&&index.owners.get(m.key)===round)
       if(order)return locate43(sid,data,order.key)
-      display.folds.set(anchor,false);change43(sid,data,{reveal:null});return
+      const receipt=projects.find(p=>p.receipt?.accepted)
+      if(receipt)return change43(sid,data,{reveal:'accepted:'+receipt.run})
     }
     inspect()
   }
-  const person=(p,i)=>{
+  const person=p=>{
     const actor=byId(p.member),name=p.name||actor?.name||'成员',monitor=p.execution?.monitor
     const done=p.status==='done'
     const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.agent===p.member&&m.text?.trim()&&index.owners.get(m.key)===round)
     const progress=p.execution?.task!==null&&!done&&(latest?.text||p.progress?.at(-1)?.text||monitor?.detail)
     const label=p.receipt?.label||p.execution?.label||statusName(p.status)
-    const description=progress||label
     const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
-    if(!full){
-      const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
-      const parallel=projects.length>1
-      const identity=parallel?(i+1)+' · '+name:name
-      const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':label
-      const title=[identity,parallel&&task&&roundExcerpt37(task),state,progress&&roundExcerpt37(progress)].filter(Boolean).join(' · ')
-      return h('button',{type:'button',key:p.run,className:'at9-link at86-run','data-at86-run':p.run,
-        title,'aria-label':title+'，查看分工详情',onClick:()=>focus(null,p)},
-        parallel&&h('strong',null,identity),
-        span('at9-ell',roundExcerpt37(parallel&&task||progress||state||'查看分工')),
-        (parallel||progress)&&span('at86-state',state))
+    const rows=trails.get(p.run)||[]
+    const id=JSON.stringify([anchor,p.run,p.thread])
+    const revealed=!!display.reveal&&rows.some(row=>row.props?.['data-group-message']===display.reveal)
+    const open=revealed||!!display.openRuns?.has(id)
+    const toggle=()=>{
+      const opened=display.openRuns??=new Set()
+      if(open)opened.delete(id)
+      else opened.add(id)
+      change43(sid,data,revealed?{reveal:null}:{})
     }
-    const meta=[progress&&description!==label&&label,Number.isFinite(time)&&elapsed(time)].filter(Boolean).join(' · ')
-    return h('button',{key:p.run,type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-      'aria-label':name+' · '+description+'，查看分工详情',onClick:()=>focus(null,p)},
-      face(actor||{name},23),h('strong',null,name),span('at78-label',roundExcerpt37(description)),
-      meta&&h('small',null,meta),glyph('chev'))
+    const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
+    const hint=counts.get(p.member)>1&&task?roundExcerpt37(task):''
+    const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':label
+    const meta=[progress&&progress!==state&&state,Number.isFinite(time)&&elapsed(time)].filter(Boolean).join(' · ')
+    return h('div',{key:id,className:'at78-member'},
+      h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
+        'aria-expanded':open,'aria-label':[name,hint,progress||state,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
+        onClick:toggle},
+        face(actor||{name},23),h('strong',null,name),
+        span('at78-label',hint&&span('at78-task',hint),roundExcerpt37(progress||state)),
+        !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
+        meta&&h('small',null,meta),glyph(open?'down':'chev')),
+      open&&h('div',{className:'at58-events','data-at78-trail':p.run},
+        ...rows,!rows.length&&box('at9-subtle',task||'暂无分工记录'),
+        (workflow||projects.length+history.length>1)&&h('button',{type:'button',className:'at9-link at78-flow',
+          onClick:()=>focus(null,p)},glyph('branch'),'在任务进度中查看')))
   }
   return h(React.Fragment,null,
-    active&&!full&&h('div',{className:'at86-progress',role:'group','aria-label':'当前执行进度'},
-      steps.length>0&&box('at86-line',...steps.map(t=>h('span',{key:t.key,'data-tone':t.tone,
-        title:t.title+' · '+t.label,'aria-hidden':true}))),
-      current&&h('div',{className:'at86-current'},
-        h('strong',null,roundExcerpt37(current.title)),span('',current.label),
-        workflow&&span('','已完成 '+steps.filter(t=>t.tone==='done').length+' / '+steps.length+' 步')),
-      ...projects.map((p,i)=>p.status!=='done'&&person(p,i))),
-    full&&steps.length>0&&h('div',{className:'at78-meter','data-direct':!workflow,'aria-label':workflow?'计划步骤':'委派进度',role:'group'},
+    steps.length>0&&h('div',{className:'at78-meter','data-direct':!workflow,'aria-label':workflow?'计划步骤':'委派进度',role:'group'},
       ...steps.map((step,i)=>h('button',{key:step.key,type:'button',className:'at78-stage','data-tone':step.tone,
         'data-track':!workflow,'aria-current':step.current?'step':undefined,'aria-label':step.title+' · '+step.label,
         title:step.title+' · '+step.label,onClick:()=>show(step)},
         span('at78-point',step.tone==='done'?glyph('check'):i+1),
         span('at78-long',Array.from(step.title).length>14?Array.from(step.title).slice(0,13).join('')+'…':step.title),
         !workflow&&span('at78-short',['委派','接单','执行','汇总'][i])))),
-    full&&projects.length>0&&box('at78-workers',...projects.map(person)),
+    (projects.length>0||history.length>0)&&box('at78-workers',...projects.map(person),
+      history.length>0&&box('at78-history',span('at9-subtle','历史分工'),...history.map(person))),
     note&&h('button',{type:'button',className:'at9-link at78-note',onClick:()=>locate43(sid,data,note.key)},
       h('strong',null,'第 '+round.extras62.length+' 次补充',receipt&&' · '+receipt),
       span('at78-label',roundExcerpt37(noteText||'')),glyph('chev')),
     ...projects.filter(p=>p.execution?.monitor&&p.execution.task!==null)
       .map(p=>h(RunAlert80,{sid,data,p,key:p.run})),
-    (active||expanded||workflow)&&box('at78-footer',
+    box('at78-footer',
       h('button',{type:'button',onClick:inspect,className:'at9-link at78-details'},
         glyph('branch'),workflow?(workflow.draft.length?'查看并确认计划':'查看全部计划'):'查看详情'),
-      full&&!expanded&&btn('收起进度',()=>{display.folds.set(anchor,true);change43(sid,data,{reveal:null})},'at9-link at78-fold'),
       !workflow&&round.prompt.issueCode&&topics79(sid,data).some(t=>t.key===anchor)&&
         h(Append62,{sid,data,item:round.prompt}),
       h(WorkControls,{sid,data,anchor,inline:true,key:anchor})),
@@ -123,34 +125,24 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],expanded,active,
 }
 // Planned actions keep their own execution IDs. Never put these turns
 // into mergedRows58, which hides duplicate ordinary acknowledgements.
-function PlanCard78({sid,data,round,display,workflow:w,rows}){
+function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
   const {anchor}=round
-  const open=display.folds.get(anchor)===false
   const current=new Set(w.tasks.filter(t=>!t.supersededBy).map(t=>t.run).filter(Boolean))
   const projects=round.projects.filter(p=>current.has(p.run)&&p.workflow===w.id)
   const problem=w.tasks.some(t=>!t.supersededBy&&workflowState(t)[0]==='error')
   const status=projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
     w.focus?.ready&&!w.focus.accepted?'待验收':w.state==='done'?'已完成':
     '执行中')
-  const toggle=()=>{display.folds.set(anchor,open);change43(sid,data,{reveal:null})}
-  const keep=new Set()
-  // Never bury an independent instruction, file, leader message, or
-  // recovery action in the folded trail, including in older plans.
   const index=teamRounds37(data)
-  for(const m of index.feeds.get(anchor)?.items||[])if(!m.deleted&&(
-    m.mine||m.kind==='intervention'||m.kind==='reply'&&(m.agent===data.leader||m.isLeader||m.media?.length)
-  ))keep.add(m.key)
+  const finals=round.answers58?.filter(m=>m.replyTo===anchor&&!m.deleted&&index.owners.get(m.key)===round)||[]
   return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at43c-anchor':anchor,
     'aria-label':'本次分步计划'},
-    h('div',{className:'at78-card at86-card','data-expanded':open,'data-active':status!=='已完成'},
+    h('div',{className:'at78-card at86-card','data-active':status!=='已完成'},
       box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
-        span('at9-role',status),h('button',{type:'button',className:'at9-link',
-          'aria-expanded':open,onClick:toggle},open?'收起过程':'展开查看')),
-      h(TaskBody78,{sid,data,round,projects,workflow:w,expanded:open,active:status!=='已完成',display})),
+        span('at9-role',status)),
+      h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display})),
     ...projects.filter(runIssue86)
       .map(p=>h('button',{type:'button',key:p.run,className:'at9-link at86-issue','data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
         (p.name||'成员')+' · '+runIssue86(p))),
-    !open&&resultLinks86(sid,data,pendingResults86(index,round,projects,round.answers58?.filter(m=>
-      m.replyTo===anchor&&!m.deleted&&index.owners.get(m.key)===round)||[]).filter(m=>!keep.has(m.key))),
-    open?box('at58-events',...rows):rows.filter(r=>r.key==='summary59'||keep.has(r.props?.['data-group-message'])))
+    ...rows)
 }

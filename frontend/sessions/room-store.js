@@ -114,7 +114,10 @@ const refresh=async(sid,force=false)=>{
         throw Error('任务窗口已变更，请重新打开。')
       Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
     }
-    if(packet.format!=='same')st.view={sid,data,revision:packet.format?packet.revision:undefined}
+    if(packet.format!=='same'){
+      st.view={sid,data,revision:packet.format?packet.revision:undefined}
+      if(data.kind==='team'&&typeof activity56!=='undefined'&&activity56.has(sid))scheduleActivity56()
+    }
     st.failures=0
   }catch(e){
     st.failures=Math.min((st.failures||0)+1,4)

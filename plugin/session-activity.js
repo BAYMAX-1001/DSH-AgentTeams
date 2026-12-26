@@ -1,4 +1,79 @@
+import {createHash} from 'node:crypto'
 import {need} from './store.js'
+import {leaderInbox80} from './inbox-model.js'
+
+// Retain only the badge counts and a metadata revision. Never expose task
+// text or archive keys to the sidebar. The normal room snapshot primes this
+// cache even when the right hand panel is closed.
+const byRoom=new WeakMap()
+const activityCache=room=>{
+  if(!byRoom.has(room))byRoom.set(room,new Map())
+  return byRoom.get(room)
+}
+const activeStatus=status=>['running','approval','recovering'].includes(status)
+export function pendingActivity(data){
+  // Mirror the identity portion of teamRounds37. No chat rendering, excerpts
+  // or inferred ownership are needed for the shared inbox projection.
+  const messages=new Map(),runs=new Map(),rounds=new Map()
+  for(const p of data.projects)runs.set(p.run,runs.has(p.run)?null:p)
+  for(const m of data.group){
+    messages.set(m.key,messages.has(m.key)?null:m)
+    const key=m.key?.startsWith('u:')?m.key:m.mine&&m.kind==='user'&&m.run&&m.anchor==='r:'+m.run?m.anchor:null
+    if(key&&!rounds.has(key))rounds.set(key,{anchor:key,prompt:m})
+  }
+  const {pending}=leaderInbox80(data,{messages,runs,rounds},activeStatus)
+  const kinds=new Set()
+  for(const card of pending){
+    if(card.ready)kinds.add('review')
+    for(const row of card.rows){
+      if(!row.attention)continue
+      const p=row.p
+      kinds.add(p.status==='approval'?'approval':p.execution?.leaderReview?.action==='ask'?'input':
+        row.alert?'alert':p.dispatchState==='failed'||['failed','interrupted','rejected'].includes(p.status)?'failed':'attention')
+    }
+    for(const {plan,reason} of card.plans){
+      if(!reason)continue
+      const f=plan.focus
+      kinds.add(plan.draft?.length?'approval':f?.following&&f.ready?
+        !f.accepted?'review':plan.state==='done'&&!f.returning&&!f.next?.length?'archive':'advance':'attention')
+    }
+    if(card.follow.length)kinds.add('attention')
+  }
+  return {pending:pending.length,kind:kinds.size===1?[...kinds][0]:'attention'}
+}
+
+// All fields come from the plugin's indices. Changes to another room or to
+// elapsed-time counters must not force the loading of historical messages.
+const revisionSQL=`SELECT
+  (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun))
+     FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+     LEFT JOIN group_controls c ON c.run=s.run LEFT JOIN group_dispatches d ON d.run=s.run
+     LEFT JOIN group_leader_reviews v ON v.run=s.run
+     WHERE s.session=?1 AND s.team=?2) runs,
+  (SELECT json_group_array(json_array(w.id,w.state,w.version,f.revision))
+     FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
+     WHERE w.session=?1 AND w.binding=?3 AND w.team=?2) plans,
+  (SELECT sum(revision) FROM group_user_acceptance WHERE session=?1 AND binding=?3 AND team=?2) accepted,
+  (SELECT sum(version) FROM group_marks WHERE session=?1) marks,
+  (SELECT sum(revision) FROM group_holds WHERE session=?1) holds,
+  (SELECT json_group_array(json_array(state,nextRun)) FROM group_addenda WHERE session=?1 AND binding=?3) follow`
+function revision(room,session,team,binding){
+  const row=room.db.get(revisionSQL,{'?1':session,'?2':team,'?3':binding})
+  return createHash('sha256').update(JSON.stringify([team,binding,row])).digest('hex')
+}
+export function activityRevision(room,data){
+  if(data?.kind==='team'&&data.active&&data.canPost&&data.bindingId)
+    return revision(room,data.sessionId,data.team,data.bindingId)
+}
+export function rememberActivity(room,data,stamp){
+  if(!data?.canPost||!data.group||data.kind!=='team'||!data.bindingId||!data.active)return
+  const {sessionId,team,bindingId}=data
+  const current=revision(room,sessionId,team,bindingId)
+  if(stamp!==current)return
+  const cache=activityCache(room)
+  if(cache.size>=512&&!cache.has(sessionId))cache.delete(cache.keys().next().value)
+  cache.set(sessionId,{stamp:current,...pendingActivity(data)})
+}
 
 // Keep all unfinished delegations, including older parallel turns. When idle
 // only show the last assignment and its siblings, never a prior failed run.
@@ -22,6 +97,7 @@ const runs=`WITH work AS MATERIALIZED (
   SELECT anchor FROM work WHERE live OR dispatch IN ('pending','sent')
 )
 SELECT a.*,p.name,c.stopped,
+  EXISTS(SELECT 1 FROM group_leader_reviews rev WHERE rev.run=a.run AND rev.action='ask' AND rev.nextRun IS NULL) needsInput,
   json_extract(l.data,'$.warning') warning,json_extract(l.data,'$.expired') expired,
   json_extract(l.data,'$.resuming') resuming,json_extract(sample.data,'$.pending.phase') retry
 FROM work a LEFT JOIN profiles p ON p.id=a.member
@@ -32,12 +108,25 @@ WHERE a.anchor IN (SELECT anchor FROM open) OR
   (NOT EXISTS(SELECT 1 FROM open) AND a.anchor=(SELECT anchor FROM work ORDER BY seq DESC LIMIT 1))
 ORDER BY a.seq DESC`
 
+// Read phase IDs and execution flags only. In particular, a finished run
+// is not a finished plan while the user still owns a phase gate.
 const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
-  json_array_length(w.tasks)-(SELECT count(*) FROM group_workflow_runs wr WHERE wr.workflow=w.id AND wr.current=1) remaining
+  json_array_length(w.tasks)-(SELECT count(*) FROM group_workflow_runs wr WHERE wr.workflow=w.id AND wr.current=1) remaining,
+  f.phase,f.following,f.accepted IS NOT NULL accepted,f.notice='已归档' archived,
+  EXISTS(SELECT 1 FROM group_step_returns r WHERE r.workflow=w.id) returningStep,
+  CASE WHEN f.phase IS NOT NULL THEN (
+    SELECT json_group_array(json_array(coalesce(json_extract(n.value,'$.phase'),json_extract(n.value,'$.stageId'),json_extract(n.value,'$.id')),t.status))
+    FROM json_each(w.tasks) n
+    LEFT JOIN group_workflow_runs wr ON wr.workflow=w.id AND wr.node=json_extract(n.value,'$.id') AND wr.current=1
+    LEFT JOIN team_session_runs sr ON sr.run=wr.run AND sr.team=w.team AND sr.session=w.session
+    LEFT JOIN threads t ON t.id=sr.thread AND t.run=wr.run
+  ) END stages
   FROM group_workflows w LEFT JOIN group_holds h ON h.session=w.session AND h.anchor=w.anchor
-  WHERE w.session=? AND w.team=? AND w.state!='discarded' AND (w.state='active' OR w.draft!='[]')`
+  LEFT JOIN group_workflow_focus f ON f.workflow=w.id AND f.session=w.session AND f.team=w.team AND f.binding=w.binding
+  WHERE w.session=? AND w.team=? AND w.binding=? AND w.state!='discarded'
+    AND (w.state='active' OR w.draft!='[]' OR f.phase IS NOT NULL AND f.notice!='已归档')`
 
-const order=['approval','alert','running','summary','paused','waiting','failed','stopped','done']
+const order=['approval','alert','running','summary','input','paused','review','advance','archive','waiting','failed','stopped','done']
 function memberState(r){
   if(r.status==='approval')return ['approval','待审批']
   if(r.stopped||r.status==='cancelled')return ['stopped',r.live?'正在停止':'已停止']
@@ -50,12 +139,13 @@ function memberState(r){
     if(r.retry)return ['alert','等待重试']
     return ['running','执行中']
   }
+  if(r.status==='done'&&r.needsInput)return ['input','等待你补充']
   if(r.status==='done')return ['done','已交付']
   if(r.status==='rejected')return ['stopped','审批被拒绝']
   return ['failed',r.status==='interrupted'?'执行中断':'执行失败']
 }
 
-export function summarizeActivity(rows,workflows,leader){
+export function summarizeActivity(rows,workflows,leader,inbox){
   const items=[]
   const add=(name,state,detail)=>items.push({name,state,detail})
   const active=new Set(rows.filter(r=>r.live).map(r=>r.anchor))
@@ -66,22 +156,46 @@ export function summarizeActivity(rows,workflows,leader){
   else if(leader==='running')add('负责人','running','正在处理')
   if(ready.some(r=>r.held))add('负责人','paused','已暂停汇总')
   if(failed)add('负责人','failed','汇总失败')
-  for(const r of rows)add(r.name||'团队成员',...memberState(r))
+  const liveItems=new Map()
+  for(const r of rows){
+    add(r.name||'团队成员',...memberState(inbox&&r.needsInput?{...r,needsInput:false}:r))
+    if(r.live)liveItems.set(r,items.at(-1))
+  }
   for(const w of workflows){
     if(w.draft)add('多步计划','approval',w.draft+' 步待确认')
-    if(w.state!=='active'||w.mode==='halt')continue
+    if(w.mode==='halt'){add('多步计划','stopped','已停止');continue}
+    if(w.phase&&!w.archived&&!w.draft){
+      const nodes=JSON.parse(w.stages),ids=[...new Set(nodes.map(n=>n[0]))]
+      const stage=nodes.filter(n=>n[0]===w.phase)
+      const step=(ids.indexOf(w.phase)+1)+'/'+ids.length
+      const mark=(state,detail)=>items.push({state,detail,step,name:'整体计划 · '+step})
+      if(!w.following||w.mode==='hold')mark('paused','已暂停')
+      else if(!stage.length)mark('alert','步骤已变化')
+      else if(stage.some(([,s])=>['failed','interrupted','rejected','cancelled'].includes(s)))mark('alert','当前步骤需处理')
+      else if(stage.every(([,s])=>s==='done')){
+        if(!w.accepted)mark('review','核对当前交付')
+        else if(w.state==='done'&&!w.returningStep)mark('archive','最后一步已验收')
+        else mark('advance','等待推进下一步')
+      }else if(!rows.some(r=>r.anchor===w.anchor&&r.live))mark('waiting','等待当前步骤执行')
+      else for(const [r,item] of liveItems)if(r.anchor===w.anchor)item.step=step
+      continue
+    }
+    if(w.state!=='active')continue
     if(w.mode==='hold')add('多步计划','paused','已暂停后续步骤')
     else if(w.remaining>0&&!rows.some(r=>r.anchor===w.anchor&&!r.live&&r.status!=='done'))
       add('多步计划','waiting',w.remaining+' 步等待执行')
   }
-  if(!items.length)return
+  if(!items.length&&!inbox?.pending)return
   items.sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state))
-  const state=items[0].state
-  return {state,count:items.filter(i=>i.state===state).length,total:items.length,
+  const first=items[0]
+  const waiting=inbox?.pending||0
+  const state=waiting&&(!first||first.state==='done')?inbox.kind:first.state
+  return {state,...first?.step?{step:first.step}:{},...waiting?{pending:waiting}:{},
+    count:items.filter(i=>i.state===state).length||waiting,total:items.length,
     done:items.filter(i=>i.state==='done').length,items:items.slice(0,8)}
 }
 
-export function sessionActivity(room,sessions){
+export function sessionActivity(room,sessions,missing){
   need(Array.isArray(sessions)&&sessions.length<=80&&sessions.every(s=>typeof s==='string'&&s.length>0&&s.length<=128),'会话列表无效')
   const entries=[]
   if(!sessions.length||room.closing)return {entries}
@@ -102,8 +216,47 @@ export function sessionActivity(room,sessions){
     }
     const agent=room.ctx.agents?.get?.(session)
     const leader=agent?.status==='running'?(group.dispatch.summarizing(agent.session)?'summary':'running'):null
-    const summary=summarizeActivity(rows,db.all(plans,session,route.team),leader)
+    const workflows=db.all(plans,session,route.team,route.bindingId)
+    const cache=activityCache(room),stored=cache.get(session)
+    const stamp=revision(room,session,route.team,route.bindingId)
+    const inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
+    const summary=summarizeActivity(rows,workflows,leader,inbox)
+    if(inbox?.unavailable&&summary?.state==='done')summary.state='alert'
+    if(!inbox&&missing&&(rows.length||workflows.length||stored)){
+      missing.push({session,stamp})
+      if(summary?.state==='done')summary.state='checking'
+    }
     if(summary)entries.push({session,...summary})
   }
   return {entries}
+}
+
+// A cold list may include rooms that have never been opened in this tab.
+// Materialize only changed snapshots with owner access through the same
+// read-only path as the panel. Do not bind a room or wake a dormant agent.
+const reading=new WeakMap()
+export async function listActivity(room,sessions){
+  const missing=[]
+  const first=sessionActivity(room,sessions,missing)
+  if(!missing.length)return first
+  if(!reading.has(room))reading.set(room,new Map())
+  const loads=reading.get(room),waiting=[]
+  for(const {session,stamp} of missing){
+    if(loads.has(session)){waiting.push(loads.get(session));continue}
+    if(loads.size>=2||room.closing)break
+    const data=activityCache(room)
+    const request=room.sessionInfo(session).then(snapshot=>{
+      if(!snapshot.canPost||snapshot.kind!=='team'||!snapshot.active)
+        data.set(session,{stamp,pending:0})
+    }).catch(()=>{
+      // A failed lookup is not evidence of completion. Avoid starving
+      // other sessions if the host cannot open this one.
+      data.set(session,{stamp,unavailable:true,until:Date.now()+15000})
+    }).finally(()=>loads.delete(session))
+    loads.set(session,request)
+    waiting.push(request)
+  }
+  if(!waiting.length)return first
+  await Promise.all(waiting)
+  return sessionActivity(room,sessions,[])
 }

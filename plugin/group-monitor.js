@@ -4,6 +4,7 @@ import {ExecutionLog} from './execution-log.js'
 import {extendDeadline,markDeadlineProgress} from './deadline.js'
 import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
+import {mainModel} from './group-model.js'
 
 const stale='原群、分支或成员已变化，请回到原群刷新后核对'
 const unsupported='当前 DSH 未提供手动压缩服务，群历史保持不变'
@@ -250,12 +251,14 @@ export class GroupMonitor{
     }
     return roster.map(member=>{
       const actor=snap.agents.find(a=>a.id===member.id)
+      const selected=member.leader?mainModel(this.room,sid,actor):actor
+      const effort=member.leader?selected.reasoningEffort:actor.effort
       let model
-      try{model=route(actor,catalog)}catch(error){if(!(error instanceof Notice))throw error}
-      const available=actor.enabled&&!!model&&(!actor.vision||!!model.image)&&!gate(this.db,snap,actor)
+      try{model=route({...selected,effort},catalog)}catch(error){if(!(error instanceof Notice))throw error}
+      const available=actor.enabled&&!!model&&(!actor.vision||!!model.image)&&!gate(this.db,snap,actor,selected)
       const tools=['read','read_image','glob','grep','write','edit','web_search','web_fetch','pwsh','bash']
-      return {...member,role:short(actor.role,500),duty:short(actor.duty,500),provider:actor.provider,
-        effort:actor.effort||null,enabled:actor.enabled,modelAvailable:!!model,vision:!!model?.image,
+      return {...member,role:short(actor.role,500),duty:short(actor.duty,500),provider:selected.provider,model:selected.model,
+        effort:effort||null,enabled:actor.enabled,modelAvailable:!!model,vision:!!model?.image,
         policy:actor.policy,permittedTools:tools.filter(name=>!veto(actor,name,{})),load:load.get(actor.id),
         assignable:available&&!member.leader&&!veto(snap.agents.find(a=>a.id===snap.leader),'team_dispatch',{}),
         executions:visible.filter(p=>p.member===member.id).map(p=>p.execution),

@@ -7,6 +7,7 @@ import {WorkflowRevisions,joinPhases} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
 import {resolveDispatch} from './team-settings.js'
+import {mainModel} from './group-model.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
 const denied='仅限当前团队已获委派权限的负责人'
@@ -143,6 +144,7 @@ export class GroupWorkflow{
       'CREATE TABLE IF NOT EXISTS group_workflow_wait(workflow TEXT,node TEXT,reason TEXT,PRIMARY KEY(workflow,node));'+
       'CREATE TABLE IF NOT EXISTS group_workflow_basis(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
       'run TEXT NOT NULL REFERENCES team_session_runs(run),stamp TEXT NOT NULL);')
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_progress_mode(session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL)')
     this.replay=new GroupReplay(this)
     this.revisions=new WorkflowRevisions(this,stepSpecs)
     this.turns=new WorkflowTurns(this)
@@ -150,7 +152,10 @@ export class GroupWorkflow{
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
   policy(sid,binding,snap){
-    return resolveDispatch(this,sid,binding,snap).policy
+    const policy=resolveDispatch(this,sid,binding,snap).policy
+    const row=this.db.get('SELECT mode FROM group_progress_mode WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
+    if(row)policy.progress=row.mode
+    return policy
   }
   setPolicy(sid,binding,snap,p){
     const prior=this.policy(sid,binding,snap)
@@ -159,6 +164,9 @@ export class GroupWorkflow{
     this.db.sql('INSERT INTO group_dispatch_options VALUES(?,?,?,?,?,1) ON CONFLICT(session) DO UPDATE SET '+
       'binding=excluded.binding,team=excluded.team,mode=excluded.mode,autoPlan=excluded.autoPlan,revision=revision+1',
       sid,binding,snap.id,p.mode,Number(p.autoPlan===true))
+    // The session preset and the progress selector share the same revision.
+    // A later explicit preset replaces the selector, never a running plan.
+    this.db.sql('DELETE FROM group_progress_mode WHERE session=?',sid)
     audit(this.db,'','用户','修改会话委派设置',sid+' '+p.mode)
     return this.policy(sid,binding,snap)
   }
@@ -181,7 +189,7 @@ export class GroupWorkflow{
     const request=JSON.stringify(['group',anchor,'',actor.id,'skip-'+w.id,0])
     const [receipt]=this.group.dispatch.transaction({sid,binding,anchor,snap,actor},catalog,reserve=>{
       this.group.control.assertDispatch(sid,anchor,null)
-      need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor),'原问题已有分工，请核对调用链')
+      need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor),'原问题已有分工，请核对任务进度')
       w.state='discarded'
       w.draft=[]
       this.save(w)
@@ -322,6 +330,13 @@ export class GroupWorkflow{
       const leader=snap.agents.find(a=>a.id===snap.leader)
       if(!source&&p.op==='settings')return this.setPolicy(sid,binding,snap,p)
       const policy=this.policy(sid,binding,snap)
+      if(!source&&p.op==='progressMode'){
+        need(p.confirmed===true&&['qa','plan'].includes(p.progress),stale)
+        if(p.progress==='qa')need(!this.focus.active(sid),'请先暂停当前计划的步骤归入，已启动的任务会继续执行。')
+        this.setPolicy(sid,binding,snap,{version:p.version,mode:policy.mode,autoPlan:p.progress==='plan'})
+        this.db.sql('INSERT INTO group_progress_mode VALUES(?,?,?,?)',sid,binding,team,p.progress)
+        return this.policy(sid,binding,snap)
+      }
       const now=source?.check()
       if(source){
         need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&now.direct&&!now.notice&&
@@ -348,7 +363,12 @@ export class GroupWorkflow{
       if(!fresh)need(old?.session===sid&&old.team===team&&old.binding===binding&&old.version===p.version&&old.state!=='discarded',stale)
       if(!source&&p.op==='history')return this.revisions.history(old,p.phase)
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
-      if(!source&&['followStep','pauseStep','acceptStep'].includes(p.op))return this.focus.act(old,p,session)
+      if(!source&&['followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
+        need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
+        return this.focus.act(old,p,session)
+      }
+      if(policy.progress==='qa'&&(fresh||p.op==='confirm'))throw new Notice('问答轮次不启动多步计划，请先切换到整体计划。')
+      if(policy.progress==='plan'&&fresh)need(!this.focus.active(sid),'请在当前步骤补充，或编辑已有整体计划。')
       if(!source&&p.op==='applyRevision')return this.revisions.apply(old,p,catalog)
       const anchor=old?.anchor||basis?.anchor||source?.anchor||'w:'+id
       if(fresh){
@@ -382,7 +402,7 @@ export class GroupWorkflow{
         this.verify(w)
         return {id,version:w.version,state:w.state}
       }else{
-        need(!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader),denied)
+        need(!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader,mainModel(this.room,sid,leader)),denied)
         if(old)this.basis(old)
         need(!this.group.control?.isWorkStopped?.(sid,anchor),'本次工作已停止')
         if(p.op==='confirm'){
@@ -418,12 +438,12 @@ export class GroupWorkflow{
         w.state='active'
       }
       this.save(w)
-      const stepwise=(automatic||firstConfirmation)&&this.focus.initial(w,source?undefined:p.stepwise)
+      const stepwise=(automatic||firstConfirmation)&&this.focus.initial(w,policy.progress==='plan'?true:source?undefined:p.stepwise)
       if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
     })
-    if((result.automatic||['confirm','discard','resumePending','rerun','applyRevision'].includes(p.op))&&result.state==='active')await this.wake(sid)
+    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
   limit(w){
@@ -462,7 +482,7 @@ export class GroupWorkflow{
         }
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
-        if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 调用链。请用户在原问题下确认，尚未派发新步骤。'})
+        if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 任务进度。请用户在原问题下确认，尚未派发新步骤。'})
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
         const {mode,autoPlan}=result.policy
@@ -474,7 +494,8 @@ export class GroupWorkflow{
     const current=this.group.current(w.session,w.binding)
     need(current.team===w.team&&this.room.sessions.current(this.room.sessions.binding(w.session)),stale)
     const snap=this.db.snapshot(w.team),leader=snap.agents.find(a=>a.id===snap.leader)
-    need(leader?.enabled&&digest(snap,leader)===w.leader&&!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader),denied)
+    need(leader?.enabled&&digest(snap,leader)===w.leader&&!veto(leader,'team_dispatch',{})&&
+      !gate(this.db,snap,leader,mainModel(this.room,w.session,leader)),denied)
     this.basis(w)
     return snap
   }

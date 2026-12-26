@@ -3,11 +3,13 @@ function GroupRows({sid,root,data}){
   const {header}=useSeats(sid),view=useDisplay43(sid,data)
   const index=view&&teamRounds37(data),round=index?.rounds.get(view.only)
   const only=round&&!round.prompt.deleted?round.anchor:null
+  const original=view?.jump?.original?view.jump.key:null
   const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
   const navigation=(view?.flowBack||preview)&&h(React.Fragment,null,
-    view?.flowBack&&btn('返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
+    record&&!record.deleted&&!preview.loading&&!preview.sidebar&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
+    view?.flowBack&&btn(preview?.loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
     h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
-      onClick:()=>change43(sid,data,{flowBack:null,flowPreview:null,jump:null})},'×'))
+      onClick:()=>change43(sid,data,{flowBack:null,flowNote:null,flowPreview:null,jump:null})},'×'))
   onLayout(()=>{
     const host=root.current?.closest('[data-conversation-content]')
     if(!view||host?.dataset.conversationSession!==sid)return
@@ -15,22 +17,22 @@ function GroupRows({sid,root,data}){
     return ()=>{
       if(view.flowHost!==host)return
       hoverFlowMessage(sid,data,view.hoverRun,false)
-      view.flowHost=null;view.flowBack=null;view.flowPreview=null
+      view.flowHost=null;view.flowBack=null;view.flowPreview=null;view.flowNote=null
     }
   },[sid,root,view])
   onLayout(()=>{
     const host=root.current?.closest('[data-conversation-content]')
-    if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&(only||view.mode!=='detail')&&host?.dataset.conversationSession===sid){
-      try{return watchFilter43(host,sid,data,only,view.mode,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))}
+    if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
+      try{return watchFilter43(host,sid,data,only,original,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))}
       catch{parts.timeline=false}
     }
-  },[sid,root,data,only,view?.mode])
+  },[sid,root,data,only,original])
   onLayout(()=>{
     const host=root.current?.closest('[data-conversation-content]')
     if(view?.jump&&host?.dataset.conversationSession===sid)return jump43(host,sid,data,view.jump)
   },[sid,root,view?.jump])
   useEffect(()=>()=>{
-    if(view){view.only=null;view.jump=null;view.reveal=null;view.folds.clear()}
+    if(view){view.only=null;view.jump=null;view.reveal=null;view.folds.clear();view.openRuns?.clear()}
   },[view])
   useEffect(()=>{
     const host=root.current?.closest('[data-conversation-content]')
@@ -53,10 +55,10 @@ function GroupRows({sid,root,data}){
       h(QaProgressCard,{sid,data,progress:data.qaProgress}),
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
       record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
-        h(React.Fragment,null,span('at9-ell',preview?.loading?'正在加载历史消息…':preview?'原消息已移除或不可用':'已定位主会话消息'),navigation)),
+        h(React.Fragment,null,span('at9-ell',preview?.loading?'正在查找历史消息…':preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),
     view&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
     view&&parallel86(sid,data,index,only),
-    view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
+    view&&h(LeaderRows55,{key:view.scope,sid,root,data,only}),
     only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundTitle86(round)+'」'),
       btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
     targets.map(([id,{seat,anchor}])=>createPortal(anchor?
