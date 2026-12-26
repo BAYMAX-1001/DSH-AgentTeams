@@ -57,17 +57,22 @@ export function requestAcceptance(room,route,actor,text,p,invocation,intent){
   const r=check(),anchor='c:'+commandId
   // A disconnected UI retries the same request with a new host command id.
   // Reuse the first result without opening a second form or storing the text.
-  const key=JSON.stringify([session,requestId]),digest=fingerprint([team,bindingId,actor.id,text])
+  // Match the entire addressed payload, never the classifier's cleaned text.
+  // The local owner's live submit callback still has to redeem the receipt.
+  const quick=invocation.userCommand===true&&route.kind==='team'&&!!p.requestId&&!p.approval&&!p.quote&&!p.image&&!p.file&&
+    intent==='rerun'&&text==='按上次已批准的用例复测'
+  const key=JSON.stringify([session,requestId]),digest=fingerprint([team,bindingId,actor.id,text,quick])
   if(!receipts.has(room))receipts.set(room,new Map())
   const cache=receipts.get(room),old=cache.get(key)
   if(old){
     need(old.digest===digest,'相同的发送编号对应不同内容，请重新点名')
     return old.promise
   }
-  const promise=launchAction(room.browser,r,{op:'launch'},{id:actor.id,anchor,check,
+  const promise=launchAction(room.browser,r,{op:'launch'},{id:actor.id,anchor,check,quick,
     mention:{requestId,requirement:text,intent}}).then(result=>{
     need(result?.action==='choose'&&result.id,'验收资料窗口未能打开，请检查测试与验收设置。')
-    return {team,target:actor.id,name:actor.name,qaAnchor:anchor,qaId:result.id,qaIntent:intent,requestId}
+    return {team,target:actor.id,name:actor.name,qaAnchor:anchor,qaId:result.id,qaIntent:intent,requestId,
+      ...result.qaQuick&&{qaQuick:result.qaQuick}}
   }).catch(error=>{
     cache.delete(key)
     throw error

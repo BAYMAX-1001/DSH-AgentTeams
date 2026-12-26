@@ -12,6 +12,7 @@ import {resourcesFor} from './workspace-resources.js'
 import {fingerprint} from './workspace-knowledge.js'
 import {settingsFor,permissionsOf} from './acceptance-settings.js'
 import {trackQa,dispatchQa,dismissQa,completeQa} from './acceptance-progress.js'
+import {cancelRetest,offerRetest,verifyRetest,claimRetest} from './acceptance-retest.js'
 import {casesMarkdown,designMarkdown} from './browser-design.js'
 
 export const handbook=(()=>{
@@ -30,6 +31,7 @@ export function draftFor(browser,r){
 export function proposalFor(browser,r){
   const key=pending(r),v=browser.proposals?.get(key)
   if(v&&v.expires<Date.now()){v.controller?.abort();browser.proposals.delete(key);return}
+  if(v?.quick&&v.quick.expires<=Date.now())cancelRetest(v)
   if(v?.team===r.team)return v
 }
 function checks(browser,r,state,models,explicit, intent){
@@ -128,7 +130,7 @@ function publishCases(room,r,job){
 
 // Only the local owner endpoint can send a task, start generation or accept a
 // proposal. No tool argument can supply a URL, member, approval or file path.
-export async function launchAction(browser,r,p,asking){
+export async function launchAction(browser,r,p,asking,quick){
   const {room}=browser,key=pending(r)
   const who={session:r.session,bindingId:r.bindingId,team:r.team}
   const current=()=>room.group.current(r.session,r.bindingId)
@@ -157,7 +159,7 @@ export async function launchAction(browser,r,p,asking){
       return {dismissed:true}
     }
     const {sites,summary,services,options,ask,warnings,repo,repos,name,prior,requirement}=proposal
-    return {sites,summary,ask,warnings,repo,repos,name,prior,requirement,intent,settings:proposal.settings,
+    return {sites,summary,ask,warnings,repo,repos,name,prior,requirement,intent,settings:proposal.settings,quickReason:proposal.quickReason,
       repairChoices:proposal.repairChoices,mode:proposal.mode,access:proposal.access,questions:proposal.questions||[],recommended:proposal.recommended,design:proposal.design,
       services:services.map(({id,url,cwd,command,args,source,reason})=>({id,url,cwd,command,source,reason,
         canStart:!casesOnly&&proposal.settings.allowServices&&!!(args.length&&url)})),
@@ -220,17 +222,21 @@ export async function launchAction(browser,r,p,asking){
     }
     const choosing=['chooseProject','designDraft','materialText'].includes(p.op),refreshing=p.op==='refreshProject'
     if((choosing||refreshing)&&!ready)need(false,items.find(i=>i.level==='block')?.detail||'请重新检查项目')
+    // If only the execution prerequisites are missing, still let the owner
+    // inspect the project. No selection or dispatch can bypass readiness.
+    const reviewOnly=asking?.quick&&!ready&&!items.some(i=>i.name==='任务冲突'&&i.level==='block')
     if(asking){
       asking.check()
-      need(ready&&target.id===asking.id,items.find(i=>i.level==='block')?.detail||'请检查所选测试成员及验收权限')
+      need((ready||reviewOnly)&&target?.id===asking.id,items.find(i=>i.level==='block')?.detail||'请检查所选测试成员及验收权限')
     }
-    need(ready&&(choosing||refreshing?proposal&&proposal.id===p.id&&(refreshing||proposal.revision===revision):!proposal&&(asking||revision===p.revision)),
+    need((ready||reviewOnly)&&(choosing||refreshing?proposal&&proposal.id===p.id&&(refreshing||proposal.revision===revision):!proposal&&(asking||revision===p.revision)),
       '启动条件已变化，请重新检查')
+    if(proposal?.quick)cancelRetest(proposal,'已进入手动确认，请核对本次选择。')
     const request=proposal?.id||randomUUID()
     const verify=async()=>{
       const latest=await status()
       const live=inspect(current(),latest,models)
-      need(live.ready&&live.revision===revision&&!browser.closed,'项目或成员状态已变化，请重新检查')
+      need((live.ready||reviewOnly)&&live.revision===revision&&!browser.closed,'项目或成员状态已变化，请重新检查')
     }
     const resources=resourcesFor(room,r)
     if(!choosing){
@@ -252,11 +258,13 @@ export async function launchAction(browser,r,p,asking){
       const id=randomUUID()
       for(const [k,v] of browser.proposals)if(v.expires<Date.now()){v.controller?.abort();browser.proposals.delete(k)}
       proposal?.controller?.abort()
-      browser.proposals.set(key,{...discovery,id,revision,team:r.team,expires:Date.now()+1800000,name:target.name,
+      const next={...discovery,id,revision,team:r.team,expires:Date.now()+1800000,name:target.name,
         repo:local?state.repos.find(x=>x.id===state.repo):null,repos:resources.repos.map(({name,role})=>({name,role})),
         tester:target.id,settings,anchor,mention,repairChoices:settings.autoRepair&&!casesOnly?repairChoices(room,r,target.id):[],
-        requested:!!asking&&!mention,prior,mode:config.mode,access:config.profile.access,requirement:mention?.requirement||''})
-      return {action:'choose',name:target.name,id}
+        requested:!!asking&&!mention,prior,mode:config.mode,access:config.profile.access,requirement:mention?.requirement||''}
+      const qaQuick=asking?.quick&&offerRetest(browser,r,next,state,items.find(i=>i.level==='block')?.detail)
+      browser.proposals.set(key,next)
+      return {action:'choose',name:target.name,id,...qaQuick&&{qaQuick}}
     }
     need(p.confirmed===true&&local,'请先确认本次项目与代码仓库')
     let inputs,files
@@ -264,6 +272,7 @@ export async function launchAction(browser,r,p,asking){
     const autoExecute=!casesOnly&&p.reviewCases===false
     if(autoExecute)need(p.authorizeExecution===true&&!state.foreign,'请明确授权本轮自动执行，跨会话更换授权须人工审核用例')
     if(p.reuse===true){
+      if(quick)await verifyRetest(browser,r,quick,p.hash)
       need(!casesOnly&&action==='execute'&&proposal.prior?.hash===p.hash&&p.hash&&await siteReady(config.url),'原用例或服务已变化，请重新核对项目')
       files=proposal.prior.materials
       await verify()
@@ -355,7 +364,8 @@ export async function launchAction(browser,r,p,asking){
       action='prepare'
     }
     need(proposalFor(browser,r)===proposal,'本次资料确认已过期，请重新启动')
-    current()
+    const liveRoute=current()
+    if(quick)claimRetest(browser,liveRoute,quick,request)
     browser.proposals.delete(key)
     const progress={plan:settings.autoPlan,casesOnly,anchor:proposal.anchor,name:target.name,tester:target.id,requirement:config.requirement}
     if(mention)progress.submission={repo:proposal.repo?.name,files,automaticDesign:!!inputs?.writeDesign}

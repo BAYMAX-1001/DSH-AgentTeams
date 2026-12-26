@@ -18,6 +18,8 @@ export function installAcceptance(room,browser){
     CREATE INDEX IF NOT EXISTS qa_assignments_id ON qa_assignments(id);
     CREATE TABLE IF NOT EXISTS qa_retests(
     session TEXT,binding TEXT,request TEXT,version TEXT,trace TEXT,PRIMARY KEY(session,binding,request));
+    CREATE TABLE IF NOT EXISTS qa_quick_retests(
+    session TEXT,binding TEXT,source TEXT,request TEXT,stamp TEXT,PRIMARY KEY(session,source),UNIQUE(session,binding,request));
     CREATE TABLE IF NOT EXISTS qa_documents(
     id TEXT PRIMARY KEY,scope TEXT,session TEXT,binding TEXT,cases_md TEXT,design_md TEXT);
     CREATE TABLE IF NOT EXISTS qa_deliveries(
@@ -132,6 +134,8 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
   const retry=parent&&db.get(`SELECT q.version,q.trace FROM qa_retests q JOIN team_session_runs s
     ON q.session=s.session AND q.request=s.request WHERE s.run=? AND q.session=? AND q.binding=?`,parent,sid,binding)
   if(retry)need(retry.version===version,'复测授权已变化，请重新选择')
+  const quick=parent&&db.get(`SELECT q.stamp FROM qa_quick_retests q JOIN team_session_runs s
+    ON q.session=s.session AND q.request=s.request WHERE s.run=? AND q.session=? AND q.binding=?`,parent,sid,binding)
   if(st.needsReview){
     need(op==='status','项目资源已变化，请重新生成并确认用例')
     return JSON.stringify({approved:false,next:'请用户重新核对工作区资源，生成并确认用例。'})
@@ -156,7 +160,7 @@ export async function acceptanceAction(group,agent,ctx,args,signal,source){
       need(db.sql("INSERT OR IGNORE INTO qa_assignments VALUES(?,?,?,?,?,?,?,'',?)",...keys,Date.now()).changes,'本分工已发起验收，请查看进度')
       try{
         if(retry)need(st.history[0]?.id===retry.trace&&st.history[0].resumable,'未通过模块已变化，请重新核对复测范围')
-        st=await browser.handle({...who,version,...retry?{op:'resume',id:retry.trace,confirmed:true}:{op:'run'}})
+        st=await browser.handle({...who,version,...retry?{op:'resume',id:retry.trace,confirmed:true}:{op:'run'}},quick?.stamp)
         id=st.progress?.id||browser.jobs.get(key)?.id
         need(id,'未取得执行编号，请先核实执行状态')
         db.sql('UPDATE qa_assignments SET id=? WHERE scope=? AND session=? AND binding=? AND task=? AND anchor=? AND actor=? AND version=?',id,...keys)

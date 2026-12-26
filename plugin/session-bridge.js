@@ -396,14 +396,14 @@ export class SessionBridge {
     const definition={
       name:commandName,description:'在团队群内点名成员，并行处理或按顺序接力。',
       input:{hint:'@成员 具体要求，然后 @另一位成员 接着处理',attachments:true},
-      handler:async({agent:sender,rawInput,commandId,attachments=[],signal})=>{
+      handler:async({agent:sender,rawInput,commandId,attachments=[],signal,source})=>{
         try{
           need(sender===agent&&sender.session===session&&!this.room.closing,denied)
           signal?.throwIfAborted()
           const value=field(rawInput,20000)
           const p=value.startsWith('{')?JSON.parse(value):{text:value}
           need(p&&typeof p.text==='string'&&!p.mode,'请用 @ 点名一位团队成员')
-          const result=await this.post(session.id,p,{team,commandId,attachments,signal})
+          const result=await this.post(session.id,p,{team,commandId,attachments,signal,userCommand:!source||source.kind==='user'})
           // Only DSH-admitted references belong in the command receipt, never image bytes.
           const pictures=attachments.filter(a=>a.type==='image').map(a=>a.attachment)
           return {kind:'success',text:JSON.stringify(pictures.length?{...result,pictures}:result)}

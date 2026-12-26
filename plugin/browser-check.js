@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto'
 import {testerAuthorized} from './acceptance-agent.js'
 import {limitSuite,permissionsOf,approvalFor,permitsApproval} from './acceptance-settings.js'
-import {launchAction} from './acceptance-launch.js'
+import {launchAction,proposalFor} from './acceptance-launch.js'
+import {redeemRetest,retestStamp} from './acceptance-retest.js'
 import {runQa,qaSubmission} from './acceptance-progress.js'
 import {stopServices,serviceKey} from './acceptance-services.js'
 import {readFile} from 'node:fs/promises'
@@ -125,10 +126,11 @@ export class BrowserChecks{
     const r=this.room.workspace.route(p.session)
     return !this.closed&&this.project(key)?.version===p.version&&active(r,key)&&(!p.bindingId||r.bindingId===p.bindingId)
   }
-  async handle(p){
+  async handle(p,stamp){
     const r=await this.room.workspace.checkSource(p.session),key=keyOf(r)
     need(active(r,key)&&r.bindingId===p.bindingId&&r.team===p.team,'请从当前团队主会话打开浏览器验收')
     if(p.op==='submission')return qaSubmission(this,r,p)
+    if(p.op==='quickRetest')return redeemRetest(proposalFor(this,r),p,(choice,quick)=>launchAction(this,r,choice,undefined,quick))
     if(['readiness','launch','finishCases','acceptDraft','reviseDraft','restoreDraft','dismissDraft','discovery','refreshProject','designDraft','designState','materialText','chooseProject','dismissProject','stopServices'].includes(p.op))return launchAction(this,r,p)
     const old=this.project(key),job=this.jobs.get(key)
     const foreign=old&&(old.session!==r.session||old.bindingId&&old.bindingId!==r.bindingId)
@@ -236,7 +238,8 @@ export class BrowserChecks{
         const selection=locations(this.room,r,old)
         need(selection.repo===selection.approvedRepo,'当前仓库与原验收授权不同，请先重新确认用例')
         const retry=p.op==='resume'?traceDetail(this.db,key,r,p,job,old):undefined
-        this.startJob(key,old,r,'手动','',retry)
+        if(stamp)need(retestStamp(this.room,r,old)===stamp,'复测授权或项目已变化，请重新确认')
+        this.startJob(key,old,r,'手动','',retry,stamp)
       }
     }
     const live=this.project(key),outside=live&&(live.session!==r.session||live.bindingId&&live.bindingId!==r.bindingId)
@@ -305,13 +308,13 @@ export class BrowserChecks{
       return res.ok
     }catch{return false}
   }
-  startJob(key,project,r,reason,day='',retry){
+  startJob(key,project,r,reason,day='',retry,stamp){
     need(testerAuthorized(this.room,r,project),'测试智能体已变更或授权失效，请重新核对用例与执行成员')
     const current=this.project(key)
     need(!current?.barrier&&current?.version===project.version&&!this.jobs.has(key)&&current.session===r.session&&
       this.current(key,project)&&
       (reason==='手动'||!current.paused),'配置已变化或验收暂停，请检查本轮数据')
-    const job={id:randomUUID(),status:'核对项目与用例',ctrl:new AbortController(),retry}
+    const job={id:randomUUID(),status:'核对项目与用例',ctrl:new AbortController(),retry,stamp}
     this.jobs.set(key,job);this.stable.delete(key)
     job.done=this.perform(key,project,r,job,reason,day).catch(e=>{
       this.stable.set(key,{text:note(e)})
@@ -338,7 +341,8 @@ export class BrowserChecks{
     const run={id:job.id,started:new Date().toISOString(),mode:config.mode,url:config.url,reason,rounds:[],note:'',status:'未通过',
       session,bindingId:r.bindingId,workspaceId:r.workspaceId,sourceId:job.retry?.id,selected:job.retry?.roots}
     const trace=job.trace=new BrowserTrace(this.db,key,run,project.version)
-    const valid=()=>this.current(key,project)&&testerAuthorized(this.room,r,project)
+    const valid=()=>this.current(key,project)&&testerAuthorized(this.room,r,project)&&
+      (!job.stamp||retestStamp(this.room,this.room.workspace.route(session),project)===job.stamp)
     const check=()=>{signal.throwIfAborted();need(valid(),'授权或原团队会话已变化，停止验收')}
     let scan=await scanApproved(this.room,r,project,project.baseline)
     check()
@@ -366,7 +370,8 @@ export class BrowserChecks{
         const round={tag:executionTag(),items:[],hash:scan.plan.hash,developmentRun:target,plan:scan.plan}
         run.rounds.push(round)
         if(permissions.allowReports)await writePlan(this.db.base,run,i)
-        if(scan.plan.review||job.retry&&job.retry.hash!==scan.plan.hash||contracts(scan.plan.design).some(k=>!project.contracts.includes(k))){
+        if(scan.plan.review||job.stamp&&scan.plan.hash!==project.approved.hash||
+          job.retry&&job.retry.hash!==scan.plan.hash||contracts(scan.plan.design).some(k=>!project.contracts.includes(k))){
           run.note='接口范围或已选仓库资料已变化，请重新生成并确认用例'
           run.review=true;break
         }
