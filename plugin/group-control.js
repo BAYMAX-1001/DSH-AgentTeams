@@ -129,7 +129,7 @@ export class GroupControl{
   }
   // A crashed prompt may already have called tools. Seal the old attempt and
   // require a user decision instead of resending an unacknowledged request.
-  recover(id,run){
+  recover(id,run,blocked='receipt'){
     if(!this.owns(run))return false
     this.db.tx(()=>{
       const now=Date.now(),reason='上次执行中断，未自动重发。请检查成员会话、工具记录和文件。'
@@ -138,6 +138,7 @@ export class GroupControl{
       this.db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND state IN ('running','stopping')",now,run)
       this.db.sql('UPDATE work_times SET ended=?,error=? WHERE run=? AND ended IS NULL',now,reason,run)
       this.db.sql('UPDATE group_controls SET paused=0,revision=revision+1 WHERE run=?',run)
+        try{this.room.group.monitor?.log?.interrupted(run,blocked)}catch{} // logging must not hold a lost turn open
       this.db.log(id,{kind:'notice',run,text:reason})
       audit(this.db,id,'调度器','群聊成员等待核对',reason)
     })

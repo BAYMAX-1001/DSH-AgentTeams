@@ -4,6 +4,9 @@
 .at55-log:is([data-level=warning],[data-level=danger]){border-inline-start:3px solid var(--tone);border-radius:7px;padding:6px 10px;background:color-mix(in srgb,var(--tone) 7%,transparent);margin-block:4px}
 .at55-head,.at55-times{display:flex;gap:2px 11px;align-items:baseline;flex-wrap:wrap}
 .at55-head strong{color:var(--tone);font-weight:600}
+.at84-checkpoint{margin-block:5px;padding-block:5px;border-block:1px solid color-mix(in srgb,currentColor 14%,transparent);font-size:12.5px;line-height:1.65;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.at84-checkpoint .at55-times{color:inherit;font-size:inherit}
+.at84-checkpoint b{font-weight:600}
 .at9 .at55-log .at9-link{padding:2px 0;font-size:12.5px}
 .at9 .at55-log .at9-link:hover{text-decoration:underline;text-underline-offset:3px}
 .at55-head .ico{width:13px;height:13px}

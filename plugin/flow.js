@@ -2,7 +2,7 @@ import {TeamQueue} from './team-queue.js'
 import {replyGuidance} from './reply-guidance.js'
 import {NativeProjects} from './native.js'
 import {LiveWork} from './live.js'
-import {mayContinue,mayInspect,resumeReason} from './group-resume.js'
+import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {normalizeScopes} from './control.js'
@@ -196,10 +196,11 @@ export class Flow {
       const control=this.team?.group?.control
       if(control?.owns(run)){
         // Never issue a normal request to a runtime without read-only recovery.
-        if(typeof this.runtime.inspectRequest==='function'&&mayInspect(control,id,run)){
-          try{this.resume(id,true,run);continue}catch{}
+        let blocked=typeof this.runtime.inspectRequest==='function'?inspectionBlocker(control,id,run):'receipt'
+        if(blocked===null){
+          try{this.resume(id,true,run);continue}catch{blocked='evidence'}
         }
-        control.recover(id,run)
+        control.recover(id,run,blocked)
         continue
       }
       try{this.resume(id,true)}
@@ -390,20 +391,25 @@ export class Flow {
           // Explicit assignment limits and independently configured steps win.
           autoSteps:groupControl&&limits.timeout===900&&!limits.totalTimeout?2:0,
           hardUntil:groupControl&&limits.totalTimeout?this.team.group.monitor?.log?.read(run)?.hardUntil:0,
-          signal:stepSignal,observe:groupControl?event=>this.team.group.monitor?.deadline?.(event):null,
+          signal:stepSignal,observe:groupControl?event=>this.team.group.monitor?.deadline?.({
+            ...event,retryLimit:retryLimit(snap,a)
+          }):null,
           slow:()=>{
             once('提醒-'+slot+'-'+attempt,{kind:'notice',text:a.name+' 执行较久，请检查原会话是否在等待工具审批。'})
             this.notify(id,run,'slow-'+slot+'-'+attempt)
           }})
         const timer=deadline.signal
+        let denied
         try{
           timer.throwIfAborted()
           if(resume)deadline.emit('resuming',{reason:resume.reason,previousRequest:resume.requestId})
+          else if(inspect)deadline.emit('inspecting')
           const checkResume=()=>{
             stepSignal.throwIfAborted()
             deadline.check()
             timer.throwIfAborted()
-            need(mayContinue(groupControl,task,a,{request,attempt:attempt-1},resume),'续跑条件已变化，请核对原会话')
+            denied=resumeBlocker(groupControl,task,a,{request,attempt:attempt-1},resume)
+            need(denied===null,'续跑条件已变化，请核对原会话')
           }
           const recovery=groupControl?{timer,resume,checkResume,deadline}:{}
           const callSignal=AbortSignal.any([stepSignal,timer])
@@ -414,6 +420,10 @@ export class Flow {
           deadline.check()
           timer.throwIfAborted()
           db.tx(()=>{
+            if(inspect&&!resume){
+              denied=collectionBlocker(groupControl,task,a,{request,attempt},reply.sessionId)
+              need(denied===null,'恢复期间任务或授权已变化，请核对原会话')
+            }
             need(db.sql("UPDATE stages SET state='done',result=?,ts=? WHERE run=? AND slot=? AND agent=? AND request=? AND state='running' "+
               "AND EXISTS(SELECT 1 FROM threads WHERE id=? AND run=? AND status='running')",
               reply.text,Date.now(),run,slot,a.id,request,id,run).changes,'原执行已结束，已忽略迟到回复')
@@ -424,19 +434,27 @@ export class Flow {
             if(!hide&&group)this.team.group.media.deliver(task,a,reply.text)
             audit(db,id,a.name,'完成步骤',phase+' · '+(Date.now()-start)+' ms',run+'-'+slot)
           })
-          deadline.emit('finished')
+          deadline.emit('finished',{collected:inspect&&!resume})
           return reply.text
         }catch(e){
           if(stepSignal.aborted&&!this.closing)deadline.emit('cancelled')
           if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
           deadline.check()
           deadline.stop()
-          if(groupControl&&!stepSignal.aborted&&deadline.remaining()>0&&e?.resume?.requestId===request&&
-            mayContinue(groupControl,task,a,{attempt,request},e.resume)){
+          const check=()=>{
+            if(deadline.remaining()<=0)return 'total'
+            if(denied)return denied
+            if(e?.resume?.requestId!==request)return e?.readChanged?'readChanged':'evidence'
+            return resumeBlocker(groupControl,task,a,{attempt,request},e.resume)
+          }
+          let blocked=groupControl&&!stepSignal.aborted?check():'held'
+          if(blocked===null){
+            deadline.emit('checkpoint',{reason:e.resume.reason,steps:e.resume.steps,reads:e.resume.tools})
             await delay(Math.min(deadline.remaining(),1000*2**(attempt-1)),null,{signal:stepSignal}).catch(()=>{})
             if(stepSignal.aborted&&!this.closing)deadline.emit('cancelled')
             if(this.closing||stepSignal.aborted&&!signal.aborted)throw e
-            if(!stepSignal.aborted&&deadline.remaining()>0&&mayContinue(groupControl,task,a,{attempt,request},e.resume)){
+            blocked=stepSignal.aborted?'held':check()
+            if(blocked===null){
               resume=e.resume
               request=randomUUID()
               continue
@@ -450,7 +468,7 @@ export class Flow {
           stepSignal.throwIfAborted()
           if(groupControl){
             const tools=db.all('SELECT DISTINCT state,name FROM workspace_tool_events WHERE run=?',run)
-            deadline.emit('failed',{unconfirmed:tools.some(x=>x.state!=='done'),sideEffects:tools.some(x=>!resumeReadOnly(x.name))})
+            deadline.emit('failed',{blocked,unconfirmed:tools.some(x=>x.state!=='done'),sideEffects:tools.some(x=>!resumeReadOnly(x.name))})
           }
           if(timer.aborted)throw new Notice(a.name+' '+timeoutMessage+'，已暂停，请确认原会话后按需恢复。')
           if(groupControl||!e.transient||retry>=Math.min(snap.retries??1,cfg.retries??1))throw e

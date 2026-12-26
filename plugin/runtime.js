@@ -12,6 +12,12 @@ import {continuation,deadlineMarker,latestDelivery,resumeReceipt} from './resume
 const stale='无法确认原成员会话及中断回执，请核对原会话'
 const idle=agent=>agent.status==='idle'&&agent.inbox?.nextTurn?.length===0&&agent.inbox?.nextStep?.length===0
 
+function verifyReads(db,task,events){
+  const root=db.base&&join(db.base,'workspaces','teams',task.snap.id,task.id)
+  if(!unchangedReads(db,task.run,root,events,fileVeto))
+    throw Object.assign(new Notice('已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。'),{readChanged:true})
+}
+
 // A recovered branch may have a new, unrelated turn. Never cancel it merely
 // because a previous request happened to use the same DSH session.
 function ownsTurn(agent,request){
@@ -174,9 +180,7 @@ export class DshRuntime {
             typeof agent.followup==='function'&&typeof meta.checkResume==='function',stale)
           const why=gate(this.db,task.snap,a)
           need(!why,why)
-          const root=this.db.base&&join(this.db.base,'workspaces','teams',task.snap.id,task.id)
-          need(unchangedReads(this.db,task.run,root,agent.session.snapshotEvents(),fileVeto),
-            '已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。')
+          verifyReads(this.db,task,agent.session.snapshotEvents())
           const check=meta.checkResume()
           need((check===undefined||check===true)&&idle(agent)&&agent.session.seq===start&&
             this.ctx.agents?.get?.(sessionId)===agent&&
@@ -228,9 +232,9 @@ export class DshRuntime {
           const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut})
           if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT')){
             if(task.groupControl){
-              const root=this.db.base&&join(this.db.base,'workspaces','teams',task.snap.id,task.id)
-              need(unchangedReads(this.db,task.run,root,events,fileVeto),
-                '已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。')
+              // Accounting above is per RPC. Read proofs cover the entire
+              // assignment, including earlier turns before this follow-up.
+              verifyReads(this.db,task,resume?agent.session.snapshotEvents():events)
             }
             err.resume=proof
           }

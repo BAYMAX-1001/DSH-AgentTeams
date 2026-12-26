@@ -1,4 +1,5 @@
 import {currentDeadline} from './deadline.js'
+import {resumeReason} from './group-resume.js'
 
 // Replayable owner-facing diagnostics. Never store arguments, source text,
 // assistant content, raw errors or identifiers supplied by a model.
@@ -11,6 +12,22 @@ const tools=new Map(Object.entries({
 }))
 const operation=name=>tools.get(name)||(/^browser[_-]/.test(name)?'浏览器操作':'调用工具')
 const reasons={idle:'无进展超时',total:'分工总时限已到',step:'单步超时'}
+const blockers={
+  disabled:'团队或成员已关闭重试。请先核对原会话和已有成果。',
+  exhausted:'自动续跑次数已用完。请核对原会话，只安排剩余工作。',
+  total:'分工总时限已到。请核对已有交付，再安排剩余工作。',
+  approval:'仍有审批待处理。请查看原审批卡。',
+  held:'分工已暂停或停止。请在原任务核对执行状态。',
+  scope:'该分工不适用原会话续跑。请回到所属任务查看安排。',
+  identity:'成员、授权或会话无法确认。请检查当前团队配置和原分支。',
+  input:'原任务内容需要人工核对。请检查原问题和验收要求。',
+  handoff:'已有补充、交接或关联分工。请核对最新要求和成员进度。',
+  receipt:'缺少匹配的接单回执。请打开原会话，确认是否已执行。',
+  unconfirmed:'有工具缺少成功回执，请先核对结果，避免重复执行。',
+  sideEffects:'已有非只读操作。请核对写入、命令或外发结果，避免重复执行。',
+  readChanged:'文件版本待核对。请比对原会话的读取记录和当前文件。',
+  evidence:'无法确认安全的续跑条件。请检查原会话的结束原因和工具回执。'
+}
 const terminal=new Set(['finished','failed','cancelled'])
 const cap=64
 const traces=new WeakMap()
@@ -20,7 +37,7 @@ function append(log,at,label,detail='',level='info'){
   log.events.push({at,label,detail,level,attempt:log.attempt})
   if(log.events.length>cap){
     // Retain prior attempt boundaries ahead of routine intermediate activity.
-    const drop=log.events.findIndex((e,i)=>i>0&&e.level==='info'&&e.label!=='开始计时')
+    const drop=log.events.findIndex((e,i)=>i>0&&e.level==='info'&&!['开始计时','已核对检查点'].includes(e.label))
     log.events.splice(drop>0&&drop<cap?drop:1,1)
     log.truncated=true
   }
@@ -28,7 +45,10 @@ function append(log,at,label,detail='',level='info'){
 function activity(log,at,label,detail='',progress=false,success=false){
   if(log.expired||log.end)return
   if(progress)log.lastProgressAt=at
-  if(success)log.lastSuccess=detail||label
+  if(success){
+    log.lastSuccess=detail||label
+    log.lastSuccessAt=at
+  }
   log.waiting=label
   append(log,at,label,detail)
 }
@@ -42,26 +62,31 @@ function display(log,execution){
   const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
     level:'info',title:'执行日志',detail:pending(log),advice:'',
     autoExtensions:log.autoExtensions||0,manualMinutes:log.manualMinutes||0}
+  if(log.checkpoint)out.checkpoint={...log.checkpoint,lastSuccessAt:log.lastSuccessAt,
+    phase:log.end==='finished'?'已收到交付':log.atTimeout||pending(log)}
   if(execution.delivered||log.end==='finished'){
     const recovered=log.retried
-    return {...out,level:recovered?'recovered':'info',title:recovered?'续跑已恢复':'已完成',detail:'已收到成员交付。'}
+    return {...out,level:recovered?'recovered':'info',title:recovered?'续跑已恢复':'已完成',
+      detail:log.collected?'已从原会话取回交付，没有再次发出请求。':'已收到成员交付。'}
   }
   if(log.end==='cancelled'||['stopped','replaced'].includes(execution.state))
     return {...out,title:'已停止原分工',detail:'请核对停止前已执行的操作。'}
   if((log.end==='failed'||log.expired)&&(log.unconfirmed||log.risky||Object.keys(log.tools||{}).length))
     out.checkResults=true
+  const blocked=log.checkpoint?.blocked
+  const advice=blocked&&Object.hasOwn(blockers,blocked)?'未自动续跑。'+blockers[blocked]:''
   if(log.expired){
     const title=reasons[log.expired]||'已超时'
     const detail='超时前记录为「'+log.atTimeout+'」。'+
       (log.lastProgressAt?'距上次确认进展 '+timeLabel(Math.max(0,log.expiredAt-log.lastProgressAt))+'。':'')
-    return {...out,level:'danger',title,detail,advice:log.end==='failed'?
+    return {...out,level:'danger',title,detail,advice:advice||(log.end==='failed'?
       (log.unconfirmed?'未自动续跑。有工具缺少成功回执，请先核对结果，避免重复执行。':
        log.risky?'未自动续跑。已有写入、命令或外部操作，请先核对结果，避免重复执行。':
        '未自动续跑。请检查原会话、剩余时限和重试次数，再决定是否重试或改派。'):
-      '已请求中止，正在核对执行回执。请勿重复提交。'}
+      '已请求中止，正在核对执行回执。请勿重复提交。')}
   }
   if(log.end==='failed'||['failed','interrupted'].includes(execution.state))
-    return {...out,level:'danger',title:execution.label||'执行中断',detail:execution.reason||out.detail,advice:'请先核对原会话中的执行结果。'}
+    return {...out,level:'danger',title:execution.label||'执行中断',detail:execution.reason||out.detail,advice:advice||'请先核对原会话中的执行结果。'}
   if(execution.approval)return {...out,level:'warning',title:execution.approval,detail:'请查看原审批请求。'}
   if(log.warning){
     return {...out,level:'warning',title:log.warning===90?'即将达到时限':'执行较久',
@@ -87,6 +112,10 @@ export class ExecutionLog{
     traces.set(db,this)
   }
   close(){if(traces.get(this.db)===this)traces.delete(this.db)}
+  interrupted(run,blocked){
+    const row=this.db.get('SELECT request FROM group_execution_logs WHERE run=?',run)
+    if(row)this.deadline({run,request:row.request,kind:'failed',blocked})
+  }
   read(run,request){
     const row=this.db.get('SELECT request,data FROM group_execution_logs WHERE run=?',run)
     if(row&&(!request||row.request===request))return JSON.parse(row.data)
@@ -126,19 +155,39 @@ export class ExecutionLog{
       if(!stage||log&&this.read(run,request))return
       log={events:log?.events||[],truncated:!!log?.truncated,attempt:e.attempt,tools:{},
         startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
-        lastSuccess:log?.lastSuccess||null,retried:!!log?.retried,hardUntil:log?.hardUntil||0}
+        lastSuccess:log?.lastSuccess||null,lastSuccessAt:log?.lastSuccessAt,
+        checkpoint:{completedTools:log?.checkpoint?.completedTools||0,verified:log?.checkpoint?.verified,
+          remaining:Number.isInteger(e.retryLimit)?Math.max(0,e.retryLimit-e.attempt+1):null},
+        retried:!!log?.retried,hardUntil:log?.hardUntil||0}
       append(log,at,'开始计时','单步 '+e.timeout+' 秒'+(e.idleTimeout?' · 无进展 '+e.idleTimeout+' 秒':'')+
         (e.totalTimeout?' · 总时限 '+e.totalTimeout+' 秒':''))
     }else{
       if(!log||log.end)return
+      log.checkpoint??={remaining:null}
+      // A crash can separate the tool receipt from its optional log hook.
+      // Reconcile with the ledger at boundaries, never per streamed token.
+      if(terminal.has(kind)||kind==='checkpoint'||kind==='inspecting')
+        log.checkpoint.completedTools=this.db.get("SELECT count(*) n FROM workspace_tool_events WHERE run=? AND state='done'",run).n
       if(e.deadline)log.deadlineAt=e.deadline
       if(e.lastProgress>log.startedAt)log.lastProgressAt=Math.max(log.lastProgressAt||0,e.lastProgress)
       if(terminal.has(kind)){
         log.end=kind
         if(e.sideEffects)log.risky=true
         if(e.unconfirmed)log.unconfirmed=true
+        if(kind==='failed'){
+          const blocked=log.unconfirmed?'unconfirmed':log.risky?'sideEffects':e.blocked
+          log.checkpoint.blocked=Object.hasOwn(blockers,blocked)?blocked:'evidence'
+        }
+        if(e.collected)log.collected=true
         append(log,at,{finished:'收到交付',failed:'执行结束，未完成',cancelled:'本次已停止'}[kind],
-          log.expired&&kind==='failed'?'未自动续跑，请核对原会话。':'',kind==='failed'?'danger':'info')
+          kind==='failed'?'未自动续跑。'+blockers[log.checkpoint.blocked]:e.collected?'已取回原会话交付，没有重发。':'',kind==='failed'?'danger':'info')
+      }else if(kind==='inspecting'){
+        append(log,at,'服务恢复','正在原会话只读核对上次请求。')
+      }else if(kind==='checkpoint'){
+        const reason=resumeReason(e.reason)
+        if(!reason||!Number.isSafeInteger(e.steps)||!Number.isSafeInteger(e.reads))return
+        log.checkpoint.verified={at,reason,steps:e.steps,reads:e.reads}
+        append(log,at,'已核对检查点',reason+' · 本轮 '+e.steps+' 步 · '+e.reads+' 次只读操作')
       }else if(kind==='resuming'){
         log.retried=log.resuming=true
         append(log,at,'自动续跑','沿用原成员会话，重新核对任务授权。','warning')
@@ -182,6 +231,7 @@ export class ExecutionLog{
     else{
       delete log.tools[id]
       if(state==='done'){
+        if(log.checkpoint)log.checkpoint.completedTools=(log.checkpoint.completedTools||0)+1
         activity(log,at,'操作完成',label,useful,true)
         log.waiting='上一步操作已完成，等待下一步'
       }else activity(log,at,'操作未成功',label)

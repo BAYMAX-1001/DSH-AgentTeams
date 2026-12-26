@@ -21,7 +21,8 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         open?'收起日志':'执行日志',glyph(open?'down':'chev')),
       locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
     (open||chat&&alert)&&detail&&detail!==title&&box('at55-detail',detail),
-    (open||chat&&!inCard&&tone==='danger')&&last&&box('at55-success','最后成功 · '+last),
+    (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
+    m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
     (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
     !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
     open&&h(React.Fragment,null,
@@ -39,6 +40,17 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         m.truncated&&box('at55-note','更早的事件已省略。')):
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
+}
+function workerCheckpoint(m){
+  const {phase,completedTools,remaining,lastSuccessAt,verified}=m.checkpoint
+  const when=t=>Number.isFinite(t)&&t>0?format(t):''
+  return h('div',{className:'at84-checkpoint','aria-label':'执行检查点'},
+    box('at55-times',h('b',null,'执行检查点'),
+      phase&&phase!==m.detail&&span('',phase),
+      Number.isSafeInteger(completedTools)&&span('','工具成功 '+completedTools+' 次'),
+      Number.isSafeInteger(remaining)&&span('','续跑额度剩余 '+remaining+' 次')),
+    m.lastSuccess&&box('','最后成功 · '+m.lastSuccess+(when(lastSuccessAt)?' · '+when(lastSuccessAt):'')),
+    verified&&box('','上次核对 · '+when(verified.at)+' · '+verified.reason+' · 该轮 '+verified.steps+' 步，'+verified.reads+' 次只读操作'))
 }
 // A run can serve several requests. Only the current server-issued
 // request may be extended, even if a different request has the same run.
