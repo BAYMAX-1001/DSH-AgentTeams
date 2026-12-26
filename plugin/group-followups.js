@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
-import {cycleIntent,cyclePlan,nextStep,diagnosis} from './leader-cycle.js'
+import {cycleIntent,cyclePlan,explicitRepair,nextStep,diagnosis} from './leader-cycle.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
@@ -24,16 +24,18 @@ export function followIntent(raw){
   // Only a complete imperative suffix grants a second hand-off. Do not
   // interpret a question, arbitrary assignee, or quoted example as approval.
   const regression=/(?:修复|修好)(?:完成)?(?:后)?(?:并|然后|再|接着|并且)(?:交给|让|请|委派|安排|由)(?:测试工程师|测试智能体|测试成员)(?:进行|做|执行|跑一轮|跑)?回归(?:测试|验证)?$/u
-  const separate=regression.test(compact)
+  const explicit=explicitRepair(clauses[0])
+  const separate=regression.test(compact)||!!explicit?.regression
   const command=separate?compact.replace(regression,'修复'):compact
-  const stop=/(?:别|不必|不用|不要|无需|取消|暂停|撤销|停止|先不|暂不|等我|确认后|先问我|先确认|禁止|只查|只排查|只分析|不允许|不修)/
+  const stop=/(?:别|不必|不用|不要|无需|取消|暂停|撤销|撤回|停止|先不|暂不|等我|确认后|先问我|先确认|禁止|只查|只排查|只分析|不允许|不修|不改)/
   const repair=/^(?:请)?(?:你)?(?:等(?:你|他|她|成员)?|待)?(?:查到|查明|查清楚?|排查完(?:成)?|查完|定位(?:到)?|找到|确认|弄清|分析完(?:成)?)(?:了)?(?:对应的?|具体的?|这个|该|上述|相关的?)?(?:问题|原因|根因|异常|故障|问题原因|问题的原因)?(?:了)?(?:(?:之|以)?后|就)(?:请|就|你|再|直接|立即|马上|自动|帮我|去)*(?:(?:启动|进入|开启|执行|走|运行|开始)(?:自动)?修复(?:工作流|流程)(?:去修复)?|(?:开始|进行)?修复?(?:该问题|这个问题|它|一下)?|修好(?:它)?)$/u
   const question=s=>/^(?:顺便|同时|也请|再确认|还有|另外还|查(?:到|完|明).{0,12}后.{0,4}顺便)/.test(s)&&
     /[？?]|吗$|是否|有没有|受不受|告诉我|影响范围|哪些|多少|什么|怎么|为什么/.test(s)
   let kind
-  if(stop.test(text)&&/(?:修复|改代码|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|取消刚才的指令|回归测试|回归验证|后续回归|自动接续|^(?:暂停|取消|停止|撤销)(?:后续|执行|任务|分工|接续)?[。！!]?$)/.test(text))
-    kind=/(?:取消|撤销|不用|停止|无需|不必)/.test(text)?'cancel':'hold'
-  else if(repair.test(command)&&clauses.slice(1).every(question)&&!sensitive.test(text)&&!stop.test(text))kind='repair'
+  if(stop.test(text)&&/(?:修复|改代码|改好|自动修|修了|修一下|动代码|修好|只查|只排查|只分析|别修|不修|别改|不改|取消刚才的指令|回归测试|回归验证|后续回归|自动接续|^(?:暂停|取消|停止|撤销|撤回)(?:后续|执行|任务|分工|接续)?[。！!]?$)/.test(text))
+    kind=/(?:取消|撤销|撤回|不用|停止|无需|不必)/.test(text)?'cancel':'hold'
+  else if((repair.test(command)||explicit)&&clauses.slice(1).every(question)&&
+    !sensitive.test(text)&&!stop.test(text)&&!/[“”「」‘’"'〈〉《》\x60]|示例|举例|比如|假设|引用|讨论|是否修复|能否修复|[勿禁]|仅分析|只读|等确认|不许|不可|不得|不能改|不要改/.test(text))kind='repair'
   else if(/^(?:排查时|查的时候|排查的时候|补充要求[：:]|重点(?:查|检查|排查|看)|排查重点)/.test(text)&&!sensitive.test(text))kind='note'
   else if(question(text)||/^(?:追问[：:]|再问一下|这个问题|刚才那个问题|上面那个问题|查到后|查完后|排查完后|查明后|定位后)/.test(text))kind='question'
   else if(pin)kind=/[？?]|吗$|是否|有没有|为什么|怎么|哪些|多少|什么|修复/.test(text)||sensitive.test(text)?'question':'note'
@@ -71,6 +73,7 @@ export class GroupFollowups{
   stage(from,tasks,intent){
     const {sid,binding,snap,anchor}=from
     if(!intent)return
+    need(!this.group.intents?.cancelled(sid,binding,anchor),'这条指令已撤回，请等待新的用户要求。')
     const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
     if(!autoPlan)return
     need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
@@ -112,6 +115,7 @@ export class GroupFollowups{
     return {sid,binding,source,choices:intent.pin?matches:choices,anchor,kind:intent.kind,digest:hash(text),regressionOnly:intent.regressionOnly}
   }
   claim(session,m){
+    this.group.intents?.claim(session,m,requestOf(m))
     const row=this.prepare(session,m)
     if(row)this.claims.set(session,row)
     else this.claims.delete(session)
@@ -130,15 +134,19 @@ export class GroupFollowups{
   }
   observe(session,m){
     const row=this.claims.get(session)
-    if(!row||row.source!=='u:'+m?.id||m.source?.kind!=='user'||hash(textOf(m))!==row.digest)return
+    if(!row||row.source!=='u:'+m?.id||m.source?.kind!=='user'||hash(textOf(m))!==row.digest)
+      return this.group.intents?.observe(session,m)
     const {sid,binding,anchor,choices,kind,source,digest}=row
+    if(this.group.intents?.cancelled(sid,binding,source))return
     if(!this.db.sql('INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
       sid,binding,source,digest,kind,anchor,JSON.stringify(choices),anchor?'pending':'choose').changes)return
     this.attach(session,row,m)
+    this.group.intents?.observe(session,m)
   }
   flush(session){
     const row=this.claims.get(session)
     if(row)this.observe(session,session.snapshotEvents().findLast(e=>human(e)&&'u:'+e.data.id===row.source)?.data)
+    this.group.intents?.flush(session)
     this.claims.delete(session)
   }
   reserved(sid,binding,source){
@@ -189,7 +197,8 @@ export class GroupFollowups{
   }
   current(sid,binding,anchor,events){
     const inputs=humanInputs(events)
-    return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)).map(r=>{
+    return this.rows(sid,binding,anchor).filter(r=>r.state==='pending'&&this.valid(r,inputs)&&
+      (r.kind!=='repair'||intentOf(r,inputs.get(r.source))?.kind==='repair')).map(r=>{
       const text=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
       return {source:r.source,kind:r.kind,text,question:intent?.question||undefined,regression:intent?.regression,
         ...intent?.regression&&this.regressionStopped(r)?{regressionCancelled:true}:{}}
@@ -256,7 +265,7 @@ export class GroupFollowups{
     const regression=results.length===1&&this.regression(sid,binding,anchor,events,results[0].run)
     if(regression){
       const member=snap.agents.find(a=>a.id===regression.tester&&a.enabled&&a.acceptance&&a.policy!=='none')
-      payload.regression={source:regression.source,member:member?.name,eligible:valid&&!!member}
+      payload.regression={source:regression.source,member:member?.name,eligible:valid&&!!member&&this.automatic(sid,binding,snap)}
     }
     const items=this.current(sid,binding,payload.anchor,events)
     const extras=items.filter(r=>r.source!==anchor)
@@ -264,7 +273,7 @@ export class GroupFollowups{
     const repair=items.findLast(r=>r.kind==='repair')
     if(repair&&!regression){
       const {owner,tester}=this.owners(sid,results.map(r=>r.run),snap,repair.regression)
-      const eligible=valid&&!!owner&&results.every(r=>this.original(r.run))
+      const eligible=valid&&!!owner&&this.automatic(sid,binding,snap)&&results.every(r=>this.original(r.run))
       payload.repair={source:repair.source,eligible,owner,
         ...repair.regression&&!repair.regressionCancelled?{regression:true,tester:tester?.name}:{}}
     }
@@ -286,7 +295,7 @@ export class GroupFollowups{
     const row=testing?decisions.length===1&&this.regression(sid,binding,anchor,events,decisions[0].run):
       this.current(sid,binding,anchor,events).findLast(r=>r.kind==='repair')
     if(!row||row.source!==(testing||notice.source.repairSource))return
-    need(!soloRequest(session,row.source)&&!veto(actor,'team_dispatch',{})&&!veto(actor,'group_mention',{}),stale)
+    need(this.automatic(sid,binding,snap)&&!soloRequest(session,row.source)&&!veto(actor,'team_dispatch',{})&&!veto(actor,'group_mention',{}),stale)
     if(testing)return row
     const {owner,tester}=this.owners(sid,decisions.map(r=>r.run),snap,row.regression)
     need(owner&&decisions.every(d=>this.original(d.run))&&(!notice.source.repairRun||notice.source.repairRun===owner),stale)
@@ -331,6 +340,7 @@ export class GroupFollowups{
     return {ok:true}
   }
   view(data,events){
+    this.group.intents?.view(data,events)
     const {sessionId:sid,bindingId:binding}=data
     const messages=new Map(data.group.map(m=>[m.key,m]))
     const inputs=humanInputs(events)

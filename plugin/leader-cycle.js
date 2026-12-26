@@ -1,12 +1,27 @@
 import {sensitive} from './group-review.js'
 
-// An ordinary problem report, pasted example or separate request must never
-// become a repair grant. Only match the entire original, single-line order.
+// A grant must contain a complete instruction in the human input. Intent
+// summaries, quotes and examples are never fed to this parser.
+const caution=/不(?:要|用|许|准|必|能|得|修|改|做|可|允许|执行)|先不|暂不|仅|只(?:查|看|排查|分析|读|是|需|要)|[勿别禁]|无需|取消|暂停|停止|撤销|撤回|等我|问我|确认|批准|逐步|手动|方案|计划|示例|举例|例子|引号|引用|转述|原话|假设|如果|假如|是否|能否|可以吗|怎么|怎样|如何|告诉我|为什么|讨论|建议|考虑|比如|例如|如下|这句话|意思|模拟|演示|有人|听说|说过|要求是|生产环境|发布|删除|清空|外发|发送|转发|上传|推送|提交代码|(?:do not|never|stop|example|only|draft|cancel|discuss|suppose|quote)/iu
+const diagnosisEnd=/^(?:请)?(?:你)?(?:(?:找到|查到|查明|查清楚?|定位到?|排查完(?:成)?|查完)(?:问题的?)?(?:根因|原因)?(?:(?:之|以)?后|就)|(?:查完|查清楚|排查完)(?=直接))[，,]?\s*(?:直接|自动|立即|再)?(?:修复|改好|修好)(?:该问题|它)?[，,]?\s*(?:并且|并|然后|再|接着)\s*(?:(?:进行|做|执行|跑一轮|跑)?(?:回归(?:测试|验证)?|测试|验证)|(?:交给|让|请|委派|安排|由)(测试工程师|测试智能体|测试成员)(?:进行|做|执行|跑一轮|跑)?回归(?:测试|验证)?)$/u
+export function explicitRepair(text){
+  if(!text||text.length>300||sensitive.test(text)||caution.test(text)||/[\r\n]/u.test(text))return
+  const match=diagnosisEnd.exec(text.trim().replace(/[。！!]$/u,''))
+  if(match)return {kind:'repair',regression:!!match[1]}
+}
 export function cycleIntent(text){
-  if(!text||text.length>300||sensitive.test(text)||/不(?:要|用|许|准|必|能|得|修|改|做|可|允许|执行)|先不|暂不|仅|只(?:查|看|排查|分析|读)|[勿别禁]|无需|取消|暂停|停止|撤销|等我|确认|批准|逐步|手动|方案|计划|示例|举例|例子|引号|假设|如果|是否|能否|可以吗|怎么|怎样|如何|告诉我|为什么|生产环境|发布|删除|清空|外发|发送|转发|上传|推送|提交代码|(?:do not|never|stop|example|only|draft|cancel)/iu.test(text))return
-  const match=/^(?:请)?(?:帮我)?(?:先)?(?:排查|调查|定位|查一下|检查)(?:一下)?([\p{Script=Han}a-zA-Z0-9_ -]{2,120})[，,。]\s*((?:找到|查明|查清|定位到?)(?:问题的?)?(?:根因|原因)?(?:之|以)?后[，,]?\s*(?:直接|自动|立即|再)?修复(?:该问题|它)?)(?:[，,]?\s*(?:并且|并|然后|再)(?:进行|做|执行)?(?:回归)?(?:测试|验证)|[，,]?\s*(?:并且|并|然后|再)(?:交给|让|请|委派|安排|由)(测试工程师|测试智能体|测试成员)(?:进行|做|执行|跑一轮|跑)?回归(?:测试|验证)?)\s*[。！!]?$/u.exec(text.trim())
-  if(!match||/[\r\n]/.test(text)||!match[1].trim())return
-  return {kind:'repair',topic:match[1].trim(),regression:!!match[3]}
+  if(!text||text.length>300||sensitive.test(text)||caution.test(text)||/[\r\n]/u.test(text))return
+  const parts=/^([\p{Script=Han}a-zA-Z0-9_ -]{2,136})[，,。]\s*(.+)$/u.exec(text.trim())
+  if(!parts)return
+  const action=explicitRepair(parts[2])
+  if(!action)return
+  const first=parts[1].trim()
+  const request=/^(?:请)?(?:帮我)?(?:先)?(?:排查|调查|定位|查一下|检查|查查)(?:一下)?(.{2,120})$/u.exec(first)
+  // A symptom can precede an imperative, e.g. “订单导出漏数据，查清楚以后…”.
+  // Do not treat arbitrary preambles (reported speech, notes) as a topic.
+  const symptom=/^[\p{Script=Han}a-zA-Z0-9_ -]{2,100}(?:漏数据|漏单|丢数据|数据缺失|缺数据|报错|出错|异常|失败|超时|不完整|不一致)$/u
+  const topic=request?.[1].trim()||(!/说|写|描述|提到|转达|看见|听到|文案|指令|知道|想|问|请|[只吗呢]|[a-zA-Z] /u.test(first)&&symptom.test(first)?first:'')
+  if(topic)return {...action,topic}
 }
 
 export const diagnosis='给出已核实的根因和复现依据，缺少证据或只是推测必须标为未通过'
