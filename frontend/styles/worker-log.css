@@ -33,3 +33,15 @@
 .at43c-tools select:focus-visible{outline:2px solid var(--at9-sea);outline-offset:1px}
 .at43c-only{justify-content:space-between;background:var(--at9-pale);padding:4px 10px;border-radius:9px;margin-bottom:5px;font-size:13px}
 .at43c-only button{white-space:nowrap;flex:none}
+
+.at55-activity{font-size:13px;line-height:1.6;min-width:0;overflow-wrap:anywhere}
+.at55-current{color:var(--tone);font-variant-numeric:tabular-nums}
+.at55-activity .at55-stage{font-weight:600}
+.at55-activity .at55-quiet,.at55-activity .at55-report:not([data-state=done])[data-state]{color:light-dark(#905908,#ffc669)}
+.at55-activity :is(.at55-reports,.at55-steps){padding-block:5px}
+.at55-activity .at55-report{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;margin-top:3px}
+.at55-activity time{font-size:12px;color:var(--at9-dim);font-variant-numeric:tabular-nums}
+.at55-reports .at55-report{padding:5px 8px;border-radius:6px;background:var(--at9-wash);white-space:pre-wrap}
+.at55-log .at55-technical{border-top:1px solid var(--at9-border);margin-top:6px;padding-top:4px}
+.at55-log .at55-technical>summary{color:var(--at9-dim);cursor:pointer;line-height:1.9}
+.at55-log .at55-technical>summary:hover{color:var(--at9-sea)}

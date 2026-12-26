@@ -145,6 +145,18 @@ export class GroupMonitor{
     if(!data.projects.length)return
     const args=[data.sessionId,data.team]
     const attachLog=this.log.views(...args,data.bindingId)
+    const phases=new Map()
+    for(const w of data.workflows||[]){
+      const order=new Map()
+      for(const t of w.tasks){
+        const id=t.phase||t.stageId||t.id
+        if(!order.has(id))order.set(id,order.size+1)
+      }
+      for(const t of w.tasks)if(t.run&&!t.supersededBy){
+        const position=order.get(t.phase||t.stageId||t.id)
+        phases.set(t.run,{workflow:w.id,node:t.id,position,total:order.size,title:short(t.phaseTitle,60)})
+      }
+    }
     const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
     const projects=new Map(data.projects.map(p=>[p.run,p]))
     const decisions=new Map(),previous=new Map()
@@ -218,6 +230,10 @@ export class GroupMonitor{
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
       attachLog(p.execution)
+      const phase=phases.get(p.run),activity=p.execution.monitor?.activity
+      if(activity&&phase&&phase.workflow===p.workflow&&phase.node===p.node){
+        activity.stage='计划第 '+phase.position+' / '+phase.total+' 步'+(phase.title?' · '+phase.title:'')
+      }
       // The compaction capability, version and branch ID are owner-only.
       p.compact=this.capability(p)
     }

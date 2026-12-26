@@ -45,6 +45,10 @@ export async function checkNavigation97({api,send,click,read,until,session,child
   await press('calls')
   await check('calls','calls')
   await api('sessionPost',{session,bindingId:child.bindingId,team:child.team,target,text:'核对本轮交付清单',requestId:'nav97'})
+  await until("document.querySelector('.at19-history .at9-count')?.textContent==='1'")
+  await click("document.querySelector('.at19-history')")
+  await until("document.querySelector('.at19-history-list .at19-root')?.clientWidth>0")
+  await click("document.querySelector('.at19-history-list .at19-root')")
   await until(pick('.at19-tree [data-call-run]')+"?.dataset.callState==='done'")
   await shot('calls')
   await press('overview')
@@ -89,7 +93,8 @@ export async function checkNavigation97({api,send,click,read,until,session,child
   assert.ok(await read('document.activeElement==='+pick('.at90-open')))
   await check('tools','at88-tools')
   console.log('Tools preferences and settings dialog, Escape, focus return and streamlined tools OK')
-  for(const key of ['members','notes','repo','resources','browser','attention','usage']){
+  assert.ok(!await read(pick('.at88-tools [data-action=browser]')+'!=null'))
+  for(const key of ['members','notes','repo','resources','attention','usage']){
     if(key==='usage'&&!await read(pick('.at88-tools [data-action=usage]')+'!=null'))continue
     await press(key)
     await check(key,key)

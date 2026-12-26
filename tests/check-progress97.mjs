@@ -48,18 +48,58 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   const data=()=>api('sessionInfo',{session})
   const set=async mode=>{
     await click(pick('[data-progress-mode='+mode+']'))
-    await until(pick('[data-progress-mode='+mode+']')+"?.getAttribute('aria-pressed')==='true'")
+    await until(pick('[data-progress-mode='+mode+']')+"?.getAttribute('aria-pressed')==='true'&&!"+pick('[data-progress-mode='+mode+']')+".disabled")
     assert.equal((await data()).dispatchPolicy.progress,mode)
   }
   await press('calls')
   await set('qa')
   assert.equal(await read(button('新建计划')+'!=null'),false)
   await api('sessionPost',{...scope,target,text:'核对本轮交付清单',requestId:'qa97'})
+  await until("document.querySelector('.at19-history .at9-count')?.textContent==='2'")
+  await click("document.querySelector('.at19-history')")
+  const latest="[...document.querySelectorAll('.at19-history-list .at19-root')].find(n=>n.textContent.includes('核对本轮交付清单'))"
+  await until(latest+'?.clientWidth>0')
+  await click(latest)
   await until(pick('.at19-tree [data-call-run]')+"?.dataset.callState==='done'")
   await until(pick('.at97-round')+'?.clientWidth>0')
   await shot('qa')
   await wheelTest('dispatch')
+  await press('home')
+  assert.equal(await read(pick('.at19-chain')+'==null'),true)
+  await press('calls')
+  await until(pick('.at19-history')+'?.clientWidth>0')
+  await click(pick('.at19-history'))
   await set('plan')
+  assert.equal((await data()).dispatchPolicy.stepwise,false)
+  if(process.argv.includes('--auto101')){
+    const draft=await act('draft',{goal:'主会话自动推进测试',tasks:['需求确认','功能开发','测试验收'].map((title,i)=>({
+      id:'Step'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Step'+(i-1)]:[]
+    }))})
+    await act('confirm',{id:draft.id,version:draft.version,confirmed:true})
+    await press('tools')
+    let plan
+    for(let i=0;i<80;i++){
+      plan=(await data()).workflows.find(w=>w.id===draft.id)
+      if(plan?.state==='done')break
+      await wait(150)
+    }
+    assert.equal(plan?.state,'done',JSON.stringify(plan?.tasks.map(t=>[t.status,t.reason])))
+    assert.equal(new Set(plan.tasks.map(t=>t.run)).size,3)
+    assert.ok(!plan.focus)
+    await until("document.querySelector('.at101-standalone [data-stage-result=P2]')?.clientWidth>0")
+    assert.equal(await read("document.querySelector('.at101-standalone .at101-history')?.open"),false)
+    await click("document.querySelector('.at101-standalone .at101-history summary')")
+    await until("document.querySelector('.at101-standalone [data-stage-result=P0]')?.clientWidth>0")
+    assert.equal(await read("document.querySelectorAll('.at101-standalone [data-stage-reply]').length"),3)
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/stages101.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    console.log('All 3 stages completed with no intervening actions. Main chat shows all 3 results with progress tab closed.')
+    return
+  }
+  const manual=pick('[aria-label="整体计划逐步验收"]')
+  await read(manual+".closest('details').open=true")
+  await click(manual)
+  await until(manual+'?.checked===true')
+  assert.equal((await data()).dispatchPolicy.stepwise,true)
   const draft=await act('draft',{goal:'订单筛选与导出',tasks:['需求确认','开发验证'].map((title,i)=>({
     id:'Task'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Task0']:[]
   }))})

@@ -144,7 +144,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
         trails?answer:h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
           open:display?.reveal===m.key||undefined},h('summary',null,done?'查看结果':'查看回复'),answer),
         done&&trace(p))
-      record(leader?null:p,say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),
+      record(leader&&!(planCard&&p.workflow===workflow.id)?null:p,say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),
         leader&&box('at9-links',original(p))),m,m.time,'at18-result'))
     }
     if(m.kind==='user'){

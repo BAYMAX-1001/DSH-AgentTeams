@@ -16,20 +16,37 @@ function runTarget(tasks,run){
   const round=t.versions?.find(v=>v.run===run)?.round||(t.run===run?t.round:0)
   return {phase:phaseOf(t),node:t.id,round,run}
 }
-function planGraphs(tasks,plan,who,projectOf){
-  const stages=new Map(),ids=new Map(tasks.map(t=>[t.id,t]))
-  const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
-  const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
-  const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+function groupPhases(tasks){
+  const stages=new Map()
   for(const t of tasks){
     const key=phaseOf(t)
     if(!stages.has(key))stages.set(key,[])
     stages.get(key).push(t)
   }
+  return stages
+}
+function phaseStatus(states){
+  return ['error','running','hold','draft','wait'].find(key=>states.some(s=>s[0]===key))||'done'
+}
+// A folded row needs only state totals. Skip graph layout, receipt aggregation
+// and the per-phase scan of all previous iterations.
+function progressStates(plan,projects){
+  const states=[]
+  for(const list of groupPhases(plan.tasks).values()){
+    const values=list.map(t=>workflowState(t,projects.get(t.run),plan.draft.includes(t)))
+    states.push(list.length===1?values[0][0]:phaseStatus(values))
+  }
+  return states
+}
+function planGraphs(tasks,plan,who,projectOf){
+  const stages=groupPhases(tasks),ids=new Map(tasks.map(t=>[t.id,t]))
+  const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
+  const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
+  const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
   const totals=Array.from(stages,([id,list])=>{
-    const states=list.map(state),has=key=>states.some(s=>s[0]===key)
+    const states=list.map(state)
     const done=states.filter(s=>s[0]==='done'||s[0]==='review').length
-    const key=['error','running','hold','draft','wait'].find(has)||'done'
+    const key=phaseStatus(states)
     const displayState=list.length===1?states[0]:[key,({error:'需处理',running:'执行中',hold:'待处理',draft:'待确认',wait:'等待中',done:'已完成'})[key]]
     const after=[...new Set(list.flatMap(t=>t.after.map(phase)).filter(k=>k!==id))]
     const title=list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task

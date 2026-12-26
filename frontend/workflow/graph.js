@@ -136,7 +136,9 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='è
     const project=t.aggregate||(t.run?projectOf(t.sourceNode?{...t,id:t.sourceNode}:t,t.run):null)
     const state=workflowState(t,project,plan.draft.includes(t))
     const live=state[0]==='running'
-    const activity=t.activity||live&&(project?.progress?.at(-1)?.text||project?.execution?.monitor?.detail)
+    const monitor=project?.execution?.monitor
+    const activity=t.activity||live&&project?.execution?.task!==null&&
+      (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
     return {t,project,state,activity:activity||t.reason||''}
   })
   const times=mode==='step'?[]:workflowTimes(rows)

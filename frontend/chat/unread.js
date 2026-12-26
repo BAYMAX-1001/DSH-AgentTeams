@@ -30,10 +30,11 @@ function signals62(index,data){
     if(!w.id||index.messages.get(w.anchor)?.deleted||w.focus?.notice==='已归档')continue
     const issue=w.tasks.find(t=>!t.supersededBy&&t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
       (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
+    const stage=!issue&&!w.basis?.error&&!w.draft.length&&w.anchor?.startsWith('u:')&&completedStages101(index,w)[0]
     const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
-      w.draft.length?'计划待确认':w.state==='done'&&!w.focus?'计划已完成':''
-    if(label)signals.set('plan:'+w.id,{id:[w.id,w.version,issue?.run,label].join('|'),plan:w,label,issue,
-      attention:w.state!=='done'||!!w.draft.length||!!issue})
+      w.draft.length?'计划待确认':stage?'第 '+stage.number+' 步已交付':w.state==='done'&&!w.focus?'计划已完成':''
+    if(label)signals.set('plan:'+w.id,{id:stage?.key||[w.id,w.version,issue?.run,label].join('|'),plan:w,label,issue,
+      stage,attention:!stage&&(w.state!=='done'||!!w.draft.length||!!issue)})
   }
   return signals
 }
@@ -83,6 +84,7 @@ function LateResults58({sid,data,index}){
       const view=()=>{
         dismiss()
         if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+        else if(entry.stage)locate43(sid,data,entry.plan.anchor)
         else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
         else if(entry.issue)openRun(sid,entry.issue)
         else locate43(sid,data,entry.key||entry.anchor)
@@ -90,7 +92,7 @@ function LateResults58({sid,data,index}){
       return h('div',{key:k,className:'at9 at62-notice','data-attention':entry.attention,'data-at86-unread':k},
         h('strong',null,entry.label+(i===0&&visible.length>1?'（共 '+visible.length+' 条）':'')),
         span('at9-ell',entry.plan?roundExcerpt37(entry.plan.goal||''):roundTitle86(r)),
-        btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':entry.issue?'查看分工':'查看结果',view,'at9-link'),
+        btn(entry.issue?.status==='approval'?'处理审批':entry.stage?'查看小结':entry.plan?'查看计划':entry.issue?'查看分工':'查看结果',view,'at9-link'),
         btn('已读',dismiss,'at9-link'))
     }))
 }

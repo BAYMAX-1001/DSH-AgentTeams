@@ -46,7 +46,7 @@ function fixture(){
     part('function Delegation58(','function WorkerLog(')+part('function WorkControls(','function QualityReview(')+
     part('function workflowState(','function workflowTimes(')+part('const phaseOf=','function phaseTimeline(')+
     ';({GroupFeed,WorkControls,TaskBody78,cardSteps78})',{
-      h,btn,box,span:box,React:{Fragment:'fragment'},useState,useEffect:noop,face:noop,glyph:noop,format:noop,tick:noop,
+      h,btn,box,span:box,React:{Fragment:'fragment'},useState,useEffect:noop,runBars:noop,face:noop,glyph:noop,format:noop,tick:noop,
       GroupMenu:'menu',WorkerLog:'log',Append62:'append',DeliveryFiles:'files',RunAlert80:'alert',DeliveryClose80:'close',
       useDisplay43:()=>display,change43:(sid,data,patch)=>Object.assign(display,patch),collapsed43:()=>false,deadlineTarget:noop,statusName:String,dutyOf:noop,
       locate43:(sid,data,key)=>calls.push({sid,key}),mayPost:d=>d.canPost,elapsed:n=>n/1000+' 秒',
@@ -243,4 +243,22 @@ test('pause is scoped, explicit, revision checked and resumes via the same host 
   await by(controls(),'at31-confirm')[0].props.onClick()
   assert.equal(calls[1].op,'release')
   assert.equal(calls[1].anchor,'u:order')
+})
+
+test('live member rows separate their current action from an earlier public update, without stale status on pause',()=>{
+  const {data,render}=fixture()
+  const project=data.projects[0]
+  project.execution.monitor.activity={action:'正在运行测试',stage:'计划第 2 / 4 步 · 代码修复',since:Date.now()-12000}
+  const rows=()=>by(render().body,'at78-person')
+  assert.match(text(rows()[0]),/代码修复.*正在运行测试.*上次汇报.*进展 one/)
+  assert.doesNotMatch(text(rows()[1]),/代码修复|正在运行测试|进展 one/)
+  assert.doesNotMatch(text(rows()[0]),/未收到新进展/)
+  project.execution.monitor.activity.lastSignalAt=Date.now()-61000
+  assert.match(text(rows()[0]),/未收到新进展/)
+  project.receipt.state='paused'
+  assert.match(text(rows()[0]),/已暂停/)
+  assert.doesNotMatch(text(rows()[0]),/正在运行测试|未收到新进展/)
+  project.receipt.state='accepted'
+  project.execution.task=null
+  assert.doesNotMatch(text(rows()[0]),/代码修复|正在运行测试|进展 one/)
 })

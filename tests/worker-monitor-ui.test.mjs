@@ -17,7 +17,7 @@ const by=(tree,cls)=>all(tree).find(n=>n.props.className?.split(' ').includes(cl
 const text=node=>Array.isArray(node)?node.map(text).join(''):node?.type?text(node.children):typeof node==='string'?node:''
 const logs=tree=>all(tree).filter(n=>n.type?.name==='WorkerLog')
 const noop=()=>{}
-const helpers={h,box,span:box,btn,React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
+const helpers={h,box,span:box,btn,elapsed:n=>Math.floor(n/1000)+' 秒',React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
 
 function fixture(){
   let open=false
@@ -157,4 +157,24 @@ test('team and member forms preserve both optional timeout settings and reject o
       }
     }
   }
+})
+
+test('worker activity separates observed actions, recent receipts, silence and member reports',()=>{
+  const {log,projects}=fixture()
+  const p=projects[0],now=Date.now()
+  const a={action:'等待模型响应',since:now-68000,steps:4,lastSignalAt:now-55000,
+    recent:[{label:'读取源码',count:3,state:'done',at:now-71000},{label:'运行测试',count:1,state:'failed',at:now-70000}]}
+  p.execution.monitor={level:'info',activity:a,events:[{label:'工具未成功',detail:'运行测试',elapsedMs:5000}]}
+  const render=()=>log({p})
+  by(render(),'at55-toggle').props.onClick()
+  const initial=text(render())
+  assert.match(initial,/等待模型响应.*未收到新进展.*运行测试 · 未成功.*读取源码 × 3 · 完成.*尚未汇报阶段成果.*运行测试 · 5 秒/)
+  a.lastSignalAt=Date.now()
+  p.progress=[{text:'已核对字段',time:now-70000},{text:'正在检查失败原因',time:now-62000}]
+  assert.match(text(render()),/成员汇报.*正在检查失败原因.*已核对字段/)
+  assert.doesNotMatch(text(render()),/未收到新进展|尚未汇报阶段成果/)
+  p.status='done'
+  assert.doesNotMatch(text(render()),/等待模型响应/)
+  p.execution.task=null
+  assert.equal(render(),null)
 })

@@ -243,7 +243,7 @@ test('workflow panel edits one draft including dependencies, then confirms only 
     if(p.op==='draft')f.feed.workflows=[{id:'same',anchor:'w:same',version:3,state:'draft',goal:p.goal,draft:p.tasks,tasks:[]}]
     return {id:'same'}
   }
-  let view=childView(f,childView(f,await f.side(),'CallTree'),'WorkflowPanel')
+  let view=childView(f,taskProgress(f,await f.side()),'WorkflowPanel')
   const click=async label=>{
     const el=view.scope.nodes.find(n=>n.type==='button'&&n.label===label)
     assert.ok(el&&!el.props.disabled,label+' missing in '+view.scope.text)
@@ -264,21 +264,21 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   assert.equal(actions().length,1)
   assert.deepEqual(actions()[0].tasks[1].after,['T1'])
   assert.deepEqual(actions()[0].tasks[0].acceptance,['按钮可见','可点按'])
-  const tree=childView(f,await f.side(),'CallTree')
+  const tree=taskProgress(f,await f.side())
   assert.match(tree.scope.text,/2 步待确认/)
   const plan=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain)
   view=f.mount(plan.type,plan.props)
   assert.match(view.scope.text,/验收 · 按钮可见、可点按/)
   assert.equal(view.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
   await click('确认并启动')
-  assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
+  assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,stepwise:false,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
 })
 
 test('step editor binds duties to members and enables saving only after two people are selected',async t=>{
   const f=workspaceFixture(t)
   Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[],workflowTemplates:[]})
   f.replies.groupWorkflow=()=>({id:'edited'})
-  const view=childView(f,childView(f,await f.side(),'CallTree'),'WorkflowPanel')
+  const view=childView(f,taskProgress(f,await f.side()),'WorkflowPanel')
   const button=name=>view.scope.nodes.find(n=>n.type==='button'&&n.label===name)
   button('＋ 新建计划').props.onClick();view.render()
   fill(view,'本次总目标','联合验收')
@@ -309,7 +309,7 @@ test('ordinary delegation renders all admitted edges, a public progress update a
   const nodes=[{run:'r1',via:'parallel',stage:1},{run:'r2',via:'parallel',stage:1},
     {run:'r3',via:'relay',parent:'r1',parents:['r1','r2'],stage:2}]
   Object.assign(f.feed,{projects,group:[],callChains:[{key:'r:r1',nodes}]})
-  const tree=childView(f,await f.side(),'CallTree')
+  const tree=taskProgress(f,await f.side())
   const graph=childView(f,tree,'WorkflowGraph')
   const merged=graph.scope.nodes.filter(n=>n.props['data-to']==='r3')
   assert.deepEqual(merged.map(n=>n.props['data-from']),['r1','r2'])
@@ -324,7 +324,7 @@ test('ordinary nodes isolate inspection, logs and management by run even with th
   const projects=['a','b'].map(run=>({run,member:'writer',name:'小鱼',title:'核对 '+run,sessionId:'session-'+run,
     status:'done',receipt:{actions:['retry']},execution:{actualModel:'模型 '+run,monitor:{level:'info',title:'记录 '+run}}}))
   Object.assign(f.feed,{projects,group:[],callChains:[{key:'r:a',nodes:projects.map(p=>({run:p.run,via:'parallel'}))}]})
-  const pane=await f.side(),tree=childView(f,pane,'CallTree')
+  const pane=await f.side(),tree=taskProgress(f,pane,true)
   const graph=()=>childView(f,tree,'WorkflowGraph')
   const pick=run=>{
     graph().scope.nodes.find(n=>n.props['data-call-run']===run).props.onClick()
@@ -391,7 +391,8 @@ function planFixture42(t){
     affected:(includeSource?['C','D','E']:['D','E']).map(id=>describe(id)),
     preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
   const mount=async(options={})=>{
-    const tree=childView(f,await f.side(),'CallTree')
+    const tree=taskProgress(f,await f.side())
+    if(!tree.find('at19-root')){await press(tree,'at19-history');await press(tree,'at19-root')}
     const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
     assert.ok(panel,'workflow should be inside the chain')
     const props={...panel.props,...options}
@@ -970,7 +971,7 @@ test('the call chain shows only its own messages, delivery receipts and replies 
     {mailId:'m3',dstRun:'other',text:'另一个请求'}]
   const pane=await f.side()
   assert.ok(!pane.scope.nodes.some(n=>n.type?.name==='GroupMailbox'))
-  const tree=childView(f,pane,'CallTree'),mail=childView(f,tree,'GroupMailbox')
+  const tree=taskProgress(f,pane,true),mail=childView(f,tree,'GroupMailbox')
   assert.equal(mail.find('at26-tool').type,'summary')
   assert.equal(mail.find('at9-count').label,'2')
   assert.match(mail.scope.text,/本次协作记录.*甲→乙已排队.*更新资料.*乙→丙已回应.*单位呢.*万元/)
@@ -1271,6 +1272,7 @@ function workspaceFixture(t,kind='team',localStorage){
     await flush();top.render()
     assert.equal(top.scope.tree.type?.name,'WorkspacePane',top.scope.text||'no workspace pane')
     const pane=mount(top.scope.tree.type,top.scope.tree.props)
+    pane.render() // apply navigation effects, as React does after mounting
     return pane
   }
   return {...f,task,detail,dock,side,response}
@@ -1290,7 +1292,20 @@ async function press(view,cls){
 function childView(f,parent,name){
   const item=parent.scope.nodes.find(n=>n.type?.name===name)
   assert.ok(item,'missing '+name+' in '+parent.scope.text)
-  return f.mount(item.type,item.props)
+  const child=f.mount(item.type,item.props)
+  if(name==='CallTree')child.render() // reveal a deep-linked group/page
+  return child
+}
+
+function taskProgress(f,pane,history=false){
+  pane.scope.nodes.find(n=>n.props['data-action']==='calls').props.onClick()
+  pane.render()
+  const tree=childView(f,pane,'CallTree')
+  if(history){
+    tree.find('at19-history').props.onClick();tree.render()
+    tree.find('at19-root').props.onClick();tree.render()
+  }
+  return tree
 }
 
 test('one unavailable host action and a broken mention source leave other slots and the team pane usable',t=>{
@@ -1515,8 +1530,8 @@ test('stopped and unsuccessful legacy plans fold even if still marked active, li
   const parallel=make('parallel')
   parallel.tasks[1].status='running'
   Object.assign(f.feed,{group:[],projects:[],workflows:[make('stop',{held:'本次工作已停止'}),make('failed'),parallel]})
-  const tree=childView(f,await f.side(),'CallTree')
-  assert.match(tree.scope.text,/全部会话 · 3/)
+  const tree=taskProgress(f,await f.side())
+  assert.match(tree.scope.text,/正在执行的任务1.*历史任务2/)
   assert.doesNotMatch(tree.scope.text,/任务 stop|任务 failed/)
   assert.match(tree.scope.text,/任务 parallel/)
   await press(tree,'at19-history')
@@ -2127,7 +2142,12 @@ test('panel folds are independent, scoped and persistent, with temporary reveal 
   const f=workspaceFixture(t,'team',{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)})
   Object.assign(f.feed,{group:[],groupDelegate:true,health:[],callChains:[]})
   let pane=await f.side()
-  const calls=()=>childView(f,pane,'CallTree')
+  const calls=(owner=pane)=>{
+    const el=owner.scope.nodes.find(n=>n.type?.name==='CallTree')
+    const tree=f.mount(el.type,{...el.props,overviewOnly:false})
+    tree.render()
+    return tree
+  }
   const foldCalls=async()=>{await press(calls(),'at26-fold');pane.render()}
   assert.equal(calls().find('at26-fold').props['aria-expanded'],true)
   assert.equal(pane.find('at26-fold').props['aria-expanded'],true)
@@ -2150,15 +2170,16 @@ test('panel folds are independent, scoped and persistent, with temporary reveal 
   pane=await f.side({run:'r'})
   assert.equal(calls().find('at19-chains').props.hidden,false)
   assert.ok(calls().find('at19-info'))
-  assert.equal(pane.find('at26-fold').props['aria-expanded'],false)
+  assert.equal(pane.find('at26-members'),undefined)
   pane=await f.side()
+  assert.equal(pane.find('at26-fold').props['aria-expanded'],false)
   assert.equal(calls().find('at19-chains').props.hidden,true)
   const storage={getItem:k=>saved.get(k)}
   const other=workspaceFixture(t,'team',storage)
   Object.assign(other.feed,{group:[],bindingId:'different-binding'})
   const otherPane=await other.side()
   assert.equal(otherPane.find('at26-fold').props['aria-expanded'],true)
-  assert.equal(childView(other,otherPane,'CallTree').find('at19-chains').props.hidden,false)
+  assert.equal(calls(otherPane).find('at19-chains').props.hidden,false)
   await press(pane,'at26-fold')
   assert.ok(control(pane,'点名 小鱼')&&!pane.find('at17-test'))
   assert.equal(saved.size,1)
@@ -2188,7 +2209,7 @@ test('the sidebar separates live activity from health checks and keeps the quest
   assert.deepEqual(pane.scope.nodes.filter(n=>n.props.className==='at26-presence').map(n=>n.label),['空闲','执行中'])
   assert.equal(pane.find('at17-member').props.title,'local · 未检测')
   assert.ok(control(pane,'点名 小鱼'))
-  const tree=childView(f,pane,'CallTree')
+  const tree=taskProgress(f,pane)
   const rows=tree.scope.nodes
   const diagram=rows.findIndex(n=>n.type?.name==='WorkflowGraph'&&n.props.mode==='dispatch')
   assert.ok(diagram>=0&&diagram<rows.findIndex(n=>n.type?.name==='WorkControls'))
@@ -2416,4 +2437,93 @@ test('native parallel assignments, nested handoffs and leader replies stay bound
   assert.equal(answers.length,4)
   assert.equal(answers.at(-1).children[0].props.text,'完整回复 d')
   assert.equal(byClass('at18-result').at(-1).children[1].children[1],answers.at(-1))
+})
+
+test('overview only includes running plans, progress keeps actionable work and isolates closed tasks',async t=>{
+  const f=workspaceFixture(t)
+  const plan=(id,status,more={})=>({id,anchor:'w:'+id,state:'active',version:1,goal:'计划-'+id,draft:[],
+    tasks:[{id:'x',task:'核对',member:'writer',status,run:id,after:[]}],...more})
+  Object.assign(f.feed,{group:[],dispatchPolicy:{progress:'plan',version:'v1'},workflows:[
+    plan('执行','running'),plan('审批','approval'),plan('暂停','running',{held:'已暂停'}),
+    plan('待验收','done',{state:'done',focus:{following:true,ready:true}}),
+    plan('结束','done',{state:'done'}),plan('失败','failed'),plan('停止','running',{held:'本次工作已停止'})],
+    archivedPlans:[plan('撤销','pending',{archived:true})]})
+  const pane=await f.side(),home=childView(f,pane,'CallTree')
+  assert.match(home.scope.text,/正在运行的计划1.*计划-执行/)
+  assert.doesNotMatch(home.scope.text,/历史任务|计划-(审批|暂停|待验收|结束|失败|停止|撤销)/)
+  assert.equal(home.scope.nodes.some(n=>n.type?.name==='SessionProgress97'),false)
+  const tree=taskProgress(f,pane)
+  assert.equal(tree.find('at19-active').label,'正在执行的任务4')
+  assert.equal(tree.find('at19-history').label,'历史任务4')
+  assert.equal(tree.find('at19-history').props['aria-expanded'],false)
+  assert.match(tree.scope.text,/计划-待验收/)
+  assert.doesNotMatch(tree.scope.text,/计划-结束/)
+  await press(tree,'at19-history')
+  for(const name of ['结束','失败','停止','撤销'])assert.ok(tree.find('at19-history-list').label.includes('计划-'+name))
+  await press(tree,'at19-active')
+  assert.equal(tree.find('at19-live-list').props.hidden,true)
+  assert.ok(tree.find('at19-history-list'))
+  await press(tree,'at19-history')
+  assert.equal(tree.find('at19-history-list'),undefined)
+})
+
+test('large histories stay unmounted on mode changes, paginate and restore mode on rejection',async t=>{
+  const f=workspaceFixture(t),group=[]
+  for(let i=1;i<=2000;i++)group.push({key:'u:'+i,mine:true,text:'历史问题 '+i,time:2*i},
+    {key:'a:'+i,agent:'lead',replyTo:'u:'+i,text:'历史回答 '+i,time:2*i+1})
+  Object.assign(f.feed,{group,dispatchPolicy:{progress:'plan',version:'v1'},workflows:Array.from({length:100},(_,i)=>({
+    id:'plan'+i,anchor:'w:'+i,state:'done',updated:i+1,goal:'历史计划 '+i,version:1,draft:[],
+    tasks:[{id:'p',after:[],status:'done',task:'交付'}]}))})
+  const tree=taskProgress(f,await f.side())
+  const switchMode=async key=>{
+    const picker=childView(f,tree,'SessionProgress97')
+    const click=picker.scope.nodes.find(n=>n.props['data-progress-mode']===key)
+    await click.props.onClick()
+    picker.render();tree.render()
+    return picker
+  }
+  const rows=()=>tree.scope.nodes.filter(n=>n.props.className==='at19-root')
+  assert.equal(tree.find('at19-history').label,'历史任务100')
+  assert.equal(rows().length,0)
+  const before=f.calls.filter(c=>c.action==='sessionInfo').length
+  f.replies.groupWorkflow=p=>({version:'v2',progress:p.progress})
+  await switchMode('qa')
+  assert.equal(tree.find('at19-history').label,'历史任务2100')
+  assert.equal(rows().length,0)
+  assert.equal(f.calls.filter(c=>c.action==='sessionInfo').length,before)
+  await press(tree,'at19-history')
+  assert.equal(rows().length,20)
+  assert.match(rows()[0].label,/历史问题 2000$/)
+  assert.equal(tree.scope.nodes.some(n=>n.type?.name==='WorkflowPanel'),false)
+  await press(tree,'at19-next')
+  assert.equal(rows().length,20)
+  assert.match(rows()[0].label,/历史问题 1980$/)
+  await press(tree,'at19-root')
+  assert.match(tree.scope.text,/历史回答 1980/)
+  await press(tree,'at19-history')
+  assert.equal(rows().length,0)
+  f.replies.groupWorkflow=()=>{throw Error('委派设置已有变化')}
+  const rejected=await switchMode('plan')
+  assert.ok(rejected.scope.text.includes('委派设置已有变化'))
+  assert.equal(tree.find('at19-history').label,'历史任务2100')
+  assert.equal(f.calls.filter(p=>p.op==='progressMode').at(-1).version,'v2')
+  f.replies.groupWorkflow=()=>({progress:'plan',version:'v3'})
+  await switchMode('plan')
+  assert.equal(tree.find('at19-history').label,'历史任务100')
+  assert.equal(rows().length,0)
+})
+
+test('a deep link to an older run opens its history page without mixing in newer rounds',async t=>{
+  const f=workspaceFixture(t)
+  const projects=Array.from({length:47},(_,i)=>({run:'r'+i,member:'writer',name:'小鱼',status:'done',title:'历史记录 '+i}))
+  Object.assign(f.feed,{group:[],projects,callChains:projects.map(p=>({key:'r:'+p.run,nodes:[{run:p.run,via:'mention'}]}))})
+  const tree=childView(f,await f.side({run:'r46'}),'CallTree')
+  assert.equal(tree.find('at19-history').props['aria-expanded'],true)
+  assert.match(tree.find('at19-pages').label,/3 \/ 3/)
+  assert.match(tree.scope.text,/历史记录 46/)
+  assert.equal(tree.scope.nodes.filter(n=>n.props.className==='at19-root').length,7)
+  assert.ok(tree.find('at19-info'))
+  await press(tree,'at19-prev')
+  assert.equal(tree.find('at19-info'),undefined)
+  assert.match(tree.find('at19-pages').label,/2 \/ 3/)
 })

@@ -1,0 +1,87 @@
+// Derive results from the current public snapshot. Never copy reply bodies
+// or attachment metadata into the host transcript or local storage.
+function completedStages101(index,w){
+  const round=index.rounds.get(w.anchor),standalone=w.anchor==='w:'+w.id
+  if(!w.id||w.archived||w.state==='discarded'||index.plans.get(w.anchor)!==w)return []
+  if(!standalone&&(!round||round.prompt.deleted||index.owners.get(round.prompt.key)!==round))return []
+  const groups=new Map()
+  for(const t of w.tasks){
+    if(t.supersededBy)continue
+    const key=phaseOf(t)
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(t)
+  }
+  const result=[]
+  const title=list=>list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task||phaseOf(list[0])
+  const reply=t=>{
+    if(!t.run||t.status!=='done'||t.reason||t.quality&&t.quality.status!=='passed')return
+    const p=index.runs.get(t.run)
+    if(!p||p.anchor!==w.anchor||p.workflow!==w.id||p.node!==t.id||p.member!==t.member||
+      !p.thread||t.thread&&t.thread!==p.thread||p.status!=='done'||p.execution?.task===null||
+      p.execution?.leaderReview?.nextRun||p.receipt?.state!=='done'||p.receipt.nextRun||p.receipt.replySeq==null)return
+    const item=index.messages.get('m:'+p.receipt.replySeq)
+    if(!item||item.kind!=='reply'||item.deleted||item.mine||item.anchor!==w.anchor||
+      item.run!==p.run||item.thread!==p.thread||item.agent!==p.member||
+      !standalone&&index.owners.get(item.key)!==round||!item.text?.trim()&&!item.media?.length)return
+    return item
+  }
+  let number=0
+  for(const [phase,list] of groups){
+    number++
+    const items=list.map(reply)
+    if(!items.every(Boolean))continue
+    const focus=w.focus?.phase===phase?w.focus:null
+    const next=focus?focus.next?.map(t=>t.name||t.id)||[]:[...groups.values()]
+      .filter(other=>other!==list&&other.some(t=>list.some(parent=>t.after?.includes(parent.id))))
+      .map(other=>title(other))
+    const archived=w.focus?.notice==='已归档'
+    const status=archived?'已归档':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
+    const follow=archived?'':w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+      next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
+      focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
+    result.push({w,phase,title:title(list),items,status,follow,number,
+      time:Math.max(...items.map(m=>m.time||0)),key:JSON.stringify([w.id,...items.map(m=>m.key)])})
+  }
+  return result.sort((a,b)=>b.time-a.time||b.number-a.number)
+}
+
+function StageResult101({sid,data,stage,standalone}){
+  const {w,phase,title,number,items,status,follow}=stage
+  const member=item=>{
+    const raw=item.text?.trim()||''
+    // Render as text. A URL or a file path mentioned in a reply isn't an attachment.
+    const plain=raw.slice(0,1600).replace(/!?\[([^\]]*)\]\([^)]+\)/g,'$1')
+      .replace(/^\s*#{1,6}\s+/gm,'').replace(/\*\*|\x60+/g,'').replace(/\s+/g,' ').trim()
+    const chars=Array.from(plain)
+    const clipped=chars.length>220||raw.length>1600
+    const excerpt=clipped?chars.slice(0,220).join('')+'…':plain
+    return h('div',{className:'at101-result',key:item.key,'data-stage-reply':item.key},
+      h('strong',null,item.name||'成员'),
+      excerpt&&h('span',null,excerpt),
+      clipped&&h('details',null,h('summary',null,'展开完整回复'),box('at9-plain',raw)),
+      !!item.media?.length&&h(DeliveryFiles,{sid,data,item}))
+  }
+  return h('section',{className:'at101-stage','data-stage-result':phase,'aria-label':'阶段小结 · '+title},
+    standalone&&box('at9-subtle',roundExcerpt37(w.goal||'整体计划')),
+    box('at101-heading',h('strong',null,'第 '+number+' 步 · '+title),span('at9-role',status)),
+    ...items.map(member),
+    follow&&box('at101-follow',follow))
+}
+
+// The latest result stays open when the scheduler moves to the next step.
+// Older stages stay available here, including plans created without a prompt.
+function stageResults101(sid,data,stages,standalone=false){
+  if(!stages.length||data.sessionId!==sid||!data.bindingId)return null
+  const [latest,...older]=stages
+  const show=stage=>h(StageResult101,{key:stage.key,sid,data,stage,standalone})
+  const history=older.length>0&&h('details',{className:'at101-history'},
+    h('summary',null,'查看之前的阶段小结（'+older.length+'）'),...older.map(show))
+  if(standalone)return h('details',{className:'at101-standalone',key:latest.key,open:true},
+    h('summary',null,'整体计划 · 阶段小结'),show(latest),history)
+  return h('div',{className:'at101-stages'},h('strong',null,'阶段小结'),show(latest),history)
+}
+function standaloneStages101(sid,data,index){
+  const stages=(data.workflows||[]).filter(w=>w.anchor==='w:'+w.id||w.anchor?.startsWith('r:'))
+    .flatMap(w=>completedStages101(index,w)).sort((a,b)=>b.time-a.time)
+  return stageResults101(sid,data,stages,true)
+}

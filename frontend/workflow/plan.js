@@ -17,9 +17,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const previewBox=useRef(null)
   const kinds=[['general','一般'],['develop','开发'],['fix','修复'],['verify','验证'],['review','评审']]
   const w=chain?.workflow
-  const overall=data.dispatchPolicy?.progress==='plan'
   const [backToken,askBack]=useState(null)
-  const stepwise=!!w&&!w.tasks.length&&(overall||(stepOption&&stepOption.version===w.version?stepOption.checked:!!w.stepwiseDefault))
+  const stepwise=!!w&&!w.tasks.length&&(stepOption&&stepOption.version===w.version?stepOption.checked:!!w.stepwiseDefault)
   const otherFocus=plans.find(plan=>plan.id!==w?.id&&followingStep(plan))
   const conflict=otherFocus&&'请先暂停其他计划的归入，再跟进本计划。'
   const people=data.members.filter(a=>a.enabled)
@@ -672,11 +671,11 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           h('strong',null,(t.stageId||t.id)+' · '+who(t.member)),box('at9-plain',t.task),
           t.duty&&box('at9-plain',t.duty),t.acceptance.length>0&&box('at9-subtle','验收 · '+t.acceptance.join('、'))))),
       data.canPost&&!proposal&&!w.tasks.length&&box('',
-        overall?h('strong',null,'整体计划 · 逐步验收'):tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),
+        tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),
         box('at9-subtle',stepwise?'补充自动归入当前步骤，确认交付并明确推进后才执行下一步。':'按计划依赖自动执行后续步骤。'),
         stepwise&&conflict&&box('at9-error',conflict)),
       data.canPost&&!proposal&&box('at9-links',btn(w.tasks.length?'确认追加':w.basis?'确认后续 '+draftCount+' 步':'确认并启动',
-        ()=>act({...action('confirm'),stepwise:stepwise||w.stepwiseDefault?stepwise:undefined}),
+        ()=>act({...action('confirm'),stepwise:w.tasks.length?undefined:stepwise}),
         'at9-primary',pending||!data.groupDelegate||!!w.basis?.error||stepwise&&!!conflict),
         claim('调整分工',()=>start('edit')),canSkip&&claim('本次跳过计划',skipPreview,true,!data.groupDelegate),
         claim('丢弃草案',()=>confirm(action('discard')),true))),

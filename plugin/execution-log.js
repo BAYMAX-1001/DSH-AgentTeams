@@ -8,9 +8,35 @@ const tools=new Map(Object.entries({
   bash:'运行命令',pwsh:'运行命令',web_search:'联网检索',web_fetch:'读取网页',
   group_mention:'派发分工',group_history:'读取群历史',group_read_attachment:'读取附件',
   group_knowledge:'查询知识库',group_progress:'上报进度',group_inbox:'查收消息',group_reply:'回复成员',
-  group_send:'发送协作消息',group_permissions:'检查权限',skill:'调用技能'
+  group_project:'查阅代码仓库',group_status:'查看分工状态',group_plan:'更新计划',group_send:'发送协作消息',group_permissions:'检查权限',skill:'调用技能'
 }))
-const operation=name=>tools.get(name)||(/^browser[_-]/.test(name)?'浏览器操作':'调用工具')
+// Only constant labels leave this function. Never copy file names, shell
+// arguments, URLs, page content or tool output into a team's log.
+export function publicOperation(name,args){
+  if(name==='group_project'){
+    if(args?.op==='locate')return '定位项目文件'
+    if(args?.op==='impact')return '分析代码影响'
+    if(args?.op==='read')return '读取项目文件'
+  }
+  if(['read','write','edit'].includes(name)&&typeof args?.file_path==='string'){
+    const path=args.file_path.slice(-320)
+    const target=/(?:^|[\\/])deliverables[\\/]/i.test(path)?'交付文件':
+      /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|\.(?:spec|test)\.[\w]+$/i.test(path)?'测试文件':
+      /\.(?:md|mdx|rst|pdf|docx?)$/i.test(path)?'文档':
+      /\.(?:[cm]?[jt]sx?|vue|svelte|py|java|go|rs|php|rb|cs|c|cpp|h|html|css|sql)$/i.test(path)?'源码':''
+    if(target)return ({read:'读取',edit:'编辑',write:'写入'})[name]+target
+  }
+  if(name==='bash'||name==='pwsh'){
+    const cmd=typeof args?.command==='string'?args.command.trim():''
+    if(cmd.length<=1024&&!/[|&;\r\n]/.test(cmd)){
+      if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|node\s+--test|pytest|python(?:3)?\s+-m\s+pytest|go\s+test|cargo\s+test|dotnet\s+test)(?:\s|$)/i.test(cmd))return '运行测试'
+      if(/^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|dotnet\s+build|go\s+build|cargo\s+build)(?:\s|$)/i.test(cmd))return '构建项目'
+      if(/^git\s+(diff|status|show|log)(?:\s|$)/i.test(cmd))return '检查 Git 记录'
+    }
+  }
+  return tools.get(name)||(/^browser[_-]/.test(name)?'浏览器操作':'调用工具')
+}
+const reporting=new Set(['group_status','group_permissions','group_inbox','group_progress'])
 const reasons={idle:'无进展超时',total:'分工总时限已到',step:'单步超时'}
 const blockers={
   disabled:'团队或成员已关闭重试。请先核对原会话和已有成果。',
@@ -49,6 +75,7 @@ function activity(log,at,label,detail='',progress=false,success=false){
     log.lastSuccess=detail||label
     log.lastSuccessAt=at
   }
+  log.waitingSince=at
   log.waiting=label
   append(log,at,label,detail)
 }
@@ -57,11 +84,24 @@ function pending(log){
   if(list.length)return [...new Set(list)].join('、')+' 尚无完成回执'
   return log.waiting||'尚未收到成员接单回执'
 }
+function activityView(log,execution){
+  const operations=Object.entries(log.tools)
+  const live=!log.end&&!log.expired&&['running','recovering'].includes(execution.status)&&
+    !execution.delivered&&!execution.approval&&!['stopping','stopped','paused','replaced'].includes(execution.state)
+  const waiting=execution.waitingFor?.length||execution.llmRetry?.current
+  const action=!live?null:waiting?execution.reason||execution.label:operations.length?
+    '正在'+[...new Set(operations.map(([,label])=>label))].slice(0,3).join('、')+(operations.length>1?'（并行 '+operations.length+' 项）':''):
+    log.waiting||'等待成员接单'
+  const since=live&&!waiting&&(operations.length?log.toolStarts?.[operations[0][0]]:log.waitingSince||log.startedAt)
+  const lastSignalAt=live&&!waiting&&Math.max(log.lastProgressAt||0,log.waitingSince||0,log.startedAt||0)
+  return {action,since:since||null,lastSignalAt:lastSignalAt||null,steps:log.steps||0,recent:log.recent||[]}
+}
 function display(log,execution){
   const {attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated}=log
   const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
     level:'info',title:'执行日志',detail:pending(log),advice:'',
     autoExtensions:log.autoExtensions||0,manualMinutes:log.manualMinutes||0}
+  if(execution.task!==null)out.activity=activityView(log,execution)
   if(log.checkpoint)out.checkpoint={...log.checkpoint,lastSuccessAt:log.lastSuccessAt,
     phase:log.end==='finished'?'已收到交付':log.atTimeout||pending(log)}
   if(execution.delivered||log.end==='finished'){
@@ -222,19 +262,30 @@ export class ExecutionLog{
     if(useful)this.progress(run,request,at)
     const log=this.read(run,request)
     if(!log||log.end||log.expired)return
-    const label=operation(name)
+    const label=row.label||publicOperation(name)
+    log.toolStarts??={}
     if(state==='running'){
       log.tools[id]=label
+      log.toolStarts[id]=at
       if(['write','edit','pwsh','bash','group_send','group_reply'].includes(name))log.risky=true
       activity(log,at,'开始操作',label)
-    }else if(state==='denied')activity(log,at,'未获授权',label)
-    else{
+    }else{
+      const started=log.toolStarts[id]
       delete log.tools[id]
-      if(state==='done'){
+      delete log.toolStarts[id]
+      if(!reporting.has(name)){
+        const recent=log.recent??=[],last=recent.at(-1)
+        if(last?.label===label&&last.state===state){last.count++;last.at=at}
+        else recent.push({label,state,at,count:1})
+        if(recent.length>5)recent.shift()
+      }
+      if(state==='denied')activity(log,at,'未获授权',label)
+      else if(state==='done'){
         if(log.checkpoint)log.checkpoint.completedTools=(log.checkpoint.completedTools||0)+1
         activity(log,at,'操作完成',label,useful,true)
         log.waiting='上一步操作已完成，等待下一步'
       }else activity(log,at,'操作未成功',label)
+      if(started&&at>=started)log.events.at(-1).elapsedMs=at-started
     }
     this.save(run,request,log)
   }
@@ -242,7 +293,7 @@ export class ExecutionLog{
     const {run,request}=active
     const labels={
       'user/message':'成员已接单','step/start':'准备下一步','request/header':'等待模型响应',
-      'request/context':'等待模型响应','assistant/message':'模型已响应','compaction/start':'正在整理历史',
+      'request/context':'等待模型响应','stream/start':'等待模型响应','assistant/message':'模型已响应','compaction/start':'正在整理历史',
       'compaction/end':'历史整理完成','llm/retry':'等待模型重试','llm/retry-started':'正在重试模型请求',
       'stream':'模型正在生成','turn/end':'当前回合结束'}
     if(!Object.hasOwn(labels,type))return
@@ -250,13 +301,14 @@ export class ExecutionLog{
     if(progress)this.progress(run,request,at)
     const log=this.read(run,request)
     if(!log||log.end||log.expired)return
+    if(type==='step/start')log.steps=(log.steps||0)+1
     if(type==='turn/end'){
       // Closing a cancelled turn is not evidence that its pending tool
       // succeeded. Keep the last known waiting phase for a timeout report.
       append(log,at,label)
     }else if(log.waiting===label){
-      if(!progress)return
-      log.lastProgressAt=at
+      if(!progress&&type!=='step/start')return
+      if(progress)log.lastProgressAt=at
     }else activity(log,at,label,'',progress,progress&&type!=='stream')
     this.save(run,request,log)
   }
@@ -266,6 +318,8 @@ export class ExecutionLog{
       active.streamId=frame.attemptId
       active.index=-1
       active.sampleAt=0
+      // DSH can reuse a request header across steps. Each stream still starts independently.
+      this.event(active,'stream/start',Date.now())
       return
     }
     if(active.streamId!==frame.attemptId||frame.type!=='chunk'||!(frame.index>active.index))return

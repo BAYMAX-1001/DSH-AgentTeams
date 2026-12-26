@@ -69,7 +69,17 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const actor=byId(p.member),name=p.name||actor?.name||'成员',monitor=p.execution?.monitor
     const done=p.status==='done'
     const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.agent===p.member&&m.text?.trim()&&index.owners.get(m.key)===round)
-    const progress=p.execution?.task!==null&&!done&&(latest?.text||p.progress?.at(-1)?.text||monitor?.detail)
+    const visible=p.execution?.task!==null&&!done
+    const report=visible&&(latest||p.progress?.at(-1))
+    const activity=visible&&monitor?.activity
+    const live=activity?.action&&['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
+      !['paused','stopping','replaced','stopped'].includes(p.receipt?.state)
+    const last=live&&activity.recent?.at(-1)
+    const now=Date.now(),since=live&&activity.since&&now-activity.since
+    const silent=live&&activity.lastSignalAt&&now-activity.lastSignalAt
+    const progress=live?activity.action:visible&&!activity&&(report?.text||monitor?.detail)
+    const update=live&&(report?.text?'上次汇报 · '+roundExcerpt37(report.text):
+      last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
     const label=p.receipt?.label||p.execution?.label||statusName(p.status)
     const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
     const rows=trails.get(p.run)||[]
@@ -85,13 +95,17 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
     const hint=counts.get(p.member)>1&&task?roundExcerpt37(task):''
     const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':label
-    const meta=[progress&&progress!==state&&state,Number.isFinite(time)&&elapsed(time)].filter(Boolean).join(' · ')
+    const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
     return h('div',{key:id,className:'at78-member'},
       h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
         'aria-expanded':open,'aria-label':[name,hint,progress||state,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
         onClick:toggle},
         face(actor||{name},23),h('strong',null,name),
-        span('at78-label',hint&&span('at78-task',hint),roundExcerpt37(progress||state)),
+        span('at78-label',hint&&span('at78-task',hint),
+          live&&activity.stage&&span('at78-task',activity.stage),
+          live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
+          silent>=30000&&span('at78-quiet',elapsed(silent)+' 未收到新进展'),
+          update&&span('at78-update',update)),
         !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
         meta&&h('small',null,meta),glyph(open?'down':'chev')),
       open&&h('div',{className:'at58-events','data-at78-trail':p.run},
@@ -141,6 +155,7 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
       box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
         span('at9-role',status)),
       h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display})),
+    stageResults101(sid,data,completedStages101(index,w)),
     ...projects.filter(runIssue86)
       .map(p=>h('button',{type:'button',key:p.run,className:'at9-link at86-issue','data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
         (p.name||'成员')+' · '+runIssue86(p))),

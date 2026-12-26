@@ -1,4 +1,4 @@
-import {recordTool} from './execution-log.js'
+import {recordTool,publicOperation} from './execution-log.js'
 
 // Keep trace data within a managed workspace task. Never store tool inputs,
 // credentials, results or a model transcript in the execution ledger.
@@ -23,6 +23,8 @@ export function toolEvents(db){
       const {lastInsertRowid}=db.sql('INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended) VALUES(?,?,?,?,?,?,?,?,?)',
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)
       const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
+      if(link.project.kind==='team'&&!reason&&!exec.host&&!exec.parent?.host)
+        ref.label=publicOperation(exec.name,exec.arguments)
       if(!reason)active.set(exec,{...ref,probe,version:probe?.(true)})
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },

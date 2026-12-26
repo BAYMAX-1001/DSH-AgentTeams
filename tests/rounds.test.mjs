@@ -11,7 +11,7 @@ const action=(id,member,phase='A',after=[])=>({id,task:'核查 '+id,member,phase
 test('plan progress follows verification gates, returns without replay and ends only on explicit archive',async t=>{
   const {f,plan,act,change,start,finish,focus,accept}=followScenario(t)
   const policy=()=>f.room.group.workflow.policy('main',f.room.workspace.route('main').bindingId,f.db.snapshot(f.team))
-  const mode=progress=>act('progressMode',{progress,version:policy().version})
+  const mode=progress=>act('progressMode',{progress,stepwise:progress==='plan',version:policy().version})
   const state=()=>sessionActivity(f.room,['main']).entries[0]
   const move=async(op,target,snapshot)=>{
     const {phase,revision,stamp}=snapshot||await focus()
@@ -96,8 +96,141 @@ function followScenario(t){
   return {...s,view,observe,post,focus,accept,links}
 }
 
+const setPlan=async(f,options={})=>{
+  const {bindingId,dispatchPolicy:{version}}=await f.room.sessionInfo('main')
+  return f.room.group.workflow.act({session:'main',bindingId,team:f.team,version,op:'progressMode',
+    progress:'plan',confirmed:true,...options})
+}
+const phased=()=>({op:'draft',goal:'导出记录',tasks:[
+  {...action('analyse','甲'),phaseTitle:'需求确认'},
+  {...action('inspect','乙'),phaseTitle:'需求确认'},
+  {...action('develop','乙','B',['analyse']),phaseTitle:'开发'},
+  {...action('verify','甲','C',['develop']),phaseTitle:'测试'}
+]})
+for(const overall of [false,true])test((overall?'overall':'inherited')+' plan joins a real phase, advances without clicks and retains phase history',async t=>{
+  const {f,plan,finish,view,history}=followScenario(t)
+  if(overall){
+    const policy=await setPlan(f)
+    assert.equal(policy.progress,'plan')
+    assert.equal(policy.stepwise,false)
+    assert.equal((await f.room.sessionInfo('other')).dispatchPolicy.progress,undefined)
+    assert.match(f.room.group.leaderPrompt(f.team,'main',f.room.workspace.route('main').bindingId),/按依赖自动推进/)
+  }
+  f.user('goal','请按阶段实现导出')
+  const result=await f.call('group_plan',{...phased(),stepwise:true})
+  assert.ok(result.automatic&&!result.stepwise)
+  const response=await f.call('group_plan',{op:'list'})
+  assert.equal(response.workflows[0].stepwise,false)
+  if(overall)assert.equal(response.policy.stepwise,false)
+  await f.end('正在检查两项前置条件')
+  await f.pending(2)
+  assert.equal((await view()).focus,undefined)
+  assert.deepEqual(plan().tasks[2].after,['analyse','inspect'])
+  const status=()=>sessionActivity(f.room,['main']).entries[0]
+  assert.equal(status().step,'1/3')
+  await finish(['analyse'])
+  assert.equal(plan().tasks[2].run,undefined)
+  assert.match(plan().tasks[2].reason,/等待前置步骤 inspect/)
+  await finish(['inspect'])
+  await f.pending(3)
+  assert.equal(status().step,'2/3')
+  assert.match(f.calls[2].prompt,/执行完成 analyse/)
+  assert.match(f.calls[2].prompt,/执行完成 inspect/)
+  await finish(['develop'])
+  await f.pending(4)
+  assert.equal(status().step,'3/3')
+  await finish(['verify'])
+  const complete=await view()
+  assert.equal(complete.state,'done')
+  assert.deepEqual(complete.tasks.map(x=>[x.phase,x.phaseRound]),[['A',1],['A',1],['B',1],['C',1]])
+  assert.equal((await history('A')).rounds[0].tasks.length,2)
+  assert.equal(complete.focus,undefined)
+  assert.equal(f.calls.length,4)
+})
+
+test('start approval and phase approval are independent, with a user override at confirmation',async t=>{
+  const {f,act,finish,view}=followScenario(t)
+  const selected=await setPlan(f,{mode:'confirm',stepwise:true})
+  await assert.rejects(setPlan(f,{mode:'inherit'}))
+  await assert.rejects(setPlan(f,{stepwise:'no'}))
+  await assert.rejects(setPlan(f,{confirmed:false}))
+  assert.deepEqual((await f.room.sessionInfo('main')).dispatchPolicy,selected)
+  f.user('goal','请按阶段实现导出')
+  const draft=await f.call('group_plan',phased())
+  assert.equal(draft.state,'draft')
+  assert.equal((await view()).stepwiseDefault,true)
+  await setPlan(f,{mode:'direct',stepwise:false})
+  await f.restart()
+  assert.equal(f.calls.length,0)
+  assert.equal((await view()).state,'draft')
+  assert.ok(!(await view()).stepwiseDefault)
+  await setPlan(f,{mode:'confirm',stepwise:true})
+  await act('confirm',{...draft,stepwise:false})
+  await f.pending(2)
+  await finish(['analyse','inspect'])
+  await f.pending(3)
+  assert.equal((await view()).focus,undefined)
+  await finish(['develop'])
+  await f.pending(4)
+  await finish(['verify'])
+})
+
+test('legacy plan selection does not unlock a paused manual focus when restarted or switched to auto',async t=>{
+  const {f,act,plan,change,focus,finish}=followScenario(t)
+  const draft=await act('draft',{goal:'逐步核查',tasks:[action('one',f.a),action('two',f.b,'B',['one'])]})
+  await act('confirm',{...draft,stepwise:true})
+  await finish(['one'])
+  const {phase,revision}=await focus()
+  await change('pauseStep',{phase,revision})
+  await setPlan(f)
+  await f.restart()
+  await f.room.group.workflow.recover()
+  await change('resumePending')
+  assert.equal((await focus()).following,false)
+  assert.equal(plan().tasks[1].run,undefined)
+  assert.equal(f.calls.length,1)
+})
+
+test('automatic overall plans keep approval gates after restart',async t=>{
+  const f=fixture(t,{approval:true})
+  await setPlan(f)
+  f.user('goal','按计划整理文档')
+  const w=await f.call('group_plan',{...phased(),tasks:[action('one','甲'),action('two','乙','B',['one'])]})
+  const rows=()=>f.room.group.workflow.runs(w.id)
+  const [one]=rows()
+  assert.equal((await f.wait(one)).waiting.slot,'plan')
+  await f.restart()
+  await f.room.group.workflow.recover()
+  assert.equal(rows().length,1)
+  assert.equal(f.calls.length,0)
+  f.flow.approve(one.thread,one.run,'plan',true)
+  await f.pending(1)
+  assert.equal((await f.deliver(one,'已交付')).waiting.slot,'final')
+  assert.equal(rows().length,1)
+  f.flow.approve(one.thread,one.run,'final',true)
+  await f.wait(one)
+  const two=rows()[1]
+  assert.equal((await f.wait(two)).waiting.slot,'plan')
+  assert.equal(f.calls.length,1)
+})
+
+test('automatic overall plan still waits for missing acceptance evidence',async t=>{
+  const {f,act,plan}=followScenario(t)
+  await setPlan(f)
+  const draft=await act('draft',{goal:'核对口径',tasks:[
+    {...action('one',f.a),acceptance:['核对汇总值']},action('two',f.b,'B',['one'])]})
+  await act('confirm',draft)
+  await f.pending(1)
+  await f.deliver(plan().tasks[0],'缺少核对结果')
+  assert.equal(plan().tasks[0].quality.status,'pending')
+  assert.match(plan().tasks[1].reason,/尚未通过验收/)
+  assert.equal(plan().tasks[1].run,undefined)
+  assert.equal(f.calls.length,1)
+})
+
 test('continuous follow-up requires a fresh acceptance and an explicit command for each phase through archive',async t=>{
   const {f,plan,finish,change,history,view,observe,post,focus,accept,links}=followScenario(t)
+  await setPlan(f,{stepwise:true})
   f.user('goal','请按阶段实现导出')
   const result=await f.call('group_plan',{op:'draft',goal:'导出记录',tasks:[
     {...action('analyse','甲'),phaseTitle:'需求确认'},

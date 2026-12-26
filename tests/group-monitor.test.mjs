@@ -263,8 +263,13 @@ test('worker log retains only bounded verified events with per-request alerts an
     const timeline=async()=> (await f.room.sessionInfo('main')).projects.find(p=>p.run===run).execution.monitor
     const fire=(kind,x={})=>f.monitor.deadline({kind,run,request,ts:Date.now(),...x})
     const frame=frame=>f.monitor.stream({agent,frame})
+    emit('step/start')
+    const idle=(await timeline()).lastProgressAt
     frame({type:'start',attemptId:1})
+    assert.equal((await timeline()).activity.action,'等待模型响应')
+    assert.equal((await timeline()).lastProgressAt,idle)
     frame({type:'chunk',attemptId:1,index:0,chunk:{type:'reasoning-delta',text:'NEVER-STORE-PRIVATE'}})
+    assert.equal((await timeline()).activity.action,'模型正在生成')
     for(let i=0;i<42;i++){emit('step/start');emit('assistant/message',{message:{content:'NEVER-STORE-TEXT'}})}
     const before=await timeline()
     assert.equal(before.truncated,true)
@@ -295,4 +300,55 @@ test('worker log retains only bounded verified events with per-request alerts an
     fire('warning90')
     assert.deepEqual(await timeline(),failed)
   }finally{release.resolve()}
+})
+
+test('live worker activity reports concurrent operations, failed receipts and real stages without raw inputs',async t=>{
+  const f=fixture(t),ready=Promise.withResolvers(),release=Promise.withResolvers()
+  f.execute=async c=>{ready.resolve(c);await release.promise}
+  const job=await f.post(),{run}=job
+  const {task,agent,emit,a}=await ready.promise
+  const trace=toolEvents(f.db),link={project:{kind:'team'},thread:task.id,agent:a.id}
+  const info=async()=>(await f.room.sessionInfo('main')).projects.find(p=>p.run===run)
+  const activity=async()=>(await info()).execution.monitor.activity
+  try{
+    emit('step/start');emit('request/header')
+    assert.equal((await activity()).action,'等待模型响应')
+    assert.equal((await activity()).steps,1)
+    const read={name:'read',arguments:{file_path:'PRIVATE-ARG/src/task.js'}}
+    const test={name:'pwsh',arguments:{command:'npm test -- --name PRIVATE-ARG'}}
+    trace.begin(read,link);trace.begin(test,link)
+    const live=await activity()
+    assert.match(live.action,/正在读取源码、运行测试.*并行 2 项/)
+    trace.end(read,false)
+    assert.equal((await activity()).action,'正在运行测试')
+    trace.end(test,true)
+    assert.equal((await activity()).recent.at(-1).state,'failed')
+    for(let i=0;i<7;i++){
+      const op={name:'group_project',arguments:{op:'impact',query:'PRIVATE-ARG'}}
+      trace.begin(op,link);trace.end(op,false)
+    }
+    const denied={name:'edit',arguments:{file_path:'PRIVATE-ARG/tests/file.ts'}}
+    trace.begin(denied,link,'权限不足')
+    const unsafe={name:'bash',arguments:{command:'npm test && echo PRIVATE-ARG'}}
+    trace.begin(unsafe,link);trace.end(unsafe,false)
+    const update={name:'group_progress'}
+    trace.begin(update,link);trace.end(update,false)
+    emit('step/start');emit('request/context')
+    const view=await activity()
+    assert.equal(view.action,'等待模型响应')
+    assert.equal(view.steps,2)
+    assert.deepEqual(view.recent.slice(-3).map(t=>[t.label,t.state,t.count]),[
+      ['分析代码影响','done',7],['编辑文件','denied',1],['运行命令','done',1]])
+    const data=await f.room.sessionInfo('main')
+    const project=data.projects.find(p=>p.run===run)
+    Object.assign(project,{workflow:'w',node:'b'})
+    data.workflows=[{id:'w',tasks:[{id:'a',phase:'one'},{id:'b',phase:'two',phaseTitle:'核对订单',run},
+      {id:'c',phase:'two'},{id:'d',phase:'three'}]}]
+    f.monitor.decorate(data)
+    assert.equal(project.execution.monitor.activity.stage,'计划第 2 / 3 步 · 核对订单')
+    assert.doesNotMatch(JSON.stringify(f.db.all('SELECT * FROM group_execution_logs')),/PRIVATE-ARG|task\.js|npm test|核对订单/)
+    assert.ok((await f.room.group.workerPrompt(task,a)).includes('group_progress'))
+    assert.equal(agent.session.header.origin,'side')
+  }finally{release.resolve();await f.wait(job)}
+  assert.equal((await activity()).action,null)
 })

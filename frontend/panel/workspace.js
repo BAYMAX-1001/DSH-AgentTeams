@@ -146,9 +146,9 @@ function WorkspacePane({sid,data,options,nav,hide}){
         onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
     home&&!data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
     h('div',{'data-at88-tool':'calls',className:'at88-calls',
-      hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!selected&&!options?.workflow&&!focusFlow,
+      hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!data.workflows?.some(w=>w.state==='active')&&!selected&&!options?.workflow&&!focusFlow,
       onClickCapture:e=>{if(home&&!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
-      h(CallTree,{key:sid,sid,data,selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
+      h(CallTree,{key:sid,sid,data,overviewOnly:available&&home,selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
         toggleSection:()=>{toggleCalls();if(home)keep(v=>({...v,calls:!callsOpen}))}})))
   const groupTools=data.group&&data.canPost
   const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&

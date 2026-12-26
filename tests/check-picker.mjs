@@ -209,6 +209,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await panelView('calls')
         const job=await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,
           target:a,text:'测试打开成员会话并返回',requestId:'popup97'})
+        await until("document.querySelector('.at19-history .at9-count')?.textContent==='1'")
+        await click("document.querySelector('.at19-history')")
+        await until("document.querySelector('.at19-history-list .at19-root')?.clientWidth>0")
+        await click("document.querySelector('.at19-history-list .at19-root')")
         await until("document.querySelector('.at19-tree [data-call-run]')?.dataset.callState==='done'")
         const data=await api('sessionInfo',{session:to})
         assert.equal(data.projects[0].run,job.run)
@@ -244,7 +248,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       await click("document.querySelector('.at59-enable')")
       await panelView('home')
       const profiles=(await api('list')).profiles
-      await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
+      await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--worker-live')||process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
       if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
         const {checkCycle}=await import('./check-cycle87.mjs')
@@ -369,6 +373,39 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await until(live+"?.innerText.includes('正在处理')")
         const member=merged+"[0].querySelector('.at78-person')"
         await until(member+"?.clientWidth>0")
+        if(process.argv.includes('--worker-live')){
+          if(process.argv.includes('--screenshots')){
+            await send('Emulation.setDeviceMetricsOverride',{width:1960,height:1450,deviceScaleFactor:1,mobile:false})
+          }
+          const log=merged+"[0].querySelector('.at78-member .at55-log')"
+          const snapshot=async(name,el)=>{
+            if(!process.argv.includes('--screenshots'))return
+            await read(el+".scrollIntoView({block:'center',behavior:'instant'})")
+            await wait(200)
+            const clip=await read("(()=>{const b="+el+".getBoundingClientRect();return {x:b.x-8,y:b.y,width:b.width+16,height:b.height,scale:1.3}})()")
+            await writeFile('.sandbox/worker-live-'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+          }
+          await until(member+"?.innerText.includes('已核对知识库')")
+          await until(member+"?.querySelector('.at78-current')?.innerText.includes('等待模型响应')")
+          await until(member+"?.querySelector('.at78-current')?.innerText.includes('秒')")
+          await snapshot('card',merged+"[0].querySelector('.at78-card')")
+          await click(member)
+          await click(log+".querySelector('.at55-toggle')")
+          await until(log+"?.innerText.includes('成员汇报')&&"+log+"?.innerText.includes('查询知识库 · 完成')")
+          assert.doesNotMatch(await read(log+'.innerText'),/PRIVATE-LOOKUP/)
+          await snapshot('log',log)
+          assert.equal(await read(log+".querySelector('.at55-technical').open"),false)
+          await click(log+".querySelector('.at55-technical>summary')")
+          await until(log+".querySelector('.at55-technical[open] .at55-history')?.clientHeight>0")
+          await panelView('calls')
+          await until("document.querySelector('.at19-live-list .at65-action')?.innerText.includes('等待模型响应')")
+          finishFirst41()
+          await waitFor('SUMMARY41-A')
+          await until("!document.querySelector('.at19-live-list .at19-root')")
+          await until("!document.querySelector('.at78-member .at78-current')")
+          console.log('Member progress, current model wait, confirmed tool history, privacy and completion OK')
+          return
+        }
         assert.equal(await read(merged+"[0].querySelectorAll('.at78-stage').length"),4)
         assert.equal(await read(member+".getAttribute('aria-expanded')"),'false')
         await until(merged+"[0]?.innerText.includes('ACK41-A')")

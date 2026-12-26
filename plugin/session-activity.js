@@ -114,8 +114,8 @@ const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
   json_array_length(w.tasks)-(SELECT count(*) FROM group_workflow_runs wr WHERE wr.workflow=w.id AND wr.current=1) remaining,
   f.phase,f.following,f.accepted IS NOT NULL accepted,f.notice='已归档' archived,
   EXISTS(SELECT 1 FROM group_step_returns r WHERE r.workflow=w.id) returningStep,
-  CASE WHEN f.phase IS NOT NULL THEN (
-    SELECT json_group_array(json_array(coalesce(json_extract(n.value,'$.phase'),json_extract(n.value,'$.stageId'),json_extract(n.value,'$.id')),t.status))
+  CASE WHEN f.phase IS NOT NULL OR w.state='active' THEN (
+    SELECT json_group_array(json_array(coalesce(json_extract(n.value,'$.phase'),json_extract(n.value,'$.stageId'),json_extract(n.value,'$.id')),t.status,wr.run))
     FROM json_each(w.tasks) n
     LEFT JOIN group_workflow_runs wr ON wr.workflow=w.id AND wr.node=json_extract(n.value,'$.id') AND wr.current=1
     LEFT JOIN team_session_runs sr ON sr.run=wr.run AND sr.team=w.team AND sr.session=w.session
@@ -181,6 +181,15 @@ export function summarizeActivity(rows,workflows,leader,inbox){
       continue
     }
     if(w.state!=='active')continue
+    // There is no single focus for an automatic plan. Label each live run
+    // with its own phase, including when independent phases run in parallel.
+    if(!w.phase&&w.stages){
+      const nodes=JSON.parse(w.stages),ids=[...new Set(nodes.map(n=>n[0]))]
+      for(const [r,item] of liveItems)if(r.anchor===w.anchor){
+        const node=nodes.find(n=>n[2]===r.run)
+        if(node)item.step=(ids.indexOf(node[0])+1)+'/'+ids.length
+      }
+    }
     if(w.mode==='hold')add('多步计划','paused','已暂停后续步骤')
     else if(w.remaining>0&&!rows.some(r=>r.anchor===w.anchor&&!r.live&&r.status!=='done'))
       add('多步计划','waiting',w.remaining+' 步等待执行')

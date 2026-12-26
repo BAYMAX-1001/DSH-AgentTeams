@@ -199,6 +199,25 @@ test('a direct draft cannot start downstream steps before diagnosis, and explici
   assert.equal((await review(f,r)).receipts.length,1)
   await f.pending(2)
 })
+test('stepwise investigation never permits an automatic write when the session subsequently switches to auto',async t=>{
+  const f=fixture(t)
+  const mode=async stepwise=>f.room.group.workflow.act({...where(f),op:'progressMode',progress:'plan',
+    version:(await f.room.sessionInfo('main')).dispatchPolicy.version,stepwise,confirmed:true})
+  await mode(true)
+  f.user('A',order)
+  const {receipts:[r],notice}=await f.call('group_plan',{op:'draft',goal:order,tasks:[
+    {id:'check',member:'甲',task:'只读定位分页遗漏'},
+    {id:'fix',member:'甲',task:'修复分页',after:['check']}]})
+  assert.match(notice,/等待用户确认/)
+  await f.pending(1)
+  await f.end('只读定位中')
+  await mode(false)
+  await f.deliver(r,cause)
+  assert.equal(current(f).repair.eligible,false)
+  assert.match(current(f).leaderPlan.next,/逐步验收/)
+  assert.equal((await review(f,r)).receipts.length,0)
+  assert.equal(f.calls.length,1)
+})
 test('an in-flight review rechecks cancellation after the asynchronous catalog lookup',async t=>{
   const f=fixture(t),r=await start(f)
   await f.deliver(r,cause)

@@ -98,12 +98,15 @@ export class GroupFollowups{
     const {sid,binding,snap,anchor}=from
     if(!intent)return
     need(!this.group.intents?.cancelled(sid,binding,anchor),'这条指令已撤回，请等待新的用户要求。')
-    const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
+    const {mode,autoPlan,stepwise}=this.group.workflow.policy(sid,binding,snap)
     if(!autoPlan)return
     need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
     need(!this.group.workflow.focus.active(sid),'逐步验收正在进行，先确认当前步骤。')
     need(tasks.length===1&&!tasks[0].source,'只派一位成员只读排查原问题，核实后按授权接续。')
     const [task]=tasks
+    // A conditional fix uses a read-only investigation instead of a workflow.
+    // Retain the user's sign-off choice on its receipt across policy changes.
+    if(stepwise)task.spec.stepwise=true
     if(intent.kind==='repair')need(!veto(task.member,'write',{})||!veto(task.member,'edit',{}),'该成员没有本地修复权限。请选择有权限的开发成员，或向用户说明限制。')
     need(!this.db.get('SELECT 1 FROM group_jobs g JOIN team_session_runs s ON g.run=s.run WHERE g.session=? AND g.anchor=? AND s.request<>?',sid,anchor,task.request),'此问题已登记排查，请等待原分工回执。')
     need(task.spec.acceptance.length<8||task.spec.acceptance.includes(diagnosis),'请为根因验收预留一个条件。')
@@ -275,7 +278,7 @@ export class GroupFollowups{
   }
   original(run){
     const spec=this.group.review.spec(run)
-    return (spec?.round===0||['diagnose','inspect','impact'].includes(spec?.cycle))&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
+    return (spec?.round===0||['diagnose','inspect','impact'].includes(spec?.cycle))&&!spec.stepwise&&!spec.userRepair&&!spec.userRegression&&!spec.reviewOf&&
       !this.db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"verify-only\",%' UNION ALL SELECT 1 FROM group_replacements WHERE run=? AND op='verify'",run,run)
   }
   regressionStopped(row){
@@ -377,6 +380,7 @@ export class GroupFollowups{
       // A model cannot replace an anchored continuation with a free-form relay.
       for(const result of results)result.actions=result.actions.filter(a=>a!=='relay')
       payload.leaderPlan=cyclePlan(spec?.cycle?spec:{cycle:'diagnose'},nextStep(payload))
+      if(spec?.stepwise)payload.leaderPlan.next='本次为逐步验收。只汇总当前排查结果，等待用户确认后再安排后续步骤。'
       if(spec?.conditional&&!payload.impact&&!payload.repair&&results.every(r=>r.actions.includes('accept')))
         payload.leaderPlan.next='未发现影响则验收并说明依据，有影响则说明处理范围并请用户确认，禁止自行修改。'
     }else if(!payload.repair&&!payload.regression&&this.automatic(sid,binding,snap)&&

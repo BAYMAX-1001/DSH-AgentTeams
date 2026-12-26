@@ -154,7 +154,13 @@ export class GroupWorkflow{
   policy(sid,binding,snap){
     const policy=resolveDispatch(this,sid,binding,snap).policy
     const row=this.db.get('SELECT mode FROM group_progress_mode WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
-    if(row)policy.progress=row.mode
+    // Both plan variants use the same display. An existing workflow's focus,
+    // including a suspended one, is independent of this new-plan preference.
+    if(row?.mode==='qa')policy.progress='qa'
+    else if(row){
+      policy.progress='plan'
+      policy.stepwise=row.mode==='stepwise'
+    }
     return policy
   }
   setPolicy(sid,binding,snap,p){
@@ -332,9 +338,12 @@ export class GroupWorkflow{
       const policy=this.policy(sid,binding,snap)
       if(!source&&p.op==='progressMode'){
         need(p.confirmed===true&&['qa','plan'].includes(p.progress),stale)
-        if(p.progress==='qa')need(!this.focus.active(sid),'请先暂停当前计划的步骤归入，已启动的任务会继续执行。')
-        this.setPolicy(sid,binding,snap,{version:p.version,mode:policy.mode,autoPlan:p.progress==='plan'})
-        this.db.sql('INSERT INTO group_progress_mode VALUES(?,?,?,?)',sid,binding,team,p.progress)
+        const plan=p.progress==='plan'
+        need(p.stepwise===undefined||typeof p.stepwise==='boolean'&&(plan||!p.stepwise),stale)
+        need(p.mode===undefined||plan&&['direct','confirm'].includes(p.mode),stale)
+        if(!plan)need(!this.focus.active(sid),'请先暂停当前计划的步骤归入，已启动的任务会继续执行。')
+        this.setPolicy(sid,binding,snap,{version:p.version,mode:p.mode??policy.mode,autoPlan:plan})
+        this.db.sql('INSERT INTO group_progress_mode VALUES(?,?,?,?)',sid,binding,team,p.stepwise?'stepwise':p.progress)
         return this.policy(sid,binding,snap)
       }
       const now=source?.check()
@@ -438,7 +447,10 @@ export class GroupWorkflow{
         w.state='active'
       }
       this.save(w)
-      const stepwise=(automatic||firstConfirmation)&&this.focus.initial(w,policy.progress==='plan'?true:source?undefined:p.stepwise)
+      // Only the user can opt into per-phase sign-off. A tool proposal can
+      // neither enable it based on phase labels nor override a user's choice.
+      const manual=firstConfirmation?p.stepwise??policy.stepwise:policy.stepwise
+      const stepwise=(automatic||firstConfirmation)&&manual===true&&this.focus.initial(w)
       if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
@@ -461,7 +473,7 @@ export class GroupWorkflow{
     this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
-    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
+    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。用户临时要求逐步验收且未开启时，先用 draftOnly=true 让用户勾选。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
         // A model can propose a full DAG for a single conditional bug fix.
@@ -477,15 +489,20 @@ export class GroupWorkflow{
             !nodes.some(n=>n.model||n.tools.length),'请用 group_mention 只派一名开发成员只读排查，修复和测试将在负责人核实后按原问题接续。')
           const tasks=[{member:owner.name,task:first.task,acceptance:first.acceptance}]
           const receipts=JSON.parse(await this.group.delegate(agent,null,{tasks},exec,signal,false,scope))
-          return JSON.stringify({anchor,receipts,notice:'已提交只读排查，后续步骤按原问题验收接续。仅核对回执中的实际分工，不要重复建计划。'})
+          return JSON.stringify({anchor,receipts,notice:policy.stepwise?'已提交只读排查。请汇总排查结果，等待用户确认后再安排修复。':
+            '已提交只读排查，后续步骤按原问题验收接续。仅核对回执中的实际分工，不要重复建计划。'})
         }
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
         if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 任务进度。请用户在原问题下确认，尚未派发新步骤。'})
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
-        const {mode,autoPlan}=result.policy
-        return JSON.stringify({policy:autoPlan?{autoPlan,mode}:{autoPlan},workflows:result.workflows.map(({editTasks,...w})=>({...w,tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)})),
+        const {mode,autoPlan,progress,stepwise}=result.policy
+        const workflows=result.workflows.map(({editTasks,...w})=>{
+          const focus=w.tasks.length&&this.focus.get({id:w.id,session:sid,binding:scope.binding,team:snap.id})
+          return {...w,...w.tasks.length?{stepwise:!!focus}:{},tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
+        })
+        return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,
           deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})
       })
   }
@@ -797,7 +814,7 @@ export class GroupWorkflow{
     data.workflows=this.list(data.sessionId,data.team)
     this.turns.decorate(data)
     for(const w of data.workflows){
-      if(!w.tasks.length&&this.focus.lifecycle(w.draft))w.stepwiseDefault=true
+      if(!w.tasks.length&&data.dispatchPolicy?.stepwise)w.stepwiseDefault=true
       const focus=this.focus.get({...w,session:data.sessionId,binding:data.bindingId||'',team:data.team})
       if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[])
     }

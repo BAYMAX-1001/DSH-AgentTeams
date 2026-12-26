@@ -118,6 +118,8 @@ export const mock=http.createServer(async(req,res)=>{
   const relevant=input.messages.findLastIndex(m=>m.role==='user'&&marker.test(JSON.stringify(m)))
   const last41=JSON.stringify(input.messages[relevant]||'')
   const ask41=last41.match(/ASK41-([AB])/),task41=last41.match(/WORK41-([AB])/)
+  const liveStep=task41&&model==='vision'&&process.argv.includes('--worker-live')?
+    input.messages.slice(relevant).filter(m=>m.role==='tool').length:null
   let reply41
   if(last41.includes('【团队任务回执】')&&ask41){
     const name=ask41[1]
@@ -125,7 +127,7 @@ export const mock=http.createServer(async(req,res)=>{
     if(process.argv.includes('--points99')&&last41.includes('RESULT41-A')&&last41.includes('points'))
       reply41='1. 支持分页。'+(last41.includes('missingPoints')?'\n2. 导出时需要等待。':'')
   }else if(task41&&model==='vision'){
-    if(task41[1]==='A'){
+    if(task41[1]==='A'&&(liveStep==null||liveStep>=2)){
       dispatch41.waiting=true
       await Promise.race([firstWorker41.promise,new Promise(r=>setTimeout(r,30000).unref())])
       dispatch41.waiting=false
@@ -276,6 +278,8 @@ export const mock=http.createServer(async(req,res)=>{
     res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
     return res.end('data: [DONE]\n\n')
   }
+  if(liveStep===0)return call('group_knowledge',{query:'订单导出 PRIVATE-LOOKUP'})
+  if(liveStep===1)return call('group_progress',{text:'已核对知识库，正在比对订单导出规则。'})
   const current=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user'&&/团队分派由宿主负责|单人委派用 team_dispatch/.test(JSON.stringify(m))))
   if((recent.includes('TESTER72-CONFIRMED')||recent.includes('执行当前主会话已确认的验收'))&&model==='vision'&&!generated&&names?.includes('group_acceptance')){
     const outputs=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).filter(m=>m.role==='tool').map(read)

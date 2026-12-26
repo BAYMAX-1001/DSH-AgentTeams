@@ -9,6 +9,21 @@
 .at9 .at78-card .at78-head{padding:11px 14px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;
   border-radius:12px 12px 0 0;background:color-mix(in srgb,var(--at9-sea) 6%,transparent)}
 .at78-card .at78-head strong{flex:1 1 160px;font-size:15px}
+.at101-stages,.at101-standalone{min-width:0;overflow-wrap:anywhere;text-align:start;font:400 14px/1.65 system-ui;white-space:normal}
+.at101-stages{margin-block:10px 15px}
+.at101-stages>strong,.at101-standalone>summary{color:var(--at9-sea);font-size:14px;font-weight:650}
+.at101-stage{margin-block:6px 9px;padding-inline-start:12px;border-inline-start:2px solid var(--at9-pale)}
+.at101-heading{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 12px}
+.at101-heading strong{font-size:15px}
+.at101-result{margin-top:6px;user-select:text}
+.at101-result>strong{margin-inline-end:8px;font-weight:600}
+.at101-result .at9-plain{max-height:32vh;overflow:auto}
+.at101-follow,.at101-history>summary,.at101-result summary{margin-top:4px;color:var(--at9-dim);font-size:13px}
+.at101-stages summary,.at101-standalone summary{cursor:pointer;width:fit-content}
+.at101-history[open]>.at101-stage{border-top:1px solid var(--at9-border);padding-block-start:7px}
+.at9.at-native-dock:has(>.at101-standalone){flex-wrap:wrap}
+.at9.at-native-dock>.at101-standalone{flex:0 0 100%;box-sizing:border-box;max-height:min(30dvh,260px);overflow:auto;
+  overscroll-behavior:contain;scrollbar-width:thin;margin-block:4px;padding:5px 9px;background:var(--at9-wash);border-radius:9px}
 .at9 .at86-card{margin:7px 0;border-radius:10px}
 .at9 .at86-card :is(.at61-progress,.at58-state,.at78-head){padding:8px 12px;border-radius:9px;gap:4px 10px}
 .at86-card .at61-phase strong{font-size:14px}
@@ -98,3 +113,7 @@
 .at10-space .at59-option{display:flex;align-items:center;gap:6px;padding:5px 7px;font-size:13px;cursor:pointer}
 @media(max-width:700px){.at43c-tools{padding:0}.at43c-tools select{font-size:12px;padding:0 2px;width:6.3em}}
 /* End team conversation */
+
+.at78-member .at78-current{display:block;color:var(--at9-sea);font-weight:600;font-variant-numeric:tabular-nums}
+.at78-member .at78-update{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--at9-dim);font-size:13px}
+.at78-member .at78-quiet{display:block;font-size:12px;color:light-dark(#905908,#ffc669)}

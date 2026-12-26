@@ -48,16 +48,8 @@ export class WorkflowFocus{
     this.db.sql(`INSERT INTO group_workflow_focus VALUES(?,?,?,?,?,1,NULL,'',1) ON CONFLICT(workflow)
       DO UPDATE SET phase=excluded.phase,following=1,accepted=NULL,notice='',revision=revision+1`,w.id,...scope(w),id)
   }
-  lifecycle(tasks){
-    const ids=stages({tasks})
-    // Only recognise an actual phased lifecycle. An ordinary one-off DAG
-    // (including a repair + verification pair) retains direct execution.
-    const labels=ids.map(id=>tasks.find(t=>phase(t)===id)?.phaseTitle||'')
-    return ids.length>=3&&labels.some(x=>/需求|分析|定位/.test(x))&&
-      labels.some(x=>/开发|修复/.test(x))&&labels.some(x=>/测试|验收|归档/.test(x))
-  }
-  initial(w,explicit){
-    if(!w.tasks.length||this.get(w)||!(explicit??this.lifecycle(w.tasks)))return false
+  initial(w){
+    if(!w.tasks.length||this.get(w))return false
     need(!this.active(w.session),'本会话正在跟进其他计划。请先暂停原步骤归入，再启动新的逐步验收计划。')
     const first=w.tasks.find(t=>!t.after.length)
     if(first)this.start(w,phase(first))

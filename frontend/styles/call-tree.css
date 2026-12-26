@@ -177,3 +177,8 @@
 
 .at50-wrap button.at50-node[data-boundary]{cursor:pointer}
 .at50-wrap .at97-source .at50-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
+
+.at9 .at19-tree button.at19-group{display:flex;align-items:center;justify-content:flex-start;width:100%;gap:7px;margin:8px 0 4px;padding:8px;border-radius:8px;background:var(--at9-wash);color:inherit;text-align:left}
+.at9 .at19-tree button.at19-group:hover{color:var(--at9-sea)}
+.at19-tree .at19-pages{justify-content:center;gap:12px;margin-block:6px}
+.at19-tree .at19-live-list,.at19-tree .at19-history-list{min-width:0}

@@ -12,6 +12,8 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
   const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
   const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
   const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
+  const compact=open&&tone==='info'&&!resuming&&events.length>0&&
+    !!(m.activity?.recent?.length||p.progress?.length)&&!m.checkpoint?.blocked
   const content=h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
     box(actions&&!alert?'at55-head at66-actions':'at55-head',
       !alert&&actions,
@@ -20,14 +22,18 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
         open?'收起日志':'执行日志',glyph(open?'down':'chev')),
       locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
-    (open||chat&&alert)&&detail&&detail!==title&&box('at55-detail',detail),
+    (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock),
+    (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
     (open||chat&&!inCard&&tone==='danger')&&last&&!m.checkpoint&&box('at55-success','最后成功 · '+last),
-    m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
+    !compact&&m.checkpoint&&(open||!inCard&&(resuming||chat&&alert))&&workerCheckpoint(m),
     (open||chat&&alert)&&advice&&advice!==detail&&box('at55-advice',advice),
     !inCard&&m.extension&&deadlineAction(sid,data,p,open||alert||manageTime),
-    open&&h(React.Fragment,null,
+    open&&h(compact?'details':React.Fragment,compact?{className:'at55-technical'}:null,
+      compact&&h('summary',null,'执行细节 · '+events.length+' 条事件'),
+      compact&&m.checkpoint&&workerCheckpoint(m),
       box('at55-times',
         Number.isInteger(m.attempt)&&m.attempt>0&&span('','第 '+m.attempt+' 次尝试'),
+        m.activity?.steps>0&&h('span',{title:'DSH 记录的执行步数，与整体计划分开计数'},'模型执行 '+m.activity.steps+' 步'),
         clock(m.startedAt)&&span('','开始 '+clock(m.startedAt)),
         clock(m.lastProgressAt)&&span('','最近进展 '+clock(m.lastProgressAt)),
         !deadlineTarget(sid,data,p)&&clock(m.deadlineAt)&&span('','本次截止 '+clock(m.deadlineAt))),
@@ -36,10 +42,37 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
           'data-level':level(event.level),key:events.length-i},
           h('time',{title:event.at?format(event.at):undefined},clock(event.at)||'—'),
           box('',h('b',null,Number.isInteger(event.attempt)&&event.attempt>0&&m.attempt>1?'第 '+event.attempt+' 次 · ':'',text(event.label)),
-            text(event.detail)&&box('at55-note',text(event.detail))))),
+            text(event.detail)&&box('at55-note',text(event.detail),
+              Number.isFinite(event.elapsedMs)?' · '+elapsed(event.elapsedMs):'')))),
         m.truncated&&box('at55-note','更早的事件已省略。')):
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
+}
+// Use the same public reports as the conversation. Never copy their text to
+// the persisted diagnostics, so removing a message removes its log preview.
+function workerActivity(p,m,open,clock){
+  const a=m.activity
+  const reports=Array.isArray(p.progress)?p.progress.filter(r=>r?.text?.trim()).slice(-5):[]
+  if(!a&&!reports.length)return null
+  const now=Date.now()
+  const live=a?.action&&['running','recovering'].includes(p.status)&&!p.receipt?.paused&&
+    !['paused','stopping','stopped','replaced'].includes(p.receipt?.state)
+  const last=a?.recent?.at(-1)
+  const since=live&&a.since&&now-a.since
+  const silent=live&&a.lastSignalAt&&now-a.lastSignalAt
+  const status={done:'完成',failed:'未成功',denied:'未获授权'}
+  if(!open&&!live)return null
+  return h('div',{className:'at55-activity','aria-label':'分工进展'},
+    a?.stage&&box('at55-stage',a.stage),
+    live&&box('at55-current',h('strong',null,a.action),since>=1000&&span('',' · '+elapsed(since))),
+    live&&silent>=30000&&silent<now&&box('at55-quiet','已有 '+elapsed(silent)+' 未收到新进展，尚不能确认是否卡住。'),
+    !open&&last&&box('at55-note','上次操作 · '+last.label+' · '+status[last.state]),
+    open&&reports.length>0&&box('at55-reports',h('strong',null,'成员汇报'),
+      ...reports.reverse().map((r,i)=>h('div',{className:'at55-report',key:i},h('time',null,clock(r.time)),span('',r.text)))),
+    open&&a?.recent?.length>0&&box('at55-steps',h('strong',null,'最近的工具回执'),
+      ...a.recent.slice().reverse().map((step,i)=>h('div',{key:i,className:'at55-report','data-state':step.state},
+        h('time',null,clock(step.at)),span('',step.label+(step.count>1?' × '+step.count:'')+' · '+(status[step.state]||'待核对'))))),
+    open&&live&&!reports.length&&box('at55-note','成员尚未汇报阶段成果，当前显示系统记录的动作。'))
 }
 function workerCheckpoint(m){
   const {phase,completedTools,remaining,lastSuccessAt,verified}=m.checkpoint
