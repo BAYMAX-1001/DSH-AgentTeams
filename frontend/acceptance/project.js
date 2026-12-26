@@ -108,9 +108,16 @@ function QaProject({sid,data,id}){
     }catch(e){warn(e.message)}
     finally{lock(false)}
   }
+  const customMaterials=()=>{
+    const recommended=suggest(v,questions,goal)
+    return materials.size!==recommended.size||selection.some(id=>materials.get(id)!==recommended.get(id))
+  }
+  const modified=()=>v&&(brief||uploads.length||goal!==(v.requirement||'')||url!==(v.sites[0]?.url||'')||
+    questions.join('\n')!==(v.recommended||'')||services.length||requestDesign||repairRun||
+    reviewDocuments!==(v.settings?.reviewDocuments!==false)||reviewCases!==(v.settings?.reviewCases!==false)||customMaterials())
   const submit=async(op,entry)=>{
     if(busy)return
-    if(op==='refreshProject'&&(brief||uploads.length||goal!==(v?.requirement||''))&&!window.confirm('重新识别会重置本次的选择、上传和草稿，继续吗？'))return
+    if(op==='refreshProject'&&modified()&&!window.confirm('重新识别会重置本次的选择、上传和草稿，继续吗？'))return
     if(op==='chooseProject'&&services.length&&!window.confirm('仅对可信项目操作。DSH 将用本机账户运行以下仓库代码，代码可读写文件和访问网络。确认启动？\n\n'+v.services.filter(s=>services.includes(s.id)).map(s=>s.cwd+'\n'+s.command).join('\n\n')))return
     if(op==='reuse'&&!window.confirm((entry?'仅复测未通过模块及必要步骤。':'复跑上次批准的全部用例。')+'本次新填的范围和资料不会用于复跑。\n'+v.prior.url))return
     lock(true);warn('')
@@ -149,7 +156,7 @@ function QaProject({sid,data,id}){
   }
   const chooseIssue=(id,on)=>{
     const list=on?[...questions,id]:questions.filter(q=>q!==id)
-    if((brief||manual||uploads.length)&&!window.confirm('更换关联问题后会重新推荐资料并清除设计草稿，保留本次上传。继续吗？'))return
+    if((brief||customMaterials()||uploads.length)&&!window.confirm('更换关联问题后会重新推荐资料并清除设计草稿，保留本次上传。继续吗？'))return
     scope(list);pick(suggest(v,list,goal));design('')
   }
   const flip=(label,value,fn)=>h('label',null,label,h('input',{type:'checkbox',role:'switch',checked:value,disabled,onChange:e=>fn(e.target.checked)}))
@@ -172,7 +179,8 @@ function QaProject({sid,data,id}){
   const canContinue=v?.repo&&!siteIssue&&!ambiguous&&!changed
   const reason=v?.sites.find(s=>s.url===url)?.reason
   const linked=(v?.questions||[]).filter(x=>questions.includes(x.id)).map(x=>x.title).join('、')
-  const selected=all.filter(x=>materials.has(x.id)).map(x=>x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':'')).concat(uploads.map(x=>x.name))
+  const selected=all.filter(x=>materials.has(x.id)).map(x=>x.group+' · '+x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':''))
+    .concat(uploads.map(x=>'本次上传 · '+x.name))
   const autoDesign=!reviewDocuments&&!brief&&(requestDesign||!docs)
   const advanced=section==='all'
   const showPart=key=>advanced||section===key
@@ -231,7 +239,8 @@ function QaProject({sid,data,id}){
           ...v.repairChoices.map(x=>h('option',{key:x.run,value:x.run},x.name+' · '+x.title+' · '+x.run.slice(-6))))),
       !reviewDocuments&&h('label',null,h('input',{type:'checkbox',checked:requestDesign,disabled,onChange:e=>request(e.target.checked)}),'已有资料时也请负责人整理最新设计文档')),
     v.prior&&h('details',{open:v.intent==='rerun'||undefined},h('summary',null,'或复跑上次批准的 '+v.prior.count+' 条用例 · '+v.prior.hash.slice(0,8)),
-        box('at9-subtle',v.prior.url+' · '+(v.prior.access==='read'?'仅读取':'仅操作本轮数据')+' · '+(v.prior.requirement||'原验收范围')),
+        box('at9-subtle',v.prior.url+' · '+(v.prior.mode==='paired'?'已配对 Chrome':'隔离浏览器')+' · '+
+          (v.prior.access==='read'?'仅读取':'仅操作本轮数据')+' · '+(v.prior.requirement||'原验收范围')),
         ...v.prior.materials.map(x=>box('at9-subtle',x.source+' · '+x.name)),
         v.prior.retry&&box('at9-row',span('at9-fill',v.prior.retry.roots.join('、')),
           btn('只复测未通过模块',()=>submit('reuse',v.prior.retry),'at9-primary',disabled||changed)),

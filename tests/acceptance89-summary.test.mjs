@@ -120,6 +120,26 @@ test('missing fields link to their own editors, target validation and changed bi
   assert.ok(blocked())
 })
 
+test('refresh and a new question cannot silently reset manual selections after returning from review',async()=>{
+  const f=await fixture()
+  await f.click('选择与修订')
+  await f.click('清空勾选')
+  await f.click('上一步')
+  await f.click('重新识别')
+  assert.deepEqual(f.calls.map(x=>x.op),['discovery'])
+  await f.click(f.find('data-qa-fix','scope'))
+  const question=()=>nodes(f.find('data-qa-section','scope')).find(n=>n.props.type==='checkbox')
+  await f.change(question(),{checked:false})
+  assert.ok(question().props.checked)
+  assert.ok(text(f.field('验收启动摘要')).includes('设计资料 0 份 · 原用例 0 份'))
+  f.allow=true
+  await f.change(question(),{checked:false})
+  assert.ok(!question().props.checked)
+  const clean=await fixture()
+  await clean.click('重新识别')
+  assert.equal(clean.calls.at(-1).op,'refreshProject')
+})
+
 test('manual review still supports edited copies, multiple files, and a final target check',async()=>{
   const f=await fixture()
   await f.click('选择与修订')
