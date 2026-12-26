@@ -57,7 +57,7 @@ export function allowedSource(selection,kind,key,index,stamp){
 // A synchronous context callback cannot await an index build. Only read
 // small, already-located text files from a fully authorized active session.
 // Verify the path and descriptor on both sides of the read.
-export function sourceFile(root,name,excerpt=false,allowed){
+export function sourceFile(root,name,excerpt=false,allowed,ranker){
   if(!projectPath(name)||!projectFileKind(name))return
   const path=join(root,name)
   let fd
@@ -78,7 +78,7 @@ export function sourceFile(root,name,excerpt=false,allowed){
     if(readSync(fd,buffer,0,buffer.length,0)!==buffer.length||!unchanged())return
     try{
       const text=checkedProjectText(new TextDecoder('utf-8',{fatal:true}).decode(buffer))
-      if(safeForRecall(text))return {stamp,text:clip(text,550)}
+      if(safeForRecall(text))return {stamp,text:ranker?ranker.passage(text,550):clip(text,550)}
     }catch{/* Sensitive or binary files remain name-only hints. */}
     return {stamp}
   }catch{return}
@@ -93,7 +93,7 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
   const selection=resourcesFor(group.room,r)||empty
   const allowed=(...args)=>allowedSource(selection,...args)
   const selected=(...args)=>selection.include.some(row=>match(row,...args))
-  const record=(entry,text)=>{
+  const record=(entry,text,reason)=>{
     if(!anchor||!entry.name||!safeForRecall(entry.name))return
     const home=scope(r)
     // Repeated prompt composition and subsequent tool reads coalesce for
@@ -104,19 +104,20 @@ export function traceSources(group,r,actor,{run='',anchor=''}={}){
     if(read&&safeForRecall(text)){
       try{excerpt=clip(checkedProjectText(text),1000)}catch{/* Keep metadata only. */}
     }
-    const value=JSON.stringify({...entry,excerpt})
+    const value=JSON.stringify({...entry,excerpt,reason})
     group.db.sql(`INSERT INTO project_references VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET read=1,entry=excluded.entry,at=excluded.at
+      ON CONFLICT(id) DO UPDATE SET read=1,entry=json_set(excluded.entry,'$.reason',
+        coalesce(json_extract(excluded.entry,'$.reason'),json_extract(project_references.entry,'$.reason'))),at=excluded.at
       WHERE excluded.read=1 AND (project_references.read=0 OR length(excluded.entry)>length(project_references.entry))`,
       id,home,run,anchor,actor.id,Date.now(),Number(read),value)
   }
   return {selection,allowed,selected,record,
-    knowledge(row,text){
+    knowledge(row,text,reason){
       record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
-        source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text)
+        source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text,reason)
     },
-    delivery(key,index,name,stamp,text){
-      record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text)
+    delivery(key,index,name,stamp,text,reason){
+      record({kind:'delivery',key,index,name,stamp,source:'交付中心 · '+key},text,reason)
     }}
 }
 
@@ -170,7 +171,7 @@ export async function projectReferences(room,p){
     const item={id:row.id,kind:entry.kind,read:!!row.read,preview:status==='current'&&!!entry.excerpt,
       actor:actor?.name||'原成员',run:row.run,anchor:row.anchor,
       name:visible?entry.name:'资料已不可用',source:visible?entry.source:'',status,at:row.at,
-      version:visible?version:''}
+      version:visible?version:'',reason:visible?entry.reason||'手动检索':''}
     if(id===row.id)detail={...item,text:status==='current'&&row.read?entry.excerpt:''}
     return item
   })
