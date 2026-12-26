@@ -2026,6 +2026,22 @@ window.__ModuleLoader__.load({
       .at81-question .at80-close{background:transparent}
       .at62-notice .at9-link,.at62-follow .at9-link,.at62-follow strong,.at62-notice strong{font-weight:600;font-size:inherit;color:inherit}
       .at58-turn .at62-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px;margin-block:7px}
+      .at58-turn .at62-actions:empty{display:none}
+      .at58-turn .at86-tools summary{cursor:pointer;min-width:0;color:var(--at9-dim)}
+      .at58-turn .at86-tools[open] summary{display:inline-block;margin-inline-end:4px}
+      .at58-turn .at58-buttons time{color:var(--at9-dim)}
+      .at9.at41-reply .at86-topic{justify-content:flex-start;flex:1 1 100px}
+      .at9.at41-reply .at86-topic~button{flex-shrink:0}
+      .at9.at-native-dock:has(>.at86-unread,>.at86-parallel){flex-wrap:wrap}
+      .at86-unread,.at86-parallel{flex:0 0 100%;min-width:0;max-width:100%;box-sizing:border-box;overflow:auto}
+      .at86-unread{max-height:min(23vh,166px)}
+      .at86-unread .at62-notice{font-size:14px;margin-block:3px;padding:5px 10px;gap:2px 10px}
+      .at86-parallel{display:flex;align-items:center;gap:5px;white-space:nowrap;padding-block:3px;scrollbar-width:thin}
+      .at86-parallel>strong{font-size:12px;color:var(--at9-dim)}
+      .at9 .at86-parallel button{flex:none;min-width:0;max-width:min(22em,77%);padding:4px 8px;background:var(--at9-wash)}
+      .at86-parallel button .at9-ell{color:inherit;font-weight:500}
+      .at9 .at86-parallel button:is(:hover,[aria-current]){background:var(--at9-pale)}
+      .at9 .at86-parallel button[data-attention=true]{color:var(--at9-warn)}
       .at43c-round{flex-wrap:wrap;justify-content:flex-end;font-size:12px;border-top:1px solid var(--at9-border);padding-top:4px}
       .at43c-round:empty{display:none}
       .at43c-round .at43c-fold{margin-inline-end:auto}
@@ -2085,9 +2101,7 @@ window.__ModuleLoader__.load({
         border-radius:12px 12px 0 0;background:color-mix(in srgb,var(--tone,var(--at9-sea)) 6%,transparent)}
       .at9 .at78-card .at61-progress{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
       .at78-card .at61-progress .at61-copy{display:contents}
-      .at78-card .at78-caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
-        grid-area:1/1;color:var(--ink);font-size:16px;font-weight:650}
-      .at78-card .at61-progress .at61-heading{grid-area:2/1/3/-1}
+      .at78-card .at61-progress .at61-heading{grid-area:1/1;min-width:0}
       .at78-card .at61-progress .at61-toggle{grid-area:1/2}
       .at78-card :is(.at61-toggle,.at61-phase strong,.at58-state button,.at78-head button){white-space:nowrap}
       .at78-card .at61-toggle:before{border-radius:12px 12px 0 0}
@@ -2095,6 +2109,39 @@ window.__ModuleLoader__.load({
       .at9 .at78-card .at78-head{padding:11px 14px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;
         border-radius:12px 12px 0 0;background:color-mix(in srgb,var(--at9-sea) 6%,transparent)}
       .at78-card .at78-head strong{flex:1 1 160px;font-size:15px}
+      .at9 .at86-card{margin:7px 0;border-radius:10px}
+      .at9 .at86-card :is(.at61-progress,.at58-state,.at78-head){padding:8px 12px;border-radius:9px;gap:4px 10px}
+      .at86-card .at61-phase strong,.at86-card .at61-action{font-size:14px}
+      .at86-card .at61-meta,.at86-card .at86-owner{font-size:13px;font-weight:400}
+      .at86-card .at86-owner{color:var(--at9-dim)}
+      .at86-card .at61-progress .at61-phase{font-size:14px}
+      .at86-card .at61-progress[data-phase=busy] .at61-phase:before{width:8px;height:8px}
+      .at86-progress{margin:0 12px 5px;font-size:13px}
+      .at86-line{display:flex;gap:3px;overflow:hidden;border-radius:4px}
+      .at86-line span{height:3px;flex:1;background:var(--at9-border)}
+      .at86-line [data-tone=done]{background:var(--at9-sea)}
+      .at86-line [data-tone=running]{background:color-mix(in srgb,var(--at9-sea) 52%,transparent)}
+      .at86-line :is([data-tone=hold],[data-tone=error]){background:var(--at9-warn)}
+      .at86-current{display:flex;align-items:baseline;gap:2px 9px;flex-wrap:wrap;margin-top:6px}
+      .at86-current span,.at86-state{color:var(--at9-dim)}
+      .at9 .at86-progress .at86-run,.at9 .at86-delivery{display:flex;gap:8px;justify-content:flex-start;color:inherit;
+        padding:4px 0;width:100%;min-width:0;font-size:13px;box-sizing:border-box}
+      .at86-progress .at86-run strong,.at86-delivery strong{max-width:32%}
+      .at86-progress .at86-run .at9-ell,.at86-delivery .at9-ell{flex:1}
+      .at86-delivery span:last-child{color:var(--at9-sea)}
+      .at9 .at86-issue{font-size:14px;font-weight:600;color:var(--at9-warn);min-width:0}
+      .at9 .at86-card[data-expanded=false] .at78-footer{background:none;padding-block:3px}
+      .at9 .at86-card[data-active=false] .at80-close{padding:5px 12px;margin:0;background:none}
+      .at9 .at86-card[data-active=false] .at58-state{font-size:13px}
+      .at9 .at86-card[data-active=false] .at58-state strong{font-size:14px}
+      @container (max-width:345px){
+        .at86-card .at61-heading{flex-direction:column;align-items:flex-start;gap:2px}
+        .at86-card .at61-progress .at61-toggle{align-self:start}
+        .at86-card .at61-progress .at61-action{font-size:13px}
+        .at9 .at86-progress .at86-run{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 5px}
+        .at86-progress .at86-run strong{max-width:none}
+        .at86-progress .at86-run strong+.at9-ell{grid-area:2/1/3/-1}
+      }
       .at78-card .at78-meter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(82px,100%),1fr));
         margin:14px 10px 8px;row-gap:6px;align-items:stretch}
       .at78-card .at78-meter .at78-stage{position:relative;display:flex;flex-direction:column;align-items:center;
@@ -2236,6 +2283,14 @@ window.__ModuleLoader__.load({
       .at75-content{padding:16px 22px;overflow:auto;overscroll-behavior:contain;min-height:0}
       .at75-section{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
       .at75-section+.at75-section{margin-top:18px}
+      .at74-project .at89-row{display:grid;grid-template-columns:5em minmax(0,1fr) auto;align-items:baseline;gap:10px;border-bottom:1px solid var(--at9-border);padding-bottom:9px}
+      .at89-value,.at89-detail,.at74-project .at75-guide{min-width:0;overflow-wrap:anywhere}
+      .at89-value details[open]{max-height:145px;overflow:auto}
+      .at89-row[data-missing=true] .at89-value{color:var(--at9-warn)}
+      .at89-detail[hidden]{display:none}
+      .at74-project .at89-detail{margin-top:0;padding:0 0 12px;border-bottom:1px solid var(--at9-border)}
+      .at74-project .at89-row .at9-link{white-space:nowrap}
+      @media(max-width:520px){.at74-project .at89-row{grid-template-columns:1fr auto;gap:3px 8px}.at89-row .at89-value{grid-row:2;grid-column:1/-1}}
       .at74-project :is(.at75-control,input[type=url],input[type=search]){box-sizing:border-box;display:block;width:100%;min-width:0;border:1px solid var(--at9-border);border-radius:8px;padding:8px 10px;background:var(--at9-wash);color:inherit;font:inherit;resize:vertical}
       .at74-project .at75-list{overflow:auto;max-height:200px;border:1px solid var(--at9-border);border-radius:10px}
       .at75-list .at75-option{padding:7px 10px;display:flex;align-items:center;gap:8px;margin:0;overflow-wrap:anywhere}
@@ -2949,7 +3004,7 @@ window.__ModuleLoader__.load({
       .at10-more{margin:0 0 10px}.at10-more summary{cursor:pointer;color:var(--at9-sea);font-size:12px}
       .at10-more .at10-remove{max-width:100%;overflow-wrap:anywhere}.at10-compose input[hidden]{display:none}
       .at10-space .at9-sideFoot{justify-content:space-between}
-      .at10-space .at9-sideTop{padding-block:12px}
+      .at10-space .at9-sideTop{padding-block:12px;max-height:72%;overflow-y:auto;overscroll-behavior:contain}
       .at10-space .at26-headline{gap:9px}
       .at10-space .at26-emblem{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;background:var(--at9-pale);color:var(--at9-sea)}
       .at10-space .at26-nav{display:flex;flex:none}
@@ -2962,6 +3017,26 @@ window.__ModuleLoader__.load({
       .at10-space .at26-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
       .at10-space .at26-tools{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;padding:5px;background:var(--at9-wash);border-radius:9px}
       .at10-space .at26-tools button{font-size:12px;padding:5px 7px;color:inherit}
+      .at88-manage,.at88-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;width:100%}
+      .at88-manage{border-bottom:1px solid var(--at9-border);padding-block:2px 7px}
+      .at88-quick{display:flex;gap:3px;justify-content:space-between;align-items:center;margin-top:10px}
+      .at88-tools{margin-top:6px;padding:5px;border-radius:9px;background:var(--at9-wash)}
+      .at10-space .at88-quick button,.at10-space .at88-tools button,.at10-space .at88-manage button{min-height:30px;min-width:0;color:inherit;line-height:1.4}
+      .at10-space .at88-quick button{flex:auto;white-space:nowrap;padding-inline:4px}
+      .at88-quick button .ico,.at88-tools button .ico,.at88-manage button .ico{width:15px;height:15px;flex:none;color:var(--at9-sea)}
+      .at10-space .at88-quick button[aria-expanded=true]{color:var(--at9-sea);background:var(--at9-pale)}
+      .at88-quick button[aria-expanded=true] svg{transform:rotate(180deg)}
+      .at10-space .at88-tools button,.at10-space .at88-manage button{justify-content:flex-start;padding-inline:8px}
+      .at10-space :is(.at88-tools,.at88-manage) button:hover{background:var(--at9-pale)}
+      @container at-native (max-width:325px){
+        .at88-quick button .ico{display:none}
+        .at10-space .at88-tools button,.at10-space .at88-manage button{padding-inline:3px}
+      }
+      @container at-native (max-width:260px){
+        .at10-space .at26-headline{flex-wrap:wrap}
+        .at10-space .at26-nav{order:3;width:100%;justify-content:space-between}
+        .at88-quick{flex-wrap:wrap}
+      }
       .at26-tools .at43c-display{flex:1 0 100%;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:3px 4px 8px 7px;border-bottom:1px solid var(--at9-border);font-size:12px}
       .at26-tools .at55-answers{flex:1 0 100%;min-width:0}
       .at26-tools .at55-answers .at43c-display{border:0;padding-bottom:2px}
@@ -3000,12 +3075,20 @@ window.__ModuleLoader__.load({
       .at60-mode button[aria-pressed=true]{background:var(--at9-pale);color:var(--at9-sea);font-weight:600}
       .at60-options{width:100%;font-size:13px;padding:6px}
       .at60-options summary{cursor:pointer}
-      .at60-pins{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px;margin:8px 0}
-      .at60-today{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:4px 0 12px}
+      .at60-pins{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr));gap:7px;margin:8px 0}
+      .at60-pins label{display:flex;gap:4px;align-items:start}
+      .at60-pins input{flex:none;accent-color:var(--at9-sea)}
+      .at60-today{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:4px 0 0;padding-top:0;border:none}
+      .at60-today>.at80-inbox:has(>.at26-tool[aria-expanded=true]){padding-bottom:0}
+      .at60-today>.at80-inbox[hidden]{display:none}
       .at60-section{min-width:0;display:grid;gap:4px}
       .at60-section>strong{font-size:13px;margin:4px 0}
-      .at60-part{display:contents}
-      .at60-part[data-hidden=true]:not(:has([role=alert],[aria-expanded=true],.at9-approval)){display:none}
+      .at88-attention,.at88-modules,.at60-part{display:contents}
+      .at60-part[data-hidden=true]:not(:has([role=alert],[aria-expanded=true],.at9-approval,.at9-error,dialog[open],.at16-badge)){display:none}
+      .at88-calls[data-hidden=true]:not(:focus-within):not(:has([role=alert],.at9-approval,.at19-info,dialog[open],details[open],textarea)){display:none}
+      .at60-part>.at16{margin:0}
+      .at60-part>.at18-board:has(>.at26-tool[aria-expanded=true]){padding-bottom:10px}
+      .at10-space [data-at88-tool] :is(.at26-tool,.at26-fold,.at16-head){scroll-margin-top:8px}
       .at60-part>.at18-board{min-width:0;margin:0;padding:0;border:none}
       .at26-toolbox>.at18-board,.at26-toolbox>.at16{min-width:0;margin:0;padding:0;border:none}
       .at26-toolbox .at26-tool,.at26-toolbox .at16 .at16-head{display:flex;align-items:center;justify-content:flex-start;flex-wrap:nowrap;gap:10px;min-height:40px;width:100%;margin:0;padding:7px 6px;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}
@@ -3041,6 +3124,54 @@ window.__ModuleLoader__.load({
       .at12-choice{margin:8px 0 11px}
       .at12-choice label{display:inline-flex;align-items:center;gap:6px}
       .at12-source{margin:12px 0;min-width:0;overflow-wrap:anywhere}
+      dialog.at90-center{position:fixed;inset:0;margin:auto;padding:0;overflow:hidden;width:min(596px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 28px);border:1px solid var(--at9-border);border-radius:17px;background:light-dark(#fff,#222726);color:inherit;box-shadow:0 18px 72px #0b1c2333;font:inherit;text-align:start}
+      dialog.at90-center[open]{display:flex;flex-direction:column}
+      .at90-center::backdrop{background:#0b1c235c}
+      .at90-center .at90-head,.at90-center .at90-foot,.at90-center .at90-target{display:flex;align-items:center;gap:12px;justify-content:space-between}
+      .at90-head,.at90-foot{flex:none;padding:13px 21px}
+      .at90-head{border-bottom:1px solid var(--at9-border)}
+      .at90-head h2{font-size:17px}
+      .at90-body{padding:15px 21px;min-height:0;overflow:auto;overscroll-behavior:contain}
+      .at90-body button:where(:not(.at9-link)){font:inherit;color:inherit;border:0;border-radius:8px;padding:6px 9px;cursor:pointer;background:transparent;text-align:start}
+      .at90-body button:focus-visible,.at90-body summary:focus-visible{outline:2px solid var(--at9-sea);outline-offset:2px}
+      .at90-center button:disabled{cursor:default}
+      .at90-target{margin-bottom:4px}
+      .at90-tabs{display:flex;gap:3px;padding:3px;border-radius:9px;background:var(--at9-wash)}
+      .at90-tabs button{padding:4px 13px;border-radius:6px;font-size:12px;white-space:nowrap}
+      .at90-tabs button[aria-pressed=true]{background:light-dark(white,#363b40);color:var(--at9-sea);font-weight:600;box-shadow:0 1px 4px #0002}
+      .at90-presets,.at90-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-block:10px 13px}
+      .at90-presets button{border:1px solid var(--at9-border);padding:9px 12px;border-radius:10px}
+      .at90-presets button:not(:disabled):hover{border-color:var(--at9-sea)}
+      .at90-presets button[aria-pressed=true]{background:var(--at9-pale);border-color:var(--at9-sea)}
+      .at90-presets button[aria-pressed=true] .at9-row,.at90-effective strong,.at90-layers [data-active=true],.at90-links button .ico{color:var(--at9-sea)}
+      .at90-effective,.at90-warnings{font-size:12px;padding:10px 13px;border-radius:10px;background:var(--at9-wash)}
+      .at90-effective strong{font-size:13px}
+      .at90-layers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--at9-border);margin-top:7px;padding-top:7px}
+      .at90-layers>div{display:flex;align-items:center;gap:3px 8px;justify-content:center;flex-wrap:wrap}
+      .at90-layers>div+div{border-inline-start:1px solid var(--at9-border)}
+      .at90-layers b{font-weight:500}
+      .at90-warnings{color:light-dark(#81500e,#ffcf8c);background:light-dark(#fff7e7,#3c301f);margin-top:10px}
+      .at90-warnings ul{list-style:disc;margin:3px 0 0;padding-inline-start:19px}
+      .at90-status{margin-top:14px}
+      .at90-links{gap:2px 16px;margin-block:5px}
+      .at90-links button{display:flex;align-items:center;font-size:12px;gap:5px;padding:5px 2px}
+      .at90-links button:not(:disabled):hover,.at90-tabs button:not(:disabled):hover{background:var(--at9-wash)}
+      .at90-links .at9-fill{color:var(--at9-dim)}
+      .at90-status summary{font-size:12px;color:var(--at9-sea);cursor:pointer;padding:2px 0}
+      .at90-foot{border-top:1px solid var(--at9-border);font-size:12px}
+      .at90-foot [role=status]{color:var(--at9-sea)}
+      @media(max-width:500px){
+        .at90-body,.at90-head,.at90-foot{padding:11px 13px}
+        .at90-center .at90-foot{flex-wrap:wrap;gap:7px}
+        .at90-tabs button{padding-inline:8px}
+        .at90-presets,.at90-links{grid-template-columns:1fr;gap:4px}
+        .at90-presets button{padding:6px 10px}
+        .at90-layers>div{flex-direction:column}
+      }
+      @media(max-height:370px){
+        .at90-head,.at90-foot{padding-block:5px}
+        .at90-head .at9-subtle{display:none}
+      }
       .at12-source{padding-block:10px;border-block:1px solid var(--at9-border)}
       .at12-source .at9-row{flex-wrap:wrap;justify-content:space-between}
       .at12-source .at9-subtle{margin-top:4px}
@@ -4033,6 +4164,25 @@ window.__ModuleLoader__.load({
             if(!outcome)throw Error('当前会话没有点名命令，请从左侧团队入口打开。')
             if(outcome.kind!=='success')return {kind:'error',text:outcome.text||'提交失败，请检查团队设置。'}
             retry=null
+            // Only the live owner's send callback may consume a short-lived proposal.
+            // A command card can render again on reconnect and must never start work.
+            if(identity.kind==='team'&&identity.bindingId&&!attachments.length&&text==='按上次已批准的用例复测'){
+              const receipt=parseObject(outcome.text)
+              if(receipt?.qaQuick&&receipt.qaIntent==='rerun'&&receipt.qaId&&receipt.qaAnchor&&
+                receipt.requestId===body.requestId&&receipt.team===team&&receipt.target===member.id&&
+                ctx.sessions.binding(session)?.ctx===actx){
+                let result
+                try{
+                  result=await api('browserCheck',{session,bindingId:identity.bindingId,team,op:'quickRetest',
+                    id:receipt.qaId,token:receipt.qaQuick,anchor:receipt.qaAnchor,requestId:body.requestId})
+                }catch{
+                  // The command was already delivered. Never retry the launch on an
+                  // ambiguous network result. Reconcile with the persisted card.
+                }
+                if(result?.action==='choose'&&result.id===receipt.qaId&&ctx.sessions.binding(session)?.ctx===actx)
+                  changes.dispatchEvent(new CustomEvent('qa-open',{detail:session}))
+              }
+            }
             refresh(session,true)
             return {kind:'success'}
           }
@@ -4693,8 +4843,19 @@ window.__ModuleLoader__.load({
           const a=roster.get(m.agent)
           r.people.set(m.agent,{id:m.agent,name:m.name||a?.name||'原成员',avatar:a?.avatar,text:m.text})
         }
-        const old=new Set([...rounds.keys()].slice(0,-5))
+        const old=new Set([...rounds.keys()].slice(0,-5)),titles=new Map()
         for(const r of rounds.values()){
+          // Distinguish even identical excerpts in receipts and filters. The
+          // ordinal is display-only. Navigation always uses the original key.
+          if(!r.prompt.deleted&&!r.prompt.followup&&r.prompt.text){
+            const title=roundExcerpt37(r.prompt.text)
+            const previous=titles.get(title)
+            if(previous){
+              previous.ordinal86??=1
+              r.ordinal86=previous.ordinal86+1
+            }
+            titles.set(title,r)
+          }
           r.old=old.has(r.anchor)
           r.compact=r.old&&!r.protected&&r.people.size>0
           r.complete=!r.pending&&r.projects.length>0&&!r.prompt.deleted&&owners.get(r.prompt.key)===r
@@ -4724,6 +4885,39 @@ window.__ModuleLoader__.load({
         roundCache37.set(data,{index,group:data.group,messages:data.group.length,projects:data.projects,
           jobs:data.projects.length,workflows:data.workflows,plans:data.workflows?.length})
         return index
+      }
+      function roundTitle86(round){
+        return (round.ordinal86?'第 '+round.ordinal86+' 次 · ':'')+roundExcerpt37(round.prompt.text||'')
+      }
+      // Older summaries may cover only some siblings. A receipt from a
+      // different thread or a replaced worker cannot close another branch.
+      function pendingResults86(index,round,projects,finals){
+        const covered=new Set(finals.flatMap(m=>m.replySources||[]))
+        const results=[]
+        for(const p of projects){
+          if(p.receipt?.replySeq==null||p.receipt.nextRun||p.execution?.leaderReview?.nextRun||
+            index.runs.get(p.run)!==p||p.execution?.task===null)continue
+          const m=index.messages.get('m:'+p.receipt.replySeq)
+          if(!m||m.deleted||m.kind!=='reply'||m.agent!==p.member||m.run!==p.run||
+            m.thread!==p.thread||index.owners.get(m.key)!==round||!m.text?.trim()&&!m.media?.length)continue
+          if(covered.has(m.key)&&p.dispatchState!=='failed')continue
+          // Legacy notices without a source list are unambiguous only for a
+          // single delivery, after a successful dispatch and no retries.
+          if(round.projects.length===1&&p.dispatchState==='done'&&finals.some(a=>
+            !a.replySources?.length&&a.time>=m.time))continue
+          results.push(m)
+        }
+        return results.sort((a,b)=>a.time-b.time)
+      }
+      function runIssue86(p){
+        const quality=p.quality||p.execution?.quality
+        if(p.status==='approval')return '处理审批'
+        if(p.execution?.leaderReview?.action==='ask')return p.execution.leaderReview.reason||'需要你确认'
+        if(p.dispatchState==='failed')return '汇总失败，查看交付'
+        if(['failed','pending','stale'].includes(quality?.status))return quality.status==='failed'?'验收未通过':'等待你核验'
+        if(p.receipt?.state==='unconfirmed')return '交付待核对'
+        if(['blocked','interrupted','failed','rejected'].includes(p.status)||p.execution?.monitor?.level==='danger')
+          return p.execution?.monitor?.title||p.receipt?.label||'执行异常'
       }
       function roundExcerpt37(text){
         const plain=text.slice(0,1200).replace(/!?\[([^\]]*)\]\([^)]+\)/g,'$1')
@@ -5755,8 +5949,7 @@ window.__ModuleLoader__.load({
         const open=display.folds.get(anchor)===false
         const current=projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
         const latest=current.length?current:projects
-        const attention=latest.filter(p=>p.status==='approval'||p.dispatchState==='failed'||p.execution?.leaderReview?.action==='ask'||p.quality?.status==='failed'||
-          p.execution?.monitor?.level==='danger'||p.execution?.monitor?.level==='warning'&&deadlineTarget(sid,data,p)||
+        const attention=latest.filter(p=>runIssue86(p)||p.execution?.monitor?.level==='warning'&&deadlineTarget(sid,data,p)||
           !['running','queued','recovering','done'].includes(p.status))
         const pending=latest.filter(p=>p.status!=='done')
         const owners=list=>[...new Set(list.map(p=>p.name||data.members.find(a=>a.id===p.member)?.name).filter(Boolean))].join('、')
@@ -5764,13 +5957,13 @@ window.__ModuleLoader__.load({
           data.workControls?.some(w=>w.anchor===anchor&&w.mode==='hold'&&!w.released?.length)
         const stopped=pending.length&&pending.every(p=>p.receipt?.state==='stopped'||['stopped','cancelled'].includes(p.status))
         const waiting=latest.some(p=>['pending','sent'].includes(p.dispatchState))
-        const highlight=!!(attention.length||pending.length||waiting&&!finals.length)
+        const highlight=!!(attention.length||pending.length||waiting)
         const phase=stopped?'paused':attention.length?'attention':paused?'paused':'busy'
         const status=stopped?'已停止':attention.some(p=>p.status==='approval')?'等待你的审批':
           attention.some(p=>p.execution?.leaderReview?.action==='ask')?'需要你确认':
           attention.some(p=>p.dispatchState==='failed')?'负责人汇总未完成':attention.length?'需要处理':
           paused?'后续分工已暂停':pending.length?pending.every(p=>p.status==='queued')?'已排队':
-          pending.every(p=>p.status==='recovering')?'正在恢复':'正在处理':finals.length?'已完成':waiting?'等待负责人汇总':'成员已交付'
+          pending.every(p=>p.status==='recovering')?'正在恢复':'正在处理':waiting?'等待负责人汇总':finals.length?'已完成':'成员已交付'
         const leadNotes=answers.filter(m=>!m.replyTo)
         const detail=latest.length>1?(latest.length-pending.length)+' / '+latest.length+' 项已完成':
           !pending.length?'成员已交付':phase==='busy'?pending[0].receipt?.label||'已委派':''
@@ -5810,46 +6003,56 @@ window.__ModuleLoader__.load({
           box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
           h(DeliveryFiles,{sid,data,item:m}),
           box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
-            h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
-            btn('查看原消息',()=>raw(m.key),'at9-link'),h('time',{title:format(m.time)},tick(m.time))))
+            h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
+              h('button',{type:'button',className:'at9-link',onClick:e=>fork(e,m.key)},'在新对话中分支'),
+              btn('查看原消息',()=>raw(m.key),'at9-link')),h('time',{title:format(m.time)},tick(m.time))))
         const deliveries=new Set(finals.flatMap(m=>deliveryEntries(m)||[]).map(f=>f.key))
         const index=teamRounds37(data)
-        const attachments=(index.feeds.get(anchor)?.items||[]).filter(m=>m.kind==='reply'&&!m.deleted&&m.media?.length&&
-          !deliveries.has(m.key)&&index.owners.get(m.key)===round)
+        const items=index.feeds.get(anchor)?.items||[]
+        const keep=new Set(items.filter(m=>!m.deleted&&(m.mine||m.kind==='intervention'||
+          m.kind==='reply'&&(m.isLeader||m.agent===data.leader))).map(m=>m.key))
+        const attachments=items.filter(m=>m.kind==='reply'&&!m.deleted&&m.media?.length&&
+          !keep.has(m.key)&&!deliveries.has(m.key)&&index.owners.get(m.key)===round)
+        const results=!open&&pendingResults86(index,round,latest,finals).filter(m=>!keep.has(m.key))
         return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at58-anchor':anchor,
           'data-at43c-anchor':anchor,'aria-label':'团队委派与回复'},
           box('at9-speech at18-line',face(leader||{name:actor?.name||'负责人'},36),
             box('at9-body',box('at9-byline',h('strong',null,actor?.name||leader?.name||'负责人'),span('at9-role','负责人')),
               box('at78-block',
-              box('at78-card',
-              highlight?h('div',{className:'at61-progress','data-phase':phase},
+              h('div',{className:'at78-card at86-card','data-expanded':open,'data-active':highlight},
+              highlight?h('div',{className:'at61-progress','data-phase':phase,title},
                 h('span',{className:'at61-copy'},
-                  h('span',{className:'at78-caption',title},title),
                   h('span',{className:'at61-heading',role:'status','aria-atomic':true},
+                    round.ordinal86&&span('at9-role','第 '+round.ordinal86+' 次'),
                     h('span',{className:'at61-target'},target),
                     h('span',{className:'at61-phase'},h('strong',null,status),
                       detail&&detail!==status&&detail!=='已接单'&&detail!=='已委派'&&h('span',{className:'at61-meta'},detail)))),
                 h('button',{type:'button',className:'at61-toggle','aria-expanded':open,onClick:toggle,
-                  'aria-label':(open?'收起过程':'展开查看')+' · '+target},
+                  'aria-label':(open?'收起过程':'展开查看')+' · '+roundTitle86(round)+' · '+target},
                   h('span',{className:'at61-action'},open?'收起过程':'展开查看'))):
               h('div',{className:'at58-state',title},
-                span('at61-target',target),h('strong',null,status),
+                round.ordinal86&&span('at9-role','第 '+round.ordinal86+' 次'),
+                h('strong',null,status),span('at86-owner',owners(latest)||'团队成员'),
                 latest.length>1&&span('',(latest.length-pending.length)+' / '+latest.length),
                 h('button',{type:'button',className:'at9-link','aria-expanded':open,onClick:toggle},
-                  (open?'收起':'展开')+'协作过程 · '+projects.length+' 项分工')),
+                  (open?'收起':'展开')+'协作过程')),
               h(TaskBody78,{sid,data,round,projects:latest,finals,expanded:open,active:highlight,display})),
               ...leadNotes.map(render)),
               box('at62-actions',
                 finals.length>0&&btn('查看最新回复',()=>locate43(sid,data,finals.at(-1).key),'at9-link at62-latest'),
                 round.extras62?.length>1&&btn('查看全部 '+round.extras62.length+' 条补充',()=>filter43(sid,data,anchor),'at9-link')),
               data.reviewRows&&h(ExecutionSummary59,{sid,data,anchor,projects}),
-              attention.map(p=>h(React.Fragment,{key:p.run},
-                h('button',{type:'button',className:'at9-link',onClick:()=>openRun(sid,p)},
-                  (p.name||'成员')+' · '+(p.status==='approval'?'处理审批':p.dispatchState==='failed'?'汇总失败，查看交付':
-                    p.execution?.leaderReview?.action==='ask'?p.execution.leaderReview.reason||'需要你确认':
-                    p.execution?.monitor?.title||p.receipt?.label||statusName(p.status))))),
-              open&&box('at58-events',...rows),
+              attention.map(p=>h('button',{key:p.run,type:'button',className:'at9-link at86-issue',
+                'data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
+                (p.name||'成员')+' · '+(runIssue86(p)||p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
+              open?box('at58-events',...rows):rows.filter(r=>keep.has(r.props?.['data-group-message'])),
+              !open&&resultLinks86(sid,data,results),
               !open&&attachments.map(m=>h(DeliveryFiles,{sid,data,item:m,key:m.key})))))
+      }
+      function resultLinks86(sid,data,results){
+        return results.map(m=>h('button',{key:m.key,type:'button',className:'at9-link at86-delivery',
+          'data-at86-result':m.key,onClick:()=>locate43(sid,data,m.key)},
+          h('strong',null,(m.name||'成员')+'交付'),span('at9-ell',roundExcerpt37(m.text||'')),span('','查看结果')))
       }
       // Keep navigation scoped to the original instruction and live run. A
       // role may be working in several branches (or conversations) at once.
@@ -5866,21 +6069,27 @@ window.__ModuleLoader__.load({
         const ready=projects.every(p=>p.receipt?.accepted||p.status==='done')
         const delivered=projects.every(p=>p.status==='done'&&p.receipt?.state==='done')
         const stopped=projects.some(p=>p.receipt?.paused||['paused','stopped'].includes(p.receipt?.state))
+        const approval=projects.some(p=>p.status==='approval')
         const failed=projects.some(p=>['failed','blocked','rejected','cancelled','interrupted'].includes(p.status)||p.quality?.status==='failed')
         const summaryFailed=projects.some(p=>p.dispatchState==='failed')
-        const complete=delivered&&finals.length>0&&!summaryFailed&&!failed
+        const complete=delivered&&finals.length>0&&!summaryFailed&&!failed&&
+          !projects.some(p=>['pending','sent'].includes(p.dispatchState))
         const pos=complete?4:failed?2:!ready?1:!delivered?2:3
         return ['已委派','成员接单','执行与交付','负责人汇总'].map((title,i)=>{
-          const tone=i<pos?'done':i>pos?'wait':failed||summaryFailed?'error':stopped?'hold':'running'
-          return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:'暂停',running:'进行中'})[tone]}
+          const tone=i<pos?'done':i>pos?'wait':failed||summaryFailed?'error':stopped||approval?'hold':'running'
+          return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:approval?'待审批':'暂停',running:'进行中'})[tone]}
         })
       }
       function TaskBody78({sid,data,round,projects,workflow,finals=[],expanded,active,display}){
         const anchor=round.anchor
-        const full=expanded||display.mode!=='brief'&&active&&display.folds.get(anchor)!==true
-        const steps=full?cardSteps78(data,projects,workflow,finals):[]
+        // Keep the diagnostic view handy on a live warning. Routine progress
+        // needs only the current milestone and the work still in flight.
+        const warning=projects.some(p=>['warning','danger'].includes(p.execution?.monitor?.level))
+        const full=expanded||display.mode!=='brief'&&active&&warning&&display.folds.get(anchor)!==true
+        const steps=full||active?cardSteps78(data,projects,workflow,finals):[]
+        const current=steps.find(t=>t.current)||steps.find(t=>!['done','wait'].includes(t.tone))
         const byId=id=>data.members.find(a=>a.id===id)
-        const index=full&&flowIndex75(data)
+        const index=(active||full)&&flowIndex75(data)
         const note=round.extras62?.at(-1),f=note?.followup
         const receipt=f&&(f.state==='cancelled'?'已撤销':f.state==='held'?'已暂停':noteStatus[f.note]||f.label)
         const prefix='【追加 #'+round.prompt.issueCode+'】'
@@ -5913,21 +6122,40 @@ window.__ModuleLoader__.load({
           }
           inspect()
         }
-        const person=p=>{
+        const person=(p,i)=>{
           const actor=byId(p.member),name=p.name||actor?.name||'成员',monitor=p.execution?.monitor
           const done=p.status==='done'
-          const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.text?.trim()&&index.owners.get(m.key)===round)
+          const latest=index.byRun.get(p.run)?.findLast(m=>m.kind==='progress'&&m.agent===p.member&&m.text?.trim()&&index.owners.get(m.key)===round)
           const progress=p.execution?.task!==null&&!done&&(latest?.text||p.progress?.at(-1)?.text||monitor?.detail)
           const label=p.receipt?.label||p.execution?.label||statusName(p.status)
           const description=progress||label
           const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
+          if(!full){
+            const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
+            const parallel=projects.length>1
+            const identity=parallel?(i+1)+' · '+name:name
+            const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':label
+            const title=[identity,parallel&&task&&roundExcerpt37(task),state,progress&&roundExcerpt37(progress)].filter(Boolean).join(' · ')
+            return h('button',{type:'button',key:p.run,className:'at9-link at86-run','data-at86-run':p.run,
+              title,'aria-label':title+'，查看分工详情',onClick:()=>focus(null,p)},
+              parallel&&h('strong',null,identity),
+              span('at9-ell',roundExcerpt37(parallel&&task||progress||state||'查看分工')),
+              (parallel||progress)&&span('at86-state',state))
+          }
           const meta=[progress&&description!==label&&label,Number.isFinite(time)&&elapsed(time)].filter(Boolean).join(' · ')
-          return h('button',{key:p.run,type:'button',className:'at78-person','data-at78-run':p.run,
+          return h('button',{key:p.run,type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
             'aria-label':name+' · '+description+'，查看分工详情',onClick:()=>focus(null,p)},
             face(actor||{name},23),h('strong',null,name),span('at78-label',roundExcerpt37(description)),
             meta&&h('small',null,meta),glyph('chev'))
         }
         return h(React.Fragment,null,
+          active&&!full&&h('div',{className:'at86-progress',role:'group','aria-label':'当前执行进度'},
+            steps.length>0&&box('at86-line',...steps.map(t=>h('span',{key:t.key,'data-tone':t.tone,
+              title:t.title+' · '+t.label,'aria-hidden':true}))),
+            current&&h('div',{className:'at86-current'},
+              h('strong',null,roundExcerpt37(current.title)),span('',current.label),
+              workflow&&span('','已完成 '+steps.filter(t=>t.tone==='done').length+' / '+steps.length+' 步')),
+            ...projects.map((p,i)=>p.status!=='done'&&person(p,i))),
           full&&steps.length>0&&h('div',{className:'at78-meter','data-direct':!workflow,'aria-label':workflow?'计划步骤':'委派进度',role:'group'},
             ...steps.map((step,i)=>h('button',{key:step.key,type:'button',className:'at78-stage','data-tone':step.tone,
               'data-track':!workflow,'aria-current':step.current?'step':undefined,'aria-label':step.title+' · '+step.label,
@@ -5941,7 +6169,7 @@ window.__ModuleLoader__.load({
             span('at78-label',roundExcerpt37(noteText||'')),glyph('chev')),
           ...projects.filter(p=>p.execution?.monitor&&p.execution.task!==null)
             .map(p=>h(RunAlert80,{sid,data,p,key:p.run})),
-          box('at78-footer',
+          (active||expanded||workflow)&&box('at78-footer',
             h('button',{type:'button',onClick:inspect,className:'at9-link at78-details'},
               glyph('branch'),workflow?(workflow.draft.length?'查看并确认计划':'查看全部计划'):'查看详情'),
             full&&!expanded&&btn('收起进度',()=>{display.folds.set(anchor,true);change43(sid,data,{reveal:null})},'at9-link at78-fold'),
@@ -5956,29 +6184,32 @@ window.__ModuleLoader__.load({
       function PlanCard78({sid,data,round,display,workflow:w,rows}){
         const {anchor}=round
         const open=display.folds.get(anchor)===false
-        const current=new Set(w.tasks.map(t=>t.run).filter(Boolean))
+        const current=new Set(w.tasks.filter(t=>!t.supersededBy).map(t=>t.run).filter(Boolean))
         const projects=round.projects.filter(p=>current.has(p.run)&&p.workflow===w.id)
         const problem=w.tasks.some(t=>!t.supersededBy&&workflowState(t)[0]==='error')
-        const status=w.held||(w.draft.length?'计划待确认':problem?'需要处理':
+        const status=projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
           w.focus?.ready&&!w.focus.accepted?'待验收':w.state==='done'?'已完成':
-          projects.some(p=>p.status==='approval')?'等待你的审批':'执行中')
+          '执行中')
         const toggle=()=>{display.folds.set(anchor,open);change43(sid,data,{reveal:null})}
         const keep=new Set()
         // Never bury an independent instruction, file, leader message, or
         // recovery action in the folded trail, including in older plans.
-        for(const m of teamRounds37(data).feeds.get(anchor)?.items||[])if(!m.deleted&&(
+        const index=teamRounds37(data)
+        for(const m of index.feeds.get(anchor)?.items||[])if(!m.deleted&&(
           m.mine||m.kind==='intervention'||m.kind==='reply'&&(m.agent===data.leader||m.isLeader||m.media?.length)
         ))keep.add(m.key)
         return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at43c-anchor':anchor,
           'aria-label':'本次分步计划'},
-          box('at78-card',
+          h('div',{className:'at78-card at86-card','data-expanded':open,'data-active':status!=='已完成'},
             box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
               span('at9-role',status),h('button',{type:'button',className:'at9-link',
                 'aria-expanded':open,onClick:toggle},open?'收起过程':'展开查看')),
             h(TaskBody78,{sid,data,round,projects,workflow:w,expanded:open,active:status!=='已完成',display})),
-          ...projects.filter(p=>p.status==='approval'||p.execution?.leaderReview?.action==='ask'||p.quality?.status==='failed')
-            .map(p=>h('button',{type:'button',key:p.run,className:'at9-link',onClick:()=>openRun(sid,p)},
-              (p.name||'成员')+' · '+(p.status==='approval'?'处理审批':p.execution?.leaderReview?.reason||'查看验收'))),
+          ...projects.filter(runIssue86)
+            .map(p=>h('button',{type:'button',key:p.run,className:'at9-link at86-issue','data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
+              (p.name||'成员')+' · '+runIssue86(p))),
+          !open&&resultLinks86(sid,data,pendingResults86(index,round,projects,round.answers58?.filter(m=>
+            m.replyTo===anchor&&!m.deleted&&index.owners.get(m.key)===round)||[]).filter(m=>!keep.has(m.key))),
           open?box('at58-events',...rows):rows.filter(r=>r.key==='summary59'||keep.has(r.props?.['data-group-message'])))
       }
       function GroupFeed({sid,data,anchor,direct,question}){
@@ -5995,7 +6226,7 @@ window.__ModuleLoader__.load({
           (workflow.tasks?.length||workflow.draft?.length)&&index.owners.get(anchor)===round
         if(round?.prompt.followup&&!round.prompt.deleted&&!items.length&&!workflow)
           return h(Followup62,{sid,data,index,item:round.prompt})
-        if(!items.length&&!workflow)return null
+        if(!items.length&&!workflow&&!merged)return null
         const rows=[]
         if(!merged&&data.reviewRows&&projects.length)rows.push(h(ExecutionSummary59,{key:'summary59',sid,data,anchor,projects}))
         if(round?.complete&&!round.prompt.deleted&&!merged&&!planCard){
@@ -6067,7 +6298,7 @@ window.__ModuleLoader__.load({
         for(const m of timeline){
           const p=runs.get(m.run)
           if(!p||m.thread&&m.thread!==p.thread)continue
-          const collapse=folded&&(m.kind==='accepted'||index.owners.get(m.key)===round&&!m.mine&&m.kind!=='intervention')
+          const collapse=!planCard&&folded&&(m.kind==='accepted'||index.owners.get(m.key)===round&&!m.mine&&m.kind!=='intervention')
           if(collapse&&(m.kind==='accepted'||m.kind==='user'||m.kind==='progress'))continue
           if(m.deleted){
             rows.push(h('div',{key:m.key,className:'at9-subtle at18-removed','data-group-message':m.key},'此消息已移除'))
@@ -6084,7 +6315,7 @@ window.__ModuleLoader__.load({
             rows.push(say(m.key,dest,box('at37-receipt','收到委派，正在执行。',running&&inspect(p)),
               h(React.Fragment,null,latest&&box('at9-subtle at37-progress',latest),running&&trace(p)),receipt,m.time,'at37-accepted'))
           }else if(m.kind==='progress'){
-            if(merged||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
+            if(merged||planCard||detail||display?.only===anchor||display?.reveal===m.key||p.status==='running'&&progress.get(p.run)===m&&display?.mode!=='brief')
               rows.push(h('div',{key:m.key,className:'at18-progress at43c-progress','data-group-message':m.key},
                 span('at9-subtle',who.name+' · '+tick(m.time)),span('at37-progress',m.text),menu(m)))
           }else if(m.kind==='intervention'){
@@ -7126,14 +7357,15 @@ window.__ModuleLoader__.load({
       // The host would display a generic execution request with an expandable
       // model payload. Label only our own notice with the public user question.
       function GroupReceipt({sid,data,anchor}){
-        const prompt=data.group?.find(m=>m.key===anchor&&m.mine&&!m.deleted&&m.text?.trim())
+        const round=data.group&&teamRounds37(data).rounds.get(anchor)
+        const prompt=round?.prompt.mine&&!round.prompt.deleted&&round.prompt.text?.trim()&&round.prompt
         const show=()=>{
           if(scope43(sid,data))return locate43(sid,data,prompt.key)
           const tasks=data.projects.filter(p=>p.anchor===anchor&&!p.parent&&!p.receipt?.nextRun)
           openPanel(sid,{message:prompt.key,run:tasks.length===1?tasks[0].run:undefined})
         }
         return h('div',{className:'at9 at9-row at41-reply','data-at43c-anchor':anchor},span('at9-subtle','团队进展'),
-          prompt&&btn(span('at9-ell','回复「'+roundExcerpt37(prompt.text)+'」'),show,'at9-link'),
+          prompt&&btn(span('at9-ell','回复「'+roundTitle86(round)+'」'),show,'at9-link at86-topic'),
           prompt&&scope43(sid,data)&&btn('查看本题全部消息',()=>filter43(sid,data,anchor),'at9-link'))
       }
       function filter43(sid,data,anchor){
@@ -7506,7 +7738,7 @@ window.__ModuleLoader__.load({
       function ReadingMode({sid,data}){
         const view=useDisplay43(sid,data)
         if(!view)return null
-        const tips={brief:'折叠已完成的协作过程',team:'展开最近 5 个问题的协作过程',detail:'显示协作过程和工具记录'}
+        const tips={brief:'显示当前进度与交付，按需查看协作过程',team:'显示当前进度与交付，遇到执行告警时展开分工进度',detail:'显示协作过程和工具记录'}
         return box('at43c-display',span('','会话显示'),
           h('div',{className:'at43c-modes',role:'group','aria-label':'会话显示模式'},
             ...Object.entries(modes43).map(([mode,label])=>h('button',{type:'button',key:mode,className:'at9-link',
@@ -7663,24 +7895,30 @@ window.__ModuleLoader__.load({
         for(const r of index.rounds.values()){
           if(!r.dispatch58||r.prompt.deleted)continue
           const active=r.projects.filter(p=>!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun)
-          const issue=active.find(p=>p.status==='approval'||p.execution?.leaderReview?.action==='ask'||
-            p.dispatchState==='failed'||['blocked','interrupted','failed','rejected'].includes(p.status))
-          const last=active.findLast(p=>p.receipt?.replySeq!=null)
-          const member=last&&index.messages.get('m:'+last.receipt.replySeq)
-          const valid=member&&!member.deleted&&member.kind==='reply'&&member.run===last.run&&member.agent===last.member&&
-            index.owners.get(member.key)===r
+          // A concurrent approval and a delivery must be independently readable.
+          // Store only durable event keys, never task text or a member name.
+          const anchor=r.anchor
+          for(const issue of active){
+            if(!runIssue86(issue)||index.runs.get(issue.run)!==issue)continue
+            const label=issue.status==='approval'?'待审批':issue.execution?.leaderReview?.action==='ask'?'需要你确认':
+              ['pending','stale'].includes((issue.quality||issue.execution?.quality)?.status)?'待核验':'执行异常'
+            signals.set('issue:'+issue.run,{id:[issue.run,issue.status,label].join('|'),label,anchor,issue,attention:true})
+          }
+          const finals=r.answers58.filter(m=>m.replyTo===anchor)
+          for(const member of pendingResults86(index,r,active,finals)){
+            signals.set('result:'+member.key,{id:member.key,anchor,key:member.key,attention:false,
+              label:(member.name||'成员')+'已交付'})
+          }
           const missed=r.extras62?.some(m=>m.followup.kind==='repair'&&m.followup.state==='pending')&&
             active.every(p=>!['pending','sent'].includes(p.dispatchState))
-          const waiting=last&&['pending','sent'].includes(last.dispatchState)
-          const key=waiting&&valid?member.key:r.summary||(valid?member.key:null)
-          if(!issue&&!key&&!missed)continue
-          const label=issue?.status==='approval'?'待审批':issue?.execution?.leaderReview?.action==='ask'?'需要你确认':
-            issue?'执行异常':missed?'修复尚未启动':key===r.summary?'有新结果':(last.name||'成员')+'已交付'
-          signals.set(r.anchor,{id:[issue?.run,label,key].join('|'),label,key,issue,attention:!!issue||!!missed})
+          const key=finals.at(-1)?.key
+          if(!key&&!missed)continue
+          const label=missed?'修复尚未启动':'有新结果'
+          signals.set(anchor,{id:['',label,key].join('|'),label,key,anchor,attention:!!missed})
         }
         for(const w of data.workflows||[]){
           if(!w.id||index.messages.get(w.anchor)?.deleted||w.focus?.notice==='已归档')continue
-          const issue=w.tasks.find(t=>t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
+          const issue=w.tasks.find(t=>!t.supersededBy&&t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
             (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
           const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
             w.draft.length?'计划待确认':w.state==='done'&&!w.focus?'计划已完成':''
@@ -7694,7 +7932,7 @@ window.__ModuleLoader__.load({
         const previous=useRef(null),[alerts,set]=useState([])
         const save=(events,unread)=>{
           previous.current={events,unread}
-          try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread:unread.slice(-100)}))}catch{}
+          try{localStorage.setItem(storage,JSON.stringify({events:[...events].slice(-300),unread}))}catch{}
           set(unread)
         }
         const current=signals62(index,data)
@@ -7703,42 +7941,48 @@ window.__ModuleLoader__.load({
             const state=JSON.parse(localStorage.getItem(storage))
             if(Array.isArray(state?.events)&&Array.isArray(state.unread))previous.current={events:new Map(state.events),unread:state.unread}
           }catch{}
-          const prev=previous.current,events=new Map(),unread=new Set()
+          const prev=previous.current,events=new Map(),unread=new Set(),saved=new Set(prev?.unread)
           const latest=[...index.rounds.keys()].at(-1)
           if(!latest&&!data.workflows?.length)return
           for(const w of data.workflows||[]){
             const k='plan:'+w.id,signal=current.get(k)
             events.set(k,signal?.id||'')
-            if(signal&&(prev?.unread.includes(k)||(prev?.events.has(k)?prev.events.get(k)!==signal.id:signal.attention)))unread.add(k)
+            if(signal&&(saved.has(k)||(prev?.events.has(k)?prev.events.get(k)!==signal.id:signal.attention)))unread.add(k)
           }
-          for(const r of index.rounds.values()){
-            if(!r.dispatch58)continue
-            const k=r.anchor,signal=current.get(k)
-            events.set(k,signal?.id||'')
-            if(!signal)continue
-            if(prev?.unread.includes(k)||(!prev?.events.has(k)&&signal.attention&&!r.old)||(prev?.events.has(k)&&prev.events.get(k)!==signal.id&&
-              (k!==latest||!!r.extras62?.length||signal.attention)))unread.add(k)
+          for(const r of index.rounds.values())if(r.dispatch58)events.set(r.anchor,'')
+          for(const [k,signal] of current){
+            if(signal.plan)continue
+            const r=index.rounds.get(signal.anchor)
+            events.set(k,signal.id)
+            const known=prev?.events.has(k)||prev?.events.has(signal.anchor)
+            const changed=known&&prev.events.get(k)!==signal.id
+            if(saved.has(k)||signal.attention&&(!known||changed)||
+              changed&&(signal.anchor!==latest||!!r.extras62?.length))unread.add(k)
           }
           const next=[...unread].sort((a,b)=>Number(current.get(b).attention)-Number(current.get(a).attention))
           if(prev&&prev.events.size===events.size&&[...events].every(([k,v])=>prev.events.get(k)===v)&&
             next.length===alerts.length&&next.every((k,i)=>alerts[i]===k))return
           save(events,next)
         },[index,data.workflows])
-        const anchor=alerts[0],r=index.rounds.get(anchor)
-        const entry=current.get(anchor)
-        if(!entry)return null
-        const dismiss=()=>save(previous.current.events,alerts.slice(1))
-        const view=()=>{
-          dismiss()
-          if(entry.issue?.status==='approval')openRun(sid,entry.issue)
-          else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
-          else locate43(sid,data,entry.key||anchor)
-        }
-        return h('div',{className:'at9 at62-notice',role:'status','data-attention':entry.attention},
-          h('strong',null,entry.label+(alerts.length>1?'（'+alerts.length+' 条）':'')),
-          span('at9-ell',roundExcerpt37(entry.plan?.goal||r?.prompt.text||'')),
-          btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':'查看结果',view,'at9-link'),
-          btn('已读',dismiss,'at9-link'))
+        const visible=alerts.filter(k=>current.has(k))
+        if(!visible.length)return null
+        return h('div',{className:'at86-unread',role:'status','aria-label':'未读提醒'},
+          ...visible.map((k,i)=>{
+            const entry=current.get(k),r=index.rounds.get(entry.anchor)
+            const dismiss=()=>save(previous.current.events,previous.current.unread.filter(key=>key!==k))
+            const view=()=>{
+              dismiss()
+              if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+              else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
+              else if(entry.issue)openRun(sid,entry.issue)
+              else locate43(sid,data,entry.key||entry.anchor)
+            }
+            return h('div',{key:k,className:'at9 at62-notice','data-attention':entry.attention,'data-at86-unread':k},
+              h('strong',null,entry.label+(i===0&&visible.length>1?'（共 '+visible.length+' 条）':'')),
+              span('at9-ell',entry.plan?roundExcerpt37(entry.plan.goal||''):roundTitle86(r)),
+              btn(entry.issue?.status==='approval'?'处理审批':entry.plan?'查看计划':entry.issue?'查看分工':'查看结果',view,'at9-link'),
+              btn('已读',dismiss,'at9-link'))
+          }))
       }
       function FlowRecord75({sid,data,record,preview,actions}){
         const [marked,mark]=useState(true)
@@ -7871,10 +8115,10 @@ window.__ModuleLoader__.load({
         },[sid,root])
         // A new conversation has no header. Never fall back to a separate row above the composer.
         const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
-          h('select',{'aria-label':'筛选问题',title:only?roundExcerpt37(round.prompt.text):'筛选问题',
+          h('select',{'aria-label':'筛选问题',title:only?roundTitle86(round):'筛选问题',
             value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
             h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
-              h('option',{key:r.anchor,value:r.anchor},roundExcerpt37(r.prompt.text)+' · '+tick(r.prompt.time)))))
+              h('option',{key:r.anchor,value:r.anchor},roundTitle86(r)+' · '+tick(r.prompt.time)))))
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
           view&&stepReminder(sid,data),
@@ -7885,12 +8129,41 @@ window.__ModuleLoader__.load({
           navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
             record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
               h(React.Fragment,null,span('at9-ell',preview?.loading?'正在加载历史消息…':preview?'原消息已移除或不可用':'已定位主会话消息'),navigation)),
-          view&&(view.mode!=='detail'||data.workflows?.length>0)&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+          view&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
+          view&&parallel86(sid,data,index,only),
           view&&h(LeaderRows55,{key:view.scope,sid,root,data,only,detail:view.mode==='detail'}),
-          only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundExcerpt37(round.prompt.text)+'」'),
+          only&&h('div',{className:'at43c-only',role:'status'},span('at9-ell','只看「'+roundTitle86(round)+'」'),
             btn('显示全部',()=>filter43(sid,data,null),'at9-link at43c-clear')),
           targets.map(([id,{seat,anchor}])=>createPortal(anchor?
             h(GroupReceipt,{sid,data,anchor}):h(NativeGroupActions,{sid,messageId:id,mine:true}),seat,id)))
+      }
+      // When a user is reading one question, another one may still need input.
+      // Jump to its real prompt without implicitly expanding or filtering it.
+      function parallel86(sid,data,index,only){
+        const active=[]
+        for(const r of index.rounds.values()){
+          if(r.parent62||r.prompt.deleted||index.owners.get(r.prompt.key)!==r)continue
+          const jobs=r.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&
+            !['replaced','stopped'].includes(p.receipt?.state))
+          const plan=index.plans.get(r.anchor)
+          const pending=jobs.filter(p=>['queued','running','recovering','approval'].includes(p.status))
+          const waiting=jobs.some(p=>['pending','sent'].includes(p.dispatchState))
+          const approval=jobs.some(p=>p.status==='approval')
+          const held=pending.some(p=>p.receipt?.paused||p.receipt?.state==='paused')
+          const issue=jobs.some(runIssue86)
+          const planning=plan?.state==='active'||plan?.draft?.length
+          if(!(pending.length||waiting||planning||only&&issue&&r.anchor!==only))continue
+          const status=approval?'待审批':issue?'需处理':held?'已暂停':plan?.draft?.length?'待确认':
+            pending.length&&pending.every(p=>p.status==='queued')?'排队中':pending.length||planning?'进行中':'待汇总'
+          active.push({r,issue,status})
+        }
+        if(active.length<2&&(!only||!active.length||active[0].r.anchor===only))return null
+        return h('div',{className:'at86-parallel',role:'navigation','aria-label':'并行问题'},
+          h('strong',null,active.length+' 项任务'),
+          ...active.map(({r,issue,status})=>h('button',{key:r.anchor,type:'button',className:'at9-link',
+            'data-at86-anchor':r.anchor,'data-attention':issue,'aria-current':r.anchor===only?'true':undefined,
+            title:'定位原问题 · '+roundTitle86(r),onClick:()=>locate43(sid,data,r.prompt.key)},
+            span('',status),span('at9-ell',roundTitle86(r)))))
       }
       // One pass per loaded window, then only append deltas. Retain labels and
       // timings, never prompt content, reasoning, tool arguments or errors.
@@ -11051,21 +11324,22 @@ window.__ModuleLoader__.load({
             !chains.length&&!qa&&!progress&&box('at9-empty',data.dispatchPolicy?.autoPlan===false?'委派后可在这里跟进成员进度。':'可以直接说「先排查，再修复并验证」。在这里查看分工和进度。'),
             openIssue&&box('at9-error',openIssue),...chains.filter(c=>history||visible.has(c)).map(renderChain)))
       }
-      const shortcuts60={calls:'调用链',members:'固定成员',repo:'代码仓库',browser:'测试与验收',files:'交付中心',notes:'知识库',usage:'成员用量'}
+      const shortcuts60={calls:'调用链',members:'固定成员',repo:'代码仓库与项目资源',browser:'测试与验收',files:'交付中心',notes:'知识库',usage:'成员用量',attention:'待处理中心'}
       function useDaily60(id){
         const key='agentteams.panel60.'+id
         function read(){
           try{
             const x=JSON.parse(localStorage.getItem(key))
-          if(x&&Array.isArray(x.pins))return {key,daily:x.daily===true,pins:[...new Set(x.pins.map(k=>k==='plans'?'calls':k).filter(k=>Object.hasOwn(shortcuts60,k)))]}
+            const pins=Array.isArray(x?.pins)?x.pins:['members']
+            return {key,daily:x?.daily!==false,pins:[...new Set(pins.map(k=>k==='plans'?'calls':k).filter(k=>typeof k==='string'&&Object.hasOwn(shortcuts60,k)))]}
           }catch{}
-          return {key,daily:false,pins:['members']}
+          return {key,daily:true,pins:['members']}
         }
         const [pref,update]=useState(read)
         const value=pref.key===key?pref:read()
         const change=patch=>{
           const next={...value,...patch}
-          try{localStorage.setItem(key,JSON.stringify(next));next.temporary=false}catch{next.temporary=true}
+          try{localStorage.setItem(key,JSON.stringify({daily:next.daily,pins:next.pins}));next.temporary=false}catch{next.temporary=true}
           update(next)
         }
         return {...value,change}
@@ -11085,16 +11359,36 @@ window.__ModuleLoader__.load({
           box('at9-subtle','后续普通分工缩短知识摘录，保留原任务、必要复核和按需查阅。'),
           error&&box('at9-error',error))
       }
-      function Daily60({sid,data}){
-        // Use the same question and attention rules in both panel modes.
-        // Only the latest delivery is an extra shortcut in the daily view.
+      // Hints affect visibility only. Never use message text to select a run,
+      // approve an operation or attach a delivery to a different question.
+      function dailyContext88(data,qa){
+        const index=teamRounds37(data)
+        const prompt=data.group.findLast(m=>m.mine&&!m.deleted&&(m.kind==='user'||m.key?.startsWith('u:')))
+        const owner=index.owners.get(prompt?.key)
+        const text=owner?.prompt.delivery80?.closed?'':prompt?.text||''
+        const {pending,tracking}=leaderInbox80(data,index,currentRun)
+        const calls=[...pending,...tracking].some(card=>card.rows.length||card.plans.length)
+        const acceptance=!!(qa?.open||data.qaDiscovery||data.qaDraft||data.qaProgress?.active||
+          ['hold','error'].includes(data.qaProgress?.tone)&&data.qaProgress.phase!=='cancel')
         let last
         for(const item of data.group){
-          if(!item.deleted&&(!last||item.time>last.time)&&deliveryEntries(item)?.length)last=item
+          if(item.deleted||last&&item.time<=last.time)continue
+          const round=index.owners.get(item.key)
+          if(round?.prompt.delivery80?.closed||prompt&&(round?round!==owner:item.time<prompt.time))continue
+          if(deliveryEntries(item)?.length)last=item
         }
-        return box('at60-today',
-          h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data,daily:true}),
-          last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})))
+        return {last,calls:calls||acceptance||/调用链|分步计划|分配任务|并行分工/.test(text),
+          browser:acceptance||/测试与验收|浏览器验收|自动化验收|页面验收|端到端测试|测试用例|回归测试|完整测试|\be2e\b/i.test(text),
+          repo:/代码仓库|项目索引|项目资源|源码|源代码|代码库|\b(?:git|repo)\b/i.test(text),
+          files:!!last||/交付文件|交付中心|附件|文件版本|下载文件/.test(text),
+          notes:/知识库|记入知识|沉淀经验|保存经验/.test(text),
+          usage:/成员用量|用量统计|令牌消耗|\btokens?\b/i.test(text),
+          attention:data.unread>0||/待处理中心|自动化规则|团队自动化|巡检|日报/.test(text)}
+      }
+      function Daily60({sid,data,daily,last}){
+        return box(daily?'at26-toolbox at60-today':'at26-toolbox',
+          h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data,daily}),
+          daily&&last&&box('at60-section',h('strong',null,'最新交付'),h(DeliveryFiles,{sid,data,item:last})))
       }
       // Derive the inbox from the current room only. A prompt owns one card even
       // when its branches need different actions or a follow-up starts another run.
@@ -11256,29 +11550,178 @@ window.__ModuleLoader__.load({
           ready&&h(DeliveryClose80,{sid,data,round}))
       }
       function LeaderInbox80({sid,data,daily=false}){
-        const [open,toggle]=useState(daily)
+        // Preserve the same editor subtree across view switches once a card
+        // is being used. Until then, follow the active view's default.
+        const [manual,toggle]=useState(null)
+        const open=manual??daily
         const index=teamRounds37(data)
         const {pending,tracking}=leaderInbox80(data,index,currentRun)
         const count=pending.length+tracking.length
-        const topics=open&&new Set(topics79(sid,data).map(t=>t.key))
-        const section=(title,cards)=>cards.length>0&&h('div',{className:'at81-section','data-at81-list':cards===pending?'pending':'tracking'},
+        const topics=open&&count>0&&new Set(topics79(sid,data).map(t=>t.key))
+        const section=(title,cards)=>cards.length>0&&h('div',{className:'at81-section','data-at81-list':cards===pending?'pending':'tracking',
+          onChange:()=>toggle(true),onClick:()=>toggle(true)},
           box('at80-row at81-heading',h('strong',null,title),span('at9-count',cards.length)),
           ...cards.map(card=>h(InboxQuestion81,{key:card.anchor,sid,data,index,card,canAppend:topics.has(card.anchor)})))
-        return box('at18-board at80-inbox',
+        return h('div',{className:'at18-board at80-inbox',hidden:daily&&!count},
           toolHeading('clock','负责人待办',open,()=>toggle(!open),'',
             span('at9-count'+(pending.length?' at81-pending':''),pending.length?'待处理 '+pending.length:count?'跟踪 '+count:'0')),
           open&&!count&&box('at9-subtle','当前会话暂无待办。'),
           open&&section('待你处理',pending),
           open&&section('任务跟踪',tracking))
       }
+      const presetNames90={simple:'轻量分工',auto:'自动推进',confirm:'计划先确认',inherit:'跟随上级'}
+      const scopeNames90={team:'团队默认',workspace:'工作区默认',session:'本会话'}
+
+      function SettingsCenter90({sid,data,close}){
+        const dialog=useRef(null),request=useRef(null)
+        const [scope,setScope]=useState('session'),[current,setCurrent]=useState(null),[preview,setPreview]=useState(null)
+        const [pending,wait]=useState('status'),[error,report]=useState(''),[notice,tell]=useState('')
+        const {bindingId,team,workspaceId}=data
+        const workspace=scope==='workspace',shown=preview||current
+        const matches=()=>{
+          const live=streams.get(sid)?.view.data
+          return live?.workspaceId===workspaceId&&scope43(sid,live)===scope43(sid,data)
+        }
+        // A preview is a proposal for one scope and one server version only.
+        // Never infer the winner locally, even when the selected preset is inherited.
+        async function run(op,preset){
+          if(request.current||!dialog.current?.open)return
+          if(op==='save'&&(!preview||preview[scope]!==preset))return
+          const controller=new AbortController()
+          request.current=controller
+          const timeout=setTimeout(()=>controller.abort(),20000)
+          wait(op);report('');tell('')
+          try{
+            const stale='团队会话已变化，请刷新后核对。'
+            if(!matches())throw Error(stale)
+            const params={session:sid,team,bindingId,workspaceId,op}
+            if(op!=='status')Object.assign(params,{scope,preset,version:current.version})
+            if(op==='save')params.confirmed=true
+            const result=await api('teamSettings',params,controller.signal)
+            if(request.current!==controller)return
+            if(!matches())throw Error(stale)
+            if(!result?.version||!result.qa||!presetNames90[result.effective]||
+              op!=='status'&&result[scope]!==preset||op==='preview'&&result.version!==current.version)
+              throw Error('无法核对配置，请刷新后重试。')
+            if(op==='preview')setPreview(result)
+            else{
+              setCurrent(result);setPreview(null)
+              if(op==='save'){
+                tell('已保存'+scopeNames90[scope]+'设置')
+                for(const [id,st] of streams){
+                  const room=st.view.data
+                  if(id===sid||workspace&&room?.workspaceId===workspaceId&&room.team===team)refresh(id,true)
+                }
+              }
+            }
+          }catch(e){
+            if(request.current!==controller)return
+            setPreview(null);setCurrent(null)
+            report(controller.signal.aborted?'请求超时，请刷新核对生效状态。':e.message||'读取配置失败，请刷新后重试。')
+          }finally{
+            clearTimeout(timeout)
+            if(request.current===controller){request.current=null;wait('')}
+          }
+        }
+        onLayout(()=>{
+          const el=dialog.current
+          if(!el.open)el.showModal()
+          run('status')
+          return ()=>{
+            request.current?.abort()
+            request.current=null
+            el.close()
+          }
+        },[])
+        const saving=pending==='save'
+        function leave(target){
+          if(saving)return
+          dialog.current.close()
+          close(target)
+        }
+        function select(key){
+          if(request.current||shown[scope]===key)return
+          if(current[scope]===key){setPreview(null);tell('');return}
+          return run('preview',key)
+        }
+        const changeScope=key=>{
+          if(request.current||key===scope)return
+          setScope(key);setPreview(null);tell('')
+        }
+        const options=[
+          ['simple','按普通任务分工，可手动建计划。'],
+          ['auto','有依赖的任务按计划自动执行。'],
+          ['confirm','多步计划等你确认后再启动。'],
+          ['inherit',workspace?'使用团队默认设置。':'优先使用工作区默认，再跟随团队。']
+        ]
+        const name=directoryName(data)+' · '+data.name
+        const effective=v=>presetNames90[v.effective]+' · 来自'+scopeNames90[v.source]
+        return h('dialog',{className:'at90-center',ref:dialog,'aria-label':'配置中心',
+          onCancel:e=>{e.preventDefault();leave()},onKeyDown:e=>{if(e.key==='Escape')e.stopPropagation()},
+          onClick:e=>{if(e.target===dialog.current)leave()}},
+          box('at90-head',box('at9-fill',h('h2',null,'配置中心'),h('div',{className:'at9-ell at9-subtle',title:name},name)),
+            h('button',{type:'button',className:'at9-link at90-refresh',disabled:!!pending,onClick:()=>run('status')},glyph('reset'),'刷新'),
+            h('button',{type:'button',className:'at9-icon','aria-label':'关闭配置中心',disabled:saving,onClick:()=>leave()},glyph('x'))),
+          !shown?box('at90-body',error?h('div',{className:'at9-error',role:'alert'},error):
+            h('div',{role:'status'},'正在读取配置…')):
+          box('at90-body',
+            box('at90-target',h('strong',null,'委派预设'),
+              h('div',{role:'group','aria-label':'应用范围',className:'at90-tabs'},...['session','workspace'].map(key=>
+                h('button',{type:'button',key,'data-scope':key,'aria-pressed':scope===key,disabled:!!pending,
+                  onClick:()=>changeScope(key)},scopeNames90[key])))),
+            box('at9-subtle',workspace?'影响此工作区内本团队所有跟随默认值的会话。':'仅影响本会话的后续委派，已有计划保持不变。'),
+            h('div',{className:'at90-presets',role:'group','aria-label':'委派预设'},...options.map(([key,hint])=>
+              h('button',{type:'button',key,'data-preset':key,'aria-pressed':shown[scope]===key,disabled:!!pending,
+                onClick:()=>select(key)},box('at9-row',h('strong',{className:'at9-fill'},presetNames90[key]),
+                shown[scope]===key&&glyph('check')),span('at9-subtle',hint)))),
+            h('div',{className:'at90-effective','aria-live':'polite'},
+              box('at9-row',span('',preview?'保存后生效':'当前生效'),h('strong',null,effective(shown))),
+              preview&&box('at9-subtle','当前生效　'+effective(current)),
+              box('at90-layers',...Object.entries(scopeNames90).map(([key,label])=>
+                h('div',{key,'data-active':shown.source===key},span('at9-subtle',label),h('b',null,presetNames90[shown[key]]))))),
+            shown.warnings?.length>0&&h('div',{className:'at90-warnings',role:'status'},
+              box('at9-row',glyph('info'),h('strong',null,'冲突与提醒')),
+              h('ul',null,...shown.warnings.map(message=>h('li',{key:message},message)))),
+            h(SettingsStatus90,{value:shown,answer:data.answerMode?.mode,leave,disabled:saving})),
+          shown&&box('at90-foot',h('div',{className:'at9-fill',role:'status'},pending==='preview'?'正在预览…':
+            pending==='status'?'正在刷新…':notice||(preview?'尚未保存 · '+presetNames90[preview[scope]]:'修改仅适用于后续委派')),
+            preview&&btn('撤销更改',()=>select(current[scope]),'at9-link',!!pending),
+            btn(saving?'保存中…':workspace?'保存工作区默认':'应用到本会话',()=>run('save',preview?.[scope]),
+              'at9-primary at90-save',!!pending||!preview)))
+      }
+
+      function SettingsStatus90({value,answer,leave,disabled}){
+        const {qa}=value
+        const mode={auto:'智能',fast:'快速',deep:'深度'}[answer]||'未设置'
+        const enabled=v=>v?'开启':'关闭'
+        const item=(label,detail,target)=>h('button',{type:'button',disabled,onClick:()=>leave(target)},
+          span('at9-fill',label),span('',detail),glyph('chev'))
+        return box('at90-status',
+          box('at9-row',h('strong',null,'其他生效设置'),span('at9-fill at9-subtle','不随预设修改'),
+            btn('团队设置',()=>leave('team'),'at9-link',disabled)),
+          box('at90-links',
+            item('团队审批',enabled(value.approval),'team'),
+            item('测试与验收',(qa.mode==='paired'?'配对 Chrome':'隔离浏览器')+(qa.readOnly?' · 只读':''),'browser'),
+            item('精简上下文',enabled(value.lean),'context'),
+            item('回答模式',mode,'answer')),
+          h('details',null,h('summary',null,'查看授权与验收细节'),
+            box('at9-subtle','负责人委派'+(value.delegated?'已授权':'未授权')+' · 需求审查'+enabled(value.review)+' · 独立验收'+(value.tester?'可用':'不可用')),
+            box('at9-subtle','前置文档审核'+enabled(qa.reviewDocuments)+' · 用例审核'+enabled(qa.reviewCases)),
+            box('at9-subtle','验收自动计划'+enabled(qa.autoPlan)+' · 自动修复'+enabled(qa.autoRepair)+
+              (qa.autoRepair?' · 最多复测 '+qa.maxRetests+' 次':''))))
+      }
       function WorkspacePane({sid,data,options,nav,hide}){
         const [latestQa,setQa]=useState(null)
         const qa=latestQa?.sid===sid&&latestQa.binding===data.bindingId?latestQa.row:null
         const window=data.kind==='task'
         const pref=useDaily60(data.workspaceId)
-        const daily=pref.daily&&!window&&!!data.workspaceId&&!!data.group&&data.canPost
-        const show=k=>!daily||pref.pins.includes(k)
-        const tool=(k,node,required=false)=>h('div',{key:k,className:'at60-part','data-hidden':!show(k)&&!required},node)
+        const available=!!data.workspaceId&&!!scope43(sid,data)
+        const daily=pref.daily&&available
+        const context=daily?dailyContext88(data,qa):{}
+        const [tools,setTools]=useState(false),[manual,keep]=useState({})
+        const show=k=>!daily||pref.pins.includes(k)||!!context[k]||!!manual[k]
+        const tool=(k,node,required=false)=>h('div',{key:k,className:'at60-part','data-at88-tool':k,
+          'data-hidden':!show(k==='resources'?'repo':k)&&!required},node)
         const t=data.currentTask,allowed=!data.denied&&!data.pending&&data.active!==false
         const canManage=data.kind==='team'&&allowed&&data.canPost
         const {tasks=[],receipts=[]}=data
@@ -11289,7 +11732,7 @@ window.__ModuleLoader__.load({
         const focusFlow=link?.team===data.team&&link?.bindingId===data.bindingId?link:null
         const qaPlan=options?.qaCurrent&&options.qaCurrent!==data.qaProgress?.id?null:options?.qaPlan
         const [callsOpen,toggleCalls,revealCalls]=usePanelSection(sid,data,'calls',options?.run||options?.workflow||qaPlan||focusFlow)
-        const [membersOpen,toggleMembers]=usePanelSection(sid,data,'members')
+        const [membersOpen,toggleMembers,revealMembers]=usePanelSection(sid,data,'members')
         const select=run=>{
           setSelected(run)
           if(run&&data.group)revealCalls()
@@ -11297,11 +11740,15 @@ window.__ModuleLoader__.load({
         const [showArchive,expand]=useState(false),[all,more]=useState(false)
         const [extras,showExtras]=useState(false),[fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
         const [overview,showOverview]=useState(false)
-        const toolsButton=useRef(null),listTitle=useRef(null)
+        const [center,showCenter]=useState(null)
+        const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
+        const toolsButton=useRef(null),quickButton=useRef(null),listTitle=useRef(null)
         const lock=useRef(false),mounted=useRef(true)
         useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
+        useEffect(()=>{showCenter(null)},[centerKey])
         useEffect(()=>{
           showExtras(false)
+          setTools(false)
           showOverview(false)
           if(options?.run)select(options.run)
           if(options?.workflow)revealCalls()
@@ -11372,9 +11819,9 @@ window.__ModuleLoader__.load({
         const priority=a=>a.id===data.leader?0:currentRun(a.state)?1:a.enabled?2:3
         const members=data.group?data.members.slice().sort((a,b)=>priority(a)-priority(b)):data.members
         const previewCount=data.group?Math.max(4,members.filter(a=>priority(a)<2).length):members.length
-        const roster=h('section',{className:'at26-members','aria-label':'团队成员'},
+        const roster=h('section',{className:'at26-members','aria-label':'团队成员','data-at88-tool':'members'},
           sectionHeading(glyph('team'),data.group?'固定成员':'团队成员',members.length,membersOpen,
-            ()=>{setProbe(false);toggleMembers()},
+            ()=>{setProbe(false);toggleMembers();if(membersOpen)keep(v=>({...v,members:false}))},
             canManage&&data.health&&h('button',{type:'button',className:'at9-link at17-probe',disabled:busy,'aria-expanded':probe,
               onClick:()=>setProbe(!probe)},glyph('pulse'),probing?'检测中…':'测试响应')),
           membersOpen&&probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
@@ -11394,65 +11841,120 @@ window.__ModuleLoader__.load({
             ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
               onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
           !data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
-          (show('calls')||selected||options?.workflow||focusFlow||data.workflows?.some(w=>w.draft.length||w.state==='active')||
-            qa?.open||qaPlan||data.qaProgress?.active||data.projects.some(p=>p.status==='approval'))&&h(CallTree,{key:sid,sid,data,selected,select,nav,qa,qaPlan,focusFlow,focus:options?.workflow,open:callsOpen,toggleSection:toggleCalls}))
+          h('div',{'data-at88-tool':'calls',className:'at88-calls',
+            'data-hidden':!show('calls')&&!selected&&!options?.workflow&&!focusFlow&&!qaPlan,
+            onClickCapture:e=>{if(!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
+            h(CallTree,{key:sid,sid,data,selected,select,nav,qa,qaPlan,focusFlow,focus:options?.workflow,open:callsOpen,
+              toggleSection:()=>{toggleCalls();keep(v=>({...v,calls:!callsOpen}))}})))
         const groupTools=data.group&&data.canPost
+        const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&
+          ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
+          !['stopped','replaced'].includes(p.receipt?.state)):[]
         const directory=directoryName(data)
         const subtitle=directory===data.name?routeLabel(data):directory+' · '+routeLabel(data)
         const extra=(icon,label,fn,cls='',disabled=false)=>h('button',{type:'button',className:'at9-link '+cls,
           onClick:()=>{showExtras(false);return fn()},disabled},glyph(icon),label)
+        const openOverview=()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0}
+        const jump=key=>{
+          setTools(false)
+          if(key==='overview')return openOverview()
+          if(key==='calls'||key==='members'){
+            keep(v=>({...v,[key]:true}))
+            if(key==='calls')revealCalls()
+            else revealMembers()
+          }else{
+            // Use the existing, scoped disclosure button. Its own component
+            // remains the sole owner of loading, filters and unsaved edits.
+            const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
+            const heading=section?.querySelector(':scope > section > button.at26-tool, :scope > section > button.at16-head')
+            if(heading?.getAttribute('aria-expanded')==='false')heading.click()
+          }
+          requestAnimationFrame(()=>{
+            const section=scroll.current?.querySelector('[data-at88-tool="'+key+'"]')
+            const heading=section?.querySelector('.at26-fold,.at26-tool,.at16-head')
+            heading?.focus({preventScroll:true})
+            heading?.scrollIntoView({block:'start',inline:'nearest'})
+          })
+        }
+        const quickAction=(key,icon,label)=>h('button',{type:'button',className:'at9-link','data-action':key,
+          onClick:()=>jump(key)},glyph(icon),label)
+        const leaveCenter=target=>{
+          showCenter(null)
+          if(target==='team')return openRecord(sid,{settings:true})
+          if(target==='browser')return jump('browser')
+          if(target==='context'||target==='answer'){
+            showExtras(true)
+            const selector=target==='context'?'.at60-lean':'.at55-answers button[aria-pressed=true]'
+            requestAnimationFrame(()=>toolsButton.current?.closest('.at9-sideTop')?.querySelector(selector)?.focus())
+          }else toolsButton.current?.focus()
+        }
+        const quickTools=daily&&!extras&&h(React.Fragment,null,
+          h('nav',{className:'at88-quick','aria-label':'常用操作'},
+            quickAction('overview','grid','全部任务'),quickAction('calls','branch','调用链'),
+            quickAction('files','folder','交付'),
+            h('button',{type:'button',className:'at9-link',ref:quickButton,'data-action':'tools','aria-expanded':tools,
+              onClick:()=>setTools(!tools)},glyph('down'),'工具')),
+          tools&&h('nav',{className:'at88-tools','aria-label':'团队工具'},
+            quickAction('members','team','固定成员'),quickAction('notes','book','知识库'),
+            quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
+            quickAction('browser','panel','测试与验收'),
+            canManage&&quickAction('attention','clock','提醒与自动化'),
+            (data.mainUsage?.missing||Number.isFinite(data.mainUsage?.tokens)&&data.mainUsage.tokens>=0||data.projects.some(p=>p.run&&p.receipt))?
+              quickAction('usage','chart','成员用量'):null))
         return h('aside',{className:'at9 at9-side at10-space notranslate',lang:'zh-CN',translate:'no','aria-label':'团队工作区',
+          'data-at88-view':daily?'daily':'full',
           onKeyDown:e=>{
             if(extras&&e.key==='Escape'){e.preventDefault();e.stopPropagation();showExtras(false);toolsButton.current?.focus()}
+            else if(tools&&e.key==='Escape'){e.preventDefault();e.stopPropagation();setTools(false);quickButton.current?.focus()}
           }},
           box('at9-sideTop',
             box('at9-row at26-headline',span('at26-emblem',h(Icon,{size:20})),
               box('at9-fill',h('h2',{className:'at9-ell',title:data.name},data.name),
                 h('div',{className:'at9-subtle at9-ell',title:data.workspace},subtitle)),
               h('nav',{className:'at26-nav','aria-label':'会话与任务'},
-                groupTools&&data.workspaceId&&box('at60-mode',...[['日常',true],['完整',false]].map(([label,value])=>
-                  h('button',{type:'button',key:label,'aria-pressed':daily===value,onClick:()=>pref.change({daily:value})},label))),
+                available&&box('at60-mode',...[['日常',true],['完整',false]].map(([label,value])=>
+                  h('button',{type:'button',key:label,'aria-pressed':daily===value,onClick:()=>{setTools(false);pref.change({daily:value})}},label))),
                 h('button',{type:'button',className:'at9-link at26-toggle',ref:toolsButton,'aria-expanded':extras,
-                  onClick:()=>showExtras(!extras)},'更多',glyph('down'))),
+                  title:window?'更多操作':'更多操作、团队设置与工作区管理',
+                  onClick:()=>{setTools(false);showExtras(!extras)}},'更多',glyph('down'))),
               hide&&h('button',{type:'button',title:'收起团队面板','aria-label':'收起团队面板',className:'at9-icon',onClick:hide},glyph('right'))),
+            quickTools,
             window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
             extras&&h('nav',{className:'at26-tools','aria-label':'更多操作'},
+              box('at88-manage',
+                available&&extra('branch','配置中心',()=>showCenter(centerKey),'at90-open'),
+                !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
+                !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'),
+                groupTools&&extra('grid','全部团队任务',openOverview,'at35-open'),
+                window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
+                extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy)),
               h(SelfAvatar,{place:'tools',size:19}),
               groupTools&&h(ReadingMode,{sid,data}),
               groupTools&&data.workspaceId&&h(ReviewOption59,{key:data.workspaceId,data}),
               groupTools&&data.workspaceId&&h(ContextMode60,{key:'context-'+data.workspaceId,sid,data}),
-              groupTools&&data.workspaceId&&h('details',{className:'at60-options'},h('summary',null,'固定到日常视图'),
+              available&&h('details',{className:'at60-options'},h('summary',null,'固定到日常视图'),
                 box('at60-pins',...Object.entries(shortcuts60).map(([k,label])=>h('label',{key:k},
                   h('input',{type:'checkbox',checked:pref.pins.includes(k),onChange:e=>pref.change({pins:e.target.checked?[...pref.pins,k]:pref.pins.filter(x=>x!==k)})}),label)))),
-              groupTools&&h(AnswerMode55,{key:sid,sid,data}),
-              groupTools&&extra('grid','全部团队任务',()=>{showOverview(true);if(scroll.current)scroll.current.scrollTop=0},'at35-open'),
-              extra('reset','刷新团队',()=>refresh(sid,true),'at26-refresh',busy),
-              window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
-              !window&&extra('settings','团队设置',()=>openRecord(sid,{settings:true}),'at26-settings'),
-              !window&&extra('folder','工作区管理',()=>ctx.layout.selectPanel(panel+'-workspaces'),'at10-manageWorkspaces'))),
+              groupTools&&h(AnswerMode55,{key:sid,sid,data}))),
+          center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
           h('div',{className:'at9-scroll',ref:scroll},
             overview&&groupTools&&box('at26-toolbox',h(GroupOverview,{key:sid+data.bindingId,sid,data,select,close:()=>showOverview(false)})),
             pref.temporary&&box('at9-subtle','当前浏览器仅本次记住视图。'),
-            daily&&h(Daily60,{sid,data}),
-            board,
-            data.group&&(show('members')||probe)&&roster,
-            (canManage||groupTools)&&box('at26-toolbox',
-              !daily&&groupTools&&h(LeaderInbox80,{key:'inbox-'+scope43(sid,data),sid,data}),
-              groupTools&&data.workspaceId&&tool('repo',h(React.Fragment,null,
-                h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data}),
-                h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}))),
-              groupTools&&data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa}),
-                daily&&(qa?.open||data.qaDiscovery||data.qaDraft||/测试与验收|浏览器验收|自动化验收|页面验收|端到端测试|测试用例|\be2e\b/i.test(data.group.findLast(m=>m.mine&&!m.deleted)?.text||''))),
-              groupTools&&tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
-              groupTools&&tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
-              groupTools&&tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data})),
-              canManage&&h(AttentionCenter,{key:sid,native:true,
-                workerAction:p=>deadlineAction(sid,data,p),
-                workerAlerts:data.group?(data.projects||[]).filter(p=>p.execution?.task!==null&&
-                  ['warning','danger'].includes(p.execution?.monitor?.level)&&!p.receipt?.nextRun&&
-                  !['stopped','replaced'].includes(p.receipt?.state)):[],
+            groupTools&&h(Daily60,{sid,data,daily,last:context.last}),
+            canManage&&box('at26-toolbox at88-attention',
+              tool('attention',h(AttentionCenter,{key:sid,native:true,
+                workerAction:p=>deadlineAction(sid,data,p),workerAlerts,
                 automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
-                sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)})),
+                sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)}),workerAlerts.length>0)),
+            board,
+            data.group&&(show('members')||probe||probing||fullTeam)&&roster,
+            groupTools&&box('at26-toolbox at88-modules',
+              data.workspaceId&&tool('repo',h(RepositoryPanel,{key:sid+data.bindingId+'-repo',sid,data})),
+              data.workspaceId&&tool('resources',h(WorkspaceResources,{key:sid+data.bindingId+'-resources',sid,data,onSaved:()=>changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))})),
+              data.workspaceId&&tool('browser',h(BrowserPanel,{key:sid+data.bindingId+'-browser',sid,data,setQa})),
+              tool('files',h(DeliveryCenter,{key:'files-'+scope43(sid,data),sid,data})),
+              tool('notes',h(Knowledge,{key:sid+data.bindingId,sid,data,remember:options?.remember,summarize:options?.summarize,nav}),options?.remember||options?.summarize),
+              tool('usage',h(Usage49,{key:'usage-'+sid+data.bindingId,data}))),
             issue&&box('at9-error',issue),
             data.denied&&box('at9-error',data.denied),
             window&&t&&h(WindowContent,{key:t.thread,sid,data,options,nav,busy,act,archive}),
@@ -12021,6 +12523,16 @@ window.__ModuleLoader__.load({
               if(window.confirm('撤销本会话验收授权并停止自动重跑？已交付的报告将保留。'))act('disable')
             },'at9-link',busy)))
       }
+      function qaSiteIssue89(value,casesOnly){
+        if(!value.trim())return casesOnly?'':'请填写测试首页，或从候选地址中选择。'
+        try{
+          const u=new URL(value)
+          if(!u.username&&!u.password&&!u.search&&!u.hash&&/^\/[a-zA-Z0-9_/-]*$/.test(u.pathname)&&
+            (u.protocol==='https:'||u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)))return ''
+        }catch{}
+        return '请使用本机或 HTTPS 测试地址，路径仅含字母、数字、斜杠、下划线或短横线，不带凭据、参数或片段。'
+      }
+
       function QaProject({sid,data,id}){
         const [v,set]=useState(null),[url,site]=useState(''),[error,warn]=useState(''),[busy,lock]=useState(false)
         const [visible,show]=useState(!data.qaDiscovery.requested),[reviewDocuments,reviewDocs]=useState(true),[reviewCases,reviewSuite]=useState(true)
@@ -12028,6 +12540,7 @@ window.__ModuleLoader__.load({
         const [materials,pick]=useState(new Map()),[services,start]=useState([]),[goal,write]=useState('')
         const [uploads,attach]=useState([]),[brief,design]=useState(''),[authoring,author]=useState(false),[requestDesign,request]=useState(false)
         const [repairRun,repair]=useState('')
+        const [section,expand]=useState('')
         const casesOnly=v?.intent==='cases'
         const [count,more]=useState(40),[edit,editor]=useState(null),[changed,mark]=useState(false),[find,locate]=useState('')
         const dialog=useRef(null),content=useRef(null),uploadDesign=useRef(null),uploadTests=useRef(null)
@@ -12037,14 +12550,15 @@ window.__ModuleLoader__.load({
           return [...new Set(parts.flatMap(s=>/^[a-z]/.test(s)?s:Array.from(s.slice(1),(_,i)=>s.slice(i,i+2)))
             .filter(s=>!['验收','测试','设计','文档','用例','项目','功能','需求','一下','问题','处理','修复','检查'].includes(s)))].slice(0,64)
         }
-        const suggest=(info,ids)=>{
+        const suggest=(info,ids,requirement)=>{
           const selected=new Map(),seen=new Set()
-          const terms=words(info.questions.filter(x=>ids.includes(x.id)).map(x=>x.title).join(' '))
+          const terms=words([requirement,...info.questions.filter(x=>ids.includes(x.id)).map(x=>x.title)].join(' '))
           for(const row of info.options){
             const related=row.question&&ids.includes(row.question)
             if(row.question&&!related)continue
             const relevant=terms.some(t=>row.name.toLowerCase().includes(t))
-            if(!row.pinned&&!related&&(!row.suggested||row.group!=='代码仓库'||info.questions.length>1&&!relevant))continue
+            const repo=row.group==='代码仓库'||/^(前端|后端|测试用例)仓 · /.test(row.group)
+            if(!row.pinned&&!related&&(!repo||!row.suggested||info.questions.length>1&&!relevant))continue
             const key=row.group+'/'+row.name
             if(row.ordinal&&seen.has(key)&&!row.pinned)continue
             seen.add(key);selected.set(row.id,row.test?'tests':'design')
@@ -12053,10 +12567,13 @@ window.__ModuleLoader__.load({
         }
         useEffect(()=>{
           let dead=false
+          if(!data.qaDiscovery.requested){show(true);set(null);warn('')}
           call('discovery').then(next=>{
             if(dead)return
             const ids=next.recommended?[next.recommended]:[]
-            set(next);site(next.sites[0]?.url||'');scope(ids);pick(suggest(next,ids))
+            const target=next.sites[0]?.url||''
+            set(next);site(target);scope(ids);pick(suggest(next,ids,next.requirement))
+            expand(!next.repo?'repo':qaSiteIssue89(target,next.intent==='cases')?'site':!ids.length&&!next.requirement?.trim()?'scope':'')
             write(next.requirement||'')
             reviewDocs(next.settings?.reviewDocuments!==false)
             reviewSuite(next.settings?.reviewCases!==false)
@@ -12069,7 +12586,7 @@ window.__ModuleLoader__.load({
           changes.addEventListener('repository56',stale)
           changes.addEventListener('resources68',stale)
           return ()=>{dead=true;changes.removeEventListener('qa-open',open);changes.removeEventListener('repository56',stale);changes.removeEventListener('resources68',stale)}
-        },[id])
+        },[id,data.qaDiscovery.requested])
         useEffect(()=>{
           const el=dialog.current
           if(visible&&!el.open)el.showModal()
@@ -12077,6 +12594,14 @@ window.__ModuleLoader__.load({
           return ()=>{if(el.open)el.close()}
         },[visible])
         useEffect(()=>{if(content.current)content.current.scrollTop=0},[manual,!!edit])
+        useEffect(()=>{
+          if(!visible||!section||manual||edit)return
+          const part=content.current?.querySelector('[data-qa-section="'+section+'"]')
+          if(part){
+            part.scrollIntoView({block:'nearest'})
+            part.querySelector('textarea,input[type=url],summary')?.focus({preventScroll:true})
+          }
+        },[visible,section,manual,!!edit])
         useEffect(()=>{
           if(!authoring)return
           let dead=false,timer
@@ -12108,9 +12633,16 @@ window.__ModuleLoader__.load({
           }catch(e){warn(e.message)}
           finally{lock(false)}
         }
+        const customMaterials=()=>{
+          const recommended=suggest(v,questions,goal)
+          return materials.size!==recommended.size||selection.some(id=>materials.get(id)!==recommended.get(id))
+        }
+        const modified=()=>v&&(brief||uploads.length||goal!==(v.requirement||'')||url!==(v.sites[0]?.url||'')||
+          questions.join('\n')!==(v.recommended||'')||services.length||requestDesign||repairRun||
+          reviewDocuments!==(v.settings?.reviewDocuments!==false)||reviewCases!==(v.settings?.reviewCases!==false)||customMaterials())
         const submit=async(op,entry)=>{
           if(busy)return
-          if(op==='refreshProject'&&(brief||uploads.length||goal)&&!window.confirm('重新识别会重置本次的选择、上传和草稿，继续吗？'))return
+          if(op==='refreshProject'&&modified()&&!window.confirm('重新识别会重置本次的选择、上传和草稿，继续吗？'))return
           if(op==='chooseProject'&&services.length&&!window.confirm('仅对可信项目操作。DSH 将用本机账户运行以下仓库代码，代码可读写文件和访问网络。确认启动？\n\n'+v.services.filter(s=>services.includes(s.id)).map(s=>s.cwd+'\n'+s.command).join('\n\n')))return
           if(op==='reuse'&&!window.confirm((entry?'仅复测未通过模块及必要步骤。':'复跑上次批准的全部用例。')+'本次新填的范围和资料不会用于复跑。\n'+v.prior.url))return
           lock(true);warn('')
@@ -12128,7 +12660,11 @@ window.__ModuleLoader__.load({
             if(op==='reuse')await call('chooseProject',{reuse:true,confirmed:true,hash:v.prior.hash,retryId:entry?.id})
             else await call(op,op==='chooseProject'?{...base,services,brief,repairRun,trusted:!!services.length,reviewDocuments,requestDesign,reviewCases,authorizeExecution:!casesOnly&&!reviewCases}:{})
             refresh(sid,true)
-          }catch(e){warn(e.message)}
+          }catch(e){
+            warn(e.message)
+            if(/首页|服务|端口|地址/.test(e.message)){step(false);expand('site')}
+            else if(/跨会话.*人工审核/.test(e.message)){step(false);reviewSuite(true)}
+          }
           finally{lock(false)}
         }
         const update=(id,kind)=>{
@@ -12145,8 +12681,8 @@ window.__ModuleLoader__.load({
         }
         const chooseIssue=(id,on)=>{
           const list=on?[...questions,id]:questions.filter(q=>q!==id)
-          if((brief||manual||uploads.length)&&!window.confirm('更换关联问题后会重新推荐资料并清除设计草稿，保留本次上传。继续吗？'))return
-          scope(list);pick(suggest(v,list));design('')
+          if((brief||customMaterials()||uploads.length)&&!window.confirm('更换关联问题后会重新推荐资料并清除设计草稿，保留本次上传。继续吗？'))return
+          scope(list);pick(suggest(v,list,goal));design('')
         }
         const flip=(label,value,fn)=>h('label',null,label,h('input',{type:'checkbox',role:'switch',checked:value,disabled,onChange:e=>fn(e.target.checked)}))
         const fileButton=(kind,ref,label)=>h(React.Fragment,null,
@@ -12154,7 +12690,7 @@ window.__ModuleLoader__.load({
           btn('＋ '+label,()=>ref.current.click(),'at9-action',disabled))
         const all=v?.options||[],d=v?.summary
         const match=(s,key)=>s.toLowerCase().includes(key.trim().toLowerCase())
-        const candidate=all.filter(x=>(!filter||(filter==='selected'?materials.has(x.id):x.group===filter))&&match(x.name+' '+x.group,query))
+        const candidate=manual?all.filter(x=>(!filter||(filter==='selected'?materials.has(x.id):x.group===filter))&&match(x.name+' '+x.group,query)):[]
         const keys=words(goal)
         const topics=(v?.questions||[]).filter(q=>match(q.title,find))
           .map(q=>({...q,score:keys.filter(k=>q.title.toLowerCase().includes(k)).length}))
@@ -12163,53 +12699,79 @@ window.__ModuleLoader__.load({
         const tests=selection.filter(k=>materials.get(k)==='tests').length+uploads.filter(x=>x.kind==='tests').length
         const docs=materials.size+uploads.length-tests
         const summary='设计资料 '+docs+' 份 · 原用例 '+tests+' 份'+(brief?' · 已附设计稿':'')
-        const canContinue=v?.repo&&(casesOnly||url.trim())&&!changed
-        const ambiguous=!questions.length&&!goal.trim()&&v?.questions.length>1
-        const scopeView=v&&h(React.Fragment,null,
-          box('at75-section',
+        const siteIssue=qaSiteIssue89(url,casesOnly)
+        const ambiguous=!questions.length&&!goal.trim()
+        const canContinue=v?.repo&&!siteIssue&&!ambiguous&&!changed
+        const reason=v?.sites.find(s=>s.url===url)?.reason
+        const linked=(v?.questions||[]).filter(x=>questions.includes(x.id)).map(x=>x.title).join('、')
+        const selected=all.filter(x=>materials.has(x.id)).map(x=>x.group+' · '+x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':''))
+          .concat(uploads.map(x=>'本次上传 · '+x.name))
+        const autoDesign=!reviewDocuments&&!brief&&(requestDesign||!docs)
+        const advanced=section==='all'
+        const showPart=key=>advanced||section===key
+        const row=(key,label,title,hint,issue)=>h('div',{className:'at89-row','data-missing':!!issue},
+          h('b',null,label),box('at89-value',issue||title,!issue&&hint&&box('at9-subtle',hint)),
+          h('button',{type:'button',className:'at9-link','data-qa-fix':key,'aria-label':(section===key?'收起':issue?'补充':'调整')+label,
+            'aria-expanded':showPart(key),disabled,onClick:()=>expand(section===key?'':key)},section===key?'收起':issue?'补充':'调整'))
+        const detail=(key,...children)=>h('div',{className:'at75-section at89-detail','data-qa-section':key,hidden:!showPart(key)},...children)
+        const review=()=>{warn('');step(true)}
+        const route=reviewCases?(casesOnly?'审核后交付用例':'审核用例后执行'):casesOnly?'生成后自动交付':'本次授权后自动执行'
+        const target=casesOnly?'仅生成用例，不启动服务或浏览器':(v?.mode==='paired'?'已配对 Chrome':'隔离浏览器')+' · '+
+          (v?.access==='read'?'仅读取':'仅操作本轮创建的数据，结束时清理')+(services.length?' · 将启动 '+services.length+' 项服务':'')
+        const scopeView=v&&!manual&&h('section',{className:'at75-section','aria-label':'验收启动摘要'},
+          v.quickReason?h('div',{className:'at75-guide','data-qa-quick-reason':'',role:'status'},v.quickReason):
+            v.intent==='rerun'&&!v.prior&&box('at75-guide','当前没有可复用的授权，请核对范围后重新生成用例。'),
+          row('scope','验收范围',goal||linked,goal&&linked&&linked!==goal?'关联问题 · '+linked:'',ambiguous?'请填写需求或选择关联问题。':''),
+          detail('scope',
             box('at9-row',h('b',{className:'at9-fill'},'这次要验收什么？'),v.ask&&btn('带入最近一条需求',()=>write(v.ask),'at9-link',disabled)),
             h('textarea',{className:'at75-control','aria-label':'验收需求',rows:2,value:goal,disabled,placeholder:'例如  验收订单导出，重点核对跨页、筛选条件和数据总量',maxLength:1200,onChange:e=>write(e.target.value)}),
-            v.questions.length>0&&box('at9-row',h('b',{className:'at9-fill'},'关联主会话问题 · 已选 '+questions.length+' 项'),
+            showPart('scope')&&v.questions.length>0&&box('at9-row',h('b',{className:'at9-fill'},'关联主会话问题 · 已选 '+questions.length+' 项'),
               span('at9-subtle',v.recommended?'已推荐，可改选或多选':'未能唯一定位，请选择或填写本次范围')),
-            v.questions.length>5&&h('input',{type:'search',value:find,'aria-label':'搜索关联问题',placeholder:'搜索本会话的问题',onChange:e=>locate(e.target.value)}),
-            v.questions.length>0&&box('at75-list',...topics.slice(0,count).map(q=>h('label',{className:'at75-option',key:q.id},
+            showPart('scope')&&v.questions.length>5&&h('input',{type:'search',value:find,'aria-label':'搜索关联问题',placeholder:'搜索本会话的问题',onChange:e=>locate(e.target.value)}),
+            showPart('scope')&&v.questions.length>0&&box('at75-list',...topics.slice(0,count).map(q=>h('label',{className:'at75-option',key:q.id},
               h('input',{type:'checkbox',disabled,checked:questions.includes(q.id),onChange:e=>chooseIssue(q.id,e.target.checked)}),
               box('at9-fill',q.title,box('at9-subtle',q.id===matching?'与需求匹配 · ':q.id===v.recommended?'推荐 · ':'',q.time?new Date(q.time).toLocaleString()+' · ':'',q.count+' 条关联消息')))),
               topics.length>count&&btn('查看更多问题',()=>more(count+40),'at9-link'),!topics.length&&box('at75-option','没有匹配的问题'))),
-          box('at75-section',
+          row('site','测试首页',url||'无需提供',[reason,target].filter(Boolean).join(' · '),siteIssue),
+          detail('site',
             box('at9-row',h('b',{className:'at9-fill'},casesOnly?'测试首页（可选）':'测试首页'),d&&span('at9-subtle',d.sources+' 份源码 · '+d.changed+' 个变更文件')),
-            h('input',{'aria-label':'测试首页',type:'url',value:url,disabled,placeholder:'本机地址或 HTTPS',maxLength:500,onChange:e=>{site(e.target.value);start([])}}),
+            h('input',{'aria-label':'测试首页','aria-invalid':!!siteIssue,type:'url',value:url,disabled,placeholder:'本机地址或 HTTPS',maxLength:500,onChange:e=>{site(e.target.value);start([])}}),
             v.sites.length>0&&box('at74-offers',...v.sites.map(s=>h('button',{type:'button',key:s.url,'aria-pressed':url===s.url,disabled,
               onClick:()=>{site(s.url);start([])}},s.reason+(s.url===url?'':' · '+s.url)))),
             !casesOnly&&v.settings.allowServices!==false&&v.services.length>0&&h('details',{open:v.services.some(s=>s.canStart&&s.url===url)||undefined},
               h('summary',null,'本机服务 · '+(services.length?'已选 '+services.length+' 项':'默认复用已启动的服务')),
               ...v.services.map(s=>s.canStart?h('label',{key:s.id},h('input',{type:'checkbox',checked:services.includes(s.id),disabled,
                 onChange:e=>start(e.target.checked?[...services,s.id]:services.filter(id=>id!==s.id))}),s.command+' · '+s.url+' · '+s.cwd):
-                h('div',{className:'at9-subtle',key:s.id},s.source+' · '+s.command+' '+s.url))),
-            h('details',null,h('summary',null,'仓库与项目资源 · '+(v.repo?.path||'请选择代码仓库')),
+                h('div',{className:'at9-subtle',key:s.id},s.source+' · '+s.command+' '+s.url)))),
+          row('repo','代码仓库',v.repo?.name||v.repo?.path,v.repo?.path,!v.repo?'请选择可读取的本地仓库，保存后重新识别。':''),
+          showPart('repo')&&detail('repo',
+            h('details',{open:!v.repo||section==='repo'||undefined},h('summary',null,'仓库与项目资源 · '+(v.repo?.path||'请选择代码仓库')),
               ...v.repos.map(x=>box('at9-subtle',({frontend:'前端',backend:'后端',test:'用例仓'})[x.role]+' · '+x.name)),
               h(RepositoryEditor,{target:{session:sid,bindingId:data.bindingId,team:data.team}}),
               h(WorkspaceResources,{sid,data,onSaved:()=>{mark(true);changes.dispatchEvent(new CustomEvent('resources68',{detail:{workspaceId:data.workspaceId}}))}}))),
-          box('at75-section',
-            box('at9-row',h('b',{className:'at9-fill'},'人工审核'),span('at9-subtle','仅对本次启动生效')),
-            box('at75-route',flip('前置文档',reviewDocuments,reviewDocs),flip('测试用例',reviewCases,reviewSuite)),
-            box('at75-guide',summary,'。',reviewDocuments?'下一步可选择、上传和修订资料。':'使用推荐资料，缺少设计时由负责人生成。',reviewCases?'用例生成后等你确认。':casesOnly?'用例生成后自动交付，不执行测试。':'用例生成后按下方授权直接执行。'),
+          box('at89-row',h('b',null,'验收资料'),box('at89-value',summary,
+            selected.length>0&&h('details',null,h('summary',null,'查看清单'),...selected.map(name=>box('at9-subtle',name))),
+            autoDesign&&box('at9-subtle','由负责人整理本轮设计文档'),
+            !selected.length&&!brief&&reviewDocuments&&box('at9-subtle','下一步可上传资料或请负责人生成设计稿')),
+            btn('选择与修订',review,'at9-link',disabled||!canContinue)),
+          box('at9-row',h('b',{className:'at9-fill'},'本次人工审核'),span('at9-subtle',(reviewDocuments?'先审核资料':'使用当前资料')+' · '+route)),
+          box('at75-route',flip('前置文档',reviewDocuments,reviewDocs),flip('测试用例',reviewCases,reviewSuite)),
+          advanced&&box('at75-section',
             !casesOnly&&v.settings?.autoRepair&&box('at26-fields',
               h('b',null,'若验收失败，交给哪项原分工修复？'),
               h('select',{'aria-label':'原开发分工',value:repairRun,disabled,onChange:e=>repair(e.target.value)},
                 h('option',{value:''},v.repairChoices.length?'只报告，不安排返工':'没有可返工的开发分工，仅报告'),
                 ...v.repairChoices.map(x=>h('option',{key:x.run,value:x.run},x.name+' · '+x.title+' · '+x.run.slice(-6))))),
-            !reviewDocuments&&h(React.Fragment,null,
-              h('label',null,h('input',{type:'checkbox',checked:requestDesign,disabled,onChange:e=>request(e.target.checked)}),'已有资料时也请负责人整理最新设计文档'),
-              box('at9-subtle',all.filter(x=>materials.has(x.id)).map(x=>x.name+(x.ordinal?' · 第 '+x.ordinal+' 版':'')).join('、')||'未自动选入其他资料')),
-            v.intent==='rerun'&&!v.prior&&box('at75-guide','当前没有可复用的授权，请核对范围后重新生成用例。'),
-            v.prior&&h('details',{open:v.intent==='rerun'||undefined},h('summary',null,'或复跑上次批准的 '+v.prior.count+' 条用例 · '+v.prior.hash.slice(0,8)),
-              box('at9-subtle',v.prior.url+' · '+(v.prior.access==='read'?'仅读取':'仅操作本轮数据')+' · '+(v.prior.requirement||'原验收范围')),
+            !reviewDocuments&&h('label',null,h('input',{type:'checkbox',checked:requestDesign,disabled,onChange:e=>request(e.target.checked)}),'已有资料时也请负责人整理最新设计文档')),
+          v.prior&&h('details',{open:v.intent==='rerun'||undefined},h('summary',null,'或复跑上次批准的 '+v.prior.count+' 条用例 · '+v.prior.hash.slice(0,8)),
+              box('at9-subtle',v.prior.url+' · '+(v.prior.mode==='paired'?'已配对 Chrome':'隔离浏览器')+' · '+
+                (v.prior.access==='read'?'仅读取':'仅操作本轮数据')+' · '+(v.prior.requirement||'原验收范围')),
               ...v.prior.materials.map(x=>box('at9-subtle',x.source+' · '+x.name)),
               v.prior.retry&&box('at9-row',span('at9-fill',v.prior.retry.roots.join('、')),
                 btn('只复测未通过模块',()=>submit('reuse',v.prior.retry),'at9-primary',disabled||changed)),
-              btn('复跑上次用例',()=>submit('reuse'),'at9-action',disabled||changed))))
-        const documentView=v&&h(React.Fragment,null,
+              btn('复跑上次用例',()=>submit('reuse'),'at9-action',disabled||changed)))
+        const documentView=v&&manual&&h(React.Fragment,null,
+          box('at75-guide',v.repo?.name,' · ',url||'无需首页',' · ',target,' · ',route),
           box('at75-section',box('at9-row',h('b',{className:'at9-fill'},'以哪些资料为准？'),span('at9-subtle',summary)),
             box('at9-row',
               h('input',{type:'search',style:{flex:'1 1 160px'},value:query,'aria-label':'搜索验收资料',placeholder:'搜索文件或知识库标题',onChange:e=>{search(e.target.value);more(40)}}),
@@ -12241,15 +12803,18 @@ window.__ModuleLoader__.load({
           h('dialog',{className:'at9 at75-window',ref:dialog,'aria-label':'确认验收项目',onCancel:e=>{e.preventDefault();show(false)}},
             h('section',{className:'at74-project','aria-label':'确认验收项目'},
               box('at75-top',h('strong',{className:'at9-fill'},edit?'修订资料':manual?'审核前置文档':casesOnly?'选择用例资料':v?.intent==='rerun'?'确认复测范围':'确认验收范围'),
-                span('at9-subtle',v?.name?'测试成员 · '+v.name:'浏览器验收'),btn('稍后处理',()=>show(false),'at9-link')),
+                span('at9-subtle',v?.name?'测试成员 · '+v.name:'浏览器验收'),
+                v&&!manual&&h('button',{type:'button',className:'at9-link','data-qa-config':'','aria-expanded':advanced,disabled,
+                  onClick:()=>expand(advanced?'':'all')},advanced?'收起完整配置':'展开完整配置'),
+                btn('稍后处理',()=>show(false),'at9-link')),
               h('div',{className:'at75-content',ref:content},
                 !v&&!error&&box('at9-subtle','正在识别本次问题和项目资料…'),
                 ...(v?.warnings||[]).map(w=>box('at9-error',w)),
                 edit?box('at75-section',h('b',null,edit.name),h('textarea',{className:'at75-control','aria-label':'修订内容',rows:16,value:edit.text,onChange:e=>editor({...edit,text:e.target.value})}),
                   box('at9-subtle','使用修订稿后，原件会取消勾选。原文件保持不变。')):manual?documentView:scopeView,
-                v&&!edit&&box('at75-section',box('at9-subtle','所选资料和代码节选将发送给 @'+v.name+' 的模型。文件清单、生成进度和用例会在主会话展示。'+(casesOnly?'仅交付用例和设计依据，不启动服务或浏览器。':'仅限获准的测试环境，提交用例时保存工作区首页。')),
+                v&&!edit&&box('at75-section',box('at9-subtle','所选资料和代码节选将发送给 @'+v.name+' 的模型。'+(casesOnly?'':'仅限获准的测试环境，提交用例时保存工作区首页。')),
                   repairRun&&box('at75-guide','已允许失败后由 '+v.repairChoices.find(x=>x.run===repairRun)?.name+' 返工，最多复测 '+v.settings.maxRetests+' 次。'),
-                  !reviewCases&&!casesOnly&&box('at75-guide','本轮自动执行 · '+(v.mode==='paired'?'已配对 Chrome':'隔离浏览器')+' · '+(v.access==='read'?'仅读取':'仅允许增删改本轮创建的数据，结束时清理')+' · '+url))),
+                  !reviewCases&&!casesOnly&&canContinue&&box('at75-guide','本轮自动执行 · '+target+' · '+url))),
               box('at75-bottom',
                 error&&h('div',{role:'alert',className:'at9-error',style:{width:'100%'}},error),
                 changed&&box('at9-error','仓库或工作区资料已修改，请重新识别。'),
@@ -12257,9 +12822,9 @@ window.__ModuleLoader__.load({
                 h(React.Fragment,null,btn('取消本次准备',()=>submit('dismissProject'),'at9-link',busy),
                   btn('重新识别',()=>submit('refreshProject'),'at9-link',disabled),span('at9-fill',''),
                   manual&&btn('上一步',()=>step(false),'at9-action',disabled),
-                  reviewDocuments&&!manual?btn('下一步 · 审核前置文档',()=>{warn('');step(true)},'at9-primary',disabled||!canContinue):
+                  reviewDocuments&&!manual?btn('下一步 · 审核前置文档',review,'at9-primary',disabled||!canContinue):
                     btn(busy?'提交中…':!casesOnly&&!reviewCases?'发送并授权本次自动执行':(services.length?'启动服务并发送给 @':'发送给 @')+(v?.name||'测试工程师'),
-                      ()=>submit('chooseProject'),'at9-primary',disabled||!canContinue||!manual&&ambiguous))))))
+                      ()=>submit('chooseProject'),'at9-primary',disabled||!canContinue))))))
       }
       function QaApproval({sid,data,id}){
         const [slot,place]=useState(null)

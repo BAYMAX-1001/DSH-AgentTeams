@@ -143,6 +143,28 @@ export const mock=http.createServer(async(req,res)=>{
       reply41='ACK62 已安排排查。'
     }
   }
+  // Real leader/worker turns. The fixture can only review a run that
+  // actually reached the leader through the durable dispatch queue.
+  if(process.argv.includes('--cycle87')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&/排查订单导出数据缺失|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
+    if(k>=0){
+      const source=read(input.messages[k]),called=input.messages.slice(k+1).some(m=>m.role==='tool')
+      invoke62=undefined
+      if(model==='vision'){
+        reply41=source.includes('针对原排查问题执行修复')?
+          '验收1：通过 | 修复了仅导出第一页的问题，现已遍历全部分页。\n验收2：通过 | 本地样例 138 条全部导出，无重复、无缺失。':
+          '验收1：通过 | 导出只读取第一页，138 条仅导出 100 条。'
+      }else if(source.includes('【团队任务回执】')){
+        const run=source.match(/"results":\[\{.*?"run":"([^"]+)"/)?.[1]
+        const fixed=source.includes('138 条全部导出')
+        if(!called&&run)invoke62=['group_review',{decisions:[{run,action:'accept',reason:fixed?'已核实 138 条样例一致。':'复现缺行，根因是仅读取第一页。'}]}]
+        reply41=fixed?'已修复并自测，138 条样例全部导出。':'已定位到分页问题，继续修复和自测。'
+      }else{
+        if(!called)invoke62=['group_mention',{tasks:[{member:'报告作者',task:'分析导出缺行，查明漏导原因'}]}]
+        reply41='已安排排查订单导出。'
+      }
+    }
+  }
   if(recent.includes('这是用户已确认的多步计划')&&recent.includes('浏览器联调 63')){
     invoke62=undefined
     reply41='验收1：通过 | 已检查历史订单和 120 条分页结果。'

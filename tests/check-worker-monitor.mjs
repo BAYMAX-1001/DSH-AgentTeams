@@ -15,6 +15,8 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
   const folded=section=>section+'?.getAttribute("aria-expanded")==="false"'
   try{
     await click("document.querySelector('button[aria-label=团队面板]')")
+    await until("document.querySelector('.at60-mode button:last-child')!=null")
+    await click("document.querySelector('.at60-mode button:last-child')")
     const more="document.querySelector('.at9-side .at26-toggle')"
     await click(more)
     await click("document.querySelector('.at59-enable')")

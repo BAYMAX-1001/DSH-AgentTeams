@@ -1118,6 +1118,31 @@ test('ordinary chats and non-root branches never expose the team composer or pol
   assert.equal(calls.some(c=>c.action==='sessionInfo'),false)
 })
 
+test('one live exact retest mention consumes the matching receipt once, never on history render or mismatched reply',async t=>{
+  const {sid,sourceOfMention,sessionContext,calls,identity,command,remote,replies,slot}=fixture(t)
+  Object.assign(identity,{kind:'team',bindingId:'bind1',workspaceId:'ws'})
+  const claim=await sourceOfMention.matchClaim({sessionId:sid},'@小鱼 ')
+  const text='按上次已批准的用例复测'
+  let mismatch=true
+  const body=()=>JSON.parse(remote.at(-1)[1].slice(remote.at(-1)[1].indexOf(' ')))
+  Object.defineProperty(command,'outcome',{get:()=>({kind:'success',text:JSON.stringify({
+    team:'a',target:'writer',qaId:'qa1',qaAnchor:'c:test',qaIntent:'rerun',qaQuick:'live',
+    requestId:mismatch?'prior':body().requestId
+  })})})
+  replies.browserCheck=()=>({action:'execute'})
+  const actions=()=>calls.filter(c=>c.op==='quickRetest')
+  await claim.submit(text,sessionContext,[])
+  mismatch=false
+  await claim.submit('请再次测试任务列表',sessionContext,[])
+  assert.equal(actions().length,0)
+  await claim.submit(text,sessionContext,[])
+  assert.deepEqual(actions(),[{action:'browserCheck',session:sid,team:'a',bindingId:'bind1',
+    op:'quickRetest',id:'qa1',anchor:'c:test',token:'live',requestId:body().requestId}])
+  const card=slot('conversation.chat.commandview:agentteams-mention',{node:{...command,args:JSON.stringify(body())}})
+  await flush();card.render()
+  assert.equal(actions().length,1)
+})
+
 test('native @ submits exactly one command, preserves failed drafts and never opens the workbench',async t=>{
   const {sid,sourceOfMention,remote,ctx,sessionContext,calls,command}=fixture(t)
   const claim=await sourceOfMention.matchClaim({sessionId:sid},'@小鱼 ')
