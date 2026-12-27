@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
+import {userSpeech} from './user-instruction.js'
 import {cycleIntent,cyclePlan,explicitRepair,publicationLimit,impactIntent,impactTitle,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
@@ -61,18 +62,21 @@ const meta=/(?:日志|记录如下|聊天记录|原文|原话|文件(?:正文|�
 const asking=/[?？]|(?:吗|么|呢|嘛)$|为什么|为何|如何|怎么|是否|能否|什么时候|有没有|是不是|会不会|要不要|可不可以|能不能|该不该|需不需要|已经(?:暂停|停止|取消)|(?:暂停|停止|取消)(?:了|的原因|状态|按钮|功能|失败|成功|后(?!续)|时)|不要(?:暂停|停止|取消)|别(?:暂停|停止|取消)|不用(?:暂停|停止|取消)|不(?:用|必|需要)?等我/u
 const negated=/(?:不是|并非|没有|没(?:有)?让|没(?:有)?叫|没(?:有)?说|无需|不(?:要|必|用|需要|应该|想|该|会|能|许)|别)(?:要|想|请|让|叫|要求|建议|你|大家|成员|先|再|去|暂时|真的|继续|自动)*(?:暂停|暂缓|停止|停下|先停|等待|等一等|取消|撤回|撤销|放一放)|(?:不是|并非|没有)(?:让|要|叫|说|要求)?(?:你)?(?:先|暂时)?(?:别|不要|不改|不修|等我|只读)/u
 const questionOnly=/^(?:我)?(?:就|只是?|仅仅?)?(?:问问|想问|问一下|了解一下|想了解|想知道)/u
-const material=/^(?:以下(?:是|为)?|这是|附件中|原始|完整)?(?:日志|记录|聊天记录|原文|原话|文件(?:正文|内容)|示例|举例|例子|引用|引述|转述|转达|模型(?:输出|回复)|助手(?:输出|回复))(?:片段|内容|原文|如下)?[：:]/u
+// Preserving the plan or a field is different from stopping its execution.
+const keepPlan=/^(?:请|你|先|暂时|就)*(?:别|不要|不用|不必|无需|不需要|不)(?:再)?(?:改[动变]?|修改|更改|调整|变更|动)(?:了|吧|即可)?$/u
+const planObject=/(?:之前的?|原来的?|原有的?|原定的?|原|当前的?|现有的?|这个|本次的?)?(?:修复|开发|排查)?计划/u
+const keepField=/^(?:请|先)?(?:(?:不用|别|不要|无需)(?:改动?|修改|动)(?:.{1,24}(?:字段|列|号|名称|姓名|金额|日期|时间|单价|数量|人|地址))|.{1,24}(?:字段|列|号|名称|姓名|金额|日期|时间|单价|数量|人|地址)(?:先)?(?:别|不要|不用|无需|不)(?:改动?|修改|动))(?:了)?$/u
 const topicOf=subject=>{
+  if(subject.length>200)return
   const name=subject.replace(/^(?:请|你|麻烦|关于|对于|针对|把|将|刚才的|之前的|上面那个|刚才那个|那个|这个|该|这次|算了|现在|先|暂时)+/u,'')
-    .replace(/(?:先|暂时|都|也|就|的|了|这边|那边|这个|那个|这项|那项|问题|任务|分工|后续|计划)+$/u,'')
+    .replace(/(?:先|暂时|都|也|就|的|了|这边|那边|这个|那个|这项|那项|问题|任务|分工|后续|计划|这一步|这步|这部分|自动修复|修复|修正|修改)+$/u,'')
   if(!/^[\p{Script=Han}a-zA-Z0-9_-]{1,60}$/u.test(name)||
     /^(?:我|等|请|希望|注意|算了|还是|目前|现在|只|仅|刚才|刚刚|先前|之前|原来|上次|这|那|上述|当前|本次|本轮|原|查|定位|排查|分析|修复|自动修复|后续|回归|不要|不用|直接|确认|麻烦|任何|所有|全部|整个|代码|文件|修改|改动|操作|执行|工作|流程|指令|要求|一下|接续|自动|独立|结果|原因|报告|结论|方案|下一步|动|碰|改|不|处理|继续|做|等一下|好|行|再|开发|未发|正在|缓一缓)/u.test(name))return
   return name
 }
 function restriction(text){
   if(text.includes('只读')&&readIntent(text))return
-  const speech=text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)/gu,'')
-    .replace(/^[ \t]*[>＞].*$/gmu,'')
+  const speech=userSpeech(text)
     .replace(quoted,s=>{
       const value=s.slice(1,-1)
       // A quoted issue name can narrow a restriction, but a quoted verb
@@ -81,27 +85,17 @@ function restriction(text){
         !/暂停|先停|暂缓|停止|撤销|撤回|取消|别|不要|开始|继续|等我|确认|动手|改|修|先|只读/u.test(value)?value:'□'
     })
   const parts=[]
-  // Questions have local scope. A log header, on the other hand, can
-  // introduce several lines of pasted text. Only an empty line or an
-  // explicit change of speaker ends that block.
-  let pasted=false
-  for(const line of speech.split(/\r?\n/u)){
-    if(!line.trim()){pasted=false;continue}
-    const body=line.replace(/^\s*(?:我的(?:要求|指令)|我现在要求|我本人)[：:]\s*/u,'')
-    if(body!==line)pasted=false
-    if(pasted)continue
+  for(const body of speech.split(/\r?\n/u)){
     for(const sentence of body.match(/[^。！!；;？?]+[？?]?/gu)||[]){
-      if(pasted)break
       if(questionOnly.test(sentence.trim()))continue
       for(const clause of sentence.split(/[，,]/u)){
-        let part=clause.replace(/\s/g,'')
-        if(!part)continue
-        if(material.test(part)){pasted=true;break}
+        let part=clause.replace(/\s/g,'').replace(/撤掉|撤下|取消掉/gu,'撤销')
+        if(!part||planObject.test(part)&&keepPlan.test(part.replace(planObject,''))||keepField.test(part))continue
         part=part.replace(/^如果(?:发现|出现|有)(?:了)?(?:问题|异常|错误)(?:的话)?(?=先|请|暂时|别|不要|$)/u,'')
         // A request to see logs does not turn the user's next clause into
         // log output. A quoted speaker or a hypothetical still scopes the rest.
         if(/(?:看|查|核对|给我|发我|调取|读取).{0,16}日志$|日志(?:发给我|发我|给我|贴出来|拿来|传给我)(?:看看?|一下)?$/u.test(part))continue
-        if(meta.test(part))break
+        if(meta.test(part)||/转发|转贴|转载/u.test(part))break
         if(!part||asking.test(part)||negated.test(part)||/^(?:请问|假设|可以请问)/u.test(part))continue
         if(/[“”「」『』‘’"'〈〉《》\x60]|^(?:请)?(?:帮我)?(?:排查|调查|核查|分析|定位|检查|查看|查询|复现|解决|测试)(?:一下)?(?:暂停|停止|取消|撤回|撤销)/u.test(part))continue
         parts.push(part.replace(/^(?:请)?(?:等等|等一下|等一等|稍等一下|稍等)$/u,'先等等'))
@@ -112,7 +106,8 @@ function restriction(text){
   const gate=/(?:先|只|仅)(?:需(?:要)?)?(?:要|给我|让我|发(?:给)?我|告诉我|给我发|向我汇报|给我汇报|给我说|说|说明|看)(?:看(?:一下|看)?|过目|一下)?(?:原因|根因|结论|方案|排查结果|结果|分析|计划|报告)|先(?:给我|发(?:给)?我|让我)(?:看(?:看|一下)?|过目)|先(?:汇报|报告|列个方案)|(?:等(?:待)?|待我|先问|先请|需(?:要)?|必须)(?:我|我来|我先|用户)?(?:确认|同意|批准|点头|审核|看过|看完|说(?:□|可以了?|开始|继续|好))|(?:我|用户)?(?:确认|同意|批准|审核|看完)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理)|我(?:还)?没(?:有)?(?:确认|点头|同意|批准)(?:之前|前)/u
   const preview=/(?:先|(?:查完|查明|定位|排查完)(?:原因|问题)?后)(?:把|将|发)?(?:方案|原因|结论|计划|结果)?(?:发|给|发给)我(?:看看?|过目)|先(?:把|将)?(?:方案|原因|结论|计划|结果)(?:发|给|发给)我|(?:先把|先将|(?:把|将)(?=[^，]{0,60}先))(?:[\p{Script=Han}a-zA-Z0-9_-]{1,50}的)?(?:定位|排查|调查|分析)?(?:结果|原因|根因|结论|方案|报告)(?:先)?(?:发给?|同步给|给|告诉)我(?:看看?|过目|再说)?/u
   const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|停下|先停|停一下|先等等|先缓一缓|放一放|先放放|先搁置|先问我|先确认(?=，|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:你|再|直接|马上|擅自|自动|自行|着急|急着|立刻|继续|先|往下|向下)*(?:动手|动代码|动文件|碰代码|碰文件|动(?=[了，]|$)|改动?|修(?:改|复|正)?|做|执行|操作|提交|写入|推进|处理|回归|后续回归|独立回归|自动接续|继续))/u
-  const match=[compact.match(gate),compact.match(preview)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
+  const signoff=/(?:等(?:待)?我(?:明确|亲自|最后|先)?(?:说了?|通知|发话|答复|回复|许可|确认|点头|批准|同意)|(?:我|用户)(?:明确|亲自)?(?:点头|批准|同意|确认|看过|看完|审核通过|说可以|说了)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理|开始)|(?:定位|排查|调查|分析|查)(?:完|好|清楚|明)(?:成)?(?:原因|问题)?(?:之后|后)?(?:发给?|给)我(?:看(?:一眼|一下|看)?|过目))/u
+  const match=[compact.match(gate),compact.match(preview),compact.match(signoff)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
   const stop=compact.match(halt)
   if(!match&&!stop)return
   const start=Math.min(match?.index??Infinity,stop?.index??Infinity)
@@ -122,9 +117,11 @@ function restriction(text){
   const object=after.slice(stop?.[0].length||0).replace(/^(?:一下)?(?:你|直接|自动|再|继续)?(?:改动?|修改|修复?)?/u,'')
     .replace(/(?:的?(?:自动)?(?:修复|修改)|了)$/u,'')
   const stopTopic=topicOf(before)||topicOf(previewTopic||'')||(stop?.index===start&&object!==after&&topicOf(object))
-  const cancel=/(?:取消|撤销|撤回|停止|不用|无需|不必|不需要)(?!发布)|(?:别|不要)再做了/u.test(compact)
-  const planOnly=/(?:整个|当前|这个|本次|全部|原)?计划/u.test(compact)&&!/看.{0,3}计划|计划.{0,3}给我/u.test(compact)
-  const whole=planOnly||/(?:整个|全部|所有|本次|这个|这次|当前)(?:分工|任务|工作|流程)|(?:暂停|停止|取消)[\p{Script=Han}a-zA-Z0-9_-]{0,40}(?:分工|任务|工作)(?!流)|(?:别|不要)再做了/u.test(compact)
+  const cancel=/(?:取消|撤销|撤回|停止|不用|无需|不必|不需要)(?!发布)|(?:别|不要)再做了/u.test(after)||
+    parts.some(part=>/(?:取消|撤销|撤回|停止)(?:自动)?(?:修复|修正|修改)/u.test(part))
+  const planOnly=/计划/u.test(after+before)&&!/看.{0,3}计划|计划.{0,3}给我/u.test(after+before)
+  const repairStep=/(?:修复|修正|修改)(?:的|这个|这项)?(?:分工|任务|工作|步骤|这一步|这步)/u.test(before+after)
+  const whole=planOnly||!repairStep&&/(?:整个|全部|所有|本次|这个|这次|当前)(?:分工|任务|工作|流程)|(?:暂停|停止|取消)[\p{Script=Han}a-zA-Z0-9_-]{0,40}(?:分工|任务|工作)(?!流)|(?:别|不要)再做了/u.test(compact)
   return {kind:cancel?'cancel':'hold',question:false,...stopTopic&&{stopTopic},
     ...match&&!cancel&&{confirmation:true},...planOnly&&{planOnly},...whole&&{whole},
     ...cancel&&(whole||/停止/u.test(compact))&&{halt:true},
@@ -136,7 +133,7 @@ function resume(text){
   // A resume never grants permission on its own. Accept one unquoted,
   // imperative command only; revalidate its target and prior grant later.
   const command=text.trim().replace(/[。！!]$/u,'').replace(/^(?:请|你|我确认了[，,]|我同意了[，,]|现在)/u,'')
-  if(meta.test(command)||asking.test(command))return
+  if(meta.test(command)||asking.test(command)||/转发|转贴|转载/u.test(command))return
   const m=/^([\p{Script=Han}a-zA-Z0-9_-]{1,50}?[，,]?)?(继续|恢复|解除暂停)([\p{Script=Han}a-zA-Z0-9_-]{0,50})$/u.exec(command)
   if(!m)return
   const before=(m[1]||'').replace(/[，,]$/u,''),after=m[3]
@@ -151,16 +148,17 @@ function resume(text){
   return {kind:'resume',question:false,...stopTopic&&{stopTopic},...whole&&{whole},...planOnly&&{planOnly},repairOnly:/修复|修改/u.test(command)}
 }
 export function controlIntent(raw){
-  if(!raw||raw.length>2000)return
+  if(!raw)return
   const pin=raw.match(issuePin),text=raw.slice(pin?.[0].length||0).trim()
   if(!text||newSubject.test(text))return
-  const intent=resume(text)||restriction(text)
+  const intent=raw.length<=2000&&resume(text)||restriction(text)
   if(intent)return {...intent,pin:pin?.[1]}
 }
 // Deliberately narrow. Similar topics, pasted examples and member output never
 // authorize a change. Issue IDs are routing hints, not permission tokens.
 export function followIntent(raw){
-  if(!raw||raw.length>2000)return
+  if(!raw)return
+  if(raw.length>2000)return controlIntent(raw)
   const pin=raw.match(issuePin)
   let text=raw.slice(pin?.[0].length||0).trim()
   if(!text||!pin&&newSubject.test(text))return
@@ -234,7 +232,13 @@ export class GroupFollowups{
         "VALUES(NEW.session,NEW.binding,NEW.anchor,NEW.source,NEW.kind,NEW.state,NEW.nextRun,CAST(unixepoch('subsec')*1000 AS INTEGER)); END;")
   }
   active(sid,binding){
-    return this.db.all("SELECT DISTINCT anchor FROM group_dispatches WHERE session=? AND binding=? AND state IN ('pending','sent')",sid,binding)
+    // A read-only summary correction keeps the batch in 'sent'. It must
+    // never make an accepted assignment eligible for new work again.
+    return this.db.all("SELECT DISTINCT d.anchor FROM group_dispatches d WHERE d.session=? AND d.binding=? "+
+      "AND d.state IN ('pending','sent') AND NOT (d.state='sent' AND d.attempts>1 AND "+
+      "EXISTS (SELECT 1 FROM group_leader_reviews l WHERE l.run=d.run AND l.action='accept') AND "+
+      "EXISTS (SELECT 1 FROM group_dispatches b JOIN group_receipt_rechecks c ON c.run=b.run "+
+      "WHERE b.session=d.session AND b.message=d.message AND b.anchor=d.anchor))",sid,binding)
       .map(r=>r.anchor).filter(a=>this.group.workflow.replay.unchanged(sid,a)&&!this.group.control.isWorkStopped(sid,a))
   }
   // Whole assignments and plans use GroupWork. A restriction on an
@@ -311,7 +315,7 @@ export class GroupFollowups{
   prepare(session,m,cmd){
     if(!session?.snapshotEvents||session.header?.origin||session.header?.id!==session.id||!userInput(m))return
     const text=textOf(m)
-    if(!text||text.length>2100)return
+    if(!text)return
     const intent=followOf(m,cmd)
     if(!intent||intent.whole||text.includes('\n\n')&&!stopping(intent.kind))return
     const sid=session.id,source='u:'+m.id,r=this.group.room.workspace.route(sid)
@@ -331,7 +335,7 @@ export class GroupFollowups{
     if(!intent.pin&&!resuming&&focus.active(sid)&&(focus.refersToStep(text)||!intent.stopTopic&&
       !choices.includes(previous)&&!choices.includes(prior?.anchor)))return
     if(intent.stopTopic){
-      choices=choices.filter(a=>textOf(inputs.get(a)).replace(/\s/g,'').includes(intent.stopTopic))
+      choices=choices.filter(a=>userSpeech(textOf(inputs.get(a))).replace(/\s/g,'').includes(intent.stopTopic))
       if(!choices.length&&!intent.pin)return
     }
     if(resuming){
@@ -525,7 +529,8 @@ export class GroupFollowups{
       (!['repair','investigate'].includes(r.kind)||intentOf(r,inputs.get(r.source))?.kind===r.kind))
     const current=valid.findLast(r=>r.kind==='repair'||stopping(r.kind)&&!followOf(inputs.get(r.source))?.regressionOnly)
     return rows.flatMap(r=>{
-      const text=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
+      const raw=textOf(inputs.get(r.source)),intent=intentOf(r,inputs.get(r.source))
+      const text=stopping(r.kind)?userSpeech(raw):raw
       if(stopping(r.kind)&&!intent?.regressionOnly&&r!==current)return []
       // Starting a fix consumes its authorization, not the accompanying
       // question. Only the question survives into later review notices.

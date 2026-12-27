@@ -211,7 +211,7 @@ export function attachLeaderTasks(data,checks=new Map()){
           ...valid&&{source:reply.key,result:reply.text,hasFiles:!!reply.media?.length}}
       })
       const evidence=evidenceReview(m.text,results,(data.members||[]).filter(a=>a.id!==data.leader))
-      if(points.length||jobs.length>1||evidence.issues.length||evidence.reports.some(r=>r.state==='弃权'))
+      if(points.length||jobs.length>1||evidence.issues.length||evidence.reports.some(r=>r.state==='弃权'||r.source&&settled))
         m.requirementEvidence={...evidence,requirements:pointEvidence(points,results)}
       if(settled)for(const [i,issue] of evidence.issues.entries()){
         const problem=issue.metric+(issue.version?' · '+issue.version:'')
@@ -223,11 +223,13 @@ export function attachLeaderTasks(data,checks=new Map()){
     if(settled&&points.length){
       for(const {n,source,title,found,mismatch} of required)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
         title:short(n+'. '+title),...found?status('done','已定位对应说明'):mismatch?
-          mismatch.kind==='outcome'?blocked('第 '+n+' 项未如实保留成员的「'+mismatch.metric+'」结论','请核对原交付，仅更正汇总。'):
+          mismatch.kind==='disagreement'?blocked('第 '+n+' 项的「'+mismatch.metric+'」存在分歧','请对照原交付并列说明差异，仅更正汇总。'):
+          ['outcome','finding'].includes(mismatch.kind)?blocked('第 '+n+' 项未如实保留成员的「'+mismatch.metric+'」结论','请核对原交付，仅更正汇总。'):
           blocked('第 '+n+' 项的'+mismatch.metric+'数字与成员交付不符','请按原始交付核对统计范围和单位，只需修正汇总。'):blocked('未找到第 '+n+' 项的汇总说明','请对照原交付补齐结论或说明缺口，无需重派。')})
       const gaps=required.filter(p=>!p.found)
       const conflict=gaps.find(p=>p.mismatch)
-      if(conflict?.mismatch.kind==='outcome')last.summaryGap='第 '+conflict.n+' 项结论与成员交付不符 · '+conflict.mismatch.metric
+      if(conflict?.mismatch.kind==='disagreement')last.summaryGap='第 '+conflict.n+' 项的成员交付存在分歧 · '+conflict.mismatch.metric
+      else if(['outcome','finding'].includes(conflict?.mismatch.kind))last.summaryGap='第 '+conflict.n+' 项结论与成员交付不符 · '+conflict.mismatch.metric
       else if(conflict)last.summaryGap='第 '+conflict.n+' 项的'+conflict.mismatch.metric+'数字与成员交付不符，请核对原始依据。'
       else if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)
     }else if(points.length){

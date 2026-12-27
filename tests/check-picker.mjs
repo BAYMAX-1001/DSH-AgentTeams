@@ -135,6 +135,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const {checkSupplement99}=await import('./check-supplement99.mjs')
         return checkSupplement99({api,save,a,lead,child,to,send,click,read,until,edit58})
       }
+      const regional=process.argv.includes('--regional125')
       const measures117=process.argv.includes('--measures117')
       const proof124=process.argv.includes('--proof124')
       if(proof124||measures117||process.argv.includes('--closure99')||process.argv.includes('--points99')){
@@ -175,8 +176,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           if(measures117){
             const answers=live.group.filter(m=>m.replyTo===user.key)
             assert.equal(answers.length,2)
-            assert.match(answers[0].text,/420 笔/)
-            assert.match(answers[1].text,/42 笔/)
+            assert.match(answers[0].text,regional?/华北漏了 7 笔，华南漏了 42 笔/:/420 笔/)
+            assert.match(answers[1].text,regional?/华北漏了 42 笔，华南漏了 7 笔/:/42 笔/)
             assert.equal(answers[0].summaryCheck.length,3,user.text)
             assert.equal(answers[0].summaryCheck[1].mismatch.source,answers[1].replySources[0])
             assert.equal(user.leaderTasks.state,'done')
@@ -223,7 +224,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('42 笔')")
           await wait(450)
           if(process.argv.includes('--screenshots'))await writeFile('.sandbox/measures117.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-          console.log('One DSH assignment, 420 corrected to 42 with a read-only summary and matching receipt OK')
+          console.log(regional?'125 regions corrected without a second assignment, original source linked OK':'One DSH assignment, 420 corrected to 42 with a read-only summary and matching receipt OK')
           return
         }
         if(points){
@@ -327,6 +328,21 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("document.querySelector('.at1201-notice .at31-release')?.getBoundingClientRect().width>32")
           await until("document.querySelector('[data-at56-status=paused]')?.closest('[data-row-key]')?.dataset.rowKey==="+JSON.stringify('session:'+to))
           if(process.argv.includes('--screenshots'))await writeFile('.sandbox/paused1201.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          if(process.argv.includes('--review127')){
+            const review=(op='read',extra={})=>api('projectReview',{op,session:to,team:room.team,
+              bindingId:room.bindingId,workspaceId:room.workspaceId,...extra})
+            const row=(await review()).rows.find(r=>r.holds?.length)
+            assert.equal(row.key,room.projects[0].anchor)
+            const {source,revision}=row.holds[0]
+            for(const marked of [true,false]){
+              await review('markHold',{anchor:row.key,source,revision,marked,confirmed:true})
+              const report=await review()
+              assert.equal(report.rows.find(r=>r.key===row.key).markedHolds,Number(marked))
+              assert.ok(!JSON.stringify(report.preview).includes(source))
+              assert.equal((await active()).workControls[0].mode,'hold')
+            }
+            console.log('127 reversible hold feedback verified while work remains paused')
+          }
           await say('继续执行','resume1201','CONTINUE1201')
           await until("document.querySelector('.at1201-notice')?.innerText.includes('已恢复本次分工')")
           assert.equal((await active()).workControls[0].mode,'release')
@@ -346,7 +362,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await say('ASK62 排查订单漏导','look116','ACK62')
           await say('定位到问题后直接修复，然后跑一遍测试','fix116','ADDED62')
           await until("document.body.innerText.includes('撤销自动修复')")
-          await say('查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
+          await say(process.argv.includes('--hold127')?'定位完发我看一眼，我点头了再修':'查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
           await until("document.body.innerText.includes('当前要求 · 先汇报，等你确认后再改')")
           await until("document.querySelector('.at62-follow') && !document.querySelector('.at1201-notice')")
           const holdRoom=await api('sessionInfo',{session:to})
@@ -427,9 +443,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await send('Input.insertText',{text})
         }
         await click(command100('保存变更'))
-        const changed=await check(w=>w.focus.changes?.[0]?.condition==='跨月退款样例')
-        assert.equal(changed.focus.changes[0].deliverable,'字段说明 v2')
-        assert.equal(changed.focus.changes[0].note,'增加退款口径')
+        const changed=await check(w=>w.focus.changes?.at(-1)?.condition==='跨月退款样例')
+        assert.deepEqual(changed.focus.changes.map(c=>c.note),['用户明确变更（原话）补充核对跨页数据','增加退款口径'])
+        assert.equal(changed.focus.changes.at(-1).deliverable,'字段说明 v2')
         assert.equal(changed.tasks[1].run,undefined)
         console.log('Stage materials, dependency impact and change record in DSH UI OK')
         const accept=async()=>{
@@ -457,7 +473,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         }
         await say('开始开发')
         const next100=await check(w=>w.focus.phase==='P1'&&w.focus.ready)
-        assert.equal(next100.focus.changes[0].note,'增加退款口径')
+        assert.deepEqual(next100.focus.changes.map(c=>c.note),changed.focus.changes.map(c=>c.note))
         await until(inside('[data-stage=P1]')+'!=null')
         await accept()
         await say('开始测试')
@@ -468,7 +484,13 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await say('进行归档')
         const finished=await check(w=>w.focus.notice==='已归档')
         await until("!document.querySelector('[data-step-focus]')")
-        await click("document.querySelector('.at19-history')")
+        const historyGroup="document.querySelector('.at19-history')"
+        if(await read(historyGroup+".getAttribute('aria-expanded')")==='false')await click(historyGroup)
+        // Archive entries are folded by default. Check the badge before
+        // opening the entry, then verify that it is the original workflow.
+        const archived="[...document.querySelectorAll('.at19-history-list .at19-root')].find(el=>el.innerText.includes('订单筛选缺陷'))"
+        await until(archived+"?.querySelector('.at19-status')?.innerText==='已归档'")
+        if(await read(archived+".getAttribute('aria-expanded')")==='false')await click(archived)
         await until(root+"?.closest('.at19-chain').innerText.includes('已归档')")
         assert.equal(finished.focus.following,false)
         assert.equal(finished.turns.length,2)
@@ -583,6 +605,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               assert.match(await read(insights+'.innerText'),/首次结果/)
               if(process.argv.includes('--review120')){
                 const stats=await read(insights+'.innerText')
+                if(process.argv.includes('--review127'))assert.match(stats,/建议直接回答 → 实际直接回答/)
                 for(const k of ['首次交付合格率','人工催办率','误派','原账单未计价率'])assert.ok(stats.includes(k),k)
               }
               await snapshot('review115',insights)
@@ -594,6 +617,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               assert.ok(!JSON.stringify(report).includes('SOLO105'))
               if(process.argv.includes('--review120')){
                 assert.equal(report.segments.filter(s=>s.quality?.tracked).length,2)
+                if(process.argv.includes('--review127')){
+                  assert.ok(report.segments.some(s=>s.quality?.routing?.pairs.some(p=>p.suggested==='answer'&&p.actual==='answer')))
+                  console.log('127 suggestion and actual route verified in UI and anonymous report')
+                }
                 console.log('Member business evidence and quality samples verified in Chrome')
               }
               console.log('Versioned comparison and anonymized coverage of both task routes OK')

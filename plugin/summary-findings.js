@@ -1,0 +1,99 @@
+// Directional conclusions only. A matching noun by itself does not imply
+// agreement, a diagnosis, or permission to change anything.
+const topics=[
+  ['分页',/分页|翻页|页码|后续页|第[一1]页|首页|游标/],
+  ['缓存',/缓存|cache/i],['去重',/去重|重复过滤/],['过滤',/过滤条件|筛选条件/],
+  ['权限',/权限|授权/],['网络',/网络/],['超时',/超时/],['索引',/索引/],
+  ['编码',/编码/],['排序',/排序/],['并发',/并发/],['时区',/时区/],
+  ['限流',/限流/],['锁',/死锁|锁竞争/],['配置',/配置/]
+]
+const excluded=/(?:不是(?:因为)?|并非|而非|未发现|没有|不存在|无|排除(?:了)?)$/u
+const clear=/^(?:并非|不是|没有(?:问题|异常|错误|影响|导致)|并无|不存在|无(?:问题|异常|错误|关)|已(?:被)?排除|被排除|正常|没问题|未发现问题|不影响|并未导致)/u
+const diagnosis=/(?:(?:根因|原因|主因|问题|故障点)(?:在于|来自|是|为|在|出在|:)?|归因于|源于|由于|因为)$/u
+const defect=/^(?:逻辑|查询|处理|机制|条件|设置|实现|功能)?(?:异常|错误|有误|出错|有问题|失败|未刷新|没(?:有)?刷新|失效|过期|导致|造成|引起|引发|是(?:根因|原因|主因))/u
+const pagination=/(?:只|仅)(?:查询|读取|获取|读|查|取|加载|返回|导出|显示|处理|拉取)?[了到]{0,2}(?:第一页|第1页|首页)|(?:漏[掉查读取]?|未(?:读取?|查询?|获取)|遗漏(?:了)?)后续页|后续页.{0,4}(?:遗漏|漏掉)|未(?:做|处理|进行)?分页/u
+const recommendation=/建议|应当|需要|务必|不要|不动|不改/u
+const actions=/(不(?:要|用|应|再|必|需要|建议)?|无需|别|禁止|避免)?(保留|沿用|维持|保持|继续使用|删除|移除|去掉|去除|删掉|取消|废弃|修改|调整|改动|更改|更换|重写|替换)/gu
+const keep=/保留|沿用|维持|保持|继续使用/u
+const change=/修改|调整|改动|更改|更换|重写|替换/u
+const uncertain=/(?:未能?|不能|无法|没有|无须|不可)排除|不能确定|未必|不能认定|不一定|或许|尚未确认|不代表|待确认|可能|假如|例如|示例|猜测|暂不判断|怀疑|尝试|如果|假设|是否|不排除|不能说|无法判断/u
+
+export function independentJudgment(s){
+  return /(?:负责人|我的?|本人)(?:的)?(?:独立|另行|另有|个人)?(?:判断|推断|推测|结论|认为|建议)|独立(?:判断|推断|结论|建议)/u.test(s)&&
+    /(?:依据|根据|新增证据|新证据|复核发现|另查|复查|实测|因为|理由|基于|日志显示|记录显示)\s*[:为]?\s*[^,;。!]{3,}/u.test(s)&&
+    !/一致|均认为|均建议|全体|公认|没有分歧|无分歧|没有依据|无依据|缺少依据|依据不足|依据不明|尚无|暂无/u.test(s)
+}
+
+export function findings(clause){
+  const s=clause.replace(/\s+/gu,'')
+  if(uncertain.test(s))return []
+  const matches=topics.flatMap(([topic,re])=>{
+    const m=re.exec(s)
+    return m?[{topic,start:m.index,end:m.index+m[0].length}]:[]
+  })
+  // Multiple objects in one phrase need an explicit boundary. Do not
+  // apply a negation, action, or exclusion to every noun in the sentence.
+  if(matches.length!==1)return []
+  const [{topic,start,end}]=matches
+  const left=s.slice(0,start),right=s.slice(end)
+  const result=[]
+  const add=(type,direction,metric)=>result.push({kind:'finding',type,topic,direction,metric,unit:''})
+  const verbs=[...s.matchAll(actions)]
+  if(verbs.length||recommendation.test(s)){
+    if(verbs.length===1){
+      const [,neg,verb]=verbs[0]
+      const direction=change.test(verb)?neg?'keep':'change':(keep.test(verb)!==!!neg)?'keep':'remove'
+      add('advice',direction,({keep:'保留',change:'修改',remove:'删除'})[direction]+topic)
+    }else if(/不动|不改|保持不变/u.test(s))add('advice','keep','保留'+topic)
+  }else if(excluded.test(left)||clear.test(right.replace(/^(?:逻辑|查询|机制|条件|问题|故障|错误|因素|的影响)/u,'')))
+    add('cause',-1,'已排除'+topic)
+  else if(topic==='分页'&&pagination.test(s)||defect.test(right)||diagnosis.test(left)||
+    /(?:发现|存在|确认)$/u.test(left)&&/^问题/u.test(right)||/导致|造成|引起|引发/u.test(right))
+    add('cause',1,topic+'问题')
+  return result
+}
+
+export const disagreement=(facts,metric=facts[0].metric)=>({
+  kind:'disagreement',sources:[...new Set(facts.map(f=>f.source))],metric,unit:facts[0].unit
+})
+export const unanimous=s=>/一致(?:认为|判断|建议|同意|确认|主张|通过)|(?:成员|大家|各方|所有人|双方|两人|二人|三方|全体)(?:均|都|全都)|没有分歧|无分歧|达成共识/u.test(s)
+
+export function findingMismatch(facts,claims,body,sameRange,trace){
+  const reports=facts.filter(f=>f.kind==='finding')
+  if(!reports.length)return
+  const assertions=claims.filter(f=>f.kind==='finding')
+  const consensus=unanimous(body)
+  const cited=f=>assertions.some(a=>!a.independent&&a.type===f.type&&a.topic===f.topic&&
+    sameRange(f,a)&&a.direction===f.direction)
+  for(const m of assertions){
+    const related=reports.filter(f=>f.type===m.type&&sameRange(f,m))
+    const group=related.filter(f=>f.topic===m.topic)
+    const different=group.filter(f=>f.direction!==m.direction)
+    const supports=group.filter(f=>f.direction===m.direction)
+    const cite=rows=>rows.forEach(f=>trace.sources.add(f.source))
+    cite(supports)
+    if(new Set(group.map(f=>f.direction)).size>1&&(consensus||!group.every(cited)))
+      return disagreement(group,m.topic+(m.type==='cause'?'原因':'建议'))
+    if(m.type==='cause'&&m.direction===1&&consensus){
+      const diagnoses=related.filter(f=>f.direction===1)
+      if(new Set(diagnoses.map(f=>f.topic)).size>1&&new Set(diagnoses.map(f=>f.source)).size>1)
+        return disagreement(diagnoses,'原因')
+    }
+    if(!consensus&&m.independent){
+      trace.independent=true
+      cite(group)
+      continue
+    }
+    if(m.type==='cause'&&m.direction===1&&!group.length&&/(?:根因|原因|主因)(?:是|为|在|:|：)|(?:导致|造成)的/u.test(body)){
+      const other=related.filter(f=>f.direction===1)
+      if(other.length&&!assertions.some(a=>a.direction===1&&other.some(f=>a.topic===f.topic&&sameRange(a,f)))){
+        if(new Set(other.map(f=>f.topic)).size>1)return disagreement(other,'原因')
+        const {source,metric,unit,kind}=other[0]
+        return {source,metric,unit,kind}
+      }
+    }
+    if(!different.length||supports.length)continue
+    const {source,metric,unit,kind}=different[0]
+    return {source,metric,unit,kind}
+  }
+}

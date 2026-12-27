@@ -1,5 +1,5 @@
 import {WorkflowStage,affectedPhases} from './workflow-stage.js'
-import {bindStepText,stepSource} from './workflow-text.js'
+import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
 import {userInput,textOf,requestOf} from './group-followups.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
@@ -26,57 +26,78 @@ const independent=/^【追加 #|^(?:另一个问题|另外(?:一(?:个|件))?问
 const stepRef=/(?:这一步|这步|本步|当前步骤|这个步骤|该步骤|当前阶段|本阶段|这个阶段|该阶段|当前计划|这个计划)/u
 const proposalGuide='当前计划保持原范围。只回答可行性，用户可点「纳入本步」登记变更。本轮不派单或推进。'
 const discussionGuide='本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。'
-// Look for a change only in the user's own words. Keep the original on its
-// native message for display, withdrawal and (only on adoption) hand-off.
-const unquote=text=>text.replace(/^ *[>＞].*$/gmu,'').replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/gu,'…')
 const query=/(?:[?？]|吗|么$|呢$|几号|几点|几天|几个|多久|几时|何时|何处|何种|哪|请问|想问|问一?下|为什么|为何|如何|怎么|怎样|什么|多少|有没有|是否|行不行|好不好|看起来|解释|说明一下)/u
-const possibility=/(?:能否|能不能|可否|可不可以|可以|(?<![不功性])能(?=把|再|加|也|增加|导出|支持|将|改|处理|显示|提供|带|在|补|删|给|看)|要不要|建议|考虑|如果|假如|希望|可行|支持.*[?？吗])/u
-const change=/(?:改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|必须|务必|新增|增加|删除|去掉|移除|只要|改需求|需求改|换成|改用|补上|加上|改[下成到为]|再[加做写补]|加一|多加|还要(?:导出|显示|保留|包含|加|补)|只(?:导出|显示|保留|包含|要|允许|核对)|\b(?:add|update|change|delete)\b)/iu
+const possibility=/(?:能否|能不能|可否|可不可以|可以|(?<![不功性])能(?=换|把|再|加|也|增加|导出|支持|将|改|处理|显示|提供|带|在|补|删|给|看)|要不要|建议|考虑|如果|假如|希望|可行|支持.*[?？吗])/u
+const change=/(?:改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|必须|务必|新增|增加|删除|删掉|删去|去掉|拿掉|移除|去除|只要|改需求|需求改|(?:替|更)?换(?:成|为)|替换|改名为|重命名为|改用|补上|加上|改[下成到为]|再[加做写补]|加一|多加|还要(?:导出|显示|保留|包含|加|补)|只(?:导出|显示|保留|包含|要|允许|核对)|\b(?:add|update|change|delete)\b)/iu
 const includeField=/(?:也|一并|同时|还要)(?:带出来|带上|导出|显示|展示|列出|包含)/u
 const reviseFromFile=/(?:按(?:照)?|根据|照着|参照).{0,18}(?:图|附件|文件).{0,6}(?:改|调|重做|重画|重排)/u
 const addition=/(?:包含|带上|包括|导出|输出|显示|展示|提供|生成|统计|支持|列出|保留|覆盖|加进|放进|加个|加上|加点|加.{1,18}(?:列|字段))/u
 const progress=/(?:进度|进展|卡在哪|卡住|做到哪|进行到|什么时候(?:能|可以)?(?:好|结束|交付|完成|做完)|还(?:要|需|得|剩|有)多久|还剩多少|做完了|做好了|执行完|完成了|现在(?:的)?情况|目前(?:的)?情况|看起来如何|有什么(?:问题|风险)|材料发我|(?:上一轮|上次|本轮).*(?:结果|交付|文件)|(?:发我|给我)(?:看|看看|看下|看一下)(?:.*(?:材料|文件|结果|交付))?)/u
-const supplemental=/^(?:请|麻烦|帮我|再|还要|继续|另外|然后|同时|顺便|也|先|现在|直接|我需要|我要求)*(?:补查|核对|再查|核实|检查一下|处理一下|补上|复核|修复一下|补一|只查|确认一下)/u
+const supplemental=/^(?:请|麻烦|帮我|再|还要|继续|另外|然后|同时|顺便|也|先|现在|直接|我需要|我要求)*(?:还需要(?:再)?(?:看|查|核对|检查|确认)|补查|核对|再查|核实|检查一下|处理一下|补上|复核|修复一下|补一|只查|确认一下)/u
 const control=/^(?:现在|请|麻烦|先|暂时|这一步|本步|当前计划)*(?:暂停|撤销|取消|停止|继续|恢复|别再做|先别|先不|不要|不必|等我|暂不|不用改|不改|别改|别修|别动|停一下|停下)/u
-const reported=/(?:举例|示例|例如|比如|假设|原文|原话|日志|文件内容|转述|引用|写着|(?:用户|客户|他|她|负责人|成员|同事|对方|你)(?:说|要求|提到|写的|之前说))/u
+const reported=/(?:举例|示例|例如|比如|假设|原文|原话|日志|文件内容|转述|转发|引用|写着|(?:有人|用户|客户|他|她|负责人|成员|同事|对方|你)(?:说|要求|提到|写的|之前说))/u
 const recalled=/(?:上次|上回|上一轮|之前|此前|先前|刚才|刚刚|前面|原来)(?:我|我们|你|你们)?(?:曾经?|有|已经|还|不是|的)?(?:说|提|讲|要求|让|约定|讨论|确认|建议)|(?:我|我们)(?:曾经?|已经)?(?:说过|提过|要求过)/u
 const readOnly=/(?:[只仅]是?想?(?:问|讨论|咨询|了解)|就问|问问|(?:不(?:用|要|需要|必|是让你|是要)?|无需|别|勿)(?:再|按.{0,12}图)?(?:改|调|修|新增|增|加|删|去掉|更新|执行|动手)|先讨论|不做改动|分析一下|仅供参考|只作参考)/u
 const progressOnly=/(?:汇报|说说|更新|看一下|看看|同步|告知|问问).{0,18}(?:进度|进展|情况|状态)[了呢吗么?？]*$|^(?:现在|目前|当前)?(?:改动|修改|更新|新增|删除|调整)(?:进展|进度|情况|状态|完成了|好了吗|了吗)/u
 const advancing=/(?:开始|进入|进行|推进到|转入)(?:下一步|下个阶段|需求确认|开发|修复|测试|验收|归档|步骤)/u
-function turnKind(text,w,focus,media=false){
-  if(independent.test(text)||/^[@/#]|【追加/u.test(text))return 'independent'
-  const plain=unquote(text).replace(/[。！!….\s]+$/u,'')
-  if(!plain)return media?'discussion':'independent'
-  if(independent.test(plain))return 'independent'
+const keep=/(?:保留|保持|照旧|不变|不动|照原|维持|沿用|仍然用|继续用|别动|不要动|别改|不改|不用改|不要改|不要删|别删)/u
+const deny=/(?:不是(?:说|要求|让)?|并非|没有(?:说|让|要求)?|没让|(?<![可能要])不(?:用|要|需要|必|是要|可以|应该|能|许|准|得)?|无需|别|勿|禁止)(?:你|再|去|先|继续|直接)*(?:[把将].{1,36}?)?(?:换|替换|更换|改|调|修|删|移除|去掉|拿掉|去除|添加|增加|新增|补充|更新)/u
+const omitField=/(?:不(?:用|要|需要)?|别)再?(?:导出|显示|展示|列出|包含|保留|带上|带出)/u
+const removeField=/(?:去掉|移除|删掉|删了|删去|删除|拿掉|去除)吧?$|(?:字段|列|这项|号|金额|日期|数量|名称|□)(?:就|先|都|也)?(?:不要了|不用了|不需要了)$/u
+const uncertain=/^(?:请|麻烦|把|将|这一步|先)*(?:它|这一?列|那一?列|这项|那项|这个(?:字段)?|那个(?:字段)?|该字段|该列|此列|此字段)(?:就|也|都)?(?:不要了|不需要了|不用了|删除|删掉|去掉|拿掉|换为|换成|改为|改成)|^(?:请|先|把|将)*(?:删除|删掉|去掉|拿掉)(?:它|这[个项列]|那[个项列]|这一列|那一列|这个字段|那个字段)$/u
+const past=/(?:已经|曾经|并未|尚未|没有|没改|有无|无需|不必|发生了|了没|了吗|已(?:改|删|换|替换|去掉|增加|移除|添加|更新)|改过|删过|换过)/u
+const discussOnly=/(?:[只仅]是?想?(?:问|讨论|咨询|了解)|就问|问问|先讨论|先不做改动)/u
+const feasibility=/^(?:可(?:以|行)吗|行吗|好吗|怎么样|能做到吗|有没有影响|会影响什么|会有影响吗|有什么影响|会怎样|行不行|好不好)[?？]?$/u
+function turnIntent(text,w,focus,media=false){
+  if(independent.test(text)||/^[@/#]|【追加/u.test(text))return {kind:'independent'}
+  const {speech,clauses}=stepClauses(text)
+  const plain=clauses.map(c=>c.plain).join('，')
+  if(!plain)return {kind:media?'discussion':'independent'}
+  if(independent.test(plain))return {kind:'independent'}
   const current=stepRef.test(plain)||/(?:本次|这次|上面|刚才|这份|刚刚|这里|上述|上一步|上一轮|本轮|第.{1,4}步)/u.test(plain)
-  // A fully named duty can be discussed, but topic similarity alone must
-  // never assign an unrelated message or authorize a change.
   const named=w.tasks.some(t=>phase(t)===focus.phase&&[t.phaseTitle,t.task,t.task.replace(/^核对|^检查|^确认/u,'')]
     .some(title=>title&&title.length>=3&&plain.includes(title)))
   const related=current||named||media
-  const parts=plain.split(/[，,。；;！!\n]+|(?<=[?？])/u).map(s=>s.trim()).filter(Boolean)
-  if(readOnly.test(plain)||reported.test(plain))return related||query.test(plain)||progress.test(plain)?'discussion':'independent'
-  if(recalled.test(plain)&&(query.test(plain)||progress.test(plain)))return 'discussion'
-  if(parts.some(s=>control.test(s)&&!query.test(s)))return 'independent'
+  if(discussOnly.test(plain))return {kind:related||query.test(plain)||progress.test(plain)?'discussion':'independent'}
   let kind=media?'discussion':'independent'
-  const tentative=/^(?:可(?:以|行)吗|行吗|好吗|怎么样|能做到吗|有没有影响|会影响什么|会有影响吗)[?？]?$/u.test(parts.at(-1))
-  for(const part of parts){
-    const ask=tentative||query.test(part)||possibility.test(part)
-    const action=change.test(part)||includeField.test(part)||reviseFromFile.test(part)||
-      /^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
-    if(progressOnly.test(part)||recalled.test(part)||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
-      if(kind!=='proposal')kind='discussion'
+  const changed=[],proposed=[],kept=[]
+  const discussing=related||query.test(plain)||progress.test(plain)
+  let quoted=false
+  for(const [i,{plain:part,continuation}] of clauses.entries()){
+    quoted=reported.test(part)||quoted&&continuation&&!/^(?:我的要求|我要求|我现在|实际要求)/u.test(part)
+    if(quoted||progressOnly.test(part)||recalled.test(part)||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
+      if(discussing||progressOnly.test(part))kind='discussion'
       continue
     }
-    if(action&&!ask&&!/(?:已经|曾经|之前|并未|尚未|没有|没改|有无|无需|不必|不需要|不用|发生了|了没|了吗|了$)/u.test(part))return 'change'
-    if(!ask&&!media&&supplemental.test(part))return 'input'
-    if(kind==='proposal')continue
-    if(ask&&(possibility.test(part)||action&&(tentative||/[?？]$/u.test(part)))&&(addition.test(part)||action)&&
+    const tentative=feasibility.test(clauses[i+1]?.plain||'')
+    const ask=tentative||query.test(part)||possibility.test(part)
+    const removal=removeField.test(part)||omitField.test(part)
+    const ambiguous=uncertain.test(part)
+    const action=removal||ambiguous||change.test(part)||includeField.test(part)||reviseFromFile.test(part)||
+      /^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
+    // A negative edit protects its object. It must not erase an independent
+    // positive instruction in a different clause, or become one by itself.
+    if(readOnly.test(part)||deny.test(part)||!removal&&(control.test(part)||/(?:必须|务必)?(?:等我|我先|先让我|先由我)(?:确认|同意|点头|批准)/u.test(part))){
+      if(!ask&&keep.test(part))kept.push(i)
+      if(related||query.test(part))kind='discussion'
+      continue
+    }
+    if(action&&!ask&&!past.test(part)&&(ambiguous||removal||!/(?:^之前|不需要|不用|了$)/u.test(part))){
+      if(ambiguous)proposed.push(i)
+      else changed.push(i)
+      continue
+    }
+    if(!ask&&keep.test(part)&&!past.test(part))kept.push(i)
+    if(!ask&&!media&&supplemental.test(part))kind='input'
+    else if(ask&&(possibility.test(part)||action&&(tentative||/[?？]$/u.test(part)))&&(addition.test(part)||action)&&
       !/(?:为什么|为何|怎么|如何|(?<!能)不能|(?<!可)不可以|不支持|已经|是否已|有没有|了[吗么]|过[吗么]|还没|没有|没能|做过|之前)/u.test(part)&&
-      (related||/^(?:请问|我们|建议|考虑|能否|能不能|可否|可不可以|要不要|可以|是否可以|如果|假如|再加|新增|添加|增加)/u.test(part)))kind='proposal'
-    else if(progress.test(part)||related||advancing.test(part)||/^(?:怎么了|还有什么问题|怎么样了|看起来如何|什么时候完成|还要多久|做得如何|是否完成|结束了吗|完成了吗|好了没|还有多久|目前状态|现在状态|状态如何|有新消息|有结果|情况如何|只看结果)/u.test(part))kind='discussion'
+      (related||removal||/换为|换成|改成|替换/u.test(part)||/^(?:请问|我们|建议|考虑|能否|能不能|可否|可不可以|要不要|可以|是否可以|如果|假如|再加|新增|添加|增加)/u.test(part)))proposed.push(i)
+    else if(progress.test(part)||related||advancing.test(part)||action&&ask||/^(?:怎么了|还有什么问题|怎么样了|什么时候完成|还要多久|做得如何|是否完成|结束了吗|完成了吗|好了没|还有多久|目前状态|现在状态|状态如何|有新消息|有结果|情况如何|只看结果)/u.test(part))kind='discussion'
   }
-  return kind
+  if(!changed.length&&!proposed.length)return {kind}
+  const selected=new Set([...kept,...(changed.length?changed:proposed)])
+  const parts=selected.size===clauses.length&&!speech.includes('\n')?[speech]:clauses.filter((_,i)=>selected.has(i)).map(c=>c.raw)
+  return {kind:changed.length?'change':'proposal',parts}
 }
 // Exactly one conversational focus per binding. Suspending collection never
 // releases a gate or cancels work. The scheduler still checks each dependency.
@@ -266,7 +287,11 @@ export class WorkflowFocus{
           this.active(w.session)?.w.id===w.id&&!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',w.session,source),stale)
         // The click promotes the original question. Client-supplied details
         // and the leader's answer are never treated as user requirements.
-        this.stage.record(w,focus,{note:stepSource(msg).text},plan,source)
+        const {text,request,mediaDigest}=stepSource(msg)
+        const intent=turnIntent(request??text,w,focus,!!mediaDigest)
+        const selection=intent.kind==='proposal'&&excerpts(text,intent.parts)
+        need(selection,stale)
+        this.stage.record(w,focus,selection,plan,source)
         // Keep the original receipt until unlink so a later edit or manual
         // relink cannot grant this change to a different message or step.
         this.db.sql('INSERT INTO group_workflow_turns SELECT session,binding,team,source,workflow,phase,executionRound,position,proposal '+
@@ -332,7 +357,7 @@ export class WorkflowFocus{
     if(prior||command(text))return (prior||'正在核对步骤推进指令，实际结果见团队面板。')+' 不要自行派单、启动新计划或声称已推进。'
     const saved=key&&this.db.get('SELECT workflow,phase,proposal FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...scope(w),key)
     if(saved&&(saved.workflow!==w.id||saved.phase!==focus.phase))return ''
-    const kind=saved?(saved.proposal?'proposal':'discussion'):turnKind(text.trim(),w,focus)
+    const kind=saved?(saved.proposal?'proposal':'discussion'):turnIntent(text.trim(),w,focus).kind
     if(kind==='independent')return ''
     const step=w.tasks.filter(t=>phase(t)===focus.phase)
     return (kind==='proposal'?proposalGuide:
@@ -340,9 +365,11 @@ export class WorkflowFocus{
       '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。')+'以下资料仅作背景。\n'+
       this.stage.prompt(w,focus.phase)+'\n'+JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
   }
-  observe(session,m,controlChecked=false){
-    if(!userInput(m)||session.header?.origin||
-      !controlChecked&&this.flow.group.control.work.observe(session,m)||
+  observe(session,m,controlChecked=false,notice){
+    if(!userInput(m)||session.header?.origin)return
+    const work=this.flow.group.control.work
+    if(!controlChecked)notice=work.observe(session,m)
+    if(notice&&notice.mode!=='hold'||
       !this.db.get('SELECT 1 FROM group_workflow_focus WHERE session=? AND following=1',session.id))return
     const entry=this.active(session.id)
     if(!entry)return
@@ -356,12 +383,21 @@ export class WorkflowFocus{
       this.db.get('SELECT 1 FROM group_step_cursor WHERE workflow=? AND source=?',w.id,source))return
     const body=textOf(m),text=requestOf(m)
     const media=m.content.some(b=>b.type!=='text')
-    if(!text&&!media||source===w.anchor||independent.test(text)||this.otherTask(w,source))return
-    const advance=command(text)
-    const kind=advance?'command':turnKind(text,w,focus,media)
-    if(kind==='independent')return
+    // Only a committed hold on this exact plan may also contain a change.
+    // Resumes, ambiguous controls and a different assignment stay isolated.
+    if(notice){
+      const hold=work.state(w.session,w.anchor)
+      if(notice.anchor!==w.anchor||notice.source!==source||hold?.source!==source||
+         hold.mode!=='hold'||hold.revision!==notice.revision)return
+    }else if(this.otherTask(w,source))return
+    if(!text&&!media||source===w.anchor||independent.test(text))return
+    const heldRequest=!!notice
+    const advance=!heldRequest&&command(text)
+    const {kind,parts}=advance?{kind:'command'}:turnIntent(text,w,focus,media)
+    if(kind==='independent'||notice&&kind!=='change')return
+    const selection=parts&&excerpts(body,parts)
     const fields=scope(w)
-    const ambiguous=(advance||!stepRef.test(text))&&this.db.get("SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' AND id<>?",
+    const ambiguous=!notice&&(advance||!stepRef.test(parts?.join('，')||text))&&this.db.get("SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' AND id<>?",
       ...fields,w.id)
     if(ambiguous&&kind!=='command')return
     let wake=false
@@ -410,9 +446,19 @@ export class WorkflowFocus{
         return
       }
       this.flow.turns.observe(w,focus,source,kind,bindStepText({key:source,text:body},m),event.seq??position)
-      if(kind==='change'&&!w.draft.length&&!this.flow.hold(w)&&body.length<=600){
+      if(kind==='change'&&!w.draft.length&&(heldRequest||!this.flow.hold(w))){
+        if(!selection||selection.note.length>600){
+          // Never send a truncated edit downstream (the end may contain a
+          // restriction). Keep the original turn and make the omission visible.
+          const reason=selection?'变更内容超过 600 字':'未能完整提取变更内容'
+          const feedback=reason+'，未登记到后续步骤。请单独发送较短的变更要求，核对后再验收。'
+          this.stage.invalidate(w)
+          this.db.sql('UPDATE group_workflow_focus SET notice=? WHERE workflow=?',feedback,w.id)
+          this.db.sql('INSERT INTO group_step_commands VALUES(?,?,?,?,?)',...fields,source,feedback)
+          return
+        }
         const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
-        this.stage.record(w,focus,{note:body},plan,source,'request')
+        this.stage.record(w,focus,selection,plan,source,'request',heldRequest)
       }else if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
     })
     if(wake)this.flow.wake(session.id).catch(()=>this.flow.group.ctx?.logger?.warn?.('步骤已切换，请重新检查待办'))

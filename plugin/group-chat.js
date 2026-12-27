@@ -1,3 +1,4 @@
+import {sampleRoute} from './review-routing.js'
 import {leaderRoute} from './leader-routing.js'
 import {RepositoryBaseline} from './repository-baseline.js'
 import {createHash,randomUUID} from 'node:crypto'
@@ -27,7 +28,7 @@ import {attachProgress,initProgress,progressFields,progressGuide,reportProgress}
 import {AnswerMode} from './answer-mode.js'
 import {mainModel} from './group-model.js'
 import {GroupDispatch,resultTurn} from './group-dispatch.js'
-import {GroupFollowups} from './group-followups.js'
+import {GroupFollowups,requestOf} from './group-followups.js'
 import {LeaderScheduler} from './leader-scheduler.js'
 import {deliveryView} from './main-delivery.js'
 import {GroupIntent,intentGuide} from './group-intent.js'
@@ -365,9 +366,14 @@ export class GroupChat{
     // from that task or turn a worker response into a repository request.
     const notes=text&&projectContext(this,r,leader,currentRequest(text),
       {events,session,anchor:key,taskSources:task?.keys})
-    const routeHint=!hint&&leaderRoute(text,{policy:this.workflow.policy(session.id,r.bindingId,snap),
+    // Only the author's instruction can request a routing mode. Attachment
+    // names and previews may describe an entirely different assignment.
+    const routingText=task?.edited?.text??(incoming?pending.text:requestOf(events[last].data))
+    const routeHint=!hint&&leaderRoute(routingText,{policy:this.workflow.policy(session.id,r.bindingId,snap),
       canSend:!veto(leader,'team_dispatch',{}),hasWork:!!task?.runs?.size,
       names:snap.agents.filter(a=>a.enabled&&a.id!==leader.id).map(a=>a.name)})
+    if(routeHint&&!task?.edited)try{sampleRoute(this.db,r,key,routeHint.mode)}
+    catch{this.ctx.logger?.warn?.('未记录本次分工建议')}
     return [style,routeHint?.hint,taskPrompt(task),!task?.runs?.size&&this.workflow.focus.hint(session.id,text,key),notes].filter(Boolean).join('\n')
   }
   async workerPrompt(task,a){
@@ -588,10 +594,19 @@ export class GroupChat{
         spec:background?{acceptance:acceptance(t.acceptance)}:undefined,
         image:!t.source&&!!model.image&&from.images.length>0&&t.images!==false}
     })
-    const images=tasks.some(t=>t.image)?(await readAttachments(this.ctx.get?.('attachments'),from.images,signal)).image:null
+    const scoped=background&&tasks.some(t=>t.image||t.source)&&this.workflow.materials.attachments(this.current(sid,from.binding),anchor,tasks)
+    const images=new Map()
     for(const t of tasks){
+      let image
+      if(t.image){
+        const selected=scoped?from.images.filter(part=>scoped(t,part)):from.images
+        const key=JSON.stringify(selected.map(part=>from.images.indexOf(part)))
+        if(!images.has(key))images.set(key,(await readAttachments(this.ctx.get?.('attachments'),selected,signal)).image)
+        image=images.get(key)
+        t.image=!!image
+      }
       t.parts=t.source?await this.media.parts(sid,t.source,t.member,{sender:actor,mainSender:!ctx,signal,catalog,
-        indices:t.indices,images:t.images}):t.image?{image:images}:{}
+        indices:t.indices,images:t.images}):t.image?{image}:{}
     }
     signal.throwIfAborted()
     const now=this.scope(agent,ctx)

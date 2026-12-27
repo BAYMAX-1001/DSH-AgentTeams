@@ -97,9 +97,11 @@ export function pointEvidence(points,results){
     const valid=results.filter(r=>r.source&&r.status==='done')
     // With multiple authors do not guess from semantic similarity. Link
     // explicit R numbers or a verbatim clause; otherwise leave unassigned.
-    const links=valid.filter(r=>p.mismatch?r.source===p.mismatch.source:valid.length===1||assigned(r,p))
+    const sources=p.mismatch?p.mismatch.sources||[p.mismatch.source]:p.citations
+    const links=valid.filter(r=>sources?sources.includes(r.source):valid.length===1||assigned(r,p))
     return {id:'R'+p.n,source:p.source,range:p.range,required:p.required!==false,
       evidence:p.evidence,condition:p.condition,title:p.title,found:p.found,
-      mismatch:p.mismatch,links:links.map(r=>({run:r.run,source:r.source,memberId:r.memberId}))}
+      mismatch:p.mismatch,...p.independent?{independent:true}:{},
+      links:links.map(r=>({run:r.run,source:r.source,memberId:r.memberId}))}
   })
 }

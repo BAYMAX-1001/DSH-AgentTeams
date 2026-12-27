@@ -814,7 +814,8 @@ export class GroupWorkflow{
       "(SELECT 1 FROM group_workflows w WHERE w.session=s.session AND w.state='active')",run)
     const sessions=new Set(row?[row.session]:[])
     for(const other of this.db.all(`SELECT DISTINCT w.session FROM group_workflow_wait q JOIN group_workflows w ON q.workflow=w.id
-      JOIN group_writer_claims c ON c.run=? AND c.paths!='[]' WHERE w.state='active' AND q.reason=?`,run,writerWait))
+      WHERE w.state='active' AND q.reason LIKE ?
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM group_writer_claims WHERE run=? AND paths!='[]'))`,writerWait+'%',run,run))
       sessions.add(other.session)
     if(sessions.size)return Promise.all([...sessions].map(sid=>this.wake(sid))).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
   }

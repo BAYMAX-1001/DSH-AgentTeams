@@ -7,6 +7,7 @@ import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
+import {writerGuard} from './group-writers.js'
 import {lstatSync,realpathSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep} from 'node:path'
 import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX} from './state.js'
@@ -453,7 +454,7 @@ export function permissionView(ctx,db,agent,args={}){
   return {member:link.who.name,policy:link.who.policy,dshMode:dshMode(ctx,agent.session),
     phase:link.automation?'automation':receipt?'receipt':isLeader(link)?'leader':'member',
     ...(receipt?{files:scope?.files||[],outputs:scope?.outputs||[]}:{}),
-    checks,note:'registered 表示 DSH 注册情况，null 表示未知。permitted 仅代表通过插件检查。文件默认按本次交付目录的 summary.md 试算，技能请提供确切名称。最终遵守 DSH 当前授权和审批。'}
+    checks,note:'registered 表示 DSH 注册情况，null 表示未知。permitted 仅代表通过插件检查。文件默认按本次交付目录的 summary.md 试算，技能请提供确切名称。实际写入前另查文件占用，命令等未核实写入目标的操作不保证隔离。最终遵守 DSH 当前授权和审批。'}
 }
 
 // Evidence is local to an authorized team branch. Neither the recorder nor a
@@ -499,11 +500,12 @@ export function installPolicy(ctx,db,health) {
   const billing=new WeakMap()
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
+  const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session))
   ctx.tools.guard(exec=>{
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||workToolDenial(health?.team?.group?.control,link,exec)
+    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||workToolDenial(health?.team?.group?.control,link,exec)||writers.begin(link,exec)
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path
@@ -521,11 +523,13 @@ export function installPolicy(ctx,db,health) {
     return reason||undefined
   })
   ctx.on('tools/result',(exec,result)=>{
+    writers.end(exec)
     const link=identity(exec.agent?.session)
     trace.end(exec,result.isError,link)
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
   ctx.on('session/event',(session,event)=>{
+    writers.event(session,event)
     if(event.type==='turn/end')billing.delete(session)
     if(event.type!=='assistant/message')return
     const link=billing.get(session)||identity(session)

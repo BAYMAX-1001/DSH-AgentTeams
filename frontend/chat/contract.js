@@ -129,7 +129,8 @@ function evidenceList122({evidence,view,locate}){
     ...requirements.map(p=>h('div',{key:p.id,className:'at122-point'},
       box('at9-row',h('strong',null,p.id),span('at9-fill',p.title),
         span(p.mismatch||p.required&&p.found===false?'at122-issue':'at9-subtle',
-          p.mismatch?'与交付不符':p.found?'已回答':!p.required?'可选':p.found===false?'未答全':'待核对')),
+          p.mismatch?[p.mismatch.metric,p.mismatch.kind==='disagreement'?'存在分歧':'与交付不符'].filter(Boolean).join(' · '):
+            p.found?(p.independent?'负责人独立判断':'已回答'):!p.required?'可选':p.found===false?'未答全':'待核对')),
       p.condition&&box('at9-subtle',p.condition),
       !!p.links.length&&box('at9-row',...p.links.map(r=>link(r))))),
     (reports.length>1||!requirements.length||reports.some(r=>r.state!=='已回报'))&&

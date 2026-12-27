@@ -33,6 +33,31 @@ function reviewCompare105(data){
     hint('按原问题计。直答仅含负责人独立回复，协作包含点名、委派和多步计划。完成率与返工率只统计已完成、需核对或汇总失败的需求。模型重试不算返工，验收只统计明确结论。'),
     hint('用量和费用按完成项平均，缺少记录或存在无法归属的调用时显示未知。两组需求难度可能不同，请结合实际任务判断。'))
 }
+const route127={answer:'直接回答',lookup:'单次调查',single:'单成员',collaborate:'多人协作',plan:'整体计划'}
+function reviewRoutes127(s){
+  if(!s)return null
+  return box('at-stack',
+    ...s.pairs.map(p=>hint('建议'+route127[p.suggested]+' → 实际'+route127[p.actual]+' · '+p.count+' 项')),
+    !!s.followups&&hint('追加后补写汇总 '+s.corrections+' 次（有追加的原需求 '+s.followups+' 项）'),
+    !!s.holds&&hint('标记为误暂停 '+s.marked+' 次（聊天暂停 '+s.holds+' 次）'),
+    s.meanPassedTokens!=null&&hint('合格交付平均用量 '+reviewTokens(s.meanPassedTokens)))
+}
+function HoldFeedback127({current,anchor,hold,onSaved}){
+  const [busy,lock]=useState(false),[error,report]=useState('')
+  const mark=async()=>{
+    if(busy)return
+    lock(true);report('')
+    try{
+      await api('projectReview',{op:'markHold',session:current.session,team:current.team,workspaceId:current.workspaceId,
+        bindingId:current.bindingId,anchor,source:hold.source,revision:hold.revision,marked:!hold.marked,confirmed:true})
+      onSaved()
+    }catch(e){report(e.message||'保存未成功，请刷新复盘。')}
+    finally{lock(false)}
+  }
+  return box('at-stack',line(hint('暂停指令 · '+hold.title),
+    btn(hold.marked?'撤销误暂停标记':'标记误暂停',mark,'border',busy)),
+    hint('仅用于复盘，不会暂停或恢复任务。'),error&&h('div',{role:'alert',className:'at-error'},error))
+}
 const area115={question:'问答',document:'文档',investigate:'排查与调研',change:'开发与操作',other:'其他'}
 const size115={single:'简短',multiple:'多项或较长',complex:'多项长请求',unknown:'范围未知'}
 function ReviewSegments115({data}){
@@ -47,7 +72,7 @@ function ReviewSegments115({data}){
       (q.stops==null?'未知':q.stops?q.misdispatches+' 次（'+q.stops+' 次暂停或撤销）':'暂无样本')),
     hint('合格交付 '+q.passed+' 项 · 耗时 '+latency(q.elapsed)+' · 平均费用 '+(q.estimated?'含补估 ':'')+
       reviewFee(q.meanFee)+'（可计价 '+q.priced+'/'+q.passed+' 项）'),
-    hint('原账单未计价率 '+rate(q.unpriced)))
+    reviewRoutes127(q.routing),hint('原账单未计价率 '+rate(q.unpriced)))
   return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
     h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
     open&&box('at-stack',
@@ -63,6 +88,7 @@ function ReviewSegments115({data}){
       limit<rows.length&&btn('查看后续分组',()=>more(n=>n+10),'border'),
       hint('类型和规模按原始要求估算。人工操作只统计任务控制、加时、验收等界面操作。人工催办仅统计明确关联的催交或加急消息，同一需求计一次，普通追问除外。'),
       hint('比率按已完成、需核对或汇总失败的可核对样本计算，括号内为命中项和样本数。误派按同一修复指令暂停或撤销后、恢复前新增的分工计数。'),
+      hint('分工建议与实际方式分开统计。按不同执行成员计人数，重试不增加人数。单次调查可由负责人独立完成。误暂停只计你在需求明细中主动标记的操作。'),
       hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
 }
 function ProjectReview59({profiles}){
@@ -136,6 +162,9 @@ function ProjectReview59({profiles}){
         ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
           h('summary',null,(closure110[r.closure]||reviewStates[r.state])+(r.reworked?' · 有返工':'')+' · '+r.title),
           hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
+          r.suggested&&hint('建议'+route127[r.suggested]+' · 实际'+(route127[r.actual]||'待确认')),
+          r.afterFollowup!=null&&hint('追加后补写汇总 '+r.afterFollowup+' 次'),
+          ...(r.holds||[]).map(hold=>h(HoldFeedback127,{key:hold.source,current,hold,anchor:r.key,onSaved:()=>update(n=>n+1)})),
           hint('首次结果 '+reviewTime(r.firstMs)+' · 总耗时 '+reviewTime(r.elapsedMs)),
           r.workers>0&&hint('成员交付 '+reviewTime(r.workerMs)+' · 交付至汇总 '+reviewTime(r.summaryMs)),
           hint(reviewTotals(r)),r.hints&&hint(repeatHint60(r.hints)),hint(closure110[r.closure]||'验收 · '+({passed:'已通过',failed:'未通过',unknown:'无明确结论'}[r.verdict])))),

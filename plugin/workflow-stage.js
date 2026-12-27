@@ -2,7 +2,7 @@ import {field,need} from './store.js'
 import {stageReferences} from './project-references.js'
 import {veto} from './policy.js'
 import {redact} from './team-generation.js'
-import {stepSource} from './workflow-text.js'
+import {stepSource,excerptText} from './workflow-text.js'
 
 const phase=t=>t.phase||t.stageId||t.id
 const stale='需求、步骤或分工已经变化，请重新核对。'
@@ -115,7 +115,8 @@ export class WorkflowStage{
       if(!c.sourceKey)return true
       const m=inputs.get(c.sourceKey)
       if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m,c.sourceRevision))return false
-      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+stepSource(m).text
+      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+excerptText(stepSource(m).text,c.slices)
+      delete c.slices
       return true
     })
   }
@@ -298,17 +299,17 @@ export class WorkflowStage{
     const previous=this.db.get('SELECT stamp FROM group_stage_review WHERE workflow=? AND phase=?',w.id,focus.phase)
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }
-  record(w,focus,p,view,sourceKey,sourceKind='question'){
+  record(w,focus,p,view,sourceKey,sourceKind='question',heldRequest=false){
     const note=field(p.note,600).trim(),deliverable=field(p.deliverable||'',180,true).trim()
     const condition=field(p.condition||'',300,true).trim()
-    need(note&&focus.following&&!w.draft.length&&!view.held,'请先填写变更原因，并确认本步骤正在跟进。')
+    need(note&&focus.following&&!w.draft.length&&(!view.held||heldRequest&&sourceKey&&sourceKind==='request'),'请先填写变更原因，并确认本步骤正在跟进。')
     const seq=this.db.get('SELECT coalesce(max(seq),0)+1 n FROM group_stage_changes WHERE workflow=?',w.id).n
     need(seq<=64,'本计划已记录 64 次变更，请整理后新建计划。')
     const {base,impact:affected}=this.scope(view,focus.phase)
     const impact=affected.map(t=>t.id)
     const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)
     this.db.sql('INSERT INTO group_stage_changes VALUES(?,?,?,?,?)',w.id,focus.phase,seq,Date.now(),
-      JSON.stringify({...sourceKey?{sourceKey,sourceKind,sourceRevision:focus.revision}:{note},
+      JSON.stringify({...sourceKey?{sourceKey,sourceKind,sourceRevision:focus.revision,slices:p.slices}:{note},
         deliverable,condition,impact,assigned,source:'user',planVersion:w.version,
         ...base&&{baseRevision:base.revision,baseVersion:base.planVersion}}))
     this.invalidate(w)

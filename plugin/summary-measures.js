@@ -1,27 +1,36 @@
 import {measuredPoints,optionalPoint,prose} from './summary-requirements.js'
+import {disagreement,findingMismatch,findings,independentJudgment,unanimous} from './summary-findings.js'
 
 // Derive facts from confirmed delivery text on each replay. A summary
 // mismatch references the original source, never a copy of the report.
 const categories=[
-  ['缺失',/缺失|缺少|漏掉|漏了|漏导|遗漏|少了|未导出|丢失|少导|漏出|漏单|(?:少|漏)(?:算|计|统|报|记)/],
+  ['缺失',/缺失|缺少|漏掉|漏了|漏导|遗漏|少了|未导出|丢失|少导|漏出|漏单|漏(?=\s*[\d零〇一二两三四五六七八九十])|(?:少|漏)(?:算|计|统|报|记)/],
   ['受影响',/受影响|涉及|影响/],
   ['未执行',/未执行|跳过|未运行|未跑/],
   ['失败',/失败|未通过|未成功|没(?:有)?通过/],
   ['通过',/通过|成功/],
   ['耗时',/耗时|用时|耗费|时长|消耗时间/],
   ['峰值',/峰值|最高内存/],
+  ['重复',/重复|多算|多计/],
+  ['导入',/导入/],
   ['导出',/导出|导了/],
   ['总计',/合计|总数|总计|总量|共计/]
 ]
 const classify=s=>categories.find(([,re])=>re.test(s))?.[0]
 const count=/数量|多少|几[笔条人行份项件单个]|笔数|行数|总数|条数|总共/
 const tests=/测试|回归|单测|实测|必测|用例|验收|自测|验证/
-const scope=/之前|之后|上周|本周|上月|本月|今日|今天|昨日|昨天|历史|去年|今年|本批|本页|全量|部分(?!通过|失败|测试|用例|未执行)|累计|修复前|修复后|修改前|修改后|第[一二三四五六七八九十\d]+[批页轮次]|(?:\d{1,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/g
+const scope=/之前|之后|上周|本周|这周|上月|本月|今日|今天|昨日|昨天|前天|上午|下午|晚上|历史|去年|今年|本批|本页|全量|部分(?!通过|失败|测试|用例|未执行)|累计|修复前|修复后|修改前|修改后|第[一二三四五六七八九十\d]+[批页轮次季度]|(?:\d{1,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?|\d{4}年|\d{1,2}月|[一二三四五六七八九十]{1,2}月|Q[1-4]/gi
+const region=/华北|华南|华东|华中|华西|东北|西北|西南|北京|上海|广州|深圳|天津|重庆|浙江|江苏|广东|福建|山东|四川|湖北|湖南|河北|河南|陕西|山西|杭州|南京|成都|武汉|[东南西北中]区|[A-Z甲乙丙丁]区/gu
 const versionPattern=/(?<![a-z0-9])(?:v|版本号?\s*[:是为]?\s*v?)\d+(?:\.\d+){0,3}(?![a-z0-9]|\.\d)/gi
 const versions=s=>[...new Set((s.match(versionPattern)||[]).map(v=>'v'+v.replace(/^\D+/,'')))]
 const single=list=>list.length===1?list[0]:''
-const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)||[]).join('/')
-const subject=s=>single([...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单/gu)||[])])
+const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)||[])
+  .map(q=>({今天:'今日',昨天:'昨日',这周:'本周'})[q]||q).join('/')
+const area=s=>single([...new Set(s.match(region)||[])])
+const subject=s=>{
+  const labels=[...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单|发票|退货|售后|物流|采购|合同|包裹|工单|产品[A-Z甲乙丙丁]|渠道[A-Z甲乙丙丁]|[A-Z甲乙丙丁](?:组|店|渠道|产品|仓库|仓)/gu)||[])]
+  return single(labels.length===2&&labels.includes('订单')?labels.filter(l=>l!=='订单'):labels)
+}
 const number=/(?<![.\d+\-~约超至到])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]{1,12})\s*(笔|条|行|单(?!位|测)|个订单|人|份|项|件|个|秒|毫秒|分钟|小时|MB|GB|元|%)/gu
 const digits='零一二三四五六七八九'
 const magnitudes={十:10,百:100,千:1000,万:10000}
@@ -53,9 +62,12 @@ export function measureVersions(text){
 }
 function* clauses(text){
   for(const plain of statements(text)){
-    for(const clause of plain.split(/[。;!、]|,(?!\d{3}(?!\d))/u)){
-      if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]|(?:尚?未能?|没有|无法|不能|待)(?:查到|查明|确定|确认|核实|核对|获取)|不确定|未知/u.test(clause))continue
-      yield clause.trim()
+    for(const sentence of plain.split(/[。;!]/u)){
+      const independent=independentJudgment(sentence)
+      for(const clause of sentence.split(/[、]|,(?!\d{3}(?!\d))|(?=而是|而非|并非|并(?:保留|删除|去掉|移除|修改|调整))/u)){
+        if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]|(?:尚?未能?|没有|无法|不能|待)(?:查到|查明|确定|确认|核实|核对|获取)|不确定|未知/u.test(clause))continue
+        yield {clause:clause.trim(),independent}
+      }
     }
   }
 }
@@ -131,11 +143,11 @@ function scoreOf(clause){
 function measures(text,title='',target='',recordVersion=false){
   const facts=[]
   const parts=[...clauses(text)]
-  const joined=parts.join('。')
+  const joined=parts.map(p=>p.clause).join('。')
   const inTests=tests.test(joined)||tests.test(title)
   let version=single(versions(joined))||target
   let context
-  for(const clause of parts){
+  for(const {clause,independent} of parts){
     const tags=versions(clause)
     if(tags.length>1)continue
     if(tags.length){
@@ -148,7 +160,8 @@ function measures(text,title='',target='',recordVersion=false){
     const follow=inTests&&!tests.test(clause)&&/^(?:其中|有|共|还剩|剩余)?\s*(?:[零一二两三四五六七八九十\d]|通过|成功|失败|未通过|未执行|跳过)/.test(clause)
     const score=inTests&&scoreOf(clause)
     const range=qualifier(score?.prefix??clause)||(follow&&context?.range)||qualifier(title)
-    const common={range,version,subject:subject(clause)||(follow&&context?.subject)||subject(title)}
+    const common={range,version,area:area(clause)||(follow&&context?.area)||area(title),
+      subject:subject(clause)||(follow&&context?.subject)||subject(title)}
     context=tests.test(clause)||follow?common:undefined
     const numbers=score?.numbers||quantities(clause,title,inTests)
     for(const m of numbers){
@@ -157,6 +170,11 @@ function measures(text,title='',target='',recordVersion=false){
     }
     const state=score?.state||conclusion(clause,numbers,inTests)
     if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
+    for(const finding of findings(clause)){
+      // "只取第一页" describes the defect, not the scope of the diagnosis.
+      const location=finding.topic==='分页'?range.replace(/第[一1]页\/?/u,'').replace(/\/$/u,''):range
+      facts.push({...common,...finding,range:location,...independent?{independent}:{}})
+    }
   }
   return facts
 }
@@ -219,7 +237,7 @@ function unitOf(m){
   return m.unit
 }
 const value=m=>m.value*(durations[m.unit]||1)
-const sameRange=(a,b)=>a.range===b.range&&a.version===b.version&&
+const sameRange=(a,b)=>a.range===b.range&&a.version===b.version&&a.area===b.area&&
   (!a.subject||!b.subject||a.subject===b.subject)
 const sameNumber=(a,b)=>Math.abs(value(a)-value(b))<=Number.EPSILON*Math.max(value(a),value(b))
 const discrepancy=({source,metric,unit,kind})=>({source,metric,unit,...kind?{kind}:{}})
@@ -229,13 +247,15 @@ const success=m=>['无失败','通过','全部通过'].includes(m.state)
 // requested metric (including an explicit zero) can support the answer.
 export function pointMeasures(facts,{title,evidence}){
   if(evidence==='version')return facts.filter(m=>m.kind==='version')
-  const metric=classify(title),range=qualifier(title),topic=subject(title),version=single(measureVersions(title))
-  return facts.filter(m=>{
-    if(m.range!==range||topic&&m.subject&&topic!==m.subject||version&&m.version!==version)return false
+  const metric=classify(title),range=qualifier(title),topic=subject(title),version=single(measureVersions(title)),location=area(title)
+  const matching=facts.filter(m=>{
+    if(range&&m.range!==range||location&&m.area!==location||topic&&m.subject&&topic!==m.subject||version&&m.version!==version)return false
     if(evidence==='test')return m.kind==='outcome'&&m.metric!=='缺失'&&m.state!=='已执行'
     if(evidence!=='count'||metric&&m.metric!==metric)return false
     return m.state==='无缺失'||!m.kind&&!durations[m.unit]&&!/^(?:MB|GB|元|%)$/.test(m.unit)
   })
+  if(range||new Set(matching.map(m=>m.range).filter(Boolean)).size>=2)return matching
+  return matching.filter(m=>!m.range)
 }
 
 // A different subject, scope or unit is not a contradiction, but also
@@ -255,13 +275,15 @@ export function supportsPoint(facts,body,point){
   }))
 }
 
-export function measurementMismatch(facts,body,title=''){
+export function measurementMismatch(facts,body,title='',trace={sources:new Set()}){
   if(!facts?.length||typeof body!=='string')return
   const file=facts.filter(f=>f.kind==='version')
   if(file.length&&/版本|哪一?版/u.test(title)&&file.every(f=>f.version===file[0].version)&&measureVersions(body).some(v=>v!==file[0].version))
     return discrepancy(file[0])
   const target=single(measureVersions(title))||facts[0].target||single([...new Set(facts.map(m=>m.version))])
   const claims=measures(body,title,target)
+  const finding=findingMismatch(facts,claims,body,sameRange,trace)
+  if(finding)return finding
   let numeric
   for(const m of claims){
     if(m.kind||!m.metric&&!count.test(title))continue
@@ -270,9 +292,17 @@ export function measurementMismatch(facts,body,title=''){
     const first=matching[0]
     // Conflicting numeric reports are not votes. A bare number is comparable
     // only when a unique metric, subject and actual unit are known.
-    if(!first||matching.some(f=>!sameNumber(first,f)||f.metric!==first.metric||f.subject!==first.subject||
+    if(!first||matching.some(f=>f.metric!==first.metric||f.subject!==first.subject||
       (m.unit?unitOf(f)!==unitOf(first):f.unit!==first.unit)))continue
+    if(matching.some(f=>!sameNumber(first,f))){
+      if(new Set(matching.map(f=>f.source)).size>1&&
+        (unanimous(body)||!matching.every(f=>claims.some(c=>!c.kind&&c.metric===f.metric&&sameRange(c,f)&&
+          unitOf(c)===unitOf(f)&&sameNumber(c,f)))))return disagreement(matching)
+      for(const f of matching)trace.sources.add(f.source)
+      continue
+    }
     if(!sameNumber(first,m.unit?m:{...m,unit:first.unit}))numeric??=discrepancy(first)
+    else for(const f of matching)trace.sources.add(f.source)
   }
   const outcomes=facts.filter(f=>f.kind==='outcome')
   const views=discussion.test(title)
@@ -298,7 +328,7 @@ export function measurementMismatch(facts,body,title=''){
   // Omission is local to the requested outcome. Explanations, other
   // numbered points and requests for independent opinions need no consensus.
   if(numeric||!outcomeRequest(title)||views)return numeric
-  const point={version:target,range:qualifier(title),subject:subject(title)}
+  const point={version:target,range:qualifier(title),subject:subject(title),area:area(title)}
   const omitted=outcomes.find(f=>blocker(f)&&sameRange(f,point)&&!disclosed(f))
   if(omitted)return discrepancy(omitted)
 }

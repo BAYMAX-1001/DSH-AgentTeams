@@ -112,7 +112,9 @@ export class WorkflowMaterials extends RequiredMaterials{
     const waiting=w.tasks.filter(t=>{
       if(t.supersededBy)return false
       const row=rows.find(r=>r.current&&r.node===t.id)
-      return !row||row.status!=='done'&&!this.db.get('SELECT 1 FROM group_deliveries WHERE run=?',row.run)
+      // A sent request can still fail the required-input check at delivery.
+      // Keep that blocked consumer visible even when it has no successor.
+      return !row||row.status==='blocked'||row.status!=='done'&&!this.db.get('SELECT 1 FROM group_deliveries WHERE run=?',row.run)
     })
     for(const node of waiting){
       for(const [id,row] of this.parents(w,node,rows)){

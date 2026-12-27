@@ -10,7 +10,9 @@ export function summaryPoints(payload,facts=receiptMeasures(payload.results,payl
   const points=requirementPoints(payload)
   if(!points.length&&payload.request){
     const single=singlePoint(payload)
-    if(single.evidence==='opinion'||/文案|故事|小说|诗歌|创作|观点|看法|意见/u.test(single.title))return []
+    if(/文案|故事|小说|诗歌|创作|随笔|(?:写|起草|撰写).{0,12}(?:文章|短文|邮件|演讲稿)/u.test(single.title))return []
+    if((single.evidence==='opinion'||/观点|看法|意见/u.test(single.title))&&
+      !facts.some(m=>m.kind==='finding'||m.kind==='outcome'))return []
     // A request to inspect test records may already be waiting for
     // manual verification. Only force a verdict when explicitly asked.
     if(facts.some(m=>m.state!=='已执行')||needsMeasure(single)||
@@ -78,7 +80,8 @@ export function checkedPoints(refs,text,facts=[],unlisted=false){
   for(const i of order){
     const row=refs[i],ref=pointRef({...row,n:i+1})
     const lines=groups[i],body=lines.join('\n')
-    const mismatch=body&&measurementMismatch(facts,body,row.title)
+    const trace={sources:new Set()}
+    const mismatch=body&&measurementMismatch(facts,body,row.title,trace)
     const claims=lines.map(line=>claim(row,line)).filter(Boolean)
     const unique=claims.filter(s=>!claimed.has(s))
     const found=!mismatch&&unique.length>0&&supportsPoint(facts,body,row)&&
@@ -87,7 +90,8 @@ export function checkedPoints(refs,text,facts=[],unlisted=false){
       (ref.evidence!=='test'||unique.some(s=>outcome.test(s)))&&
       (ref.evidence!=='file'||unique.some(s=>file.test(s)))
     if(found)for(const key of unique)claimed.add(key)
-    checked[i]={...ref,found,...mismatch?{mismatch}:{}}
+    checked[i]={...ref,found,...mismatch?{mismatch}:{
+      ...trace.sources.size?{citations:[...trace.sources]}:{},...trace.independent?{independent:true}:{}}}
   }
   return checked
 }
@@ -114,10 +118,10 @@ export const activeQuestion=f=>f?.state==='started'&&f.kind==='repair'&&f.questi
 export function trackedPoints(prompt,answer,byKey){
   if(!answer?.summaryCheck||answer.edited||answer.deleted)return []
   const titles=pointTitles(answer.summaryCheck,new Map(answer.summaryCheck.map(({source})=>[source,byKey.get(source)?.text])))
-  return answer.summaryCheck.flatMap(({source,n,found,mismatch},i)=>{
+  return answer.summaryCheck.flatMap(({source,n,found,mismatch,citations,independent},i)=>{
     const message=byKey.get(source)
     if(!message?.mine||message.deleted||message.edited||source!==prompt.key&&
       (message.followup?.anchor!==prompt.key||message.followup.state!=='pending'&&!activeQuestion(message.followup)))return []
-    return [{...titles[i],n,found,...mismatch?{mismatch}:{}}]
+    return [{...titles[i],n,found,mismatch,citations,independent}]
   })
 }

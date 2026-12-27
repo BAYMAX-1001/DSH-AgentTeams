@@ -1,3 +1,4 @@
+import {installRoutes} from './review-routing.js'
 // Optional, owner-local measurements. Never keep request content in the
 // sampling table. Historical requests have no installation/version marker.
 import manifest from './package.json' with {type:'json'}
@@ -10,6 +11,7 @@ const stageOps=new Set(['acceptStep','advanceStep','backStep','finishStep','stag
 const version=v=>typeof v==='string'&&/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(v)?v:null
 
 export function installReviewStats(db){
+  installRoutes(db)
   db.db.exec('CREATE TABLE IF NOT EXISTS group_review_baseline('+
     'session TEXT,binding TEXT,team TEXT,source TEXT,version TEXT NOT NULL,actions INTEGER NOT NULL DEFAULT 0,'+
     'PRIMARY KEY(session,binding,team,source))')
@@ -61,11 +63,11 @@ function requestShape(text){
   return {category,size}
 }
 
-export function reviewSamples(db,data,rows){
+export function reviewSamples(db,data,rows,events){
   const original=new Map(data.group.filter(m=>m.mine&&!m.deleted&&!m.edited).map(m=>[m.key,m]))
   const entries=new Map(db.all('SELECT source,version,actions,observed FROM group_review_baseline WHERE session=? AND binding=? AND team=?',
     data.sessionId,data.bindingId,data.team).map(r=>[r.source,r]))
-  const signals=reviewSignals(db,data,original)
+  const signals=reviewSignals(db,data,original,events)
   for(const r of rows){
     const m=original.get(r.key),e=entries.get(r.key)
     if(m?.text)Object.assign(r,requestShape(m.text.slice(0,8000)))

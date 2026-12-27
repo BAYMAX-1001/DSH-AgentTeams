@@ -1,3 +1,4 @@
+import {routingRecords,safeRouting,routeStats} from './review-routing.js'
 // Read-only measurements for a single owner, binding and team. Use existing
 // human-to-request links. Never guess an owner from recency or a task name.
 function reminder(raw){
@@ -8,7 +9,7 @@ function reminder(raw){
   return /^(?:(?:麻烦|请|帮我|能不能|能否|可以|你们?|再|赶紧)\s*){0,4}(?:催(?:一下|一催|办|促|交|进度|下|一会)|赶快|抓紧|加快(?:进度|一点)|尽快(?:完成|给|提交|交付|处理|汇报|回复|出|推进|跟进)|快一?点|怎么还(?:不|没)|为什么还没|别再拖)/u.test(text)
 }
 
-export function reviewSignals(db,data,original){
+export function reviewSignals(db,data,original,history){
   const links=new Map(),nudged=new Set()
   function link(source,anchor){
     if(!anchor||anchor===source||!original.has(source)||!original.has(anchor))return
@@ -36,14 +37,22 @@ export function reviewSignals(db,data,original){
     else if(state==='started'&&blocked&&run&&!seen.has(run))totals.get(anchor).misdispatches++
     if(run)seen.add(run)
   }
-  return r=>links.has(r.key)?{}:{observed:true,...r.workers>0?{reminded:nudged.has(r.key)}:{},
-    ...(totals.get(r.key)||{stops:0,misdispatches:0})}
+  const routes=routingRecords(db,data,original,links,history)
+  return r=>{
+    if(links.has(r.key))return {}
+    const routing=routes(r)
+    // Control messages are evidence for the original request, never
+    // independent work that could dilute the quality measurements.
+    if(!routing)return {}
+    return {observed:true,...routing,...r.workers>0?{reminded:nudged.has(r.key)}:{},
+      ...(totals.get(r.key)||{stops:0,misdispatches:0})}
+  }
 }
 
 const number=n=>Number.isSafeInteger(n)&&n>=0
 export function safeSignals(r){
   if(r.observed!==true)return {}
-  return {observed:true,reminded:typeof r.reminded==='boolean'?r.reminded:null,
+  return {observed:true,...safeRouting(r),reminded:typeof r.reminded==='boolean'?r.reminded:null,
     stops:number(r.stops)?r.stops:null,misdispatches:number(r.misdispatches)?r.misdispatches:null,
     firstVerdict:['passed','failed'].includes(r.firstVerdict)?r.firstVerdict:'unknown',
     unpriced:r.unpriced===true||r.estimated===true||r.costGap==='price'?true:
@@ -61,7 +70,7 @@ export function qualityStats(items,unassigned,latency){
   const priced=passed.filter(r=>Number.isFinite(r.fee)&&r.fee>=0&&!r.partial)
   const events=tracked.filter(r=>number(r.stops)&&number(r.misdispatches))
   const stops=events.reduce((n,r)=>n+r.stops,0)
-  return {tracked:tracked.length,
+  return {tracked:tracked.length,routing:routeStats(tracked,passed,unassigned),
     reminders:ratio(ended.filter(r=>typeof r.reminded==='boolean'),r=>r.reminded),
     stops:events.length?stops:null,misdispatches:stops?events.reduce((n,r)=>n+r.misdispatches,0):null,
     firstPass:ratio(ended.filter(r=>['passed','failed'].includes(r.firstVerdict)),r=>r.firstVerdict==='passed'),

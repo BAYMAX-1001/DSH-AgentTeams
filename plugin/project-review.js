@@ -1,3 +1,4 @@
+import {markHold} from './review-routing.js'
 import {randomUUID} from 'node:crypto'
 import {field,need} from './store.js'
 import {hostVersion} from './ui-check.js'
@@ -163,7 +164,10 @@ function finish(r){
   const alerts=latest.filter(p=>['warning','danger'].includes(p.execution?.monitor?.level)).length
   const resumes=sum(workers.map(p=>p.receipt?.resumes||0))
   const retries=r.retries+sum(workers.map(p=>p.execution?.llmRetry?.started||0))
-  return {key,kind,state,start,verdict,firstVerdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
+  const members=new Set(workers.map(p=>p.member))
+  const actual=r.plan?'plan':!workers.length?r.answer?'answer':null:
+    members.has(undefined)||members.has(null)?null:members.size>1?'collaborate':'single'
+  return {key,kind,state,start,verdict,...actual&&{actual},firstVerdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
     elapsedMs:done?duration(start,end):null,firstMs:duration(start,first),
     workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
     mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
@@ -226,7 +230,7 @@ export function readReview(db,data,events,estimate=false){
     'UNION ALL SELECT r.message,d.anchor FROM group_receipt_rechecks r JOIN group_dispatches d ON d.run=r.run WHERE d.session=? AND d.binding=?',
     sid,data.bindingId,sid,data.bindingId)
   const result=deriveReview(data,events,bills,links)
-  reviewSamples(db,data,result.rows)
+  reviewSamples(db,data,result.rows,events.slice(events.findLastIndex(e=>e.type==='session/end-seed'&&e.data?.inherited===true)+1))
   const hints=efficiencyHints(data,readRepeats(db,data))
   for(const row of result.rows){
     const h=hints.get(row.key)
@@ -287,7 +291,7 @@ export async function projectReview(team,p){
     }
     return {sessions}
   }
-  need(p.op==='read','请选择复盘会话')
+  need(p.op==='read'||p.op==='markHold','请选择复盘会话')
   const sid=field(p.session,128)
   const matches=r=>valid(r)&&r.team===p.team&&r.bindingId===p.bindingId&&r.workspaceId===p.workspaceId
   need(matches(team.workspace.route(sid)),unavailable)
@@ -295,9 +299,11 @@ export async function projectReview(team,p){
   need(matches(data)&&data.sessionId===sid&&data.canPost&&matches(team.workspace.route(sid)),unavailable)
   const report=data.review59
   need(report?.rows,'复盘记录暂时无法读取，请刷新后重试。')
+  if(p.op==='markHold')return markHold(team.db,data,p)
   const names=new Map()
   for(const m of data.group)if(m.mine&&!m.deleted&&(m.key.startsWith('u:')||m.kind==='user'))
     names.set(m.key.startsWith('u:')?m.key:'r:'+m.run,m.text?.slice(0,80))
-  return {rows:report.rows.map(r=>({...r,title:names.get(r.key)||'未命名要求'})).reverse(),
+  return {rows:report.rows.map(r=>({...r,title:names.get(r.key)||'未命名要求',
+      ...r.holds&&{holds:r.holds.map(h=>({...h,title:names.get(h.source)||'暂停指令'}))}})).reverse(),
     preview:anonymousReview({...report,estimate:p.estimate===true},p.details===true)}
 }

@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {digestOf,messageControl,textOf} from './group-followups.js'
+import {userSpeech} from './user-instruction.js'
 
 const code=anchor=>createHash('sha256').update(anchor).digest('hex').slice(0,10)
 export const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&(!e.data.role||e.data.role==='user')&&!!e.data.id
@@ -42,12 +43,21 @@ export function prepare(work,session,cmd){
   const plans=new Map(db.all("SELECT anchor,id,version FROM group_workflows WHERE session=? AND team=? AND binding=? AND state IN ('active','draft')",
     sid,team,binding).map(w=>[w.anchor,w]))
   const groups=work.rows(sid,team)
-  const matches=[]
+  const matches=[],uncertain=[]
   for(const anchor of new Set([...plans.keys(),...groups.keys()])){
     const plan=plans.get(anchor),rows=groups.get(anchor)||[],hold=work.state(sid,anchor)
     if(intent.planOnly&&!plan||intent.pin&&code(anchor)!==intent.pin||source===anchor)continue
     if(anchor.startsWith('u:')&&(!originals.has(anchor)||!group.workflow.replay.unchanged(sid,anchor)))continue
-    if(intent.stopTopic&&!textOf(originals.get(anchor)).replace(/\s/g,'').includes(intent.stopTopic))continue
+    const topic=intent.stopTopic
+    const original=topic&&userSpeech(textOf(originals.get(anchor))).replace(/\s/g,'')
+    const named=!topic||original.includes(topic)
+    if(!named){
+      // A generic reference to a module can require disambiguation. A
+      // different named issue must never freeze this user's other work.
+      const subject=topic.replace(/(?:模块|功能|部分|环节|步骤|这块|那块)$/u,'')
+      if(op!=='hold'||!intent.repairOnly||intent.pin||subject.length<2||!original.includes(subject))continue
+    }
+    const candidates=named?matches:uncertain
     if(!plan){
       if(db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',sid,anchor))continue
       const ordinary=db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state IN ('pending','sent')",sid,binding,anchor)
@@ -63,13 +73,19 @@ export function prepare(work,session,cmd){
           sid,binding,anchor,row.run)||work.inFlight(row.run)&&row.request.startsWith('["user-repair",')))
       if(ordinary&&!writing&&group.followups.controls(sid,binding,anchor,intent)&&hold?.mode!=='hold'){
         const through=db.get('SELECT max(revision) n FROM group_directive_events WHERE session=? AND binding=? AND anchor=?',sid,binding,anchor).n
-        matches.push({anchor,follow:true,through})
+        candidates.push({anchor,follow:true,through})
         continue
       }
     }
     if(op==='release'?hold?.mode!=='hold'||intent.repairOnly&&hold.scope!=='writes':hold?.mode==='halt')continue
-    matches.push({anchor,revision:hold?.revision||0,planVersion:plan?.version||0})
+    candidates.push({anchor,revision:hold?.revision||0,planVersion:plan?.version||0,
+      ...op==='hold'&&intent.kind==='cancel'&&{withdrawn:true},
+      ...op==='hold'&&intent.confirmation&&{confirmation:true},
+      ...op==='release'&&intent.repairOnly&&{repair:true}})
   }
+  // An unmatched restriction cannot be silently dropped or applied to
+  // another subject. Even a sole candidate must be explicitly selected.
+  if(!matches.length&&uncertain.length)return {sid,binding,team,source,digest,op,scope,choices:uncertain,choose:true}
   if(!matches.length||matches.every(x=>x.follow))return
   return {sid,binding,team,source,digest,op,scope,choices:matches}
 }
