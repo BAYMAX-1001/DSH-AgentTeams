@@ -6,7 +6,7 @@ const header=/^(?:(?:在|对)?(?:当前步骤|本步骤?|这一步|本阶段|本
 const clean=value=>value.trim().replace(/^(?:导出的|新增的|添加的|加的)/u,'')
   .replace(/(?:的?(?:[这那]一?列|这项|这个字段|字段|列名|一列|列)|了|吧)$/u,'').replace(/^[“「『‘"'\x60]|[”」』’"'\x60]$/gu,'').trim()
 const numeral='零一二三四五六七八九十'
-const ordinal=/^第\s*(\d{1,3}|[一二三四五六七八九十]{1,3})\s*(?:个(?:要求|字段)?|项|条|列)/u
+const ordinal=/^第\s*(\d{1,8}|[一二三四五六七八九十]{1,3})\s*(?:个(?:要求|字段)?|项|条|列)/u
 function order(raw){
   if(/^\d+$/u.test(raw))return Number(raw)
   if(!raw.includes('十'))return numeral.indexOf(raw)
@@ -22,7 +22,7 @@ const cancelPrefix=/^(?:撤销|撤回|取消|砍掉|去掉|删掉|删去|删除|
 const cancelSuffix=/^(.+?)(?:暂时|暂且|先|就)?(?:砍掉|算了|不做|不用做|不再做|不再加|不加|不用加|不需要加|不要加|不要了|不用了|撤销|撤回|取消|删除|去掉|删掉|作废)(?:了|吧)?$/u
 // A withdrawal scoped to a numbered requirement must not cancel the
 // whole plan. Keep this grammar identical in both command classifiers.
-export const numberedWithdrawal=/^(?:请|先|把|将)?(?:(?:撤销|撤回|取消|砍掉)(?:刚才|之前)?(?:说|提)?的?(?:第[一二三四五六七八九十\d]{1,3}[条项列]|R\d+)(?:要求|需求)?|(?:刚才|之前|刚刚)?(?:说|提)?的?(?:第[一二三四五六七八九十\d]{1,3}[条项列个]|R\d+)(?:要求|需求)?(?:暂时|暂且|先|就)?(?:砍掉|算了|不用做|不做|不再做|撤销|撤回|取消|删掉|去掉|不加|作废))(?:了|吧)?$/iu
+export const numberedWithdrawal=/^(?:请|先|把|将)?(?:(?:撤销|撤回|取消|砍掉)(?:刚才|之前)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列]|R\d+)(?:要求|需求)?|(?:刚才|之前|刚刚)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列个]|R\d+)(?:要求|需求)?(?:暂时|暂且|先|就)?(?:砍掉|算了|不用做|不做|不再做|撤销|撤回|取消|删掉|去掉|不加|作废))(?:了|吧)?$/iu
 // A short reply is only actionable with an existing range in this phase.
 // Keep months as months. There is no fixed conversion to a number of days.
 const shortWindow=/^(?:(?:范围|时间范围|日期范围|导出范围)(?:缩小到|缩短到|扩大到|放宽到)|(?:还是|就)?(?:按|用|恢复到)(?:原来|之前|最初)的?|就(?:按|用|要|留)?|改回)(?:最近|近|过去)?\s*(\d+|[一二三四五六七八九十百两]+)\s*(天|日|周|个?月|年|小时)(?:来|即可|就行|就好|好了|吧)?$/u
@@ -195,8 +195,9 @@ export function effectiveChanges(changes,decorate=false){
       if(decorate)Object.assign(source,{id,index,version,state})
       if(duplicate)continue
       if(prior&&decorate)Object.assign(prior.source,{state:op==='revoke'?'revoked':'replaced',supersededBy:row.seq})
-      if(op!=='revoke')item.text=revisedText(source.text,requirementAction(source.text),prior)
-      const entry={id,item,source,version,op,text:item.text,action:requirementAction(item.text)}
+      const action=requirementAction(source.text)
+      if(op!=='revoke')item.text=revisedText(source.text,action,prior)
+      const entry={id,item,source,version,op,text:item.text,action:item.text===source.text?action:requirementAction(item.text)}
       active.set(id,entry)
       parts.push(entry)
     }

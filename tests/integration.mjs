@@ -51,7 +51,7 @@ async function boot(){
   } finally { console.log(output.replace(/token=\S+/g,'token=***').slice(-2000)) }
 }
 async function stop(){
-  if(server && server.exitCode===null){const ended=new Promise(r=>server.once('exit',r));server.kill();await ended}
+  if(server && server.exitCode===null&&server.signalCode===null){const ended=new Promise(r=>server.once('exit',r));server.kill();await ended}
 }
 async function api(action,p={}){
  const r=await fetch(host+'/plugins/dsh-agent-teams-local/api',{method:'POST',headers:{cookie,origin:host,'x-dsh-teams':'1','content-type':'application/json'},body:JSON.stringify({action,...p})})
@@ -93,7 +93,15 @@ try {
     await checkDelivery99({api,save,a,lead,host,cookie,home})
   }else if(['--picker','--delivery-search','--clipboard','--agent-draft','--leader-progress','--worker-monitor','--repositories','--conversation58'].some(flag=>process.argv.includes(flag))){
     const {checkPicker}=await import('./check-picker.mjs')
-    await checkPicker({api,save,lead,a,team,host,cookie,home})
+    const seedHistory=async(session,turns)=>{
+      assert.ok(!local&&!process.argv.includes('--ui')&&process.argv.includes('--seed-history'))
+      await stop()
+      const {seedHistory97}=await import('./seed-history97.mjs')
+      await seedHistory97(home,session,turns)
+      await boot()
+      return cookie
+    }
+    await checkPicker({api,save,lead,a,team,host,cookie,home,seedHistory})
   }else if(process.argv.includes('--workspace')){
     const {checkWorkspace}=await import('./check-workspace.mjs')
     await checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop})

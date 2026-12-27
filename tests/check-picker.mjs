@@ -3,7 +3,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
-export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
+export async function checkPicker({api,save,lead,a,team,host,cookie,home,seedHistory}){
   await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,a].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
   assert.ok((await api('workspacePairs')).pairs.some(p=>p.preset==='agentteams-team-'+team))
   await withChrome(async({send,listen})=>{
@@ -12,7 +12,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       if(key==='Runtime.exceptionThrown')console.log(v.exceptionDetails.exception?.description.slice(0,200))
       if(key==='Runtime.consoleAPICalled'&&v.type==='warning'&&v.args[0]?.value?.includes?.('AgentTeams'))console.log(v.args.map(x=>x.description||x.value))
     })
-    for(const p of cookie.split('; '))await send('Network.setCookie',{url:host,name:p.split('=')[0],value:p.slice(p.indexOf('=')+1)})
+    const authenticate=async cookie=>{
+      for(const p of cookie.split('; '))await send('Network.setCookie',{url:host,name:p.split('=')[0],value:p.slice(p.indexOf('=')+1)})
+    }
+    await authenticate(cookie)
     await send('Page.navigate',{url:host})
     const read=async(expression)=>{
       const res=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})
@@ -20,7 +23,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       return res.result?.value
     }
     const until=async s=>{
-      for(let i=0;i<80;i++){if(await read(s))return;await wait(100)}
+      const limit=process.argv.includes('--deep142')&&process.argv.some(v=>/^--turns138=(3000|5000|10000)$/.test(v))?1200:80
+      for(let i=0;i<limit;i++){if(await read(s))return;await wait(100)}
       if(process.argv.includes('--conversation58'))console.log('Visible plan',await read("[...document.querySelectorAll('[data-plan-id]')].filter(e=>e.clientHeight).map(e=>e.innerText.slice(0,380))"))
       console.log(await read("document.querySelector('.at74-project [role=alert]')?.innerText||document.body.innerText.slice(-500)"))
       throw Error('Not visible '+s)
@@ -31,7 +35,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/标准模式|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/标准模式|data-step-review|data-step-accept|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -268,7 +272,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         await save({...profiles.find(p=>p.id===a),name:'报告作者'})
         await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
         const {checkHistory97}=await import('./check-history97.mjs')
-        return checkHistory97({api,send,click,read,until,session:to,child,lead,from})
+        const seed=async turns=>{
+          await send('Page.navigate',{url:'about:blank'})
+          await authenticate(await seedHistory(to,turns))
+          await send('Page.navigate',{url:host})
+        }
+        return checkHistory97({api,send,click,read,until,session:to,child,lead,from,seed})
       }
       if(process.argv.includes('--popup97')){
         const {checkPopup97}=await import('./check-popup97.mjs')
@@ -502,8 +511,16 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         console.log('Stage materials, dependency impact and change record in DSH UI OK')
         const accept=async()=>{
           const details=inside('details[data-step-review]')
-          await until(details+'!=null')
-          if(!await read(details+'.open'))await click(details+".querySelector('summary')")
+          // The API may already be ready while the renderer still shows
+          // a running stage. Its review token is invalidated on delivery.
+          // Open the actual ready revision and require a visible preview.
+          await until(inside('.at-step-review')+'?.innerText.includes("验收文件 · 待验收")')
+          await until(details+'?.clientHeight>0')
+          if(!await read(details+'.open')){
+            assert.ok(await read(inside('button[data-step-accept]')+'?.disabled'),'no acceptance before inspection')
+            await click(details+".querySelector('summary')")
+          }
+          await until(inside('details[data-step-review][open] .at-step-preview')+'?.clientHeight>0')
           await until(inside('button[data-step-accept]:not(:disabled)')+'!=null')
           await click(inside('button[data-step-accept]'))
           await check(w=>w.focus.accepted)

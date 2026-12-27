@@ -3,7 +3,8 @@ import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
 import {GroupReplay} from './group-replay.js'
-import {WorkflowRevisions,joinPhases} from './workflow-revisions.js'
+export {planCapacity} from './workflow-revisions.js'
+import {WorkflowRevisions,joinPhases,planCapacity} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
 import {WorkflowMaterials} from './workflow-materials.js'
@@ -68,9 +69,9 @@ function expandSteps(source,prior,repair){
     }
     groups.set(t.id,ids)
   }
-  need(nodes.length+prior.length<=16,'每位协作成员占一项分工，每份计划最多 16 项')
+  need(nodes.length+prior.length<=planCapacity,'每位协作成员占一项分工，每份计划最多 '+planCapacity+' 项')
   const expanded=nodes.map(({t,...meta})=>{
-    const parents=fields(t.after??[],15,32).map(key)
+    const parents=fields(t.after??[],planCapacity-1,32).map(key)
     need(new Set(parents).size===parents.length,'请勿重复填写依赖')
     const after=parents.flatMap(id=>{
       need(groups.has(id),'找不到前置步骤 '+id)
@@ -119,7 +120,7 @@ const toolProps={
   goal:{type:'string'},template:{type:'string'},autoRepair:{type:'boolean'},
   draftOnly:{type:'boolean',description:'仅起草，不启动。用户要求先看计划、暂不执行时必须为 true。'},
   fromRun:{type:'string',description:'仅在用户明确要求沿用某项已交付的分工时，从 list.deliveries 选择唯一对应的 run。仅新草案可用。'},
-  tasks:{type:'array',minItems:1,maxItems:16,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
+  tasks:{type:'array',minItems:1,maxItems:planCapacity,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
     id:{type:'string',description:'本次计划唯一，如 A、B、C'},task:{type:'string'},
     writeScopes:scopeSchema,
     phase:{type:'string',description:'计划总图的步骤编号。同一步内的多项动作共用 phase，各用独立 id，通过 after 编排串行、并行和汇合。'},
@@ -127,7 +128,7 @@ const toolProps={
     member:{type:'string',description:'固定成员完整姓名，留空由空闲执行成员领取'},
     members:{type:'array',items:{type:'string'},minItems:2,maxItems:16,description:'同一步多人协作时用成员全名数组代替 member，每人独立交付，下游等待全部通过'},
     duties:{type:'array',items:{type:'string'},description:'按 members 顺序填写各自的分工，明确写入边界。task 为共同目标'},
-    after:{type:'array',items:{type:'string'},description:'依赖的步骤编号，如 ["A","B"]'},
+    after:{type:'array',maxItems:planCapacity-1,items:{type:'string'},description:'依赖的步骤编号，如 ["A","B"]'},
     kind:{type:'string',enum:kinds},acceptance:{type:'array',items:{type:'string'},description:'非 general 任务必填'},
     model:{type:'string',description:'可选，精确匹配的模型名'},tools:{type:'array',items:{type:'string'},description:'可选，所需的工具授权，不会扩大成员权限'}
   }}}
@@ -157,6 +158,7 @@ export class GroupWorkflow{
       'CREATE TABLE IF NOT EXISTS group_workflow_basis(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
       'run TEXT NOT NULL REFERENCES team_session_runs(run),stamp TEXT NOT NULL);')
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_progress_mode(session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL)')
+    this.pendingCatalog=new Map()
     this.replay=new GroupReplay(this)
     this.revisions=new WorkflowRevisions(this,stepSpecs)
     this.turns=new WorkflowTurns(this)
@@ -257,7 +259,7 @@ export class GroupWorkflow{
     return !!actor&&node.eligible.includes(digest(snap,actor))&&this.eligible(snap,actor,node,catalog)
   }
   prepare(snap,source,prior,catalog,byName,repair=false){
-    need(Array.isArray(source)&&source.length&&source.length+prior.length<=16,'每份计划最多 16 项，至少增加一项')
+    need(Array.isArray(source)&&source.length&&source.length+prior.length<=planCapacity,'每份计划最多 '+planCapacity+' 项，至少增加一项')
     const tasks=expandSteps(source,prior,repair).map(({t,meta})=>{
       const id=key(t?.id),task=field(t.task,4000),kind=t.kind??'general'
       const acceptance=fields(t.acceptance??[],12,500)
@@ -505,7 +507,7 @@ export class GroupWorkflow{
   }
   limit(w){
     const n=this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
-    need(n+w.tasks.length+w.draft.length<=16,'已达本次请求的 16 项分工上限')
+    need(n+w.tasks.length+w.draft.length<=planCapacity,'已达本次请求的 '+planCapacity+' 项分工上限')
   }
   save(w){
     if(w.version)this.revisions.capture(this.read(w.id))
@@ -709,7 +711,7 @@ export class GroupWorkflow{
       if(!step?.current||!step.autoRepair||step.status!=='done'||!['review','verify'].includes(step.kind)||
         this.group.quality?.result(run)?.status!=='failed')return false
       const w=this.read(step.workflow),snap=this.verify(w),rows=this.runs(w.id)
-      if(this.hold(w)||w.tasks.some(t=>t.repairOf)||w.draft.length||w.tasks.length>14)return false
+      if(this.hold(w)||w.tasks.some(t=>t.repairOf)||w.draft.length||w.tasks.length+2>planCapacity)return false
       const previous=w.tasks.find(t=>t.id===step.node)
       const dependants=w.tasks.filter(t=>t.after.includes(step.node))
       if(dependants.some(t=>rows.some(r=>r.node===t.id)))return false
@@ -819,12 +821,28 @@ export class GroupWorkflow{
     const {room,db}=this
     if(!sid||room.closing||room.flow.closing)return
     const active=()=>db.all("SELECT * FROM group_workflows WHERE session=? AND state='active' ORDER BY rowid",sid).map(decode)
-    if(!active().length)return
-    let catalog
-    try{catalog=await room.runtime.catalog()}
-    catch{catalog=[]}
-    if(room.closing||room.flow.closing)return
-    for(let w of active()){
+    // Share only the pre-snapshot wait. After the catalog resolves every
+    // workflow is read afresh. A wake caused by a launch/repair gets its own pass.
+    const pending=this.pendingCatalog.get(sid)
+    if(pending)return pending
+    if(!db.get("SELECT 1 FROM group_workflows WHERE session=? AND state='active' LIMIT 1",sid))return
+    let source
+    try{source=room.runtime.catalog()}catch{source=[]}
+    // Resume on the catalog's first continuation. An extra promise chain can
+    // leave the host's active job set empty before a ready successor launches.
+    const pass=(async()=>{
+      let catalog
+      try{catalog=await source}catch{catalog=[]}
+      this.pendingCatalog.delete(sid)
+      if(room.closing||room.flow.closing)return
+      return this.schedule(sid,active(),catalog)
+    })()
+    this.pendingCatalog.set(sid,pass)
+    return pass
+  }
+  schedule(sid,active,catalog){
+    const {room,db}=this
+    for(let w of active){
       const current=this.runs(w.id).filter(r=>r.current)
       const finished=t=>{
         const row=current.find(r=>r.node===t.id)
@@ -858,20 +876,37 @@ export class GroupWorkflow{
       // Prefer a ready successor of an explicitly prioritised delivery.
       // claim() still enforces all dependencies, limits, approvals and holds.
       const ranks=new Map(current.map(r=>[r.run,this.group.control?.rank?.(r.run)??0]))
-      const waiting=w.tasks.filter(t=>!excluded.has(t.id)&&!current.some(r=>r.node===t.id)).map(node=>{
+      const byNode=new Map(current.map(r=>[r.node,r]))
+      const waiting=w.tasks.filter(t=>!excluded.has(t.id)&&!byNode.has(t.id)).map(node=>{
         const parents=this.replay.parents(node,current)
         const rank=parents.length?Math.max(...parents.map(run=>ranks.get(run)??0)):0
         return {node,rank}
       })
+      // Large fan-ins and chains can have hundreds of blocked children.
+      // Avoid a write transaction and a full validation for each known wait.
+      // These hints can only postpone work. Every actual launch still goes
+      // through claim() and revalidates the current DB state.
+      const prior=new Map(db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id).map(r=>[r.node,r.reason]))
+      const wait=(node,reason)=>{
+        if(prior.get(node.id)!==reason)db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
+      }
+      const focus=this.focus.get(w)
+      let busy=this.busy(sid)
       for(const {node} of waiting.sort((a,b)=>b.rank-a.rank||Number(!!b.node.member)-Number(!!a.node.member))){
         if(room.closing||room.flow.closing)return
+        if(!focus&&!node.replay){
+          const missing=node.after.find(id=>!byNode.has(id)||byNode.get(id).status==='running')
+          if(missing){wait(node,'等待前置步骤 '+missing);continue}
+          if(!node.after.length&&busy.full){wait(node,'等待并行名额');continue}
+          if(!node.after.length&&node.member&&busy.members.has(node.member)){wait(node,'等待指定成员空闲');continue}
+        }
         let launch
         try{launch=db.tx(()=>this.claim(w.id,node.id,catalog))}
-        catch(e){
-          const reason=e instanceof Notice?e.message:'调度未完成，请刷新后核对'
-          db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
+        catch(e){wait(node,e instanceof Notice?e.message:'调度未完成，请刷新后核对')}
+        if(launch){
+          room.flow.launch(launch.task,launch.input)
+          busy=this.busy(sid)
         }
-        if(launch)room.flow.launch(launch.task,launch.input)
       }
     }
   }

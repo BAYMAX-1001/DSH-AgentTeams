@@ -20,10 +20,10 @@ export function route(a, models) {
 }
 
 export class Store {
-  constructor(base) {
+  constructor(base,database=base) {
     this.base = base
     mkdirSync(base, { recursive: true })
-    this.db = new DatabaseSync(join(base, 'teams.sqlite'))
+    this.db = new DatabaseSync(join(database, 'teams.sqlite'))
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 3000;

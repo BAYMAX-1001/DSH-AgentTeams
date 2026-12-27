@@ -5,7 +5,8 @@ import {redact} from './team-generation.js'
 import {stepSource,excerptText} from './workflow-text.js'
 import {bindItems,effectiveChanges} from './workflow-current.js'
 
-export const changeLimit=64
+export const changeLimit=1024
+export const changeTextLimit=16000
 const phase=t=>t.phase||t.stageId||t.id
 const stale='需求、步骤或分工已经变化，请重新核对。'
 // Include all participants of a multi-member phase and follow actual DAG edges,
@@ -132,13 +133,17 @@ export class WorkflowStage{
     return {base,impact}
   }
   changes(w,id,group,entries=this.entries(w,group)){
-    const prior=new Map()
+    const prior=new Map(),impacts=new Map()
     const graph=version=>{
       if(!prior.has(version))prior.set(version,this.flow.revisions.previous(w,version))
       return prior.get(version)
     }
     return entries.flatMap(({seq,at,phase:from,...detail})=>{
-      const impact=affectedPhases(w.tasks,from,graph(detail.baseVersion),graph(detail.planVersion)).map(a=>a.id)
+      // Amendments often share the same two dependency graphs. Reuse the
+      // traversal only within this projection, never across edits or reads.
+      const key=JSON.stringify([from,detail.baseVersion,detail.planVersion])
+      if(!impacts.has(key))impacts.set(key,affectedPhases(w.tasks,from,graph(detail.baseVersion),graph(detail.planVersion)).map(a=>a.id))
+      const impact=impacts.get(key)
       return id==null||impact.includes(id)?[{seq,at,from,...detail,impact}]:[]
     })
   }
@@ -337,7 +342,7 @@ export class WorkflowStage{
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }
   record(w,focus,p,view,sourceKey,sourceKind='question',heldRequest=false,prior){
-    const note=field(p.note,600).trim(),deliverable=field(p.deliverable||'',180,true).trim()
+    const note=field(p.note,changeTextLimit).trim(),deliverable=field(p.deliverable||'',180,true).trim()
     const condition=field(p.condition||'',300,true).trim()
     need(note&&(focus.following||focus.automatic)&&(!w.draft.length||sourceKind==='request')&&
       (!view.held||heldRequest&&sourceKey&&sourceKind==='request'),'请先填写变更原因，并确认本步骤正在跟进。')

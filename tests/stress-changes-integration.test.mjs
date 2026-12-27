@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture,item} from './dispatch-fixture.mjs'
 import {observeTeamInput} from '../plugin/group-input.js'
+import {changeLimit,changeTextLimit} from '../plugin/workflow-stage.js'
 
 const initial='本次导出只能导出最近90天的订单。'
 const fields='订单号保留前导零，同时加一列支付渠道。'
@@ -93,15 +94,87 @@ for(const [task,cmd] of [['开发环境检查','开始开发'],['测试环境排
   })
 }
 
-test('64 revisions, replayed user events, one active revision and a visible 65th overflow',async t=>{
-  const {f,post,read,where}=await scenario(t)
-  for(let d=96;d>=33;d--)await post('导出范围改成最近'+d+'天。')
+const revisions=Number(process.env.STRESS_CHANGE_COUNT||256)
+test(revisions+' revisions with replayed user events deliver the last requirement exactly once',async t=>{
+  assert.ok(Number.isSafeInteger(revisions)&&revisions>=256&&revisions<=changeLimit)
+  const {f,post,read,handoff}=await scenario(t)
+  const times=[]
+  for(let d=revisions+31;d>=32;d--){
+    const start=performance.now()
+    await post('导出范围改成最近'+d+'天。')
+    times.push(performance.now()-start)
+  }
+  times.sort((a,b)=>a-b)
+  const ms=p=>+times[Math.ceil(p*revisions)-1].toFixed(2)
+  t.diagnostic(JSON.stringify({revisions,events:revisions*2,p50ms:ms(.5),p95ms:ms(.95),maxMs:ms(1)}))
+  const w=await read()
+  assert.equal(w.requirements.changes.length,revisions)
+  assert.deepEqual(w.requirements.current.map(c=>[c.seq,c.items[0].id,c.items[0].text]),[[revisions,'R1','导出范围改成最近32天']])
+  assert.equal(f.calls.length,1)
+  const prompt=await handoff()
+  assert.deepEqual(prompt.match(/导出范围改成最近\d+天/gu),['导出范围改成最近32天'])
+  assert.deepEqual((await read()).requirements.current[0].receivedBy,[f.calls[1].task.run])
+})
+
+test('the final allowed revision succeeds, overflow blocks automatic dispatch until explicit dismissal',async t=>{
+  const {f,post,read,info,where,act}=await scenario(t)
+  await post(initial)
+  // Start immediately before the sequence boundary. Keep the original
+  // source, assignment and receipt checks live for both subsequent turns.
+  f.db.sql('UPDATE group_stage_changes SET seq=? WHERE workflow=?',changeLimit-1,(await read()).id)
+  await post('导出范围改成最近33天。')
   const key=await post('导出范围改成最近32天。')
   const w=await read()
-  assert.equal(w.requirements.changes.length,64)
-  assert.deepEqual(w.requirements.current.map(c=>[c.seq,c.items[0].id,c.items[0].text]),[[64,'R1','导出范围改成最近33天']])
-  assert.match(f.room.group.workflow.focus.notice('main',where.bindingId,f.team,key),/64 次变更.*未登记/)
+  assert.equal(w.requirements.current[0].seq,changeLimit)
+  assert.match(f.room.group.workflow.focus.notice('main',where.bindingId,f.team,key),new RegExp(changeLimit+' 次变更.*未登记'))
+  await f.deliver(w.tasks[0],'核对完订单号。')
   assert.equal(f.calls.length,1)
+  await f.restart()
+  const q=(await info()).requirementChoices[0]
+  assert.equal(q.source,key)
+  assert.equal(q.targets[0].expired,true)
+  const click={...q.targets[0],source:key}
+  await assert.rejects(act('resolveRequirement',{...click,decision:'new'}))
+  assert.equal(f.calls.length,1)
+  await act('resolveRequirement',{...click,decision:'keep'})
+  await f.pending(2)
+  assert.match(f.calls[1].prompt,/最近33天/)
+  assert.doesNotMatch(f.calls[1].prompt,/最近32天/)
+})
+
+test('long change at the message limit keeps its tail and never repeats the body',async t=>{
+  const {post,read,handoff}=await scenario(t)
+  const suffix='结尾编号，仅管理员可见。'
+  const text='订单号换为'.padEnd(changeTextLimit-suffix.length,'新')+suffix
+  await post(text)
+  const w=await read()
+  assert.equal(w.requirements.changes[0].note,'用户明确变更（原话）'+text)
+  const prompt=await handoff()
+  assert.equal(prompt.split(text.slice(0,-1)).length,2)
+})
+
+test('failed registration rolls back links, blocks the old handoff across restart and can retry once',async t=>{
+  const {f,post,read,info,act}=await scenario(t)
+  await post(initial)
+  f.db.db.exec("CREATE TEMP TRIGGER fail_change BEFORE INSERT ON group_stage_changes BEGIN SELECT RAISE(ABORT,'test'); END")
+  const key=await post('导出范围改成最近30天。')
+  const w=await read()
+  assert.equal(w.requirements.changes.length,1)
+  assert.ok(!w.turns.some(t=>t.source===key))
+  await f.deliver(w.tasks[0],'核对完订单号。')
+  assert.equal(f.calls.length,1)
+  const q=(await info()).requirementChoices[0]
+  assert.match(q.failure,/登记失败/)
+  const click={...q.targets[0],source:key,decision:'new',note:'伪造'}
+  await assert.rejects(act('resolveRequirement',click))
+  await f.restart()
+  assert.equal(f.calls.length,1)
+  await act('resolveRequirement',click)
+  await assert.rejects(act('resolveRequirement',click))
+  await f.pending(2)
+  assert.match(f.calls[1].prompt,/最近30天/)
+  assert.doesNotMatch(f.calls[1].prompt,/90天|伪造/)
+  assert.equal((await read()).requirements.changes.length,2)
 })
 
 test('multi-member fan-out · short update belongs to the data branch only, late sibling replies cannot sign it',async t=>{

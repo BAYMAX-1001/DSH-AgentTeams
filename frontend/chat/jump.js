@@ -192,7 +192,7 @@ function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
   const round=index.owners.get(key)
   if(view.flowHost){
     hoverFlowMessage(sid,data,view.hoverRun,false)
-    const previous=view.jump?.pending&&view.flowBack
+    const previous=(view.jump?.pending||view.flowPreview?.windowed)&&view.flowBack
     if(previous)restoreFold97(view,previous)
     view.flowBack=previous?{...previous,anchor:round?.anchor,fold:view.folds.get(round?.anchor)}:rememberFlow75(view,round?.anchor)
   }
@@ -228,7 +228,9 @@ function jump43(host,sid,data,jump){
   const loading=live=>{
     if(!view.flowPreview?.loading)change43(sid,live,{flowPreview:{key,loading:true}})
   }
-  const deadline=Date.now()+20000
+  // A single native loadThrough can span thousands of turns. Keep the
+  // original deadline for ordinary rooms and always allow cancellation.
+  const deadline=Date.now()+Math.min(120000,Math.max(20000,data.group.length*6))
   const loadPage=(live,item,immediate)=>{
     const binding=ctx.sessions.binding(sid)
     if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
@@ -240,6 +242,20 @@ function jump43(host,sid,data,jump){
     let read=historyReads142.get(view)
     if(read?.session!==session||read.deadline<=Date.now())read=null
     if(!read&&(!state.hasMore||known&&first!=null&&seq>=first))return false
+    // loadThrough mounts every intervening turn, including its native
+    // action slots. A deep read can stall the renderer for minutes. Keep
+    // the actual record and its verified replies in a bounded chat window.
+    const index=teamRounds37(live)
+    if(!read&&state.hasMore&&index.rounds.size>1500){
+      const owner=index.owners.get(key)
+      const far=known&&Number.isSafeInteger(first)?first-seq>9600:
+        owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-1200
+      if(far){
+        sample(true)
+        change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
+        return true
+      }
+    }
     // Fetch on the first frame only when the host confirms the target
     // predates the visible page. Other targets may still be mounting.
     if(!read&&immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false

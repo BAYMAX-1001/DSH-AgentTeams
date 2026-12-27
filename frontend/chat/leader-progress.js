@@ -143,7 +143,7 @@ function LeaderRows55({sid,root,only,data}){
     const host=root.current?.closest('[data-conversation-content]')
     const source=binding?.eventSource,session=binding?.session
     if(!source?.subscribe||!source.getSnapshot||host?.dataset.conversationSession!==sid)return
-    const timeline=leaderTimeline55(),seats=new Map()
+    const timeline=leaderTimeline55(),seats=new Map(),receipts=new Map()
     const selector='.at18-native[data-group-message^="u:"],.at41-reply[data-at43c-anchor]'
     let pending,approval
     const draw=()=>{
@@ -154,10 +154,6 @@ function LeaderRows55({sid,root,only,data}){
             approval:!!approval&&item.end==null&&!item.pending&&
               (!approval.callId||item.calls.has(approval.callId))})
         }
-        if(only)for(const [key,seat] of seats){
-          const item=timeline.finished.get(key)
-          if(item)add(item,seat)
-        }
         const active=timeline.current
         if(active){
           const seat=seats.get(active.receipt?'receipt:'+active.turn:active.anchor)
@@ -166,16 +162,22 @@ function LeaderRows55({sid,root,only,data}){
           add({pending:true,log:[{time:pending.time,label:'已提交'}],start:pending.time,label:'已提交'})
         }
       }
-      show({binding,rows})
+      show({binding,rows,seats,receipts,finished:timeline.finished})
     }
     const scan=()=>{
-      seats.clear()
+      seats.clear();receipts.clear()
       for(const slot of host.querySelectorAll(selector)){
         if(slot.closest('[data-conversation-content]')!==host)continue
         const row=slot.closest('[data-chat-flow-kind]')
         if(!row)continue
         const key=slot.dataset.groupMessage||'receipt:'+row.dataset.chatTurn
-        if(!seats.has(key))seats.set(key,row)
+        if(seats.has(key))continue
+        seats.set(key,row)
+        if(!slot.dataset.groupMessage){
+          const anchor=slot.dataset.at43cAnchor
+          if(!receipts.has(anchor))receipts.set(anchor,[])
+          receipts.get(anchor).push(key)
+        }
       }
       draw()
     }
@@ -195,9 +197,16 @@ function LeaderRows55({sid,root,only,data}){
     const off=source.subscribe(update),offSession=session?.subscribe?.(sync),offApproval=pendingActions55?.subscribe?.(sync)
     timeline.read(source.getSnapshot());sync();scan()
     return ()=>{off?.();offSession?.();offApproval?.();observer.disconnect()}
-  },[sid,binding,root,only])
+  },[sid,binding,root])
   if(lines?.binding!==binding||!lines)return null
-  return lines.rows.map(({item,seat,approval})=>{
+  // Changing the question only selects progress lines. Keep the event
+  // history, mounted rows and subscriptions intact across selections.
+  const rows=[]
+  if(only)for(const key of [only,...lines.receipts.get(only)||[]]){
+    const item=lines.finished.get(key),seat=lines.seats.get(key)
+    if(item&&item.anchor===only&&seat)rows.push({item,seat,approval:false})
+  }
+  return rows.concat(lines.rows).map(({item,seat,approval})=>{
     if(only&&only!==item.anchor||item.anchor&&data.group.some(m=>m.key===item.anchor&&m.deleted))return null
     const key=JSON.stringify([sid,item.turn,item.anchor,item.start])
     const line=h(LeaderLine55,{key,item,approval})

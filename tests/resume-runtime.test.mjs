@@ -306,3 +306,37 @@ test('only our deadline hook can attest a timer cancellation, never a racing use
     if(expected)assert.equal(err.resume.tools,1)
   }
 })
+
+test('recovery across streamed failures, access denials, route changes, and side effects',t=>{
+  const errors=[
+    ['TIMEOUT',408,'TIMEOUT'],['NETWORK',undefined,'NETWORK'],['TRANSPORT',502,'NETWORK'],
+    ['RATE_LIMIT',429,'RATE_LIMIT'],['SERVER_ERROR',503,'SERVER'],['HTTP_504',504,'SERVER'],
+    ['STREAM_CLOSED',undefined,'STREAM_CLOSED'],['EMPTY_RESPONSE',undefined,'EMPTY_RESPONSE'],
+    ['RATE_LIMIT',403],['TRANSPORT',401],['NETWORK',400],['AUTH',401],['QUOTA',429],
+    ['UNKNOWN',undefined],['ABORTED',undefined],['INVALID_TOOL_ARGUMENTS',400]
+  ]
+  const operations=['read','read_image','glob','grep','group_status','group_history','group_knowledge',
+    'write','edit','run_code','pwsh','team_send','group_send','group_mention','unknown','mcp__x__read']
+  const runs=Number(process.env.FAULT_REPEATS||1)
+  assert.ok(Number.isInteger(runs)&&runs>=1&&runs<=64)
+  let samples=0,eligible=0
+  for(let k=0;k<runs;k++)for(const [code,status,reason] of errors)for(const [i,op] of operations.entries()){
+    for(const changed of ['none','model','request','missing-tool-result','late-user']){
+      const events=record([],{reason:{kind:'error',error:{code,status,message:'not a trusted signal'}},
+        tools:[...Array.from({length:k},()=>operations[k%7]),op],prefix:!!(k%2)})
+      if(changed==='model')events.find(e=>e.type==='request/header').data.header.config.model='other'
+      if(changed==='request')events.find(e=>e.type==='user/message').data.source.rpcId='wrong'
+      if(changed==='missing-tool-result')events.splice(events.findLastIndex(e=>e.type==='tool/result'),1)
+      if(changed==='late-user')record(events,{message:input('later')})
+      const expected=changed==='none'&&i<7?reason:undefined
+      const receipt=proof(events)
+      assert.equal(receipt?.reason,expected,JSON.stringify({code,status,op,changed,k}))
+      if(expected){
+        assert.equal(receipt.tools,k+1)
+        eligible++
+      }
+      samples++
+    }
+  }
+  t.diagnostic(JSON.stringify({faultChecks:samples,eligible,blocked:samples-eligible}))
+})

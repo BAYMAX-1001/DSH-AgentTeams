@@ -55,8 +55,19 @@ export async function checkDelivery99({api,save,a,lead,host,cookie,home}){
     }
     await until("window[Symbol.for('dsh.agent-teams-local.ui')]?.picker==='ready'")
     await until("document.querySelector('button[aria-label=选择工作区]')?.innerText")
-    await wait(1100)
-    if(await read(button('button','继续')+'!=null'))await click(button('button','继续'))
+    // In a new disposable DSH profile the first-run modal may mount
+    // after the picker. Do not click a similarly named chat action.
+    const notice='document.body.innerText.includes("预览版说明")'
+    const proceed="[...document.querySelectorAll('button')].find(b=>b.clientWidth&&b.innerText.trim()==='继续')"
+    for(let i=0;i<50;i++){
+      if(await read(notice+'&&'+proceed+'!=null')){
+        await click(proceed)
+        await until('!'+notice)
+        console.log('First-run notice confirmed before accessing the team panel')
+        break
+      }
+      await wait(100)
+    }
     await open()
     const session=await read(q('[data-conversation-session]')+'.dataset.conversationSession')
     const {team,bindingId}=await api('sessionInfo',{session})

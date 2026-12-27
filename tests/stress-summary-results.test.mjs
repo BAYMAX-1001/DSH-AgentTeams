@@ -141,8 +141,10 @@ test('the requested channel, source version, named period and original metric mu
 
 // The regular suite exercises the full set of dimensions. The longer run
 // rotates each one over 128 distinct values and two competing receipts.
-if(process.env.AGENTTEAMS_SUMMARY_STRESS==='1')test('extended deterministic receipt matrix',t=>check(t,verdict=>{
-  for(const q of prompts)for(let n=1;n<=128;n++)for(const channel of ['本地','线上','预发环境','测试环境',
+const scale=Number(process.env.AGENTTEAMS_SUMMARY_STRESS||0)
+assert.ok(Number.isInteger(scale)&&scale>=0&&scale<=10)
+if(scale)test('extended deterministic receipt matrix',t=>check(t,verdict=>{
+  for(const q of prompts)for(let n=1;n<=128*scale;n++)for(const channel of ['本地','线上','预发环境','测试环境',
     'iOS','安卓','Excel','CSV','Chrome','Edge','Firefox','Safari'])for(const unit of ['条','笔']){
     const row=(who,v,s=channel,measure=unit)=>s+who+'导出 '+v+' '+measure+'。'
     const a=row('华东',n),b=row('华南',n+1)
@@ -159,9 +161,9 @@ if(process.env.AGENTTEAMS_SUMMARY_STRESS==='1')test('extended deterministic rece
 
 test('long evidence, missing receipts and high fan-in do not convert partial results into success',()=>{
   const q=prompts[0]
-  for(const size of [1,2,8,16,32,63,64,65,128,512]){
+  for(const size of [1,2,8,16,32,63,64,65,128,256,512]){
     const rows=Array.from({length:size},(_,i)=>'渠道'+i+'组导出 '+(i+1)+' 条。')
-    assert.equal(close(q,rows,rows.join('')),size<=64,'member count '+size)
+    assert.equal(close(q,rows,rows.join('')),true,'member count '+size)
     assert.equal(close(q,rows,rows.slice(1).join('')),false)
     assert.equal(close(q,rows,rows.join('')+'渠道0组导出 2 条。'),false)
   }

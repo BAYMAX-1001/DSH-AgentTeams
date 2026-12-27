@@ -16,6 +16,7 @@ const port=39340+Number(lane)*2
 const cases={
   incompatible:'--supplement99 --text-leader',
   cold1000:'--history97 --metrics115 --turns138=1000 --deep142 --cold-samples=30',
+  ...Object.fromEntries([1000,3000,5000,10000].map(n=>['seed'+n,'--history97 --metrics115 --seed-history --turns138='+n+' --deep142 --cold-samples='+(n===10000?30:10)])),
   extend:'host --worker-monitor --extend77',
   search:'--delivery-search',versions:'--delivery99',popups:'--popup97',navigation:'--navigation97',
   effective:'--progress97 --change139',combined:'--progress97 --change135',history100:'--history97 --metrics115 --turns138=100',
@@ -34,7 +35,7 @@ const cases={
   files:'--delivery96',followup:'--supplement99',closure:'--closure99',points:'--points99',nested:'host --nested',
   graph:'--delivery-search --graph94',plain:'--conversation58',deadline:'resume --deadlines',checkpoints:'resume --checkpoints'
 }
-if(names.length===1&&names[0]==='all')names.splice(0,1,...Object.keys(cases))
+if(names.length===1&&names[0]==='all')names.splice(0,1,...Object.keys(cases).filter(k=>!k.startsWith('seed')))
 if(names.some(name=>!Object.hasOwn(cases,name)))throw Error('Unknown case. Available: '+Object.keys(cases).join(', '))
 let fail=0
 for (const name of names) {
@@ -52,7 +53,7 @@ for (const name of names) {
  console.log('Started',name)
  const start=Date.now()
  const before=new Map(existsSync(join(dir,'.sandbox'))?readdirSync(join(dir,'.sandbox')).map(f=>[f,statSync(join(dir,'.sandbox',f)).mtimeMs]):[])
- const r=spawnSync(process.execPath,cmd,{windowsHide:true,encoding:'utf8',maxBuffer:2e7,timeout:900000,cwd:dir,env:{...process.env,DSH_BIN}})
+ const r=spawnSync(process.execPath,cmd,{windowsHide:true,encoding:'utf8',maxBuffer:2e7,timeout:name.startsWith('seed')?3600000:900000,cwd:dir,env:{...process.env,DSH_BIN}})
  const elapsed=(Date.now()-start)/1000
  const log=('node '+cmd.join(' ')+'\nplugin sha256 '+hash.digest('hex')+'\n'+r.stdout+'\n'+r.stderr+'\n'+(r.error?.message||'')+'\nseconds '+elapsed+' exit '+r.status+'\n').replace(/token=[^\s]+/gi,'token=***').replaceAll(process.env.USERPROFILE||process.env.HOME||'!!!!!','<USER>')
  writeFileSync(join(folder,name+'.log'),log)

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture} from './dispatch-fixture.mjs'
 import {observeTeamInput} from '../plugin/group-input.js'
+import {changeTextLimit} from '../plugin/workflow-stage.js'
 
 async function reviewed(t){
   const f=fixture(t)
@@ -149,17 +150,22 @@ test('a continuing check stays with the active phase without treating a separate
 })
 
 test('oversized change clauses are visible, never silently truncated or automatically handed off',async t=>{
-  const {post,read,f}=await reviewed(t)
-  await post('large','订单号换为'+'新编号'.repeat(220))
+  const {post,read,f,move}=await reviewed(t)
+  await post('large','订单号换为'.padEnd(changeTextLimit+1,'新'))
   const w=await read()
-  assert.equal(w.turns.length,1)
+  assert.equal(w.turns?.length||0,0)
   assert.equal(w.focus.accepted,false)
   assert.deepEqual(w.focus.changes,[])
-  assert.match(w.focus.notice,/超过 600 字.*未登记/)
+  assert.match(w.focus.notice,new RegExp('超过 '+changeTextLimit+' 字.*未登记'))
   assert.match(f.room.group.workflow.focus.hint('main','变更','u:large'),/不要自行派单/)
   await post('small','订单号换为新编号')
   const next=await read()
   assert.equal(next.focus.notice,'')
   assert.equal(next.focus.changes.length,1)
+  await assert.rejects(move('acceptStep'),/未确认/)
+  const q=(await f.room.sessionInfo('main')).requirementChoices[0]
+  await f.room.group.workflow.act({...q.targets[0],op:'resolveRequirement',source:q.source,decision:'keep',confirmed:true,
+    session:'main',team:f.team,bindingId:f.room.workspace.route('main').bindingId})
+  await move('acceptStep')
   assert.equal(f.calls.length,1)
 })

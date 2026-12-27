@@ -148,7 +148,9 @@ function useRoom(sid){
     if(!sid)return
     const st=streamFor(sid)
     st.listeners.add(setView);setView(st.view)
-    if(!st.last||Date.now()-st.last>3000)refresh(sid)
+    // Prepending history mounts many action slots at once. Reuse the
+    // current room snapshot while navigating. Normal polling stays live.
+    if(!st.last||Date.now()-st.last>3000&&!st.display43?.jump?.pending)refresh(sid)
     return ()=>{
       st.listeners.delete(setView)
       if(!st.listeners.size){clearTimeout(st.timer);clearTimeout(st.nativeTimer);st.controller?.abort();streams.delete(sid)}

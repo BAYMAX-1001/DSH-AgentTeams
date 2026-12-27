@@ -3,7 +3,7 @@ import {writeFile} from 'node:fs/promises'
 import {setTimeout as wait} from 'node:timers/promises'
 
 // Force an actual DSH history page boundary, not a hidden DOM node.
-export async function checkHistory97({api,send,click,read,until,session,child,lead,from}){
+export async function checkHistory97({api,send,click,read,until,session,child,lead,from,seed}){
   const post=(text,i)=>api('sessionPost',{session,bindingId:child.bindingId,team:child.team,target:lead,text,requestId:'history97-'+i})
   const room=()=>api('sessionInfo',{session})
   const shot=async name=>{
@@ -27,7 +27,10 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   const run=first.projects.find(p=>p.anchor===prompt.key)?.run
   assert.ok(run)
   const volume=Number(process.argv.find(arg=>arg.startsWith('--turns138='))?.split('=')[1]||0)
-  assert.ok([0,100,500,1000].includes(volume))
+  assert.ok([0,100,500,1000,3000,5000,10000].includes(volume))
+  const seeded=process.argv.includes('--seed-history')
+  assert.ok(!seeded||volume>0)
+  const focusDeadline=volume>=3000?120000:12000
   const newer=await api('sessionPost',{session,bindingId:child.bindingId,team:child.team,
     target:first.projects.find(p=>p.run===run).member,text:'核对后续任务的交付清单',requestId:'history97-newer',
     ...volume&&{file:{name:'历史清单.md',data:Buffer.from('留存旧订单的验收清单').toString('base64')}}})
@@ -49,9 +52,9 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   // At scale, wait for the local provider instead of serializing the whole
   // growing session several times a turn. Also check the host every 25 turns.
   const replies=data=>data.group.filter(m=>m.key.startsWith('a:')).length
-  const mock=volume>=500?(await import('./mock.mjs')).mock:null
+  const mock=!seeded&&volume>=500?(await import('./mock.mjs')).mock:null
   const initial=replies(await room())
-  for(let i=1;i<=turns;i++){
+  for(let i=1;i<=(seeded?1:turns);i++){
     const before=mock?initial+i-1:replies(await room())
     const ready=Promise.withResolvers()
     const handle=(req,res)=>res.once('finish',()=>ready.resolve())
@@ -61,7 +64,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
       await Promise.race([ready.promise,wait(5000,null,{ref:false})])
       mock.removeListener('request',handle)
       await wait(55)
-      if(i%25)continue
+      if(i%25&&i!==turns)continue
       console.log('Submitted',i,'turns')
     }
     let replied=false
@@ -73,6 +76,20 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   }
   const sid=q('[data-conversation-session]')+'?.dataset.conversationSession'
   const sessionRow=id=>q('[data-row-key="session:'+id+'"]')
+  if(seeded){
+    await wait(400)
+    await seed(turns)
+    const replay=await room()
+    const questions=replay.group.filter(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('份验收资料，不需要再委派'))
+    assert.equal(questions.length,turns)
+    assert.equal(new Set(questions.map(m=>m.key)).size,turns)
+    assert.equal(replies(replay),initial+turns)
+    assert.ok(replay.group.some(m=>m.run===newer.run&&m.media?.some(f=>f.name==='历史清单.md')))
+    console.log('DSH replay verified',turns,'turns (1 live +',turns-1,'seeded), historical attachment present')
+    await until(sessionRow(from)+'?.clientWidth>0')
+    if(await read(sid+'==='+JSON.stringify(from)))await click(sessionRow(session))
+    await until(sid+'==='+JSON.stringify(session))
+  }
   await click(sessionRow(from))
   await until(sid+'==='+JSON.stringify(from))
   await send('Page.reload',{})
@@ -103,6 +120,105 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   const pick="[...document.querySelectorAll('.at35-entry')].find(e=>e.innerText.includes('核对订单导出'))"
   await click(pick)
   await shot('attempt')
+  if(seeded&&volume>1500){
+    const windowFor=key=>q('[data-history-state="window"][data-history-key="'+key+'"]')
+    const win=windowFor(prompt.key),close=q('.at75-return'),choice=q('select[aria-label=筛选问题]')
+    const shown=win+'?.querySelector(".at142-text")'
+    const exact=async()=>{
+      await until(shown+'?.innerText.includes("ASK41-B")')
+      assert.equal(await read(original+'==null'),true)
+      assert.equal(await read(active+'.dataset.at97View'),'overview')
+      assert.ok(await read(win+'.textContent.includes("SUMMARY41-B")'))
+      assert.ok(!await read(win+'.textContent.includes("第 1 份验收资料")'))
+    }
+    await exact()
+    await click(win+'.querySelector("summary")')
+    await until(win+'.innerText.includes("SUMMARY41-B")')
+    await shot('round')
+    const more=win+'.querySelector(".at18-more")'
+    await click(more)
+    await until(more+'.getAttribute("aria-expanded")==="true"&&document.querySelector(".at18-menu [role=menuitem]")!=null')
+    for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await until(more+'.getAttribute("aria-expanded")==="false"&&!document.querySelector(".at18-menu")')
+    await click(close)
+    await until(win+'==null')
+    await wait(200)
+    assert.ok(Math.abs(await read(bottom)-prev)<100,'restored position')
+    const targets=(await room()).group.filter(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('份验收资料，不需要再委派')).slice(0,100)
+    const rounds=Number(process.argv.find(arg=>arg.startsWith('--cold-samples='))?.split('=')[1]||3)
+    for(const cold of [true,false]){
+      const times=[]
+      for(let i=0;i<(cold?rounds:60);i++){
+        if(cold){
+          await send('Page.reload',{})
+          await wait(1200)
+          await until(sid+'==='+JSON.stringify(session))
+          await until(choice+'?.options.length>='+volume)
+          await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+        }
+        const item=targets[(i*17)%100],id=JSON.stringify(item.key),selector=windowFor(item.key)
+        const ms=await read('(async()=>{const el='+choice+';const t=performance.now();el.value='+id+';el.dispatchEvent(new Event("change",{bubbles:true}));'+
+          'while(performance.now()-t<10000){await new Promise(ok=>requestAnimationFrame(ok));const w='+selector+';'+
+          'if(w?.clientHeight>0&&el.value==='+id+'&&w.innerText.includes('+JSON.stringify(item.text.trim())+'))return Math.round(performance.now()-t)}return -1})()')
+        assert.ok(ms>=0,'missing exact record '+i)
+        times.push(ms)
+        if(!i)await shot(cold?'cold':'warm')
+        assert.ok(await read(original+'==null&&document.querySelectorAll(".at18-native").length<500'))
+        await read(close+'.click()')
+        await until(choice+'.value===""')
+      }
+      times.sort((a,b)=>a-b)
+      console.log(cold?'Cold window ms':'Warm window ms',JSON.stringify({turns:volume,n:times.length,median:times[Math.floor(times.length/2)],p95:times[Math.ceil(times.length*.95)-1],max:times.at(-1)}))
+    }
+    await click(sessionRow(from))
+    await until(sid+'==='+JSON.stringify(from))
+    await wait(650)
+    if(!await read(tab('overview')+'?.clientWidth>0'))await click(q('button[aria-label=团队面板]'))
+    await until(tab('overview')+'?.clientWidth>0')
+    await click(tab('overview'))
+    if(!await read(q('.at35-history.at9-action')+'!=null'))await click(q('.at35-history'))
+    await until(pick+'?.clientWidth>0')
+    await click(pick)
+    await until(sid+'==='+JSON.stringify(session))
+    await exact()
+    await until(pick+'?.clientWidth>0')
+    await click(pick+".parentElement.querySelector('.at97-view-progress')")
+    await until(q('.at50-node[data-call-run="'+run+'"]')+'?.clientWidth>0')
+    const boundary=q('.at50-node[data-call-run="'+run+'"]')+".closest('.at19-chain').querySelector('button[data-boundary]')"
+    await read(boundary+".dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))")
+    const menu=label=>"[...document.querySelectorAll('.at75-popup .at75-choice')].find(b=>b.innerText.trim()==="+JSON.stringify(label)+")"
+    await until(menu('定位主会话')+'?.clientWidth>0')
+    await click(menu('定位主会话'))
+    await click(menu('定位交付结果'))
+    await until(q('.at142-body .at142-text')+'?.innerText.includes("RESULT41-B")')
+    assert.equal(await read(active+'.dataset.at97View'),'calls')
+    await shot('delivery')
+    await click(close)
+    await until(q('.at142-body')+'==null')
+    await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+    const changeTimes={qa:[],plan:[]}
+    for(let i=0;i<30;i++){
+      for(const mode of ['qa','plan']){
+        const control=q('.at10-space [data-progress-mode="'+mode+'"]')
+        await until(control+'?.clientWidth>0&&!'+control+'.disabled')
+        const elapsed=await read('(async()=>{const el='+control+';if(el.getAttribute("aria-pressed")==="true")return null;'+
+          'const t=performance.now();el.click();while(performance.now()-t<10000){await new Promise(ok=>requestAnimationFrame(ok));'+
+          'const next='+control+';if(next?.getAttribute("aria-pressed")==="true"&&!next.disabled)return Math.round(performance.now()-t)}return -1})()')
+        if(elapsed===null)continue
+        assert.ok(elapsed>=0,'late mode switch '+mode)
+        changeTimes[mode].push(elapsed)
+      }
+    }
+    for(const [mode,times] of Object.entries(changeTimes)){
+      assert.ok(times.length>=29)
+      times.sort((a,b)=>a-b)
+      console.log('Mode switch ms',JSON.stringify({mode,turns:volume,n:times.length,median:times[Math.floor(times.length/2)],p95:times[Math.ceil(times.length*.95)-1],max:times.at(-1)}))
+    }
+    await wait(1800)
+    assert.equal((await room()).dispatchPolicy.progress,'plan')
+    console.log('Exact history window verified: task, summary, menu, Escape, cross-session, delivery, draft and return')
+    return
+  }
   await until(original+'!=null')
   await until("!!document.querySelector('[data-conversation-content] [data-at43c-focus]:not(.at75-linked)')")
   assert.equal(await read(active+'.dataset.at97View'),'overview')
@@ -128,6 +244,16 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await until(choice+".value==="+JSON.stringify(prompt.key))
   await until(original+"?.closest('[data-chat-flow-kind]')?.clientHeight>0")
   await shot('filtered')
+  if(seeded&&volume>=500){
+    const more=original+"?.querySelector('.at18-more')"
+    await until(more+"?.getAttribute('aria-expanded')==='false'")
+    await read(more+'.click()')
+    await until(more+"?.getAttribute('aria-expanded')==='true'&&document.querySelector('.at18-menu [role=menuitem]')!=null")
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+    await until(more+"?.getAttribute('aria-expanded')==='false'&&!document.querySelector('.at18-menu')")
+    console.log('Historical native message menu opens on first activation and restores after Escape')
+  }
   await click(close)
   await until(choice+".value===''")
   if(volume&&process.argv.includes('--deep142')){
@@ -140,7 +266,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     const count=Number(process.argv.find(arg=>arg.startsWith('--cold-samples='))?.split('=')[1]||0)
     if(count){
       assert.ok(Number.isInteger(count)&&count>0&&count<=100)
-      const elapsed=[]
+      const elapsed=[],firstContent=[]
       for(let n=0;n<count;n++){
         const item=targets[(n*13)%30],id=JSON.stringify(item.key)
         const focus=q('.at18-native[data-group-message="'+item.key+'"]')+"?.closest('[data-chat-flow-kind]')?.querySelector('[data-at43c-focus]')"
@@ -154,7 +280,9 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
         const measured=await read('(async()=>{const frame=()=>new Promise(ok=>requestAnimationFrame(ok));'+
           'const el='+choice+';el.value='+id+';if(el.value!=='+id+')return "option";'+
           'const start=performance.now();el.dispatchEvent(new Event("change",{bubbles:true}));'+
-          'let last,seen=0;while(performance.now()-start<12000){await frame();const f='+focus+';if(!f?.clientHeight)continue;'+
+          'let last,seen=0;window.__firstContent=null;while(performance.now()-start<'+focusDeadline+'){await frame();'+
+          'const r0='+q('[data-history-state=loading]')+';if(r0?.dataset.historyKey==='+id+'&&r0.clientHeight>0&&r0.innerText.includes('+JSON.stringify(item.text.trim())+'))window.__firstContent??=Math.round(performance.now()-start);'+
+          'const f='+focus+';if(!f?.clientHeight)continue;'+
           'const r=f.getBoundingClientRect(),p='+pos+'.getBoundingClientRect();seen++;last=[r.top,r.bottom,p.top,p.bottom];'+
           'if(r.top<p.bottom&&r.bottom>p.top&&'+choice+'.value==='+id+')return Math.round(performance.now()-start)}'+
           'return {last,seen,value:el.value,id:'+id+',slots:document.querySelectorAll("[data-at43c-focus]").length}})()')
@@ -168,12 +296,15 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
         assert.equal(typeof measured,'number','cold lookup '+(n+1)+' '+JSON.stringify(measured))
         console.log('Cold history sample',n+1,measured)
         elapsed.push(measured)
+        firstContent.push(await read('window.__firstContent')??measured)
         assert.ok(await read(focus+'?.textContent.includes('+JSON.stringify(item.text.slice(-16))+')'))
         await read(q('.at75-return')+'.click()')
         await until(choice+".value===''")
         await read('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
       }
       elapsed.sort((a,b)=>a-b)
+      firstContent.sort((a,b)=>a-b)
+      console.log('Cold first visible text ms',JSON.stringify({turns:volume,n:count,median:firstContent[Math.floor(count/2)],p95:firstContent[Math.ceil(count*.95)-1],max:firstContent.at(-1)}))
       console.log('Cold early-history focus in ms',JSON.stringify({turns:volume,n:count,median:elapsed[Math.floor(count/2)],p95:elapsed[Math.ceil(count*.95)-1],max:elapsed.at(-1)}))
     }
     const elapsed=[]

@@ -26,7 +26,7 @@ const check=resolve(root,'tests/check-delivery99.mjs')
 const template=readFileSync(check,'utf8')
 const cutoff=template.indexOf("    const job=await api")
 assert.ok(cutoff>0)
-writeFileSync(check,template.slice(0,cutoff).replace("await save({kind:'team'", "await save({...(await api('list')).profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})\n  await save({kind:'team'").replace('await wait(1100)',"await wait(3250)") +
+writeFileSync(check,template.slice(0,cutoff).replace("await save({kind:'team'", "await save({...(await api('list')).profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})\n  await save({kind:'team'") +
   '    const documents='+JSON.stringify(documents)+'\n'+
   '    await ('+checkFiles.toString()+')({documents,api,session,q,read,click,wait,button,send,until,shot})\n  })\n}\n')
 const run=spawnSync(process.execPath,['tests/integration.mjs','--delivery99',...process.argv.slice(2).filter(flag=>flag==='--screenshots')],{

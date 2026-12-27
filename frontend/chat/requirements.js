@@ -6,6 +6,26 @@ function FlowRecord75({sid,data,record,preview,actions}){
     return ()=>clearTimeout(timer)
   },[preview])
   const message=messageText(record)
+  if(preview.windowed||preview.loading){
+    const index=teamRounds37(data),round=index.owners.get(record.key)
+    const related=round?[round.prompt,...(round.answers58||[]),...(index.feeds.get(round.anchor)?.items||[])]:[]
+    const seen=new Set([record.key]),others=[]
+    for(const m of related){
+      if(!m||m.deleted||seen.has(m.key)||index.messages.get(m.key)!==m||index.owners.get(m.key)!==round)continue
+      seen.add(m.key)
+      others.push(m)
+    }
+    others.sort((a,b)=>a.time-b.time)
+    const content=m=>h('div',{className:'at142-text',key:m.key},
+      box('at9-subtle',m.name|| (m.mine?'我':'团队成员'),m.time?' · '+format(m.time):''),
+      box('at9-plain',messageText(m)),m.media?.length?h(DeliveryFiles,{sid,data,item:m}):null)
+    return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
+      'data-history-state':preview.loading?'loading':'window'},
+      box('at9-row',h('strong',null,preview.loading?'正在定位原位置 · 历史原文':'历史原文 · 单轮查看'),
+        !preview.loading&&h(GroupMenu,{sid,data,native:true,item:record}),actions),
+      h('div',{className:'at142-body'},content(record),
+        !preview.loading&&others.length>0&&h('details',null,h('summary',null,'本轮其他消息 · '+others.length),others.map(content))))
+  }
   return h('section',{className:'at75-linked',
     'data-group-message':record.key,'data-at43c-focus':marked?'':undefined},
     box('at9-row',h('strong',null,preview.sidebar?'侧栏计划记录':'原消息未加载 · 群聊记录'),

@@ -93,17 +93,20 @@ for(const [i,text] of limits.entries()){
   })
 }
 
-test('parallel recoveries and 64 attempted tool starts spend one grant, including after reboot',async t=>{
+const releaseDepth=Number(process.env.AUTH_HISTORY_DEPTH||4)
+const competing=Number(process.env.AUTH_PRESSURE||64)
+assert.ok([4,5].includes(releaseDepth)&&Number.isSafeInteger(competing)&&competing>=2&&competing<=4096)
+test('parallel recoveries and '+competing+' attempted tool starts spend one grant, including after reboot',async t=>{
   const f=fixture(t)
   await finish(f,await begin(f))
-  await Promise.all(Array.from({length:32},()=>f.room.group.workflow.recover()))
+  await Promise.all(Array.from({length:Math.ceil(competing/2)},()=>f.room.group.workflow.recover()))
   await f.pending(2)
   const call=f.calls[1]
   const probe=()=>f.hooks.guard({agent:member(call),name:'deploy',arguments:{environment:'production'}})
   installPolicy(f.ctx,f.db,f.flow.health)
-  const checks=await Promise.all(Array.from({length:64},()=>Promise.resolve().then(probe)))
+  const checks=await Promise.all(Array.from({length:competing},()=>Promise.resolve().then(probe)))
   assert.equal(checks.filter(r=>!r).length,1)
-  assert.equal(checks.filter(r=>/不要重复发布/u.test(r)).length,63)
+  assert.equal(checks.filter(r=>/不要重复发布/u.test(r)).length,competing-1)
   assert.equal(countIssues(f),1)
   await f.restart()
   assert.ok(guard(f,call))
@@ -333,7 +336,7 @@ test('restoring the original production target cannot discard a prerequisite ver
   assert.match(w.tasks[1].reason,/测试|通过/)
 })
 
-test('four-message release histories retain exactly the expected destination set',t=>{
+test(releaseDepth+'-message release histories retain exactly the expected destination set',t=>{
   // Reference model deliberately uses set operations, not publication flags,
   // message parsing or policy internals. Check all schedules, not a random seed.
   const removeProduction=prior=>prior.filter(x=>x!=='production')
@@ -349,7 +352,7 @@ test('four-message release histories retain exactly the expected destination set
   ].map(([line,next])=>({line,next,order:operationOrder(line)}))
   let histories=0
   const walk=(turns,history,allowed)=>{
-    if(turns.length<4){
+    if(turns.length<releaseDepth){
       for(const {line,next,order} of messages){
         walk([...turns,line],order?[...history,order]:history,next(allowed))
       }
@@ -363,6 +366,6 @@ test('four-message release histories retain exactly the expected destination set
     histories++
   }
   walk([],[],[])
-  assert.equal(histories,14641)
+  assert.equal(histories,messages.length**releaseDepth)
   t.diagnostic(histories+' histories × 4 destinations = '+(histories*targets.length)+' scope decisions')
 })

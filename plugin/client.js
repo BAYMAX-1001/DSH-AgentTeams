@@ -3212,6 +3212,9 @@ window.__ModuleLoader__.load({
       .at75-linked .at9-ell{max-width:9em}
       .at75-linked summary{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
       .at75-back .at75-return{margin-inline-start:auto}
+      .at142-history .at142-body{max-height:30vh;overflow:auto;overscroll-behavior:contain}
+      .at142-history .at142-text{padding:6px 8px;background:var(--at9-bg);border-radius:6px;margin:4px 0;overflow-wrap:anywhere}
+      .at142-history summary{padding:5px 0;font-weight:600}
       .at9.at55-leader{flex:1 0 100%;min-width:0;width:100%;box-sizing:border-box;margin:6px 0 3px;font:400 13px/1.6 system-ui;text-align:left;color:light-dark(#526068,#bdc8ca)}
       .at55-leader>summary{display:flex;align-items:center;gap:10px;max-width:100%;width:fit-content;cursor:pointer;list-style:none;border-radius:6px;padding:2px 4px}
       .at55-leader>summary::-webkit-details-marker{display:none}
@@ -4507,7 +4510,9 @@ window.__ModuleLoader__.load({
           if(!sid)return
           const st=streamFor(sid)
           st.listeners.add(setView);setView(st.view)
-          if(!st.last||Date.now()-st.last>3000)refresh(sid)
+          // Prepending history mounts many action slots at once. Reuse the
+          // current room snapshot while navigating. Normal polling stays live.
+          if(!st.last||Date.now()-st.last>3000&&!st.display43?.jump?.pending)refresh(sid)
           return ()=>{
             st.listeners.delete(setView)
             if(!st.listeners.size){clearTimeout(st.timer);clearTimeout(st.nativeTimer);st.controller?.abort();streams.delete(sid)}
@@ -4987,9 +4992,9 @@ window.__ModuleLoader__.load({
         if(scope43(sid,data)&&scope43(sid,live)===scope43(sid,data)&&ctx.sessions.binding(sid)&&
            (!right||right.mounted.getSnapshot()===sid))return live
       }
-      function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
+      function GroupMenu({sid,data,item,native=false,relayOnly=false,edition,initialMenu=false}){
         const [files,include]=useState([])
-        const [view,set]=useState(''),[error,report]=useState(''),[value,edit]=useState(''),[busy,wait]=useState(false)
+        const [view,set]=useState(initialMenu?'menu':''),[error,report]=useState(''),[value,edit]=useState(''),[busy,wait]=useState(false)
         const [recipient,choose]=useState('')
         const button=useRef(null),popup=useRef(null),lock=useRef(false),req=useRef(null)
         const [showFlow,pinFlow]=useState(false),submenu=useRef(null)
@@ -5089,7 +5094,11 @@ window.__ModuleLoader__.load({
           return ()=>{settling.forEach(id=>win.clearTimeout(id));doc.removeEventListener('pointerdown',away,true);doc.removeEventListener('keydown',escape,true)
             win.removeEventListener('resize',place);doc.removeEventListener('scroll',place,true)}
         },[view,error,showFlow])
-        useEffect(()=>{close()},[sid,scope,item.key,item.version])
+        const initial=useRef(initialMenu)
+        useEffect(()=>{
+          if(initial.current){initial.current=false;focus();return}
+          close()
+        },[sid,scope,item.key,item.version])
         if(item.deleted)return null
         const line=(op,label,click,danger)=>h('button',{key:op,type:'button',className:'at18-choice at18-'+op+(danger?' danger':''),
           role:'menuitem',disabled:busy,onClick:click},label)
@@ -7623,11 +7632,11 @@ window.__ModuleLoader__.load({
           finally{lock.current=false;wait(false)}
         }
         return h('div',{role:'status',className:'at9 at62-follow at134-decision at135-choice','data-attention':true},
-          h('strong',null,(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
-          span('at9-plain',q.excerpt),
-          ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
+          h('strong',null,q.failure||(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
+          !!q.excerpt&&span('at9-plain',q.excerpt),
+          ...q.targets.filter(t=>!q.failure||!t.expired).map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
             disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
-            t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
+            q.failure?'重试登记到「'+t.goal+'」· '+t.stage:t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
           btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy),
           error&&span('at9-error',error))
       }
@@ -7639,6 +7648,7 @@ window.__ModuleLoader__.load({
           return scope43(sid,known)?sid:false
         }),[row,setRow]=useState(null),slot=useRef(null)
         const {data}=useRoom(group===sid?sid:null)
+        const [opened,open]=useState(null)
         useEffect(()=>{
           // Existing team slots already subscribe to the session stream. Avoid
           // asking for the same identity once for each prepended history row.
@@ -7701,10 +7711,17 @@ window.__ModuleLoader__.load({
         const index=ready&&scope43(sid,data)?teamRounds37(data):null
         const origin=index?.owners.get(key)?.prompt
         const showFeed=!index||index.feeds.has(key)||index.plans.has(key)||item.followup||index.rounds.get(key)?.dispatch58
+        // Plain historical messages need only an accessible trigger until the
+        // first click. Mount the full editor, menu and positioning effects then.
+        const lazy=ready&&index&&!item.edited&&!item.deleted&&!item.run&&!item.pin&&!item.emoji&&!item.solved&&
+          data.group.length>=500&&opened!==key
         return h('span',{ref:slot,className:'at9 at18-native','data-group-message':key},
           !mine&&origin&&!origin.deleted&&!item.deleted&&!item.replyTo&&h('button',{type:'button',className:'at9-link at43c-ref',
             title:roundExcerpt37(origin.text),onClick:()=>locate43(sid,data,origin.key)},'定位原问题'),
-          ready&&!item.edited&&!item.deleted&&h(GroupMenu,{sid,data,item,native:true}),
+          ready&&!item.edited&&!item.deleted&&(lazy?h('span',{className:'at9 at18-tools'},
+            h('button',{type:'button',className:'at18-more',title:'更多操作','aria-label':(item.mine?'我':item.name)+' 的消息操作',
+              'aria-haspopup':'menu','aria-expanded':false,onClick:()=>open(key)},'•••')):
+            h(GroupMenu,{sid,data,item,native:true,initialMenu:opened===key})),
           ready&&createPortal(h(React.Fragment,null,
             item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
@@ -8635,7 +8652,7 @@ window.__ModuleLoader__.load({
         const round=index.owners.get(key)
         if(view.flowHost){
           hoverFlowMessage(sid,data,view.hoverRun,false)
-          const previous=view.jump?.pending&&view.flowBack
+          const previous=(view.jump?.pending||view.flowPreview?.windowed)&&view.flowBack
           if(previous)restoreFold97(view,previous)
           view.flowBack=previous?{...previous,anchor:round?.anchor,fold:view.folds.get(round?.anchor)}:rememberFlow75(view,round?.anchor)
         }
@@ -8671,7 +8688,9 @@ window.__ModuleLoader__.load({
         const loading=live=>{
           if(!view.flowPreview?.loading)change43(sid,live,{flowPreview:{key,loading:true}})
         }
-        const deadline=Date.now()+20000
+        // A single native loadThrough can span thousands of turns. Keep the
+        // original deadline for ordinary rooms and always allow cancellation.
+        const deadline=Date.now()+Math.min(120000,Math.max(20000,data.group.length*6))
         const loadPage=(live,item,immediate)=>{
           const binding=ctx.sessions.binding(sid)
           if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
@@ -8683,6 +8702,20 @@ window.__ModuleLoader__.load({
           let read=historyReads142.get(view)
           if(read?.session!==session||read.deadline<=Date.now())read=null
           if(!read&&(!state.hasMore||known&&first!=null&&seq>=first))return false
+          // loadThrough mounts every intervening turn, including its native
+          // action slots. A deep read can stall the renderer for minutes. Keep
+          // the actual record and its verified replies in a bounded chat window.
+          const index=teamRounds37(live)
+          if(!read&&state.hasMore&&index.rounds.size>1500){
+            const owner=index.owners.get(key)
+            const far=known&&Number.isSafeInteger(first)?first-seq>9600:
+              owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-1200
+            if(far){
+              sample(true)
+              change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
+              return true
+            }
+          }
           // Fetch on the first frame only when the host confirms the target
           // predates the visible page. Other targets may still be mounting.
           if(!read&&immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
@@ -8945,8 +8978,8 @@ window.__ModuleLoader__.load({
           parts.timeline=false
           reset()
         }}
-        const relevant=el=>el.nodeType===1&&(el.matches(selector+', [data-group-message], [data-at43c-anchor]')||
-          el.querySelector(selector+', [data-group-message], [data-at43c-anchor]'))
+        const markers=selector+', [data-group-message], [data-at43c-anchor], [data-at58-anchor]'
+        const relevant=el=>el.nodeType===1&&(el.matches(markers)||el.querySelector(markers))
         const observer=new MutationObserver(events=>{
           if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync(true,data,only,original)
         })
@@ -8958,7 +8991,7 @@ window.__ModuleLoader__.load({
           mark(merged,new Set(),'data-at58-merged')
         }
         observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
-          'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-group-message','data-conversation-session']})
+          'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
         reset.update=(nextData,nextOnly,nextOriginal)=>{
           if(flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
         }
@@ -9707,6 +9740,26 @@ window.__ModuleLoader__.load({
           return ()=>clearTimeout(timer)
         },[preview])
         const message=messageText(record)
+        if(preview.windowed||preview.loading){
+          const index=teamRounds37(data),round=index.owners.get(record.key)
+          const related=round?[round.prompt,...(round.answers58||[]),...(index.feeds.get(round.anchor)?.items||[])]:[]
+          const seen=new Set([record.key]),others=[]
+          for(const m of related){
+            if(!m||m.deleted||seen.has(m.key)||index.messages.get(m.key)!==m||index.owners.get(m.key)!==round)continue
+            seen.add(m.key)
+            others.push(m)
+          }
+          others.sort((a,b)=>a.time-b.time)
+          const content=m=>h('div',{className:'at142-text',key:m.key},
+            box('at9-subtle',m.name|| (m.mine?'我':'团队成员'),m.time?' · '+format(m.time):''),
+            box('at9-plain',messageText(m)),m.media?.length?h(DeliveryFiles,{sid,data,item:m}):null)
+          return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
+            'data-history-state':preview.loading?'loading':'window'},
+            box('at9-row',h('strong',null,preview.loading?'正在定位原位置 · 历史原文':'历史原文 · 单轮查看'),
+              !preview.loading&&h(GroupMenu,{sid,data,native:true,item:record}),actions),
+            h('div',{className:'at142-body'},content(record),
+              !preview.loading&&others.length>0&&h('details',null,h('summary',null,'本轮其他消息 · '+others.length),others.map(content))))
+        }
         return h('section',{className:'at75-linked',
           'data-group-message':record.key,'data-at43c-focus':marked?'':undefined},
           box('at9-row',h('strong',null,preview.sidebar?'侧栏计划记录':'原消息未加载 · 群聊记录'),
@@ -9853,7 +9906,7 @@ window.__ModuleLoader__.load({
         const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
         const loading=preview?.loading
         const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
-          record&&!record.deleted&&!preview.loading&&!preview.sidebar&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
+          record&&!record.deleted&&!preview.loading&&!preview.sidebar&&!preview.windowed&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
           view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
           h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
             onClick:()=>loading&&view.flowBack?returnFlow75(sid,data):change43(sid,data,{flowBack:null,flowNote:null,flowPreview:null,jump:null})},'×'))
@@ -9869,7 +9922,9 @@ window.__ModuleLoader__.load({
         },[sid,root,view])
         onLayout(()=>{
           const host=root.current?.closest('[data-conversation-content]')
-          if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
+          // Slot registration and the first room snapshot race on reload. Watch
+          // even an empty timeline so later native action slots are reconciled.
+          if(view&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
             try{
               const stop=watchFilter43(host,sid,data,only,original,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))
               view.filterWatch=stop
@@ -9893,13 +9948,14 @@ window.__ModuleLoader__.load({
           if(chat)return watchGroupRows(host,sid,chat,render)
         },[sid,root])
         // A new conversation has no header. Never fall back to a separate row above the composer.
-        const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round,only})
+        const selected=preview?.windowed&&record&&!record.deleted&&index.rounds.get(preview.filter)
+        const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round:selected||round,only:selected?.anchor||only})
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
           view&&stepReminder(sid,data),
           view&&!only&&standaloneStages101(sid,data,index),
           navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
-            record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
+            record&&!record.deleted&&(!preview.loading||index.rounds.size>400)?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
               h(React.Fragment,null,span('at9-ell',loading?'正在查找历史消息…'+
                 (record&&!record.deleted&&record.text?'「'+roundExcerpt37(record.text)+'」':''):
                 preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),
@@ -9916,6 +9972,7 @@ window.__ModuleLoader__.load({
       function parallel86(sid,data,index,only){
         const active=[]
         for(const r of index.rounds.values()){
+          if(!r.projects.length&&!index.plans.has(r.anchor))continue
           if(r.parent62||r.prompt.deleted||index.owners.get(r.prompt.key)!==r)continue
           const jobs=r.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&
             !['replaced','stopped'].includes(p.receipt?.state))
@@ -10084,7 +10141,7 @@ window.__ModuleLoader__.load({
           const host=root.current?.closest('[data-conversation-content]')
           const source=binding?.eventSource,session=binding?.session
           if(!source?.subscribe||!source.getSnapshot||host?.dataset.conversationSession!==sid)return
-          const timeline=leaderTimeline55(),seats=new Map()
+          const timeline=leaderTimeline55(),seats=new Map(),receipts=new Map()
           const selector='.at18-native[data-group-message^="u:"],.at41-reply[data-at43c-anchor]'
           let pending,approval
           const draw=()=>{
@@ -10095,10 +10152,6 @@ window.__ModuleLoader__.load({
                   approval:!!approval&&item.end==null&&!item.pending&&
                     (!approval.callId||item.calls.has(approval.callId))})
               }
-              if(only)for(const [key,seat] of seats){
-                const item=timeline.finished.get(key)
-                if(item)add(item,seat)
-              }
               const active=timeline.current
               if(active){
                 const seat=seats.get(active.receipt?'receipt:'+active.turn:active.anchor)
@@ -10107,16 +10160,22 @@ window.__ModuleLoader__.load({
                 add({pending:true,log:[{time:pending.time,label:'已提交'}],start:pending.time,label:'已提交'})
               }
             }
-            show({binding,rows})
+            show({binding,rows,seats,receipts,finished:timeline.finished})
           }
           const scan=()=>{
-            seats.clear()
+            seats.clear();receipts.clear()
             for(const slot of host.querySelectorAll(selector)){
               if(slot.closest('[data-conversation-content]')!==host)continue
               const row=slot.closest('[data-chat-flow-kind]')
               if(!row)continue
               const key=slot.dataset.groupMessage||'receipt:'+row.dataset.chatTurn
-              if(!seats.has(key))seats.set(key,row)
+              if(seats.has(key))continue
+              seats.set(key,row)
+              if(!slot.dataset.groupMessage){
+                const anchor=slot.dataset.at43cAnchor
+                if(!receipts.has(anchor))receipts.set(anchor,[])
+                receipts.get(anchor).push(key)
+              }
             }
             draw()
           }
@@ -10136,9 +10195,16 @@ window.__ModuleLoader__.load({
           const off=source.subscribe(update),offSession=session?.subscribe?.(sync),offApproval=pendingActions55?.subscribe?.(sync)
           timeline.read(source.getSnapshot());sync();scan()
           return ()=>{off?.();offSession?.();offApproval?.();observer.disconnect()}
-        },[sid,binding,root,only])
+        },[sid,binding,root])
         if(lines?.binding!==binding||!lines)return null
-        return lines.rows.map(({item,seat,approval})=>{
+        // Changing the question only selects progress lines. Keep the event
+        // history, mounted rows and subscriptions intact across selections.
+        const rows=[]
+        if(only)for(const key of [only,...lines.receipts.get(only)||[]]){
+          const item=lines.finished.get(key),seat=lines.seats.get(key)
+          if(item&&item.anchor===only&&seat)rows.push({item,seat,approval:false})
+        }
+        return rows.concat(lines.rows).map(({item,seat,approval})=>{
           if(only&&only!==item.anchor||item.anchor&&data.group.some(m=>m.key===item.anchor&&m.deleted))return null
           const key=JSON.stringify([sid,item.turn,item.anchor,item.start])
           const line=h(LeaderLine55,{key,item,approval})
@@ -12154,6 +12220,7 @@ window.__ModuleLoader__.load({
         return lines.join('\n\n')+'\n'
       }
       function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false}){
+        const planCapacity=128
         const plans=data.workflows||[],templates=data.workflowTemplates||[]
         const [open,expand]=useState(false),[basis,choose]=useState(null)
         const [form,edit]=useState(null),[pending,wait]=useState(false)
@@ -12384,7 +12451,7 @@ window.__ModuleLoader__.load({
         const editor=()=>{
           const all=[...form.prior.filter(t=>!t.stageId||t.id===t.stageId),...form.tasks]
           const used=form.prior.length+form.tasks.reduce((count,t)=>count+(t.members?.length||1),0)
-          const invalid=used>16||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
+          const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
           const stale=form.id&&!plans.some(x=>x.id===form.id&&x.version===form.version)
           return box('at26-fields',h('strong',null,form.prior.length?'追加待确认步骤':'编辑计划草案'),
             form.prior.length?box('at9-plain',form.goal):area('本次总目标',form.goal,goal=>change({goal}),2000,2),
@@ -12406,9 +12473,9 @@ window.__ModuleLoader__.load({
               h('details',null,h('summary',null,'模型与授权筛选'+(t.model||t.tools?' · 已设置':'')),
                 input('指定模型名（可选）',t.model,model=>update(t,{model}),240),
                 input('必要工具名，空格分隔（可选）',t.tools,tools=>update(t,{tools}),1600)))),
-            used<16&&claim('＋ 添加步骤',()=>change({tasks:[...form.tasks,blank(all)]}),true),
-            box(used>16?'at9-error':'at9-subtle',new Set(all.map(phaseOf)).size+' 步 · '+used+' / 16 项分工 · 同时最多执行 3 项'),
-            !form.prior.length&&tick('验证或评审明确失败时，允许自动追加一次修复与复审，最多共 16 项。',form.autoRepair,autoRepair=>change({autoRepair})),
+            used<planCapacity&&claim('＋ 添加步骤',()=>change({tasks:[...form.tasks,blank(all)]}),true),
+            box(used>planCapacity?'at9-error':'at9-subtle',new Set(all.map(phaseOf)).size+' 步 · '+used+' / '+planCapacity+' 项分工 · 同时最多执行 3 项'),
+            !form.prior.length&&tick('验证或评审明确失败时，允许自动追加一次修复与复审，最多共 '+planCapacity+' 项。',form.autoRepair,autoRepair=>change({autoRepair})),
             box('at9-subtle','保存后可以继续修改。只有确认后才会派发，原有工具授权和团队审批仍生效。'),
             stale&&box('at9-error','原计划已有更新。请取消后查看最新版本。'),
             box('at9-links',btn('保存草案',save,'at9-primary',pending||invalid||stale||!form.goal.trim()||form.tasks.some(t=>!t.task.trim()||t.kind!=='general'&&!t.acceptance.trim())),
@@ -12797,7 +12864,7 @@ window.__ModuleLoader__.load({
                 ...f.changes.map(c=>h('div',{className:'at9-plain',key:c.seq},'#'+c.seq+' · '+c.from+' · '+format(c.at)+'\n'+
                   [c.note,c.deliverable&&'交付 '+c.deliverable,c.condition&&'核对 '+c.condition].filter(Boolean).join('\n')))),
               impactView(f),
-              editing&&box('at26-fields',area('变更内容与原因',editing.note,v=>set('note',v),600),
+              editing&&box('at26-fields',area('变更内容与原因',editing.note,v=>set('note',v),16000),
                 input('预期交付物（可选）',editing.deliverable,v=>set('deliverable',v),180),
                 area('补充验收条件（可选）',editing.condition,v=>set('condition',v),300,2),
                 box('at9-subtle','保存后需重新验收，后续相关分工按权限获取变更。已派任务不会重跑，可单独提醒执行中的成员。'),
@@ -12955,7 +13022,7 @@ window.__ModuleLoader__.load({
             key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
             sid,data,w,who}),
           !previewing&&stageControl(),
-          w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
+          w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 '+planCapacity+' 项。'),
           started&&h('div',{className:'at9-subtle',role:'status'},started),
           !previewing&&execution(),
           w.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,anchor:w.anchor}),
@@ -12979,7 +13046,7 @@ window.__ModuleLoader__.load({
             ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
               box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),
               box('at9-small',t.versions?.find(v=>v.run===t.run)?.excerpt||t.task)))),
-          data.canPost&&!proposal&&box('at9-links',!w.draft.length&&w.tasks.length<16&&claim('追加步骤',()=>start('append')),
+          data.canPost&&!proposal&&box('at9-links',!w.draft.length&&w.tasks.length<planCapacity&&claim('追加步骤',()=>start('append')),
             !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',()=>act(action('resumePending')),true),
             claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
           w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))
@@ -13414,7 +13481,9 @@ window.__ModuleLoader__.load({
           if(!confirmed||policy===base)return
           // Coalesce rapid changes. Never clear a newer confirmation from an
           // effect scheduled for an older snapshot of this same conversation.
-          const timer=setTimeout(()=>refresh(sid,true),450)
+          // An acknowledged mode switch already carries its version. Let a
+          // burst of successive changes settle before reconciling the full room.
+          const timer=setTimeout(()=>refresh(sid,true),1200)
           return ()=>clearTimeout(timer)
         },[confirmed,sid,base?.version,policy===base])
         const byQuestion=policy?.progress==='qa'
@@ -15157,7 +15226,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.2',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

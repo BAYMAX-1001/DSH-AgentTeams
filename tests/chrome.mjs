@@ -18,13 +18,14 @@ export async function withChrome(test,visible=false){
   const profile=await mkdtemp(join(tmpdir(),'dsh-browser-test-'))
   let child,recv='',seq=0,session,notify
   const pending=new Map()
+  const largeHistory=process.argv.includes('--deep142')&&process.argv.some(v=>/^--turns138=(3000|5000|10000)$/.test(v))
   const close=()=>{
     for(const p of pending.values())p.reject(Error('测试浏览器已退出'))
     pending.clear()
   }
   const send=(method,params={},sid=session)=>new Promise((resolve,reject)=>{
     const id=++seq
-    const timer=setTimeout(()=>{pending.delete(id);reject(Error('浏览器操作超时 · '+method))},method==='Runtime.evaluate'&&process.argv.includes('--deep142')?30000:12000)
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('浏览器操作超时 · '+method))},largeHistory?150000:method==='Runtime.evaluate'&&process.argv.includes('--deep142')?30000:12000)
     pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}})
     child.stdio[3].write(JSON.stringify({id,method,params,sessionId:sid||undefined})+'\0')
   })

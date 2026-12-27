@@ -64,10 +64,19 @@ export class WorkflowRequirements{
   // The source, UTF-16 spans and target IDs are immutable. Do not persist a
   // second copy of the user's words or accept replacement text from a click.
   ask(targets,selection,msg,position,applied=0){
-    const {slices,items}=selection
+    const {slices,items,failure,retry}=selection
     for(const {w,focus,intent} of targets)this.db.sql('INSERT OR IGNORE INTO group_requirement_choices VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       ...scope(w),msg.key,w.id,focus.phase,w.version,this.flow.focus.proposal(w,focus.phase,msg),
-      JSON.stringify({slices,items,...intent?.choices?.length&&{choices:intent.choices}}),position,applied)
+      JSON.stringify({slices,items,failure,retry,...intent?.choices?.length&&{choices:intent.choices}}),position,applied)
+  }
+  // Keep a failed registration out of the handoff transcript. The pending
+  // choice survives restart, is scoped to the affected edges and can only
+  // recover from this exact public message or an explicit dismissal.
+  defer({w,focus},selection,msg,position,failure,retry=false){
+    this.ask([{w,focus}],{slices:[],items:[],...selection,failure,retry},msg,position)
+    this.flow.focus.stage.invalidate(w)
+    this.db.sql('UPDATE group_workflow_focus SET notice=? WHERE workflow=?',failure,w.id)
+    this.db.sql('INSERT INTO group_step_commands VALUES(?,?,?,?,?)',...scope(w),msg.key,failure)
   }
   has(sid,binding,team,source){
     return !!this.db.get('SELECT 1 FROM group_requirement_choices WHERE session=? AND binding=? AND team=? AND source=?',
@@ -85,7 +94,8 @@ export class WorkflowRequirements{
     return digest([row.receipt,row.selection,w.version,current?.revision,change])
   }
   targets(row,w,group){
-    const {choices}=JSON.parse(row.selection)
+    const {choices,failure,retry}=JSON.parse(row.selection)
+    if(failure&&!retry)return []
     if(!choices?.length)return [{}]
     const allowed=new Map(choices)
     return currentItems(this.flow.focus.stage.current(w,row.phase,group))
@@ -115,8 +125,9 @@ export class WorkflowRequirements{
       const w=this.flow.read(row.workflow),m=inputs.get(row.source)
       if(!this.visible(row,w,m))continue
       const t=w.tasks.find(t=>phase(t)===row.phase)
+      const {failure,slices}=JSON.parse(row.selection)
       if(!choices.has(row.source))choices.set(row.source,{source:row.source,applied:row.applied,
-        excerpt:excerptText(stepSource(m).text,JSON.parse(row.selection).slices),targets:[]})
+        ...failure&&{failure},excerpt:excerptText(stepSource(m).text,slices),targets:[]})
       const targets=this.targets(row,w,data.group)
       for(const target of targets.length?targets:[{expired:true}])
         choices.get(row.source).targets.push({id:w.id,version:w.version,phase:row.phase,goal:w.goal,
@@ -149,7 +160,9 @@ export class WorkflowRequirements{
       this.flow.focus.stage.record(w,focus,selection,plan,source,'request',true,prior)
     }
     this.db.sql('DELETE FROM group_requirement_choices WHERE session=? AND binding=? AND team=? AND source=?',...scope(w),source)
-    this.db.sql('INSERT OR IGNORE INTO group_step_commands VALUES(?,?,?,?,?)',...scope(w),source,
+    const {failure}=JSON.parse(row.selection)
+    if(failure)this.db.sql("UPDATE group_workflow_focus SET notice='' WHERE workflow=? AND notice=?",w.id,failure)
+    this.db.sql('INSERT OR REPLACE INTO group_step_commands VALUES(?,?,?,?,?)',...scope(w),source,
       p.decision==='new'?'已纳入所选步骤。':'已忽略待定部分。')
     return {id:w.id,version:w.version,state:'active'}
   }
@@ -173,5 +186,6 @@ export class WorkflowRequirements{
     const parts=[...allParts.values()].sort((a,b)=>a.start-b.start)
     const selection=excerpts(msg.text,parts,text)
     if(selection)this.ask(matched,selection,msg,position)
+    else this.ask(matched,{slices:[],items:[],failure:'未能完整提取变更，相关步骤已暂停。请重新说明后忽略此项。'},msg,position)
   }
 }

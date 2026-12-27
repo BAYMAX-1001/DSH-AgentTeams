@@ -124,7 +124,9 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     if(!confirmed||policy===base)return
     // Coalesce rapid changes. Never clear a newer confirmation from an
     // effect scheduled for an older snapshot of this same conversation.
-    const timer=setTimeout(()=>refresh(sid,true),450)
+    // An acknowledged mode switch already carries its version. Let a
+    // burst of successive changes settle before reconciling the full room.
+    const timer=setTimeout(()=>refresh(sid,true),1200)
     return ()=>clearTimeout(timer)
   },[confirmed,sid,base?.version,policy===base])
   const byQuestion=policy?.progress==='qa'

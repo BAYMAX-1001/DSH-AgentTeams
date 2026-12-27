@@ -59,10 +59,64 @@ node tests/check-files-stress.mjs
 3. **输入边界**。空步骤、重复编号或成员、自依赖、不存在的依赖、职责数量不符、过长任务、展开超限、重复上游均应整体拒绝。8 人并行汇合到与生成编号相似的节点时，全部 ID 唯一且最后一个节点不抢跑。
 4. **四轮授权**。11 种指令全排列，逐条对生产、测试、预发、开发四个目标判定。另测改期、撤权、部分失败、带参数的目标、在途变更、并发恢复和重复工具调用，只使用模拟工具。
 5. **交付与收尾**。交换平台、地区、金额、增减、计量单位和正负结论。用正确结果和矛盾结果成对验证。长报告超过可核实范围时保留人工核对。实际发送纠正时须只读且不重复。
-6. **资料与需求**。改 90 天为 30 天、撤销第二条、恢复原值，检查当前有效要求和原始历史。打乱人员、文件、版本和标题顺序，插入未知人名，验证无串发。检查第 64 和 65 次变更边界与失败提示。
+6. **资料与需求**。改 90 天为 30 天、撤销第二条、恢复原值，检查当前有效要求和原始历史。打乱人员、文件、版本和标题顺序，插入未知人名，验证无串发。检查第 1,024 和 1,025 次变更边界与失败提示，并验证重启后仍阻止未登记的交接。
 7. **定位与干预**。在 1,000 轮历史中加载开头 30 个不同问题。模拟宿主滚动偏移、目标一直不可见、切换会话、滚轮与键盘干预。恢复滚动仅在目标会话仍有效时执行，用户干预应终止自动纠偏。
 
 重复次数 R 的协作矩阵执行 11 × R + 1 个 Node 子测试，对应 104 × R + 9 次有效分工。拒绝的批次与重复请求不计入有效分工。单个参数值不是一个独立智能体或一条真实模型调用。
+
+## v0.142.2 分级高压
+
+测试启动前记录宿主版本、源码散列和可用内存。使用上一节的宿主配置，保留隔离进程的日志，不向生产会话写入测试数据。以下命令中每组环境变量只控制对应的测试。为避免改变下一次默认回归的规模，可在单独的终端中运行。
+
+```powershell
+$env:INDEX_PRESSURE='1'
+node tests/bench-frontend.mjs
+$env:STRESS_REPEAT='100'
+$env:REPLAY_PRESSURE='32'
+node --test tests/stress-collaboration.test.mjs
+
+$env:PLAN_PRESSURE='16,32,64,96,128'
+$env:DISPATCH_PRESSURE='128'
+$env:WAKE_PRESSURE='48'
+node --test tests/stress-scale.test.mjs
+
+$env:PLAN_PRESSURE='128'
+$env:DISPATCH_PRESSURE='512'
+$env:WAKE_PRESSURE='128'
+$env:DAG_PRESSURE='8'
+node --test tests/stress-scale.test.mjs
+
+$env:STRESS_CHANGE_COUNT='1024'
+$env:AUTH_PRESSURE='1024'
+$env:AUTH_HISTORY_DEPTH='5'
+$env:CRASH_PRESSURE='32'
+node --test tests/storage-scale.test.mjs tests/stress-authorization.test.mjs tests/stress-changes-integration.test.mjs tests/stress-changes.test.mjs tests/1241-focus.test.mjs
+$env:AGENTTEAMS_SUMMARY_STRESS='5'
+node --test tests/stress-summary-results.test.mjs tests/stress-summary-scale.test.mjs
+$env:FAULT_REPEATS='32'
+node --test tests/resume-runtime.test.mjs
+
+$env:AUTH_PRESSURE='4096'
+$env:CRASH_PRESSURE='128'
+$env:FAULT_REPEATS='64'
+node --test --test-concurrency=2 tests/storage-scale.test.mjs tests/stress-authorization.test.mjs tests/stress-changes-integration.test.mjs tests/resume-runtime.test.mjs
+
+node tests/stress-host.mjs 0 long cold1000
+node tests/stress-host.mjs 1 deep seed1000 seed3000 seed5000 seed10000
+```
+
+| 场景 | 施压方法 | 必须断言 |
+|---|---|---|
+| 同一请求多次到达 | 同时提交相同工单，逆序交付，交替唤醒与恢复，重启 | 每次返回同一组标识，只派三份工作，汇总一次 |
+| 链、汇合、随机依赖 | 最多 16 名成员，每批同时触发多次唤醒，混合图使用固定种子打乱依赖和交付顺序 | 并行最多三项，每位成员同时只有一项工作。每个节点在本批之前已收到所有依赖的正确结果，只执行一次。重启后无新增派发 |
+| 频繁改口 | 重放每条变更两次，越过容量边界，制造入库失败，重启后处理失败项 | 已登记版本保留，不重复，末条生效。未登记的变更不能让对应步骤静默按旧要求继续 |
+| 授权与恢复 | 模拟五轮指令组合，四种目标，重启时并发消耗同一许可 | 撤回有效，跨目标不继承，未执行真实发布，竞争者中仅一次获准 |
+| 故障中断 | 将已提交和未提交的记录写入临时 SQLite，事务中途退出子进程。另行注入临时网络故障和权限变更 | 恢复后数据库完整，只保留已提交的数据，未确认操作不自动重复 |
+| 批量交付 | 递增至 16,384 条可拆分事实，故意遗漏、篡改或冲突 | 有完整证据才自动收尾，不可安全拆分的输入转待核对 |
+| 千轮定位 | 真实 DSH 在模拟模型下顺序发出 1,000 轮，30 次刷新后定位和 30 次已有记录定位 | 分开记录原文可读时间和原生行真实可见时间。后者检查原生行 ID、正文和视口交集 |
+| 超长历史 | 在停止后的临时 DSH 数据目录中追加有独立 ID 和校验的事件帧，重启，确认轮数与附件 | 在 3,000、5,000、10,000 轮中远距离选择只加载目标轮，不能声称原生行已定位。逐项验证正文、汇总、返回、草稿、弹层、跨会话、交付及模式切换。确认原生行数量没有膨胀 |
+
+大历史测试中，一轮普通问答通过宿主生成，其余普通问答由脚本构造。初始委派和附件使用宿主执行。超过 1,500 个问题且目标离当前页超过 9,600 个宿主事件时，用主会话里的单轮原文窗口避免全量展开。无法取得事件游标时用轮次距离判断。窗口耗时从触发筛选到原文首次可见，不含重载整个页面。原生定位统计仍将窗口计为回退。不要将两类耗时计算成同一个提速比例。
 
 ## 判定和留证
 

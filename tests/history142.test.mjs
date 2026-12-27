@@ -70,6 +70,28 @@ function history(count=3){
     loads:()=>reads.map(r=>r.seq),counts:()=>({scans,measured}),commit:()=>mutate(),render:()=>flat(ui.GroupRows({sid,data,root:{}}))}
 }
 
+test('huge histories open exact records without unbounded native loads and never claim a native landing',()=>{
+  const f=history(10000)
+  f.choose(1)
+  assert.equal(f.view().flowPreview.key,'u:1')
+  assert.equal(f.view().flowPreview.filter,'u:1')
+  assert.equal(f.view().flowPreview.windowed,true)
+  assert.equal(f.view().only,null)
+  f.choose(5)
+  assert.equal(f.view().flowPreview.key,'u:5')
+  assert.equal(f.view().flowBack.only,undefined)
+  assert.equal(f.view().jump.pending,false)
+  assert.deepEqual(f.loads(),[])
+  assert.deepEqual(f.scrolled,[])
+  assert.ok(f.samples.every(s=>s.fallback&&!s.paged))
+  f.row(6)
+  f.choose(6)
+  assert.deepEqual(f.scrolled,['u:6'])
+  assert.equal(f.view().flowPreview,null)
+  f.choose(950)
+  assert.deepEqual(f.loads(),[9500])
+})
+
 test('142 identical and covered requests share one host read and only the latest selection scrolls',async()=>{
   const f=history()
   f.view().folds.set('u:0',true)
@@ -170,6 +192,68 @@ test('142 key index and filter ownership survive 30 warm selections and refresh 
   assert.equal(f.ui.findMessage75(f.host,'u:1000'),first.slot)
   assert.equal(f.ui.findMessage75(f.host,'u:0'),undefined)
   stop()
+})
+
+test('10,000 loaded turns keep a single progress subscription across 300 changes of question',()=>{
+  const source=readFileSync(new URL('../frontend/chat/leader-progress.js',import.meta.url),'utf8')
+  let snapshots=0,scans=0,subscriptions=0,cleanup,deps,lines
+  const entries=[],seats=[]
+  const host={dataset:{conversationSession:sid},querySelectorAll:()=>{scans++;return seats}}
+  const event=(type,data)=>entries.push({event:{type,time:entries.length+1,data}})
+  const turn=(n,anchor,notice=false)=>{
+    const id=String(anchor),key='u:'+id
+    const row={dataset:{chatTurn:String(n)}}
+    const dataset=notice?{at43cAnchor:key}:{groupMessage:key}
+    seats.push({dataset,closest:q=>q.includes('content')?host:row})
+    event('turn/start',{turn:n})
+    event('user/message',{id,source:notice?{kind:'agentteams-group-result',form:'notice',anchor:key}:{kind:'user'}})
+    event('turn/end',{turn:n,reason:{kind:'completed'}})
+  }
+  for(let i=0;i<10000;i++)turn(i,i)
+  turn(10000,1,true)
+  const eventSource={getSnapshot:()=>{snapshots++;return {revision:1,entries}},
+    subscribe:()=>{subscriptions++;return ()=>subscriptions--}}
+  const binding={eventSource}
+  const render=runInNewContext(source+';LeaderRows55',{
+    ctx:{sessions:{binding:()=>binding}},pendingActions55:null,MutationObserver:class{observe(){}disconnect(){}},
+    useState:()=>[lines,next=>{lines=next}],h:(_,p)=>p,createPortal:(content,seat)=>({content,seat}),
+    onLayout:(setup,next)=>{
+      if(deps&&next.every((value,i)=>value===deps[i]))return
+      deps=next
+      cleanup?.();cleanup=setup()
+    }
+  })
+  const props={sid,root:{current:{closest:()=>host}},data:{group:[]}}
+  render(props)
+  for(let i=0;i<300;i++){
+    const id=i*97%10000,rows=render({...props,only:'u:'+id})
+    assert.equal(rows.length,1)
+    assert.equal(rows[0].content.item.turn,id)
+    assert.equal(rows[0].seat.dataset.chatTurn,String(id))
+  }
+  assert.deepEqual(Array.from(render({...props,only:'u:1'}),r=>r.content.item.turn),[1,10000])
+  assert.equal(render(props).length,0)
+  assert.equal(snapshots,1)
+  assert.equal(scans,1)
+  assert.equal(subscriptions,1)
+  cleanup()
+  assert.equal(subscriptions,0)
+})
+
+test('a late native slot registration after refresh still installs the collaboration observer',()=>{
+  const data={sessionId:sid,kind:'team',team:'t',bindingId:'b',canPost:true,members:[],projects:[],group:[]}
+  const view={folds:new Map()},host={dataset:{conversationSession:sid}}
+  let attached=0
+  const stop=()=>{}
+  stop.update=noop
+  const render=runInNewContext(readFileSync(new URL('../frontend/chat/rows.js',import.meta.url),'utf8')+';GroupRows',{
+    ctx:{},parts:{user:false,assistant:false},useState:x=>[x,noop],useSeats:()=>({}),useDisplay43:()=>view,teamRounds37,
+    watchFilter43:el=>{assert.equal(el,host);attached++;return stop},onLayout:fn=>fn(),useEffect:noop,React:{Fragment:'f'},h,
+    stepReminder:noop,standaloneStages101:noop,LateResults58:'late',LeaderRows55:'leader'
+  })
+  render({sid,data,root:{current:{closest:()=>host}}})
+  assert.equal(attached,1)
+  assert.equal(view.filterWatch,stop)
 })
 
 test('after a paged jump, a host scroll adjustment must not leave the selected message off screen',async()=>{

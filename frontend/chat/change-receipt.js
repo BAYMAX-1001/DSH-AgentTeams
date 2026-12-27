@@ -86,11 +86,11 @@ function ResolveRequirement135({sid,data,q}){
     finally{lock.current=false;wait(false)}
   }
   return h('div',{role:'status',className:'at9 at62-follow at134-decision at135-choice','data-attention':true},
-    h('strong',null,(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
-    span('at9-plain',q.excerpt),
-    ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
+    h('strong',null,q.failure||(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
+    !!q.excerpt&&span('at9-plain',q.excerpt),
+    ...q.targets.filter(t=>!q.failure||!t.expired).map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
       disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
-      t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
+      q.failure?'重试登记到「'+t.goal+'」· '+t.stage:t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
     btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy),
     error&&span('at9-error',error))
 }

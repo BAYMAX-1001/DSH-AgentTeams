@@ -8,6 +8,8 @@ const names=['甲','乙','丙','丁','戊','己','庚','辛']
 const options={extras:names.slice(2)}
 const repeat=Number(process.env.STRESS_REPEAT||1)
 assert.ok(Number.isInteger(repeat)&&repeat>=1&&repeat<=100)
+const replayPressure=Number(process.env.REPLAY_PRESSURE||8)
+assert.ok(Number.isInteger(replayPressure)&&replayPressure>=1&&replayPressure<=128)
 const orderings=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]
 const job=c=>({run:c.task.run,thread:c.task.id})
 const flowArgs=tasks=>({op:'draft',goal:'依次核对订单交付',tasks})
@@ -18,7 +20,7 @@ for(let seq=0;seq<repeat;seq++){
     const pool=n%2?names:[names[seq%names.length]]
     const tasks=Array.from({length:3},(_,i)=>item('第'+i+'组核对 '+['中文，换行\n附注','🚀 á','用例-123'][i],pool[(seq+i)%pool.length]))
     f.user('one','分别核对三组资料')
-    const results=await Promise.all(Array.from({length:8},()=>f.send(tasks,'same')))
+    const results=await Promise.all(Array.from({length:replayPressure},()=>f.send(tasks,'same')))
     const first=results[0]
     for(const copy of results)assert.deepEqual(copy,first)
     await f.pending(3)
@@ -117,7 +119,7 @@ test('stress planning · invalid batches do not partially dispatch, same-step me
  const join={id:'U__2',after:['U'],member:'甲',task:'整理结果'}
  for(const bad of [[],[shared,shared],[{...shared,members:['甲','甲']}],[{...shared,after:['U']}],
    [shared,{...join,after:['X']}],[{...shared,duties:['单人']}],[{...shared,task:'字'.repeat(4001)}],
-   [shared,{...shared,id:'V'},join],[shared,{...join,after:['U','U']}]]){
+   [...Array.from({length:16},(_,i)=>({...shared,id:'V'+i})),{...join,after:['V0']}],[shared,{...join,after:['U','U']}]]){
    await assert.rejects(f.call('group_plan',flowArgs(bad)))
    assert.equal(f.db.all('select * from group_workflows').length,0)
    assert.equal(f.calls.length,0)

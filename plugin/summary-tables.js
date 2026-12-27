@@ -9,7 +9,7 @@ const number=/^(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(笔|条|行|单|人|份|项
 const duration=/^(?:秒|毫秒|分钟|小时)$/u
 function measurements(rows){
   const [head,,...data]=rows.map(({line})=>columns(line))
-  if(!dimension.test(head[0])||head.length<2||head.length>8||!data.length||data.length>64)return []
+  if(!dimension.test(head[0])||head.length<2||head.length>8||!data.length)return []
   const fields=head.slice(1).map(s=>metric.exec(s))
   if(fields.some(f=>!f)||new Set(fields.map(f=>f[1])).size!==fields.length)return []
   const units=fields.map(f=>f[2]),names=new Set(),observed=[]
@@ -28,22 +28,35 @@ function measurements(rows){
   return observed
 }
 
-export function* reportedLines(text){
+export function* reportedLines(text,audit){
   const lines=[...prose(text)]
   for(let i=0;i<lines.length;i++){
     const {line}=lines[i]
     const adjacent=j=>/^\r?\n$/u.test(text.slice(lines[j-1].index+lines[j-1].line.length,lines[j].index))
-    if(line.length>16000)continue
     if(!line.includes('|')||!lines[i+1]||!adjacent(i+1)||!lines[i+1].line.includes('|')||
        !/^[\s|:-]+$/u.test(lines[i+1].line)){
-      yield line
+      // A long joined summary can contain thousands of short sentences.
+      // Preserve the bound for indivisible input and never certify a prefix.
+      if(line.length<=16000)yield line
+      else if(!/^(?:例如|举例|示例|比如|假设|如果)/u.test(line.trim())){
+        // A separator inside a quoted example must not release its text
+        // into the next, apparently independent observation.
+        const plain=line.replace(/\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|"[^"]*"/gu,
+          s=>/[。；;！!]/u.test(s)?'':s)
+        for(const sentence of plain.split(/(?<=[。；;！!])/u)){
+          if(sentence.length<=16000)yield sentence
+          else if(audit)audit.truncated=true
+        }
+      }
       continue
     }
     const start=i++,header=columns(line),separator=columns(lines[i].line)
     while(lines[i+1]?.line.includes('|')&&adjacent(i+1))i++
-    if(header.length!==separator.length||separator.some(s=>!/^:?-{3,}:?$/u.test(s))||
-      i-start>65||lines.slice(start,i+1).some(row=>row.line.length>16000)||
-      /^(?:例如|举例|示例|比如|假设|如果)/u.test(lines[start-1]?.line.trim()||'')&&adjacent(start))continue
-    yield* measurements(lines.slice(start,i+1))
+    if(/^(?:例如|举例|示例|比如|假设|如果)/u.test(lines[start-1]?.line.trim()||'')&&adjacent(start))continue
+    const rows=lines.slice(start,i+1)
+    const parsed=header.length!==separator.length||separator.some(s=>!/^:?-{3,}:?$/u.test(s))||
+      rows.some(row=>row.line.length>16000)?[]:measurements(rows)
+    if(!parsed.length&&audit)audit.incomplete=true
+    yield* parsed
   }
 }

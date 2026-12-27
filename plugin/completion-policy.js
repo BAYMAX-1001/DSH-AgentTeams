@@ -92,7 +92,7 @@ export const documentFiles=(m,includeEmpty=false)=>m&&!m.deleted&&!m.edited?
   m.media?.filter(f=>Number.isSafeInteger(m.fileVersions?.[f.index])&&m.fileVersions[f.index]>0&&
     (includeEmpty?documentCandidate(f):isDocument(f)))||[]:[]
 function incomplete(m,inquiry){
-  if(!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text))return true
+  if(!m?.text?.trim()||m.edited||m.deleted||m.partial||privateValue.test(m.text))return true
   let text=m.text.trim()
   if(inquiry&&/(?:缺(?:少)?|无|没(?:有)?|未获(?:得)?|需要|申请)(?:访问|查看|读取|操作|测试)?权限|权限(?:不足|不够|待批)|等待(?:你|我|用户|人工)(?:确认|批准|授权|验收)/u.test(text))return true
   if(inquiry==='tests'||inquiry==='repair'){
@@ -167,6 +167,8 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
     const x=p.execution,review=x?.leaderReview,record=byRun.get(p.run)
     const task=record?.input,reply=record?.reply,ops=operations.get(p.run)
     if(!task?.text||task.edited||task.deleted||!x||x.task===null||x.run!==p.run||
+      p.partial||p.receipt?.partial||p.status&&p.status!=='done'||p.receipt?.state&&p.receipt.state!=='done'||
+      p.receipt?.accepted===false||p.receipt?.paused||p.dispatchState&&p.dispatchState!=='done'||
       review&&review.action!=='accept'||p.quality&&p.quality.status!=='passed'||p.summaryGap||
       p.progress?.at(-1)?.blocker||p.receipt?.supplements?.some(s=>!['done','delivered'].includes(s.status)||risky(actions(s.text))))
       return hold('分工已变化或仍有阻塞项。')
@@ -198,7 +200,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
     }
   }
   if(inquiry){
-    const reports=live.map(p=>({status:'done',source:byRun.get(p.run).reply.key||p.run,run:p.run,result:byRun.get(p.run).reply.text}))
+    const reports=live.map(p=>({status:'done',source:byRun.get(p.run).reply.key??p.run,run:p.run,result:byRun.get(p.run).reply.text}))
     if(!inquiryAnswered(inquiry,reports,prompt.text,answer.text))return hold('缺少与汇总对应的本次结果依据。')
   }
   if(file&&!outputs.length)return hold('要求交付文件，尚未收到可核对的文档附件。')

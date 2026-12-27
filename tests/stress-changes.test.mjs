@@ -103,6 +103,17 @@ test('withdrawals · 144 targeted numbered changes, preserving unrelated ordinal
       }
 })
 
+test('four-digit withdrawals target one requirement and never stop the plan',()=>{
+  const {apply,changes,items}=ledger()
+  apply('新增支付渠道列。')
+  changes[0].last=1023
+  apply('新增退款金额列。')
+  assert.deepEqual(items().map(x=>x[0]),['R1','R1024'])
+  assert.equal(controlIntent('撤销第1024项。'),undefined)
+  apply('撤销第1024项。')
+  assert.deepEqual(items().map(x=>x[0]),['R1'])
+})
+
 test('a unique field suffix can be removed but duplicate suffixes require an explicit choice',()=>{
   for(const suffix of ['渠道','方式','日期','地区','编号','状态']){
     const single=ledger()

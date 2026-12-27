@@ -1,4 +1,5 @@
 function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false}){
+  const planCapacity=128
   const plans=data.workflows||[],templates=data.workflowTemplates||[]
   const [open,expand]=useState(false),[basis,choose]=useState(null)
   const [form,edit]=useState(null),[pending,wait]=useState(false)
@@ -229,7 +230,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const editor=()=>{
     const all=[...form.prior.filter(t=>!t.stageId||t.id===t.stageId),...form.tasks]
     const used=form.prior.length+form.tasks.reduce((count,t)=>count+(t.members?.length||1),0)
-    const invalid=used>16||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
+    const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
     const stale=form.id&&!plans.some(x=>x.id===form.id&&x.version===form.version)
     return box('at26-fields',h('strong',null,form.prior.length?'追加待确认步骤':'编辑计划草案'),
       form.prior.length?box('at9-plain',form.goal):area('本次总目标',form.goal,goal=>change({goal}),2000,2),
@@ -251,9 +252,9 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         h('details',null,h('summary',null,'模型与授权筛选'+(t.model||t.tools?' · 已设置':'')),
           input('指定模型名（可选）',t.model,model=>update(t,{model}),240),
           input('必要工具名，空格分隔（可选）',t.tools,tools=>update(t,{tools}),1600)))),
-      used<16&&claim('＋ 添加步骤',()=>change({tasks:[...form.tasks,blank(all)]}),true),
-      box(used>16?'at9-error':'at9-subtle',new Set(all.map(phaseOf)).size+' 步 · '+used+' / 16 项分工 · 同时最多执行 3 项'),
-      !form.prior.length&&tick('验证或评审明确失败时，允许自动追加一次修复与复审，最多共 16 项。',form.autoRepair,autoRepair=>change({autoRepair})),
+      used<planCapacity&&claim('＋ 添加步骤',()=>change({tasks:[...form.tasks,blank(all)]}),true),
+      box(used>planCapacity?'at9-error':'at9-subtle',new Set(all.map(phaseOf)).size+' 步 · '+used+' / '+planCapacity+' 项分工 · 同时最多执行 3 项'),
+      !form.prior.length&&tick('验证或评审明确失败时，允许自动追加一次修复与复审，最多共 '+planCapacity+' 项。',form.autoRepair,autoRepair=>change({autoRepair})),
       box('at9-subtle','保存后可以继续修改。只有确认后才会派发，原有工具授权和团队审批仍生效。'),
       stale&&box('at9-error','原计划已有更新。请取消后查看最新版本。'),
       box('at9-links',btn('保存草案',save,'at9-primary',pending||invalid||stale||!form.goal.trim()||form.tasks.some(t=>!t.task.trim()||t.kind!=='general'&&!t.acceptance.trim())),
@@ -642,7 +643,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           ...f.changes.map(c=>h('div',{className:'at9-plain',key:c.seq},'#'+c.seq+' · '+c.from+' · '+format(c.at)+'\n'+
             [c.note,c.deliverable&&'交付 '+c.deliverable,c.condition&&'核对 '+c.condition].filter(Boolean).join('\n')))),
         impactView(f),
-        editing&&box('at26-fields',area('变更内容与原因',editing.note,v=>set('note',v),600),
+        editing&&box('at26-fields',area('变更内容与原因',editing.note,v=>set('note',v),16000),
           input('预期交付物（可选）',editing.deliverable,v=>set('deliverable',v),180),
           area('补充验收条件（可选）',editing.condition,v=>set('condition',v),300,2),
           box('at9-subtle','保存后需重新验收，后续相关分工按权限获取变更。已派任务不会重跑，可单独提醒执行中的成员。'),
@@ -800,7 +801,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
       sid,data,w,who}),
     !previewing&&stageControl(),
-    w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 16 项。'),
+    w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 '+planCapacity+' 项。'),
     started&&h('div',{className:'at9-subtle',role:'status'},started),
     !previewing&&execution(),
     w.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,anchor:w.anchor}),
@@ -824,7 +825,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
         box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),
         box('at9-small',t.versions?.find(v=>v.run===t.run)?.excerpt||t.task)))),
-    data.canPost&&!proposal&&box('at9-links',!w.draft.length&&w.tasks.length<16&&claim('追加步骤',()=>start('append')),
+    data.canPost&&!proposal&&box('at9-links',!w.draft.length&&w.tasks.length<planCapacity&&claim('追加步骤',()=>start('append')),
       !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',()=>act(action('resumePending')),true),
       claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
     w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))

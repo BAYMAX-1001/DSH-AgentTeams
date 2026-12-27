@@ -1,6 +1,6 @@
-function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
+function GroupMenu({sid,data,item,native=false,relayOnly=false,edition,initialMenu=false}){
   const [files,include]=useState([])
-  const [view,set]=useState(''),[error,report]=useState(''),[value,edit]=useState(''),[busy,wait]=useState(false)
+  const [view,set]=useState(initialMenu?'menu':''),[error,report]=useState(''),[value,edit]=useState(''),[busy,wait]=useState(false)
   const [recipient,choose]=useState('')
   const button=useRef(null),popup=useRef(null),lock=useRef(false),req=useRef(null)
   const [showFlow,pinFlow]=useState(false),submenu=useRef(null)
@@ -100,7 +100,11 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
     return ()=>{settling.forEach(id=>win.clearTimeout(id));doc.removeEventListener('pointerdown',away,true);doc.removeEventListener('keydown',escape,true)
       win.removeEventListener('resize',place);doc.removeEventListener('scroll',place,true)}
   },[view,error,showFlow])
-  useEffect(()=>{close()},[sid,scope,item.key,item.version])
+  const initial=useRef(initialMenu)
+  useEffect(()=>{
+    if(initial.current){initial.current=false;focus();return}
+    close()
+  },[sid,scope,item.key,item.version])
   if(item.deleted)return null
   const line=(op,label,click,danger)=>h('button',{key:op,type:'button',className:'at18-choice at18-'+op+(danger?' danger':''),
     role:'menuitem',disabled:busy,onClick:click},label)

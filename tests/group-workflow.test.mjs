@@ -206,7 +206,7 @@ test('collaborators must be distinct eligible members within the existing execut
     await assert.rejects(f.draft([{...a,...bad}]),Notice)
   }
   await assert.rejects(f.draft([a,node('C',f.c,['A__2'])]),Notice)
-  await assert.rejects(f.draft(Array.from({length:9},(_,i)=>({...a,id:'G'+i}))),/16/)
+  await assert.rejects(f.draft(Array.from({length:65},(_,i)=>({...a,id:'G'+i}))),/128/)
   assert.equal(f.calls.length,0)
   assert.equal(f.list().length,0)
 })
@@ -259,7 +259,7 @@ test('a withdrawn source blocks continuation and the discarded draft cannot be r
 test('revising a single draft spends no calls, validates identities, dependency graph, approvals and versions',async t=>{
   const f=fixture(t)
   for(const bad of [[node('A','other')],[node('A'),node('A')],[node('A','',['B'])],[node('A','',['B']),node('B','',['A'])],
-    [node('A',f.a,[],{kind:'develop'})],[node('A','',[],{model:'offline'})],Array.from({length:17},(_,i)=>node('T'+i))])
+    [node('A',f.a,[],{kind:'develop'})],[node('A','',[],{model:'offline'})],Array.from({length:129},(_,i)=>node('T'+i))])
     await assert.rejects(f.draft(bad),Notice)
   const draft=await f.draft([node('A',f.a)])
   const edit=await f.command('edit',{...draft,tasks:[node('A',f.b)]})

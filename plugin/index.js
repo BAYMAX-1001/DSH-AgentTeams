@@ -1,4 +1,5 @@
 import {observeTeamInput} from './group-input.js'
+import {storageRoots} from './storage.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeFileSync,renameSync } from 'node:fs'
@@ -297,7 +298,9 @@ export function apply(ctx) {
   let serve
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path,auth:'required',
     handler:handler((p,signal)=>{need(serve,'团队服务正在初始化');return serve(p,signal)})}),'teams.api')
-  const db = new Store(join(process.env.DSH_HOME || join(homedir(),'.dsh'),'agent-teams-local'))
+  const storage=storageRoots(process.env.DSH_HOME||join(homedir(),'.dsh'))
+  const db=new Store(storage.files,storage.database)
+  try{storage.pin?.()}catch(err){db.close();throw err}
   const presets = new Presets(ctx,db)
   const runtime = new DshRuntime(ctx,db,presets)
   const flow = new Flow(db,runtime)
@@ -480,9 +483,9 @@ export function apply(ctx) {
     const loadedAt=new Date().toISOString()
     const report=()=>{
       try{
-        const temp=join(db.base,'.loaded-'+randomUUID())
+        const temp=join(storage.state,'.loaded-'+randomUUID())
         writeFileSync(temp,JSON.stringify({version:manifest.version,loadedAt,...qqStatus(ctx)}),{flag:'wx'})
-        renameSync(temp,join(db.base,'last-loaded.json'))
+        renameSync(temp,join(storage.state,'last-loaded.json'))
       }catch(e){ctx.logger?.warn?.('无法记录团队插件加载版本：'+e.code)}
     }
     report()

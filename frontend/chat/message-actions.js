@@ -6,6 +6,7 @@ function NativeGroupActions({sid,messageId,mine}){
     return scope43(sid,known)?sid:false
   }),[row,setRow]=useState(null),slot=useRef(null)
   const {data}=useRoom(group===sid?sid:null)
+  const [opened,open]=useState(null)
   useEffect(()=>{
     // Existing team slots already subscribe to the session stream. Avoid
     // asking for the same identity once for each prepended history row.
@@ -68,10 +69,17 @@ function NativeGroupActions({sid,messageId,mine}){
   const index=ready&&scope43(sid,data)?teamRounds37(data):null
   const origin=index?.owners.get(key)?.prompt
   const showFeed=!index||index.feeds.has(key)||index.plans.has(key)||item.followup||index.rounds.get(key)?.dispatch58
+  // Plain historical messages need only an accessible trigger until the
+  // first click. Mount the full editor, menu and positioning effects then.
+  const lazy=ready&&index&&!item.edited&&!item.deleted&&!item.run&&!item.pin&&!item.emoji&&!item.solved&&
+    data.group.length>=500&&opened!==key
   return h('span',{ref:slot,className:'at9 at18-native','data-group-message':key},
     !mine&&origin&&!origin.deleted&&!item.deleted&&!item.replyTo&&h('button',{type:'button',className:'at9-link at43c-ref',
       title:roundExcerpt37(origin.text),onClick:()=>locate43(sid,data,origin.key)},'定位原问题'),
-    ready&&!item.edited&&!item.deleted&&h(GroupMenu,{sid,data,item,native:true}),
+    ready&&!item.edited&&!item.deleted&&(lazy?h('span',{className:'at9 at18-tools'},
+      h('button',{type:'button',className:'at18-more',title:'更多操作','aria-label':(item.mine?'我':item.name)+' 的消息操作',
+        'aria-haspopup':'menu','aria-expanded':false,onClick:()=>open(key)},'•••')):
+      h(GroupMenu,{sid,data,item,native:true,initialMenu:opened===key})),
     ready&&createPortal(h(React.Fragment,null,
       item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
         item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),

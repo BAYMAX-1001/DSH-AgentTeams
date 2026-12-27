@@ -3,6 +3,8 @@ import {need,field,Notice} from './store.js'
 import {audit,veto} from './policy.js'
 import {generateJSON,redact} from './team-generation.js'
 
+// A collaborative step consumes one slot per assignee, including appended repairs.
+export const planCapacity=128
 const phase=t=>t.phase||t.stageId||t.id
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const changed='计划、成员或执行进度已变化，请刷新后重新生成'
@@ -221,7 +223,7 @@ export class WorkflowRevisions{
     const locked=w.tasks.filter(t=>frozen.has(t.stageId||t.id))
     const editable=[...w.tasks.filter(t=>!locked.includes(t)),...w.draft]
     need(locked.every(t=>t.after.every(id=>locked.some(p=>p.id===id))),'前置步骤正在重跑，请稍后调整')
-    const budget=16-locked.length-this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
+    const budget=planCapacity-locked.length-this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
     need(budget>0,'本次分工已达上限，请新建计划')
     const focus=this.flow.focus.get(w)
     need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')

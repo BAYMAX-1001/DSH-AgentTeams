@@ -76,8 +76,15 @@ export function identifierFacts(text,scope){
 export function identifierMismatch(facts,claims,trace){
   const rows=facts.filter(f=>f.kind==='identifier')
   if(!rows.length)return
+  const positions=new Map()
+  for(const f of rows){
+    if(!f.row)continue
+    if(!positions.has(f.row))positions.set(f.row,[])
+    positions.get(f.row).push(f)
+  }
   for(const c of claims.filter(f=>f.kind==='identifier')){
-    const local=rows.filter(f=>dimensions.every(k=>!c[k]||f[k]===c[k]))
+    const candidates=c.row?positions.get(c.row)||[]:rows
+    const local=candidates.filter(f=>dimensions.every(k=>!c[k]||f[k]===c[k]))
     const matches=local.filter(f=>f.role===c.role)
     const group=matches.length?matches:local.length?local:rows
     if(!matches.length||matches.some(f=>f.raw!==c.raw)){
@@ -88,4 +95,12 @@ export function identifierMismatch(facts,claims,trace){
     }
     for(const f of matches)trace.sources.add(f.source)
   }
+}
+
+// A receipt can describe more fields than the question needs. A matching
+// statement still has to account for each member's identifier evidence.
+export function identifiersCovered(reports,claims){
+  const trace={sources:new Set()}
+  return claims.length>0&&!identifierMismatch(reports,claims,trace)&&
+    reports.every(f=>trace.sources.has(f.source))
 }

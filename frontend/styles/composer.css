@@ -20,6 +20,9 @@
 .at75-linked .at9-ell{max-width:9em}
 .at75-linked summary{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .at75-back .at75-return{margin-inline-start:auto}
+.at142-history .at142-body{max-height:30vh;overflow:auto;overscroll-behavior:contain}
+.at142-history .at142-text{padding:6px 8px;background:var(--at9-bg);border-radius:6px;margin:4px 0;overflow-wrap:anywhere}
+.at142-history summary{padding:5px 0;font-weight:600}
 .at9.at55-leader{flex:1 0 100%;min-width:0;width:100%;box-sizing:border-box;margin:6px 0 3px;font:400 13px/1.6 system-ui;text-align:left;color:light-dark(#526068,#bdc8ca)}
 .at55-leader>summary{display:flex;align-items:center;gap:10px;max-width:100%;width:fit-content;cursor:pointer;list-style:none;border-radius:6px;padding:2px 4px}
 .at55-leader>summary::-webkit-details-marker{display:none}

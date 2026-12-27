@@ -1,4 +1,4 @@
-import {WorkflowStage,affectedPhases,changeLimit} from './workflow-stage.js'
+import {WorkflowStage,affectedPhases,changeLimit,changeTextLimit} from './workflow-stage.js'
 import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
 import {fieldEdit,stepSubject,constrainsOutput} from './workflow-subject.js'
 import {operationClause} from './operation-scope.js'
@@ -206,15 +206,16 @@ export class WorkflowFocus{
   get(w){return this.db.get('SELECT * FROM group_workflow_focus WHERE workflow=? AND session=? AND binding=? AND team=?',w.id,...scope(w))}
   refersToStep(text){return stepRef.test(text)&&!independent.test(text)}
   intent(text,w,focus,media,events){
-    let items
+    let items,changes
+    const current=group=>changes??=this.stage.current(w,focus.phase,group)
     return turnIntent(text,w,focus,media,()=>{
       const nodes=new Set(w.tasks.filter(t=>phase(t)===focus.phase&&!t.supersededBy).map(t=>t.id))
       const runs=this.flow.runs(w.id).filter(r=>r.current&&nodes.has(r.node)).map(r=>r.run)
       const group=this.flow.group.timeline(w.session,this.db.snapshot(w.team),events,runs)
       const replies=group.filter(m=>runs.includes(m.run)&&m.kind==='reply'&&!m.deleted&&!m.edited)
       const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
-      return [original?.text,...replies.map(m=>m.text),...this.stage.current(w,focus.phase,group).map(c=>c.note)].join('\n')
-    },()=>items??=currentItems(this.stage.current(w,focus.phase)))
+      return [original?.text,...replies.map(m=>m.text),...current(group).map(c=>c.note)].join('\n')
+    },()=>items??=currentItems(current()))
   }
   proposal(w,id,m,revision){
     const {text,mediaDigest}=stepSource(m)
@@ -475,7 +476,7 @@ export class WorkflowFocus{
     return this.db.get('SELECT notice FROM group_step_commands WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)?.notice
   }
   notice(sid,binding,team,key){
-    if(this.requirements.has(sid,binding,team,key))return '变更还有待确认的部分，等待用户在原消息下选择。'
+    if(this.requirements.has(sid,binding,team,key))return this.commandNotice(sid,binding,team,key)||'变更还有待确认的部分，等待用户在原消息下选择。'
     const saved=this.db.get('SELECT proposal FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)
     const claimed=this.db.get('SELECT 1 FROM group_workflow_turns l LEFT JOIN group_workflow_focus f ON l.workflow=f.workflow '+
       'WHERE l.session=? AND l.binding=? AND l.team=? AND l.source=? AND l.receipt IS NOT NULL AND f.workflow IS NULL',sid,binding,team,key)
@@ -499,6 +500,35 @@ export class WorkflowFocus{
       kind==='discussion'?discussionGuide:
       '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。')+'以下资料仅作背景。\n'+
       this.stage.prompt(w,focus.phase)+'\n'+JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
+  }
+  register(entry,msg,position,body,text,heldRequest){
+    const {w,focus,intent:{parts,pending}}=entry
+    const selection=excerpts(body,parts,text)
+    const review=pending?.length&&excerpts(body,pending,text)
+    const defer=(failure,retry)=>this.requirements.defer(entry,selection,msg,position,failure,retry)
+    try{
+      this.db.tx(()=>{
+        if(!selection||pending?.length&&!review)
+          return defer('未能完整提取变更，本条未登记。相关步骤等待确认，请重新说明后忽略此项。')
+        if(selection.note.length>changeTextLimit)
+          return defer('变更内容超过 '+changeTextLimit+' 字，本条未登记。相关步骤等待确认，请分开发送后忽略此项。')
+        if(this.db.get('SELECT 1 FROM group_stage_changes WHERE workflow=? AND seq>=? LIMIT 1',w.id,changeLimit))
+          return defer('本计划已记录 '+changeLimit+' 次变更，本条未登记。相关步骤等待确认，请整理后新建计划。忽略此项将沿用原要求。')
+        // Pin the current assignments without building every plan's history
+        // and progress report on each message. Recording never releases a hold.
+        const heldChange=heldRequest||this.flow.group.control.work.state(w.session,w.anchor)?.mode==='hold'
+        const runs=new Map(this.flow.runs(w.id).filter(r=>r.current).map(r=>[r.node,r.run]))
+        const plan={...w,held:this.flow.hold(w),tasks:w.tasks.map(t=>({...t,run:runs.get(t.id)}))}
+        this.flow.turns.observe(w,focus,msg.key,'change',msg,position)
+        this.stage.record(w,focus,selection,plan,msg.key,'request',heldChange)
+        if(review)this.requirements.ask([entry],review,msg,position,selection.items.length)
+      })
+    }catch{
+      // A failed write rolls back the link as well. Never turn the failed
+      // request into ordinary background text or silently run the old plan.
+      const retry=!!selection&&!pending?.length
+      this.db.tx(()=>defer('变更登记失败，相关步骤等待确认。'+(retry?'请重试登记，或忽略此项沿用原要求。':'请重新说明后忽略此项。'),retry))
+    }
   }
   observe(session,m,controlChecked=false,notice){
     if(!userInput(m)||session.header?.origin)return
@@ -536,9 +566,9 @@ export class WorkflowFocus{
     const entry=advance?manual:this.db.tx(()=>this.requirements.route(candidates,text,media,events,msg,event.seq??position))
     if(!entry)return
     const {w,focus}=entry
-    const {kind,parts,decision,pending}=advance?{kind:'command'}:entry.intent
+    const {kind,decision}=advance?{kind:'command'}:entry.intent
     if(kind==='independent'||notice&&kind!=='change')return
-    const selection=parts&&excerpts(body,parts,text)
+    if(kind==='change')return this.register(entry,msg,event.seq??position,body,text,heldRequest)
     const ambiguous=advance&&candidates.length>1
     let wake=false
     this.db.tx(()=>{
@@ -589,29 +619,7 @@ export class WorkflowFocus{
         return
       }
       this.flow.turns.observe(w,focus,source,kind,msg,event.seq??position,decision)
-      // A paused plan can still receive requirements. Registering them
-      // neither releases the hold nor authorizes downstream execution.
-      const heldChange=heldRequest||kind==='change'&&work.state(w.session,w.anchor)?.mode==='hold'
-      if(kind==='change'&&(heldChange||!this.flow.hold(w))){
-        const full=this.db.get('SELECT 1 FROM group_stage_changes WHERE workflow=? AND seq>=? LIMIT 1',w.id,changeLimit)
-        if(full||!selection||selection.note.length>600){
-          // Never send a truncated edit downstream (the end may contain a
-          // restriction). Keep the original turn and make the omission visible.
-          const reason=selection?'变更内容超过 600 字':'未能完整提取变更内容'
-          const feedback=full?'本计划已记录 '+changeLimit+' 次变更，本条未登记到后续步骤。请核对正在执行的分工，整理后新建计划。':
-            reason+'，未登记到后续步骤。请单独发送较短的变更要求，核对后再验收。'
-          this.stage.invalidate(w)
-          this.db.sql('UPDATE group_workflow_focus SET notice=? WHERE workflow=?',feedback,w.id)
-          this.db.sql('INSERT INTO group_step_commands VALUES(?,?,?,?,?)',...fields,source,feedback)
-          return
-        }
-        const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
-        this.stage.record(w,focus,selection,plan,source,'request',heldChange)
-        if(pending?.length){
-          const review=excerpts(body,pending,text)
-          if(review)this.requirements.ask([entry],review,msg,event.seq??position,selection.items.length)
-        }
-      }else if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
+      if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
     })
     if(wake)this.flow.wake(session.id).catch(()=>this.flow.group.ctx?.logger?.warn?.('步骤已切换，请重新检查待办'))
   }

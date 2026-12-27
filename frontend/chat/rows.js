@@ -15,7 +15,7 @@ function GroupRows({sid,root,data}){
   const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
   const loading=preview?.loading
   const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
-    record&&!record.deleted&&!preview.loading&&!preview.sidebar&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
+    record&&!record.deleted&&!preview.loading&&!preview.sidebar&&!preview.windowed&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
     view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
     h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
       onClick:()=>loading&&view.flowBack?returnFlow75(sid,data):change43(sid,data,{flowBack:null,flowNote:null,flowPreview:null,jump:null})},'×'))
@@ -31,7 +31,9 @@ function GroupRows({sid,root,data}){
   },[sid,root,view])
   onLayout(()=>{
     const host=root.current?.closest('[data-conversation-content]')
-    if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
+    // Slot registration and the first room snapshot race on reload. Watch
+    // even an empty timeline so later native action slots are reconciled.
+    if(view&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
       try{
         const stop=watchFilter43(host,sid,data,only,original,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))
         view.filterWatch=stop
@@ -55,13 +57,14 @@ function GroupRows({sid,root,data}){
     if(chat)return watchGroupRows(host,sid,chat,render)
   },[sid,root])
   // A new conversation has no header. Never fall back to a separate row above the composer.
-  const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round,only})
+  const selected=preview?.windowed&&record&&!record.deleted&&index.rounds.get(preview.filter)
+  const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round:selected||round,only:selected?.anchor||only})
   return h(React.Fragment,null,
     controls&&createPortal(controls,header),
     view&&stepReminder(sid,data),
     view&&!only&&standaloneStages101(sid,data,index),
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
-      record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
+      record&&!record.deleted&&(!preview.loading||index.rounds.size>400)?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
         h(React.Fragment,null,span('at9-ell',loading?'正在查找历史消息…'+
           (record&&!record.deleted&&record.text?'「'+roundExcerpt37(record.text)+'」':''):
           preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),
@@ -78,6 +81,7 @@ function GroupRows({sid,root,data}){
 function parallel86(sid,data,index,only){
   const active=[]
   for(const r of index.rounds.values()){
+    if(!r.projects.length&&!index.plans.has(r.anchor))continue
     if(r.parent62||r.prompt.deleted||index.owners.get(r.prompt.key)!==r)continue
     const jobs=r.projects.filter(p=>index.runs.get(p.run)===p&&!p.receipt?.nextRun&&!p.execution?.leaderReview?.nextRun&&
       !['replaced','stopped'].includes(p.receipt?.state))

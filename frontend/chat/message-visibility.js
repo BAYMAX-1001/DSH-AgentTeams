@@ -121,8 +121,8 @@ function watchFilter43(host,sid,data,only,original,chat){
     parts.timeline=false
     reset()
   }}
-  const relevant=el=>el.nodeType===1&&(el.matches(selector+', [data-group-message], [data-at43c-anchor]')||
-    el.querySelector(selector+', [data-group-message], [data-at43c-anchor]'))
+  const markers=selector+', [data-group-message], [data-at43c-anchor], [data-at58-anchor]'
+  const relevant=el=>el.nodeType===1&&(el.matches(markers)||el.querySelector(markers))
   const observer=new MutationObserver(events=>{
     if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync(true,data,only,original)
   })
@@ -134,7 +134,7 @@ function watchFilter43(host,sid,data,only,original,chat){
     mark(merged,new Set(),'data-at58-merged')
   }
   observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
-    'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-group-message','data-conversation-session']})
+    'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
   reset.update=(nextData,nextOnly,nextOriginal)=>{
     if(flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
   }
