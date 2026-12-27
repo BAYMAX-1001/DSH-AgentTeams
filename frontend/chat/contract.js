@@ -187,7 +187,9 @@ function TaskContract93({sid,data,item}){
   const first=tasks?.first
   const unassigned=i&&first?.state==='pending'&&['pending','recorded'].includes(state)
   const phase=first&&!unassigned&&!item.delivery80&&!['confirm','expired','cancelled'].includes(state)?taskStates97[first.state]:label
-  const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||
+  const active=first?.job?.required
+  const remaining=active?.reason&&first?.state==='running'?active.reason:''
+  const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||remaining||
     (tasks.attention?first.reason||first.title:first.title||first.reason)].filter(Boolean).join(' · '):
     reason||next||i?.goal||(context&&context.runs+' 项分工 · '+context.deliveries+' 条交付')
   const shown=text=>text&&tasks?.items.some(t=>t.title===text||t.reason===text)

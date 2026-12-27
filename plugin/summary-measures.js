@@ -1,12 +1,12 @@
-import {optionalPoint,prose} from './summary-requirements.js'
+import {measuredPoints,optionalPoint,prose} from './summary-requirements.js'
 
 // Derive facts from confirmed delivery text on each replay. A summary
 // mismatch references the original source, never a copy of the report.
 const categories=[
-  ['缺失',/缺失|缺少|漏掉|漏了|漏导|遗漏|少了|未导出|丢失|少导|漏出/],
+  ['缺失',/缺失|缺少|漏掉|漏了|漏导|遗漏|少了|未导出|丢失|少导|漏出|漏单|(?:少|漏)(?:算|计|统|报|记)/],
   ['受影响',/受影响|涉及|影响/],
   ['未执行',/未执行|跳过|未运行|未跑/],
-  ['失败',/失败|未通过|未成功|没通过/],
+  ['失败',/失败|未通过|未成功|没(?:有)?通过/],
   ['通过',/通过|成功/],
   ['耗时',/耗时|用时|耗费|时长|消耗时间/],
   ['峰值',/峰值|最高内存/],
@@ -14,10 +14,10 @@ const categories=[
   ['总计',/合计|总数|总计|总量|共计/]
 ]
 const classify=s=>categories.find(([,re])=>re.test(s))?.[0]
-const count=/数量|多少|几笔|几条|笔数|行数|总数|条数|总共/
+const count=/数量|多少|几[笔条人行份项件单个]|笔数|行数|总数|条数|总共/
 const tests=/测试|回归|单测|实测|必测|用例|验收|自测|验证/
 const scope=/之前|之后|上周|本周|上月|本月|今日|今天|昨日|昨天|历史|去年|今年|本批|本页|全量|部分(?!通过|失败|测试|用例|未执行)|累计|修复前|修复后|修改前|修改后|第[一二三四五六七八九十\d]+[批页轮次]|(?:\d{1,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/g
-const versionPattern=/(?<![a-z0-9])(?:v|版本\s*v?)\d+(?:\.\d+){0,3}(?![a-z0-9]|\.\d)/gi
+const versionPattern=/(?<![a-z0-9])(?:v|版本号?\s*[:是为]?\s*v?)\d+(?:\.\d+){0,3}(?![a-z0-9]|\.\d)/gi
 const versions=s=>[...new Set((s.match(versionPattern)||[]).map(v=>'v'+v.replace(/^\D+/,'')))]
 const single=list=>list.length===1?list[0]:''
 const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)||[]).join('/')
@@ -54,7 +54,7 @@ export function measureVersions(text){
 function* clauses(text){
   for(const plain of statements(text)){
     for(const clause of plain.split(/[。;!、]|,(?!\d{3}(?!\d))/u)){
-      if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]/u.test(clause))continue
+      if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]|(?:尚?未能?|没有|无法|不能|待)(?:查到|查明|确定|确认|核实|核对|获取)|不确定|未知/u.test(clause))continue
       yield clause.trim()
     }
   }
@@ -82,7 +82,7 @@ function quantities(clause,title,inTests){
   const values=[...clause.matchAll(number)]
   if(!values.length&&count.test(clause+title)){
     const lone=/(?:^|数量|总数|多少|共|缺失|漏了|少了)\s*[:为是]?\s*(\d+|[零〇一二两三四五六七八九十百千万]{1,12})$/.exec(clause)
-    if(lone)values.push([lone[1],lone[1],''])
+    if(lone)values.push({0:lone[1],1:lone[1],2:'',index:clause.length-lone[1].length})
   }
   const rows=[]
   for(const [i,m] of values.entries()){
@@ -92,9 +92,10 @@ function quantities(clause,title,inTests){
     const left=first?clause.slice(0,m.index):clause.slice(values[i-1].index+values[i-1][0].length,m.index)
     const right=clause.slice(m.index+m[0].length,values[i+1]?.index)
     const total=first&&!only&&inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)&&!classify(left)
+    const neutral=only&&!/处理|检查|核对|查阅|读取|样本|日志|预计|上限|下限|例如|假设/u.test(left+right)
     const metric=total?'总计':classify(left+right)||
       (inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)?'总计':undefined)||
-      (only?classify(title):undefined)
+      (neutral?classify(title)||(count.test(title)?'总计':undefined):undefined)
     if(!only&&(!metric||!inTests))continue
     rows.push({value,metric,unit})
   }
@@ -117,7 +118,17 @@ function conclusion(clause,numbers,inTests){
   if(/已(?:经)?(?:执行|实测|运行|跑完)/.test(clause))return '已执行'
 }
 
-function measures(text,title='',target=''){
+// In test results a score can show incomplete coverage without telling
+// us whether the rest failed or were skipped. Never infer a failure count.
+function scoreOf(clause){
+  const score=/(?:^|测试|单测|回归|通过|结果|用例)(?:为|是|[:：])?\s*(\d{1,6})\s*\/\s*(\d{1,6})(?![\d./月日])/u.exec(clause)
+  if(!score||!Number(score[2])||Number(score[1])>Number(score[2]))return
+  return {prefix:clause.replace(score[0],''),numbers:[
+    {metric:'通过',unit:'项',value:Number(score[1])},{metric:'总计',unit:'项',value:Number(score[2])}],
+    state:Number(score[1])===Number(score[2])?'全部通过':'未全部通过'}
+}
+
+function measures(text,title='',target='',recordVersion=false){
   const facts=[]
   const parts=[...clauses(text)]
   const joined=parts.join('。')
@@ -130,19 +141,21 @@ function measures(text,title='',target=''){
     if(tags.length){
       if(tags[0]!==version)context=undefined
       version=tags[0]
+      if(recordVersion)facts.push({kind:'version',metric:'文件版本',version,unit:'',range:''})
     }
     // Keep "昨日测试 80 项，4 项失败" in one scope. An unrelated
     // measurement or a new version does not inherit that scope.
     const follow=inTests&&!tests.test(clause)&&/^(?:其中|有|共|还剩|剩余)?\s*(?:[零一二两三四五六七八九十\d]|通过|成功|失败|未通过|未执行|跳过)/.test(clause)
-    const range=qualifier(clause)||(follow&&context?.range)||qualifier(title)
+    const score=inTests&&scoreOf(clause)
+    const range=qualifier(score?.prefix??clause)||(follow&&context?.range)||qualifier(title)
     const common={range,version,subject:subject(clause)||(follow&&context?.subject)||subject(title)}
     context=tests.test(clause)||follow?common:undefined
-    const numbers=quantities(clause,title,inTests)
+    const numbers=score?.numbers||quantities(clause,title,inTests)
     for(const m of numbers){
       const topic=common.subject||(/^(笔|单|个订单)$/.test(m.unit)?'订单':'')
       facts.push({...common,...m,subject:topic})
     }
-    const state=conclusion(clause,numbers,inTests)
+    const state=score?.state||conclusion(clause,numbers,inTests)
     if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
   }
   return facts
@@ -151,10 +164,13 @@ function measures(text,title='',target=''){
 export function receiptMeasures(results,request=''){
   const facts=[],seen=new Set()
   const target=single(measureVersions(request))
+  const points=measuredPoints(request)
+  const quantity=single(points.filter(p=>p.evidence==='count'))
+  const recordVersion=points.some(p=>p.evidence==='version')
   for(const r of results||[]){
     if(r?.status!=='done'||r.partial||!r.source||typeof r.result!=='string')continue
-    const title=tests.test(request)||tests.test(r.task)?'测试':''
-    for(const m of measures(r.result,title,single(measureVersions(r.task))||target)){
+    const title=quantity?.title||(tests.test(request)||tests.test(r.task)?'测试':'')
+    for(const m of measures(r.result,title,single(measureVersions(r.task))||target,recordVersion)){
       if(!m.metric)continue
       const key=JSON.stringify([r.memberId||r.source,m])
       if(seen.has(key))continue
@@ -180,7 +196,7 @@ export function noticeMeasures(message){
 
 // A real failure is independent of a summary error. A truthful explanation
 // may complete a question, but not a request for a passing verification.
-const blocker=m=>['失败','未执行','弃权'].includes(m.state)
+const blocker=m=>['失败','未执行','弃权','未全部通过'].includes(m.state)
 export function outcomeEvidence(results,request=''){
   if(!request||discussion.test(request))return []
   const required=[...statements(request)].join('\n').split(/[,;。\n]/u).filter(s=>!optionalPoint(s))
@@ -209,8 +225,41 @@ const sameNumber=(a,b)=>Math.abs(value(a)-value(b))<=Number.EPSILON*Math.max(val
 const discrepancy=({source,metric,unit,kind})=>({source,metric,unit,...kind?{kind}:{}})
 const success=m=>['无失败','通过','全部通过'].includes(m.state)
 
+// A lack of contradictions is not evidence. Only an observation of the
+// requested metric (including an explicit zero) can support the answer.
+export function pointMeasures(facts,{title,evidence}){
+  if(evidence==='version')return facts.filter(m=>m.kind==='version')
+  const metric=classify(title),range=qualifier(title),topic=subject(title),version=single(measureVersions(title))
+  return facts.filter(m=>{
+    if(m.range!==range||topic&&m.subject&&topic!==m.subject||version&&m.version!==version)return false
+    if(evidence==='test')return m.kind==='outcome'&&m.metric!=='缺失'&&m.state!=='已执行'
+    if(evidence!=='count'||metric&&m.metric!==metric)return false
+    return m.state==='无缺失'||!m.kind&&!durations[m.unit]&&!/^(?:MB|GB|元|%)$/.test(m.unit)
+  })
+}
+
+// A different subject, scope or unit is not a contradiction, but also
+// cannot fill this point. When the report itself is missing, leave that
+// gap to evidenceReview instead of requesting a fabricated summary.
+export function supportsPoint(facts,body,point){
+  if(!facts.length||!['count','version'].includes(point.evidence))return true
+  const evidence=pointMeasures(facts,point)
+  if(!evidence.length)return true
+  const target=single([...new Set(evidence.map(m=>m.version))])
+  const claims=pointMeasures(measures(body,point.title,target,point.evidence==='version'),point)
+  return claims.length>0&&claims.every(c=>evidence.some(m=>{
+    if(c.kind==='version')return c.version===m.version
+    if(!sameRange(m,c))return false
+    if(m.kind||c.kind)return c.state===m.state||m.value===0||c.value===0
+    return (!m.unit||!c.unit||unitOf(m)===unitOf(c))&&sameNumber(m,c)
+  }))
+}
+
 export function measurementMismatch(facts,body,title=''){
   if(!facts?.length||typeof body!=='string')return
+  const file=facts.filter(f=>f.kind==='version')
+  if(file.length&&/版本|哪一?版/u.test(title)&&file.every(f=>f.version===file[0].version)&&measureVersions(body).some(v=>v!==file[0].version))
+    return discrepancy(file[0])
   const target=single(measureVersions(title))||facts[0].target||single([...new Set(facts.map(m=>m.version))])
   const claims=measures(body,title,target)
   let numeric
@@ -227,7 +276,7 @@ export function measurementMismatch(facts,body,title=''){
   }
   const outcomes=facts.filter(f=>f.kind==='outcome')
   const views=discussion.test(title)
-  const disclosed=f=>claims.some(c=>sameRange(c,f)&&c.state===f.state)
+  const disclosed=f=>claims.some(c=>sameRange(c,f)&&(c.state===f.state||f.state==='未全部通过'&&blocker(c)))
   for(const m of claims.filter(c=>c.kind==='outcome')){
     const matching=outcomes.filter(f=>sameRange(f,m))
     if(m.metric==='缺失'){

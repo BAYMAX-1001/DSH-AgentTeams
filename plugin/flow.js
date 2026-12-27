@@ -435,6 +435,8 @@ export class Flow {
           deadline.check()
           timer.throwIfAborted()
           db.tx(()=>{
+            if(groupControl)this.team.group.workflow.materials.finish(run)
+            if(groupControl)this.team.group.baseline.validate(run)
             if(inspect&&!resume){
               denied=collectionBlocker(groupControl,task,a,{request,attempt},reply.sessionId)
               need(denied===null,'恢复期间任务或授权已变化，请核对原会话')
@@ -526,7 +528,9 @@ export class Flow {
           answer=await ask(target,'处理补充','仅根据新补充修订上一条交付，不要重复已执行的操作。')
         }
       }else if(instructions())answer=await ask(target||leader,'处理补充','依据刚收到的补充要求修正或补充上一条回复。')
+      if(groupControl)this.team.group.baseline.validate(run)
       checkpoint('final','确认交付',answer)
+      if(groupControl&&approval)this.team.group.workflow.materials.finish(run)
       return
     }
     if(collaboration&&db.get('SELECT 1 FROM projects WHERE run=?',run)){

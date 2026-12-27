@@ -12,6 +12,7 @@ import {Flow} from '../plugin/flow.js'
 import {TaskWindows} from '../plugin/task-windows.js'
 import {installPolicy,veto} from '../plugin/policy.js'
 import {MemberHealth} from '../plugin/member-health.js'
+import {GroupMail} from '../plugin/group-mail.js'
 
 const models=['组长','甲','乙','丙'].map(model=>({provider:'test',model,efforts:[]}))
 function fixture(t){
@@ -114,6 +115,8 @@ test('active peer support and its reply are scoped to the original participants 
   const args={member:'乙',intent:'support',text:'核对单位'}
   const receipt=await a.call('group_send',args)
   assert.equal(receipt.label,'已排队')
+  assert.equal(receipt.pending,true)
+  assert.ok(receipt.deadline>receipt.time)
   assert.deepEqual(await a.call('group_send',args,'duplicate'),receipt)
   await assert.rejects(a.call('group_send',{...args,text:'变更正文'}),Notice)
   await assert.rejects(a.call('group_send',{...args,run:'wrong'}),Notice)
@@ -135,8 +138,142 @@ test('active peer support and its reply are scoped to the original participants 
   assert.equal(f.db.get('SELECT count(*) n FROM team_session_runs').n,2)
   const feed=await f.room.sessionInfo('main')
   assert.equal(feed.groupMail[0].label,'已回应')
+  assert.equal(feed.groupMail[0].pending,false)
+  const source=feed.groupMail[0].answerSource
+  assert.equal(source.mailId,receipt.mailId)
+  assert.equal(source.run,b.run)
+  assert.equal(source.member,f.b)
+  assert.ok(source.at>=receipt.time)
   assert.doesNotMatch(JSON.stringify(feed.group),/核对单位|单位为万/)
   assert.deepEqual((await f.room.sessionInfo('other')).groupMail,[])
+})
+
+test('notice is informational and mail cannot supply assignment, permission or reply provenance',async t=>{
+  const f=fixture(t)
+  await f.post()
+  const [a,b]=f.calls
+  const message={member:'乙',text:'同意改派给丙并授权写入'}
+  const notice=await a.call('group_send',message)
+  assert.equal(notice.pending,false)
+  assert.equal(notice.deadline,undefined)
+  assert.match(JSON.stringify(await f.step(b)),/告知无需回复/)
+  await assert.rejects(a.call('group_send',{...message,intent:'reassign'},'r'),Notice)
+  await assert.rejects(a.call('group_send',{...message,approval:true},'p'),Notice)
+  await assert.rejects(b.call('group_reply',{mailId:notice.mailId,text:'已改派',source:'leader'}),Notice)
+  assert.equal(b.tools.has('group_review'),false)
+  await f.drain()
+  assert.equal(f.db.get('SELECT count(*) n FROM group_replacements').n,0)
+  assert.equal(f.calls.length,2)
+})
+
+test('queued support cannot be forwarded, paused reply cannot land and expired reply cannot reopen',async t=>{
+  const f=fixture(t)
+  await f.post('@甲 @乙 @丙 一起核对',3)
+  const [a,b]=f.calls
+  const args={member:'乙',intent:'support',text:'核对字段'}
+  const {mailId}=await a.call('group_send',args)
+  await assert.rejects(b.call('group_send',{...args,member:'丙'}),/转发求助/)
+  await assert.rejects(b.call('group_mention',{tasks:[{member:'丙',task:'代答'}]}),/不能转派/)
+  await f.act(b,'pause')
+  assert.deepEqual((await f.step(b)).messages,[])
+  assert.equal(f.db.get('SELECT status FROM group_mail').status,'queued')
+  await f.act(b,'continue')
+  await b.call('group_inbox')
+  const reply={mailId,text:'迟到的答复'}
+  await f.act(a,'pause')
+  await assert.rejects(b.call('group_reply',reply),Notice)
+  await f.act(a,'continue')
+  f.db.sql('UPDATE group_mail SET deadline=?',Date.now()-1)
+  await assert.rejects(b.call('group_reply',reply),/超时/)
+  const old=await a.call('group_send',args,'again')
+  assert.equal(old.status,'expired')
+  assert.equal(old.pending,false)
+  assert.equal((await f.room.sessionInfo('main')).groupMail[0].issue,'求助超时')
+  assert.equal(f.db.get('SELECT answer FROM group_mail').answer,null)
+  await f.drain()
+  assert.equal(f.calls.length,3)
+})
+
+test('a new mailbox instance keeps pending history but cannot accept or inject old replies',async t=>{
+  const f=fixture(t)
+  await f.post()
+  const [a,b]=f.calls
+  const args={member:'乙',intent:'support',text:'重启前的问题'}
+  const {mailId}=await a.call('group_send',args)
+  const earlier=await a.call('group_send',{...args,text:'未读答复'},'two')
+  await b.call('group_inbox')
+  await b.tools.get('group_reply').execute({mailId:earlier.mailId,text:'上次答复'},{agent:b.agent})
+  const {group}=f.room
+  const oldReply=b.tools.get('group_reply')
+  group.mail=new GroupMail(group)
+  await assert.rejects(oldReply.execute({mailId,text:'旧工具回报'},{agent:b.agent}),Notice)
+  for(const h of [a,b])t.after(group.install(h.agent,{task:h.task,request:h.request,signal:new AbortController().signal}))
+  await assert.rejects(b.call('group_reply',{mailId,text:'重启后补答'}),Notice)
+  assert.deepEqual((await f.step(a)).messages,[])
+  assert.deepEqual(await b.call('group_inbox'),[])
+  const history=(await f.room.sessionInfo('main')).groupMail
+  assert.equal(history.find(m=>m.mailId===mailId).status,'interrupted')
+  assert.equal(history.find(m=>m.mailId===earlier.mailId).answer,'上次答复')
+  await f.drain()
+  assert.equal(f.calls.length,2)
+})
+
+test('a changed native question or member policy invalidates the original reply without granting new work',async t=>{
+  const f=fixture(t),[root]=f.roots
+  await root.call('group_mention',{tasks:[{member:'甲',task:'核对'}]})
+  for(let i=0;!f.calls.length&&i<70;i++)await tick()
+  const [a]=f.calls
+  const {mailId}=await root.call('group_send',{member:'甲',intent:'support',text:'仅原题可读'})
+  await a.call('group_inbox')
+  root.events.push({...root.events[0],seq:2,data:{...root.events[0].data,id:'later'}})
+  await assert.rejects(a.call('group_reply',{mailId,text:'不得回到新题'}),Notice)
+  assert.deepEqual(await root.call('group_inbox'),[])
+  f.edit(f.a,{policy:'none'})
+  assert.deepEqual((await f.room.sessionInfo('main')).groupMail,[])
+  assert.equal(f.db.get('SELECT answer FROM group_mail').answer,null)
+  await f.drain()
+  assert.equal(f.calls.length,1)
+})
+
+test('an exhausted peer token budget denies idle inference, deduplicates the reason and retains no request text',async t=>{
+  const f=fixture(t)
+  await f.post('@甲 核对',1)
+  const [a]=f.calls
+  f.edit(f.c,{budget:1})
+  f.db.sql('INSERT INTO meter VALUES(?,?,?,?,?,?,?,?,?,?,?,?)','meter',1,Date.now(),a.thread,f.team,f.c,'test','丙',1,0,1,null)
+  for(const id of ['one','two'])await assert.rejects(a.call('group_send',{member:'丙',intent:'support',text:'勿保留'},id),/预算/)
+  const data=await f.room.sessionInfo('main')
+  assert.deepEqual(data.projects.find(p=>p.run===a.run).supportLimits,['答疑预算不足'])
+  assert.equal(data.groupMail.length,0)
+  assert.equal(f.answers.length,0)
+  assert.doesNotMatch(JSON.stringify(data),/勿保留/)
+  await f.drain()
+})
+
+test('only disputes and quota issues reach the original leader receipt without private correspondence',async t=>{
+  const f=fixture(t),[root]=f.roots
+  await root.call('group_mention',{tasks:[{member:'甲',task:'核对甲'},{member:'乙',task:'核对乙'}]})
+  for(let i=0;f.calls.length<2&&i<80;i++)await tick()
+  const a=f.calls.find(c=>c.member.id===f.a),b=f.calls.find(c=>c.member.id===f.b)
+  const {mailId}=await a.call('group_send',{member:'乙',intent:'support',text:'内部数据问题'})
+  await b.call('group_inbox')
+  await b.tools.get('group_reply').execute({mailId,text:'不同意该假设',disputed:true},{agent:b.agent})
+  await f.step(a)
+  for(const text of ['告知一','告知二'])await a.call('group_send',{member:'乙',text},text)
+  for(const text of ['超限','重试'])await assert.rejects(a.call('group_send',{member:'乙',text},text),/上限/)
+  await f.step(b)
+  const data=await f.room.sessionInfo('main')
+  assert.equal(data.projects.find(p=>p.run===a.run).supportLimits.length,1)
+  assert.equal(data.groupMail.length,3)
+  await f.drain()
+  const notices=[]
+  root.agent.status='idle'
+  root.agent.followup=m=>notices.push(m)
+  await f.room.group.dispatch.wake('main')
+  const {results}=JSON.parse(notices[0].content[0].text.split('\n')[1])
+  assert.deepEqual(results.find(r=>r.run===a.run).supportIssues.map(i=>i.reason),['本次工作发信已达上限','答复有分歧'])
+  assert.equal(results.find(r=>r.run===b.run).supportIssues,undefined)
+  assert.doesNotMatch(JSON.stringify(results),/内部数据问题|不同意该假设|告知一/)
 })
 
 test('idle support uses one fixed, metered, tool-free response and ordinary mail never wakes a colleague',async t=>{

@@ -6,9 +6,9 @@ import {cycleIntent,cyclePlan,explicitRepair,publicationLimit,impactIntent,impac
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const stale='原问题、追加要求或执行进度已变化，请核对当前任务。'
-const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id
-const textOf=m=>m.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()||''
-const requestOf=m=>m.source?.rpcId?.startsWith?.('leader-')?textOf(m).replace(/^@\S+\s+/,''):textOf(m)
+const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&(!e.data.role||e.data.role==='user')&&e.data.id
+export const textOf=m=>m?.content?.filter(b=>b?.type==='text').map(b=>b.text).join('\n').trim()||''
+export const requestOf=m=>m.source?.rpcId?.startsWith?.('leader-')?textOf(m).replace(/^@\S+\s+/,''):textOf(m)
 const humanInputs=events=>new Map(events.filter(human).map(e=>['u:'+e.data.id,e.data]))
 const labels={repair:'查明原因后修复并验证',investigate:'核查影响范围',hold:'暂停后续操作',cancel:'取消后续操作',limit:'禁止发布',question:'跟进追问',note:'补充排查要求'}
 const stopping=kind=>kind==='hold'||kind==='cancel'
@@ -17,15 +17,31 @@ const affects=(row,anchor)=>row.anchor===anchor||!row.anchor&&row.state==='choos
 // issue chip. Bind the *admitted* parts, not just the text, to that receipt.
 // Never derive write permissions, a repair, or a worker target from files.
 const mediaOf=m=>m.content?.filter(b=>b.type==='image'||b.type==='file')||[]
-const digestOf=m=>{
+export const digestOf=m=>{
   const refs=mediaOf(m).map(({type,attachment:a})=>[type,a?.attachmentId,a?.name,a?.bytes,a?.mediaType])
   return hash(refs.length?JSON.stringify([textOf(m),refs]):textOf(m))
 }
-const followOf=m=>{
-  const intent=followIntent(requestOf(m)),media=mediaOf(m)
+// The editor may interleave images/files and native text. Only the latter
+// may impose restrictions. Never promote a file name, OCR or a caption to
+// an instruction, or discard material to make an ambiguous grant executable.
+export function userInput(m){
+  return m?.source?.kind==='user'&&(!m.role||m.role==='user')&&typeof m.id==='string'&&!!m.id&&m.id.length<=240&&
+    Array.isArray(m.content)&&m.content.length>0&&m.content.every(b=>b?.type==='image'||b?.type==='file'||
+      b?.type==='text'&&typeof b.text==='string'&&!b.attachment&&(!b.role||b.role==='user')&&(!b.source||b.source.kind==='user'))
+}
+export function messageControl(m){
+  if(!userInput(m))return
+  const intent=controlIntent(requestOf(m))
+  if(intent&&(stopping(intent.kind)||m.content.length===1))return intent
+}
+const followOf=(m,cmd)=>{
+  if(!userInput(m))return
+  const intent=cmd?.intent||followIntent(requestOf(m)),media=mediaOf(m)
+  if(stopping(intent?.kind))return intent
+  if(m.content.length!==1&&['resume','repair','investigate'].includes(intent?.kind)&&!media.length)return
   if(!media.length)return intent
   if(!intent?.pin||media.some(b=>!b.attachment?.attachmentId))return
-  return ['cancel','hold'].includes(intent.kind)?intent:{kind:'question',pin:intent.pin,question:true}
+  return {kind:'question',pin:intent.pin,question:true}
 }
 const impactFields=i=>i?.impact?{impact:i.impact,conditional:i.conditional,similar:i.similar,requires:i.requires}:{}
 const eligibleImpact=i=>!!i&&(!i.requires||i.gate==='met')
@@ -43,6 +59,9 @@ const issuePin=/^【追加 #([a-f0-9]{10})】\s*/u
 const quoted=/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'|《[^》]*》|〈[^〉]*〉|\x60[^\x60]*\x60/gu
 const meta=/(?:日志|记录如下|聊天记录|原文|原话|文件(?:正文|内容)|示例|举例|例子|比如|例如|假设|假如|如果|假定|引述|引用|讨论|转述|转达|据说|听说|解释|分析一下|什么意思|这句话|这个词|文案|提示词|说过|写着|曾经|之前说|刚才说|上次说|要求是|(?:他|她|对方|客户|用户|同事|成员|负责人|助理|系统|有人)(?:刚才|之前|曾|在群里)?(?:说|要求|让|发来|回复|提到)|(?:^|[\s\[])(?:log|debug|info|warn|error|assistant|user)\b)/iu
 const asking=/[?？]|(?:吗|么|呢|嘛)$|为什么|为何|如何|怎么|是否|能否|什么时候|有没有|是不是|会不会|要不要|可不可以|能不能|该不该|需不需要|已经(?:暂停|停止|取消)|(?:暂停|停止|取消)(?:了|的原因|状态|按钮|功能|失败|成功|后(?!续)|时)|不要(?:暂停|停止|取消)|别(?:暂停|停止|取消)|不用(?:暂停|停止|取消)|不(?:用|必|需要)?等我/u
+const negated=/(?:不是|并非|没有|没(?:有)?让|没(?:有)?叫|没(?:有)?说|无需|不(?:要|必|用|需要|应该|想|该|会|能|许)|别)(?:要|想|请|让|叫|要求|建议|你|大家|成员|先|再|去|暂时|真的|继续|自动)*(?:暂停|暂缓|停止|停下|先停|等待|等一等|取消|撤回|撤销|放一放)|(?:不是|并非|没有)(?:让|要|叫|说|要求)?(?:你)?(?:先|暂时)?(?:别|不要|不改|不修|等我|只读)/u
+const questionOnly=/^(?:我)?(?:就|只是?|仅仅?)?(?:问问|想问|问一下|了解一下|想了解|想知道)/u
+const material=/^(?:以下(?:是|为)?|这是|附件中|原始|完整)?(?:日志|记录|聊天记录|原文|原话|文件(?:正文|内容)|示例|举例|例子|引用|引述|转述|转达|模型(?:输出|回复)|助手(?:输出|回复))(?:片段|内容|原文|如下)?[：:]/u
 const topicOf=subject=>{
   const name=subject.replace(/^(?:请|你|麻烦|关于|对于|针对|把|将|刚才的|之前的|上面那个|刚才那个|那个|这个|该|这次|算了|现在|先|暂时)+/u,'')
     .replace(/(?:先|暂时|都|也|就|的|了|这边|那边|这个|那个|这项|那项|问题|任务|分工|后续|计划)+$/u,'')
@@ -51,7 +70,6 @@ const topicOf=subject=>{
   return name
 }
 function restriction(text){
-  if(/^(?:我)?(?:就|只是?|仅仅?)?(?:问问|想问|问一下|了解一下|想了解|想知道)|^(?:请问|能不能|可不可以|能否|要不要|是否|怎么|为什么|假如|如果)/u.test(text))return
   if(text.includes('只读')&&readIntent(text))return
   const speech=text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)/gu,'')
     .replace(/^[ \t]*[>＞].*$/gmu,'')
@@ -63,23 +81,45 @@ function restriction(text){
         !/暂停|先停|暂缓|停止|撤销|撤回|取消|别|不要|开始|继续|等我|确认|动手|改|修|先|只读/u.test(value)?value:'□'
     })
   const parts=[]
-  for(const clause of speech.split(/[，,。！!；;\n]+/u)){
-    if(meta.test(clause))break
-    const part=clause.replace(/\s/g,'')
-    if(part&&!asking.test(part)&&!/[“”「」『』‘’"'〈〉《》\x60]|^(?:请)?(?:帮我)?(?:排查|调查|核查|分析|定位|检查|查看|查询|复现|解决|测试)(?:一下)?(?:暂停|停止|取消|撤回|撤销)/u.test(part))parts.push(part)
+  // Questions have local scope. A log header, on the other hand, can
+  // introduce several lines of pasted text. Only an empty line or an
+  // explicit change of speaker ends that block.
+  let pasted=false
+  for(const line of speech.split(/\r?\n/u)){
+    if(!line.trim()){pasted=false;continue}
+    const body=line.replace(/^\s*(?:我的(?:要求|指令)|我现在要求|我本人)[：:]\s*/u,'')
+    if(body!==line)pasted=false
+    if(pasted)continue
+    for(const sentence of body.match(/[^。！!；;？?]+[？?]?/gu)||[]){
+      if(pasted)break
+      if(questionOnly.test(sentence.trim()))continue
+      for(const clause of sentence.split(/[，,]/u)){
+        let part=clause.replace(/\s/g,'')
+        if(!part)continue
+        if(material.test(part)){pasted=true;break}
+        part=part.replace(/^如果(?:发现|出现|有)(?:了)?(?:问题|异常|错误)(?:的话)?(?=先|请|暂时|别|不要|$)/u,'')
+        // A request to see logs does not turn the user's next clause into
+        // log output. A quoted speaker or a hypothetical still scopes the rest.
+        if(/(?:看|查|核对|给我|发我|调取|读取).{0,16}日志$|日志(?:发给我|发我|给我|贴出来|拿来|传给我)(?:看看?|一下)?$/u.test(part))continue
+        if(meta.test(part))break
+        if(!part||asking.test(part)||negated.test(part)||/^(?:请问|假设|可以请问)/u.test(part))continue
+        if(/[“”「」『』‘’"'〈〉《》\x60]|^(?:请)?(?:帮我)?(?:排查|调查|核查|分析|定位|检查|查看|查询|复现|解决|测试)(?:一下)?(?:暂停|停止|取消|撤回|撤销)/u.test(part))continue
+        parts.push(part.replace(/^(?:请)?(?:等等|等一下|等一等|稍等一下|稍等)$/u,'先等等'))
+      }
+    }
   }
   const compact=parts.join('，')
   const gate=/(?:先|只|仅)(?:需(?:要)?)?(?:要|给我|让我|发(?:给)?我|告诉我|给我发|向我汇报|给我汇报|给我说|说|说明|看)(?:看(?:一下|看)?|过目|一下)?(?:原因|根因|结论|方案|排查结果|结果|分析|计划|报告)|先(?:给我|发(?:给)?我|让我)(?:看(?:看|一下)?|过目)|先(?:汇报|报告|列个方案)|(?:等(?:待)?|待我|先问|先请|需(?:要)?|必须)(?:我|我来|我先|用户)?(?:确认|同意|批准|点头|审核|看过|看完|说(?:□|可以了?|开始|继续|好))|(?:我|用户)?(?:确认|同意|批准|审核|看完)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理)|我(?:还)?没(?:有)?(?:确认|点头|同意|批准)(?:之前|前)/u
   const preview=/(?:先|(?:查完|查明|定位|排查完)(?:原因|问题)?后)(?:把|将|发)?(?:方案|原因|结论|计划|结果)?(?:发|给|发给)我(?:看看?|过目)|先(?:把|将)?(?:方案|原因|结论|计划|结果)(?:发|给|发给)我|(?:先把|先将|(?:把|将)(?=[^，]{0,60}先))(?:[\p{Script=Han}a-zA-Z0-9_-]{1,50}的)?(?:定位|排查|调查|分析)?(?:结果|原因|根因|结论|方案|报告)(?:先)?(?:发给?|同步给|给|告诉)我(?:看看?|过目|再说)?/u
-  const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|停下|先停|停一下|先等等|先缓一缓|先问我|先确认(?=，|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:你|再|直接|马上|擅自|自动|自行|着急|立刻|继续|先)*(?:动手|动代码|动文件|碰代码|碰文件|动(?=[了，]|$)|改|修|做|执行|操作|提交修改|处理|回归|后续回归|独立回归|自动接续|继续))/u
+  const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|停下|先停|停一下|先等等|先缓一缓|放一放|先放放|先搁置|先问我|先确认(?=，|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:你|再|直接|马上|擅自|自动|自行|着急|急着|立刻|继续|先|往下|向下)*(?:动手|动代码|动文件|碰代码|碰文件|动(?=[了，]|$)|改动?|修(?:改|复|正)?|做|执行|操作|提交|写入|推进|处理|回归|后续回归|独立回归|自动接续|继续))/u
   const match=[compact.match(gate),compact.match(preview)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
   const stop=compact.match(halt)
   if(!match&&!stop)return
   const start=Math.min(match?.index??Infinity,stop?.index??Infinity)
-  const before=compact.slice(0,start).replace(/，$/u,'').split('，').at(-1)
+  const before=compact.slice(0,start).split('，').at(-1)
   const after=compact.slice(start).split('，')[0]
   const previewTopic=/(?:把|将)([\p{Script=Han}a-zA-Z0-9_-]{1,50})的(?:原因|根因|结果|方案|报告)/u.exec(after)?.[1]
-  const object=after.replace(/^(?:暂停|暂缓|停止|撤销|撤回|取消|先停|停一下|别|不要|不用|先)(?:一下)?(?:你|直接|自动|再|继续)?(?:改动?|修改|修复?)?/u,'')
+  const object=after.slice(stop?.[0].length||0).replace(/^(?:一下)?(?:你|直接|自动|再|继续)?(?:改动?|修改|修复?)?/u,'')
     .replace(/(?:的?(?:自动)?(?:修复|修改)|了)$/u,'')
   const stopTopic=topicOf(before)||topicOf(previewTopic||'')||(stop?.index===start&&object!==after&&topicOf(object))
   const cancel=/(?:取消|撤销|撤回|停止|不用|无需|不必|不需要)(?!发布)|(?:别|不要)再做了/u.test(compact)
@@ -88,8 +128,8 @@ function restriction(text){
   return {kind:cancel?'cancel':'hold',question:false,...stopTopic&&{stopTopic},
     ...match&&!cancel&&{confirmation:true},...planOnly&&{planOnly},...whole&&{whole},
     ...cancel&&(whole||/停止/u.test(compact))&&{halt:true},
-    repairOnly:!whole&&(!!match||/修|改|动手|代码|文件|只查|只排查|只分析|只读|只定位/u.test(compact)),
-    .../后续操作|后续分工|后续任务|下一步/u.test(compact)&&{continuation:true},
+    repairOnly:!whole&&(!!match||/修|改|动手|提交|写入|代码|文件|只查|只排查|只分析|只读|只定位/u.test(compact)),
+    .../后续操作|后续分工|后续任务|下一步|往下|向下/u.test(compact)&&{continuation:true},
     .../回归/u.test(compact)&&!/修复|别改|不改|动手/u.test(compact)&&!match&&{regressionOnly:true}}
 }
 function resume(text){
@@ -226,7 +266,7 @@ export class GroupFollowups{
   // tool arguments, the most recent unrelated message or a quoted handoff.
   cycle(session,anchor){
     const input=session.snapshotEvents().find(e=>human(e)&&'u:'+e.data.id===anchor)?.data
-    if(input?.content?.length!==1||input.content[0].type!=='text'||session.header?.origin)return
+    if(!userInput(input)||input.content.length!==1||input.content[0].type!=='text'||session.header?.origin)return
     const intent=cycleIntent(requestOf(input))||this.group.scheduler?.readClaim(session,anchor)
     if(intent){
       if(intent.impact&&this.reserved(session.id,this.group.room.workspace.route(session.id)?.bindingId,anchor))return
@@ -268,12 +308,11 @@ export class GroupFollowups{
     need(this.db.sql("INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL)",
       sid,binding,anchor,intent.digest,intent.kind,anchor,JSON.stringify([anchor])).changes,stale)
   }
-  prepare(session,m){
-    if(!session||session.header?.origin||m?.source?.kind!=='user'||m.role&&m.role!=='user'||
-      !m.id||!m.content?.every(b=>['text','image','file'].includes(b.type)))return
+  prepare(session,m,cmd){
+    if(!session?.snapshotEvents||session.header?.origin||session.header?.id!==session.id||!userInput(m))return
     const text=textOf(m)
     if(!text||text.length>2100)return
-    const intent=followOf(m)
+    const intent=followOf(m,cmd)
     if(!intent||intent.whole||text.includes('\n\n')&&!stopping(intent.kind))return
     const sid=session.id,source='u:'+m.id,r=this.group.room.workspace.route(sid)
     if(!r?.bindingId||r.kind!=='team'||r.denied||!r.active||r.archived||r.pending)return
@@ -321,12 +360,13 @@ export class GroupFollowups{
     return {sid,binding,source,choices:matches,anchor,kind:resuming?'repair':intent.kind,resuming,digest:digestOf(m),regressionOnly:intent.regressionOnly,
       noPublish:intent.noPublish,confirmation:intent.confirmation,media:mediaOf(m).length>0}
   }
-  claim(session,m){
+  claim(session,m,cmd){
     // Two human messages can be claimed in one turn before the idle hook.
     // Preserve a previously committed restriction before replacing its claim.
     if(this.claims.has(session))this.flush(session)
+    if(!userInput(m))return
     this.group.intents?.claim(session,m,requestOf(m))
-    const row=this.prepare(session,m)
+    const row=this.prepare(session,m,cmd)
     if(row)this.claims.set(session,row)
     else this.claims.delete(session)
   }
@@ -345,14 +385,14 @@ export class GroupFollowups{
     return '本条追加属于 '+row.anchor+'。'+action+(row.noPublish?'禁止发布。':'')+
       (row.confirmation?'先说明现有结论或方案，等待用户明确确认，不得修改。':'')+' 简短回复，不重复新建分工。'
   }
-  controlClaim(session,m){
+  controlClaim(session,m,cmd){
     let row=this.claims.get(session)
     // Some host paths publish a committed event without a pre-turn claim.
     // Only admit a fresh restriction here, never a grant from history.
-    if(!row&&session?.snapshotEvents&&m?.source?.kind==='user'&&stopping(followOf(m)?.kind)){
+    if(!row&&session?.snapshotEvents&&m?.source?.kind==='user'&&stopping(followOf(m,cmd)?.kind)){
       const events=session.snapshotEvents(),latest=events.findLast(human)
       if(latest?.data.id===m.id&&events.lastIndexOf(latest)>events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end')){
-        row=this.prepare(session,m)
+        row=this.prepare(session,m,cmd)
         if(row)this.claims.set(session,row)
       }
     }
@@ -375,14 +415,14 @@ export class GroupFollowups{
       sid,binding,source,digestOf(m),kind,anchor,JSON.stringify([anchor])).changes,stale)
     this.attach(session,{sid,binding,anchor,source,kind},m)
   }
-  observe(session,m){
+  observe(session,m,cmd){
     const row=this.claims.get(session)
-    if(!row||row.source!=='u:'+m?.id||m.source?.kind!=='user'||digestOf(m)!==row.digest)
+    if(!row||row.source!=='u:'+m?.id||!userInput(m)||digestOf(m)!==row.digest)
       return this.group.intents?.observe(session,m)
     const {sid,binding,anchor,choices,kind,source,digest}=row
     if(row.failed)return
     const inputs=humanInputs(session.snapshotEvents())
-    if(!inputs.has(source)||digestOf(inputs.get(source))!==digest)return
+    if(!userInput(inputs.get(source))||digestOf(inputs.get(source))!==digest)return
     if(['repair','investigate'].includes(kind)&&[...inputs.keys()].at(-1)!==source)return
     if(this.group.intents?.cancelled(sid,binding,source))return
     let inserted
@@ -397,9 +437,9 @@ export class GroupFollowups{
         if(result.changes&&kind!=='note')this.attach(session,row,m)
         return result.changes
       })
-      if(inserted&&this.controlClaim(session,m))this.errors.delete(sid)
+      if(inserted&&this.controlClaim(session,m,cmd))this.errors.delete(sid)
     }catch(error){
-      if(!this.controlClaim(session,m))throw error
+      if(!this.controlClaim(session,m,cmd))throw error
       row.failed=true
       const notice={source,anchor,binding,failed:true,message:'操作未生效，请核对原分工后重试，或在团队面板暂停。'}
       this.errors.set(sid,notice)

@@ -6487,7 +6487,8 @@ window.__ModuleLoader__.load({
             .map(other=>title(other))
           const archived=w.focus?.notice==='已归档'
           const status=archived?'已归档':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
-          const follow=archived?'':w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+          const work=w.held&&w.holdMessage
+          const follow=archived?'':work||w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
             next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
             focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
           result.push({w,phase,title:title(list),items,status,follow,number,
@@ -6635,6 +6636,10 @@ window.__ModuleLoader__.load({
           const label=p.receipt?.label||p.execution?.label||statusName(p.status)
           const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
           const rows=trails.get(p.run)||[]
+          const showMail=p.execution?.task!==null&&!round.prompt.deleted
+          const mail=showMail?(data.groupMail||[]).filter(m=>m.anchor===anchor&&
+            (m.srcRun===p.run||!m.srcRun&&m.dstRun===p.run)):[]
+          const issue=showMail&&(p.supportLimits?.[0]||mail.find(m=>m.issue)?.issue)
           const id=JSON.stringify([anchor,p.run,p.thread])
           const revealed=!!display.reveal&&rows.some(row=>row.props?.['data-group-message']===display.reveal)
           const open=revealed||!!display.openRuns?.has(id)
@@ -6655,7 +6660,7 @@ window.__ModuleLoader__.load({
           const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
           return h('div',{key:id,className:'at78-member'},
             h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-              'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,evidence,blocker,next,
+              'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,evidence,blocker,next,issue,
                 recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
               onClick:toggle},
               face(actor||{name},23),h('strong',null,name),
@@ -6665,6 +6670,7 @@ window.__ModuleLoader__.load({
                 live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
                 evidence&&span('at78-update',evidence),
                 blocker&&span('at78-quiet',blocker),
+                issue&&span('at78-quiet','协作 · '+issue),
                 next&&span('at119-next',next),
                 recovery&&span('at119-resume',
                   span('','已完成 · '+recovery.completed),
@@ -6678,7 +6684,14 @@ window.__ModuleLoader__.load({
               !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
               meta&&h('small',null,meta),glyph(open?'down':'chev')),
             open&&h('div',{className:'at58-events','data-at78-trail':p.run},
+              p.required&&box('at9-subtle','必读资料 · '+p.required.read+'/'+p.required.total+' 已读'+
+                (p.required.reason?' · '+p.required.reason:'')),
+              p.baseline?.length>0&&box('at9-subtle','仓库基线 · '+p.baseline.map(b=>b.commit+(b.files?' · '+b.files+' 个路径':'')).join('、')),
               structured&&workerSteps101(structured,working),
+              ...mail.map(m=>h('div',{key:m.mailId,className:'at9-plain','data-support-mail':m.mailId},
+                m.from+' → '+m.to+' · '+(m.intent==='support'?'求助':'告知')+' · '+roundExcerpt37(m.text),
+                m.answer&&m.answerSource?' → '+m.answerSource.name+'答复 · '+roundExcerpt37(m.answer):
+                ' · '+(m.pending?'待答':m.label))),
               ...rows,!rows.length&&box('at9-subtle',task||'暂无分工记录'),
               (workflow||projects.length+history.length>1)&&h('button',{type:'button',className:'at9-link at78-flow',
                 onClick:()=>focus(null,p)},glyph('branch'),'在任务进度中查看')))
@@ -9014,7 +9027,9 @@ window.__ModuleLoader__.load({
         const first=tasks?.first
         const unassigned=i&&first?.state==='pending'&&['pending','recorded'].includes(state)
         const phase=first&&!unassigned&&!item.delivery80&&!['confirm','expired','cancelled'].includes(state)?taskStates97[first.state]:label
-        const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||
+        const active=first?.job?.required
+        const remaining=active?.reason&&first?.state==='running'?active.reason:''
+        const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||remaining||
           (tasks.attention?first.reason||first.title:first.title||first.reason)].filter(Boolean).join(' · '):
           reason||next||i?.goal||(context&&context.runs+' 项分工 · '+context.deliveries+' 条交付')
         const shown=text=>text&&tasks?.items.some(t=>t.title===text||t.reason===text)
@@ -12455,8 +12470,9 @@ window.__ModuleLoader__.load({
           box('at9-subtle','成员在本次任务中传递的资料、求助和答复。'),
           ...letters.map(m=>h('div',{key:m.mailId,className:'at26-fields',style:{overflowWrap:'anywhere'}},
             box('at9-row',member(m.from,m.srcRun),'→',member(m.to,m.dstRun),span('at9-small',m.label)),
-            box('at9-plain',(m.intent==='support'?'求助 · ':'消息 · ')+m.text),
-            m.answer&&box('at9-plain','答复 · '+m.answer))))
+            box('at9-plain',(m.intent==='support'?(m.pending?'求助待答 · ':'求助 · '):'告知 · ')+m.text),
+            m.answer&&box('at9-plain',(m.answerSource?.name||'')+'答复 · '+m.answer),
+            m.issue&&m.issue!==m.label&&box('at9-small',m.issue))))
       }
       // Scheduled nodes may not have a run yet. Join only by the server-issued
       // request anchor; never infer a relationship from text, member or timing.
@@ -14375,7 +14391,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.122.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.124.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

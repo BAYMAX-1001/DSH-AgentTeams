@@ -2,16 +2,16 @@ import {stageReferences} from './project-references.js'
 import {fingerprint} from './workspace-knowledge.js'
 import {need} from './store.js'
 import {audit} from './policy.js'
+import {RequiredMaterials} from './required-materials.js'
 
 const stale='资料版本、交付或计划已变化，请重新核对资料版本与下游影响。'
 
 // Only a read by the actual assignee on an input run establishes a
 // dependency. A supplied excerpt, a namesake or the latest run of a pinned
 // predecessor cannot stand in for that input.
-export class WorkflowMaterials{
+export class WorkflowMaterials extends RequiredMaterials{
   constructor(flow){
-    this.flow=flow
-    this.db=flow.db
+    super(flow)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_material_choices('+
       'workflow TEXT,run TEXT,stamp TEXT,at INTEGER,PRIMARY KEY(workflow,run,stamp))')
   }

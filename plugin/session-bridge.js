@@ -5,6 +5,8 @@ import {checkedFileName,upload} from './files.js'
 import {access,gate,signature,veto} from './policy.js'
 import {mainModel} from './group-model.js'
 import {teamPresetId} from './presets.js'
+import {initWriters,reserveWriter} from './group-writers.js'
+import {normalizeScopes} from './control.js'
 import {field,need,Notice,route as modelRoute} from './store.js'
 
 const commandName='agentteams-mention'
@@ -61,6 +63,7 @@ export class SessionBridge {
       'team TEXT NOT NULL,session TEXT NOT NULL,kind TEXT NOT NULL,member TEXT NOT NULL,'+
       'request TEXT NOT NULL,fingerprint TEXT,created INTEGER NOT NULL,UNIQUE(session,request));'+
       'CREATE INDEX IF NOT EXISTS session_runs_by_root ON team_session_runs(session,created);')
+    initWriters(this.db)
     // 0.8 stored the actual initiating session in the tool request tuple.
     // Bind only its original run, never later continuations of that thread.
     this.db.sql(
@@ -224,9 +227,14 @@ export class SessionBridge {
       members,messages,projects,legacy,canPost}
   }
 
-  record(task,session,kind,member,request,fingerprint=null){
+  record(task,session,kind,member,request,fingerprint=null,write={}){
     this.db.sql('INSERT INTO team_session_runs VALUES(?,?,?,?,?,?,?,?,?)',
       task.run,task.id,task.snap.id,session,kind,member,request,fingerprint,Date.now())
+    if(kind==='mention'||kind==='group'){
+      reserveWriter(this.room,session,task.run,write)
+      const text=write.text??this.db.get("SELECT json_extract(payload,'$.text') text FROM jobs WHERE run=?",task.run)?.text
+      this.room.group.baseline.capture(task.run,session,text,write.writeScopes)
+    }
   }
 
   // A leader address belongs to the current DSH agent. Send a normal user
@@ -396,9 +404,10 @@ export class SessionBridge {
       return {...result,team:b.owner}
     }
     const kind=work?'work':'mention'
+    const writeScopes=normalizeScopes(p.writeScopes)
     const request=JSON.stringify(['user',field(p.requestId??invocation?.commandId??randomUUID(),180)])
     const fingerprint=createHash('sha256').update(JSON.stringify([kind,text,actor.id,!!p.approval,parts.image,parts.file,
-      ...(p.quote?.indices?[p.quote.key,p.quote.version,p.quote.indices]:[])])).digest('hex')
+      ...(p.quote?.indices?[p.quote.key,p.quote.version,p.quote.indices]:[]),...writeScopes.length?[{writeScopes}]:[]])).digest('hex')
     const lookup=()=>{
       const old=this.db.get('SELECT * FROM team_session_runs WHERE session=? AND request=?',sessionId,request)
       if(!old)return
@@ -421,7 +430,8 @@ export class SessionBridge {
     const thread=this.room.flow.start({owner:b.owner,text,target:member?.id,targetName:member?.name,approval:!!p.approval,...parts},models,null,{
       parentSession:sessionId,groupTarget:!!p.quote,
       onBegin:task=>{
-        this.record(task,sessionId,kind,actor.id,request,fingerprint)
+        this.record(task,sessionId,kind,actor.id,request,fingerprint,{text,writeScopes})
+        if(route?.kind==='team'&&kind==='mention')this.room.group.workflow.materials.direct(route,task.run,task.run,text)
         if(route?.kind==='team')this.room.group.media.record(task,sessionId,parts,invocation?.attachments)
         if(p.quote)this.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',task.run,sessionId,p.quote.key,p.quote.kind)
       }

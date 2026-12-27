@@ -216,7 +216,7 @@ export function attachLeaderTasks(data,checks=new Map()){
       if(settled)for(const [i,issue] of evidence.issues.entries()){
         const problem=issue.metric+(issue.version?' · '+issue.version:'')
         items.push({id:key+':evidence:'+i,source:key,title:'核对本轮交付',owner:members.get(issue.memberId),
-          ...blocked(problem,'请查看原交付，只核对未通过或未完成的部分。')})
+          ...blocked(problem,issue.missingEvidence?'当前缺少可核实的依据。负责人核对原成员交付，仍有缺口则保留未核实状态。':'请查看原交付，只核对未通过或未完成的部分。')})
         last.summaryGap??=problem
       }
     }

@@ -146,7 +146,9 @@ export class GroupPlan {
           approval:!!p.approval,image,file:parts.file},models,null,{
           parentSession:sid,groupTarget:true,defer:true,onBegin:task=>{
             root??=task.run
-            this.room.sessions.record(task,sid,'mention',member.id,slot?JSON.stringify(['group-plan',root,slot]):request,hash)
+            this.room.sessions.record(task,sid,'mention',member.id,slot?JSON.stringify(['group-plan',root,slot]):request,hash,
+              {text:todo,plan:root,stage})
+            this.room.group.workflow.materials.direct(fresh,root,task.run,todo)
             if(!slot){
               this.db.sql('INSERT INTO group_plans VALUES(?,?,?,?,?)',root,sid,snap.id,binding.bindingId,plan.text)
             }

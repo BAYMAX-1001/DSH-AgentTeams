@@ -1,33 +1,16 @@
 import {need} from './store.js'
 import {latestProgress} from './group-progress.js'
 
-// Only explicit imperative writes to the same literal source path compete.
-// No topic similarity, basenames, quoted prose or file reads as a proxy for a
-// conflict. Generated files in a member's private output area can share names.
-function writes(text){
-  const paths=new Set()
-  if(/只读|禁止修改|不要修改|不得修改|不修改|\bread[- ]only\b/i.test(text))return paths
-  for(const clause of text.split(/[，,。；;\n]/)){
-    const match=/^\s*(?:请|直接|同时|并|然后|再)?\s*(?:修改|编辑|重写|覆盖|删除|更新|改写|edit|modify|rewrite|delete|update)\s*(?:文件)?\s*[\x60"'“]?((?:\.?[\\/])?[\p{L}\p{N}_.@/\\-]+\.[a-z][a-z0-9]{0,11})(?=[\x60"'”\s的中里内：:。]|$)/iu.exec(clause)
-    if(!match)continue
-    const path=match[1].replaceAll('\\','/').replace(/^\.\//,'')
-    if(!/^(?:deliverables|artifacts)\//i.test(path))paths.add(path)
-  }
-  return paths
-}
-
+// Duplicate assignment detection is local to the question. File ownership
+// is checked separately when every kind of group run is recorded.
 export function checkAssignments(group,{sid,binding,anchor},tasks){
-  const assigned=new Set(),writers=new Set()
+  const assigned=new Set()
   function include(member,text,spec,parts,existing){
     if(!text)return
     if(!parts?.file&&!parts?.image){
       const key=JSON.stringify([member,text.trim().replace(/。$/u,'').trimEnd(),spec?.acceptance||[]])
       need(existing||!assigned.has(key),'同一成员已有相同分工，请沿用原任务或补充要求')
       assigned.add(key)
-    }
-    for(const path of writes(text)){
-      need(existing||!writers.has(path),'同一文件已有并行修改，请合并写入分工或设置先后依赖，其他成员可只读核对')
-      writers.add(path)
     }
   }
   // Called inside the dispatch transaction, after exact request replay.

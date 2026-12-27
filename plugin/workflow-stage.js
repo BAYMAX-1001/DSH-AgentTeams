@@ -2,6 +2,7 @@ import {field,need} from './store.js'
 import {stageReferences} from './project-references.js'
 import {veto} from './policy.js'
 import {redact} from './team-generation.js'
+import {stepSource} from './workflow-text.js'
 
 const phase=t=>t.phase||t.stageId||t.id
 const stale='需求、步骤或分工已经变化，请重新核对。'
@@ -114,7 +115,7 @@ export class WorkflowStage{
       if(!c.sourceKey)return true
       const m=inputs.get(c.sourceKey)
       if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m,c.sourceRevision))return false
-      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+m.text
+      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+stepSource(m).text
       return true
     })
   }

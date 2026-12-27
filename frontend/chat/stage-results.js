@@ -36,7 +36,8 @@ function completedStages101(index,w){
       .map(other=>title(other))
     const archived=w.focus?.notice==='已归档'
     const status=archived?'已归档':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
-    const follow=archived?'':w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+    const work=w.held&&w.holdMessage
+    const follow=archived?'':work||w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
       next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
       focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
     result.push({w,phase,title:title(list),items,status,follow,number,

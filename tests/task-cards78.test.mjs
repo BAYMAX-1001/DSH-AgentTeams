@@ -119,6 +119,26 @@ test('each run folds independently, jumping to a member reveals just that record
   assert.equal(by(render().body,'at78-stage').length,4)
 })
 
+test('peer help stays folded under the original run and only issues surface on the member row',()=>{
+  const {data,anchor,render}=fixture()
+  const ask={anchor,srcRun:'one',dstRun:'two',from:'甲',to:'乙',intent:'support',mailId:'m',text:'字段格式'}
+  data.groupMail=[{...ask,answer:'允许为空',answerSource:{name:'乙'}},
+    {...ask,mailId:'n',pending:true,text:'编号长度'},
+    {...ask,mailId:'p',issue:'求助超时',label:'求助超时',text:'接口版本'},
+    {...ask,mailId:'x',anchor:'u:other',text:'另一题'}]
+  const {body}=render()
+  assert.doesNotMatch(text(body),/字段格式|允许为空|编号长度|另一题/)
+  const [a,b]=by(body,'at78-person')
+  assert.match(text(a),/求助超时/)
+  assert.doesNotMatch(text(b),/求助超时/)
+  a.props.onClick()
+  const opened=render().body
+  assert.match(text(opened),/甲 → 乙.*字段格式.*乙答复.*允许为空.*编号长度.*待答/)
+  assert.doesNotMatch(text(opened),/另一题/)
+  data.projects[0].execution.task=null
+  assert.doesNotMatch(text(render().body),/求助超时|字段格式|允许为空|编号长度/)
+})
+
 test('compact view leaves late leader reply at its native position and retains only verified attachments',()=>{
   const {data,anchor,render}=fixture()
   const media=[{name:'report.md'}]

@@ -97,6 +97,10 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const label=p.receipt?.label||p.execution?.label||statusName(p.status)
     const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
     const rows=trails.get(p.run)||[]
+    const showMail=p.execution?.task!==null&&!round.prompt.deleted
+    const mail=showMail?(data.groupMail||[]).filter(m=>m.anchor===anchor&&
+      (m.srcRun===p.run||!m.srcRun&&m.dstRun===p.run)):[]
+    const issue=showMail&&(p.supportLimits?.[0]||mail.find(m=>m.issue)?.issue)
     const id=JSON.stringify([anchor,p.run,p.thread])
     const revealed=!!display.reveal&&rows.some(row=>row.props?.['data-group-message']===display.reveal)
     const open=revealed||!!display.openRuns?.has(id)
@@ -117,7 +121,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
     return h('div',{key:id,className:'at78-member'},
       h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-        'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,evidence,blocker,next,
+        'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,evidence,blocker,next,issue,
           recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
         onClick:toggle},
         face(actor||{name},23),h('strong',null,name),
@@ -127,6 +131,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
           live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
           evidence&&span('at78-update',evidence),
           blocker&&span('at78-quiet',blocker),
+          issue&&span('at78-quiet','协作 · '+issue),
           next&&span('at119-next',next),
           recovery&&span('at119-resume',
             span('','已完成 · '+recovery.completed),
@@ -140,7 +145,14 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
         !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
         meta&&h('small',null,meta),glyph(open?'down':'chev')),
       open&&h('div',{className:'at58-events','data-at78-trail':p.run},
+        p.required&&box('at9-subtle','必读资料 · '+p.required.read+'/'+p.required.total+' 已读'+
+          (p.required.reason?' · '+p.required.reason:'')),
+        p.baseline?.length>0&&box('at9-subtle','仓库基线 · '+p.baseline.map(b=>b.commit+(b.files?' · '+b.files+' 个路径':'')).join('、')),
         structured&&workerSteps101(structured,working),
+        ...mail.map(m=>h('div',{key:m.mailId,className:'at9-plain','data-support-mail':m.mailId},
+          m.from+' → '+m.to+' · '+(m.intent==='support'?'求助':'告知')+' · '+roundExcerpt37(m.text),
+          m.answer&&m.answerSource?' → '+m.answerSource.name+'答复 · '+roundExcerpt37(m.answer):
+          ' · '+(m.pending?'待答':m.label))),
         ...rows,!rows.length&&box('at9-subtle',task||'暂无分工记录'),
         (workflow||projects.length+history.length>1)&&h('button',{type:'button',className:'at9-link at78-flow',
           onClick:()=>focus(null,p)},glyph('branch'),'在任务进度中查看')))

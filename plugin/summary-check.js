@@ -1,5 +1,5 @@
-import {measurementMismatch,noticeMeasures,receiptMeasures} from './summary-measures.js'
-import {numbered,ordinal,pointRef,pointTitles,prose,requirementPoints,singlePoint} from './summary-requirements.js'
+import {measurementMismatch,measureVersions,noticeMeasures,receiptMeasures,supportsPoint} from './summary-measures.js'
+import {needsMeasure,numbered,ordinal,pointRef,pointTitles,prose,requirementPoints,singlePoint} from './summary-requirements.js'
 export {pointRef,pointTitles,requirementPoints}
 
 export function summaryPoints(payload,facts=receiptMeasures(payload.results,payload.request)){
@@ -10,9 +10,10 @@ export function summaryPoints(payload,facts=receiptMeasures(payload.results,payl
   const points=requirementPoints(payload)
   if(!points.length&&payload.request){
     const single=singlePoint(payload)
+    if(single.evidence==='opinion'||/文案|故事|小说|诗歌|创作|观点|看法|意见/u.test(single.title))return []
     // A request to inspect test records may already be waiting for
     // manual verification. Only force a verdict when explicitly asked.
-    if(facts.some(m=>m.state!=='已执行')||single.evidence==='count'||
+    if(facts.some(m=>m.state!=='已执行')||needsMeasure(single)||
       single.evidence==='test'&&/通过|失败|是否|给出|说明|写清|执行|运行|报告|跑/u.test(single.title))points.push(single)
   }
   return points
@@ -24,7 +25,7 @@ const empty=/^(?:(?:本项|该项|目前|暂时|当前|已)?(?:查|查过|查看
 const pending=/(?:待(?:补充?|定|处理|核实|确认|检查|查明|提供|完成|验证)|尚待确认|稍后(?:补充|提供)|后续(?:补充|提供)|暂时?不清楚|尚不明确|暂无结论|暂无结果|未确认|未知|同上|略|tbd|todo)$/iu
 const quantity=/(?:\d|[零〇一二两三四五六七八九十百千万亿])(?:笔|条|份|个|人|项|行|件|单|次|例|组|$)|无(?:受影响|符合|相关|缺失|遗漏|漏单)|未(?:发现)?(?:缺失|遗漏|漏单)|没有(?:订单|记录|影响|缺失|遗漏|漏单)/u
 const hasQuantity=s=>quantity.test(s.replace(/(?:v|r|版本)\d+(?:\.\d+)*|第[零〇一二两三四五六七八九十百千万亿\d]+/giu,''))
-const outcome=/通过|失败|未执行|未运行|没(?:有)?(?:执行|运行|跑|测)|未(?:跑|测)|跳过|成功|异常|报错|未完成|阻塞|未验证|全绿|全过|不合格|(?:结果|全部|均|都|回归|测试)正常|passed|failed|skipped/iu
+const outcome=/通过|失败|未执行|未运行|没(?:有)?(?:执行|运行|跑|测)|未(?:跑|测)|跳过|成功|异常|报错|未完成|阻塞|未验证|全绿|全过|不合格|(?:结果|全部|均|都|回归|测试)正常|passed|failed|skipped|\d+\/\d+/iu
 const file=/附件|文件|补丁|清单|下载|报告|[\w\p{Script=Han}-]\.[a-z0-9]{1,12}\b/iu
 
 // Remove the heading before comparing statements. A heading and its
@@ -80,8 +81,9 @@ export function checkedPoints(refs,text,facts=[],unlisted=false){
     const mismatch=body&&measurementMismatch(facts,body,row.title)
     const claims=lines.map(line=>claim(row,line)).filter(Boolean)
     const unique=claims.filter(s=>!claimed.has(s))
-    const found=!mismatch&&unique.length>0&&
+    const found=!mismatch&&unique.length>0&&supportsPoint(facts,body,row)&&
       (ref.evidence!=='count'||unique.some(hasQuantity))&&
+      (ref.evidence!=='version'||measureVersions(body).length>0)&&
       (ref.evidence!=='test'||unique.some(s=>outcome.test(s)))&&
       (ref.evidence!=='file'||unique.some(s=>file.test(s)))
     if(found)for(const key of unique)claimed.add(key)

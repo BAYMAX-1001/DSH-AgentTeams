@@ -262,7 +262,16 @@ export function canDelegate(link,team){
 // A model's decision on a receipt cannot grant a fresh branch broad access.
 // Only a relay or a revision may write a new file in its own deliverables/.
 function reviewVeto(ctx,db,link,exec){
-  const cycle=db.get("SELECT json_extract(data,'$.cycle') stage FROM group_dispatch_specs WHERE run=?",link.run)?.stage
+  const spec=db.get("SELECT json_extract(data,'$.cycle') stage,json_extract(data,'$.proofOnly') proof FROM group_dispatch_specs WHERE run=?",link.run)
+  if(spec?.proof){
+    if(!exec.host&&!exec.parent?.host){
+      if(['group_history','group_read_attachment'].includes(exec.name))return
+      if(['read','read_image','glob','grep'].includes(exec.name))
+        return fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),exec.arguments)
+    }
+    return '补证仅允许查阅已有资料，不能写入、执行命令、外发或转派。'
+  }
+  const cycle=spec?.stage
   if(cycle){
     // The source order allows a local repair, not a new shell, network or
     // delegation grant. Browser QA also checks the existing assignment.

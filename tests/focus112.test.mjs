@@ -68,7 +68,14 @@ test('removing a display-only question does not revoke the accepted delivery',as
   assert.equal(w.focus.stamp,initial.stamp)
   assert.equal(w.turns?.length||0,0)
 })
-for(const [text,media] of [['需求改成也导出订单金额'],['请增加退款字段'],['这一步是什么？另外改掉导出格式'],['订单号是什么？',true]]){
+test('an attached reference on a question preserves the accepted delivery',async t=>{
+  const {post,view,initial}=await accepted(t)
+  await post('ask','订单号是什么？',true)
+  const w=await view()
+  assert.deepEqual(w.focus,initial)
+  assert.ok(w.turns[0].discussion&&!w.turns[0].proposal)
+})
+for(const [text,media] of [['需求改成也导出订单金额'],['请增加退款字段'],['这一步是什么？另外改掉导出格式'],['请按这份文件调整字段',true]]){
   test('scope or evidence changes still block advancement: '+text,async t=>{
     const {f,post,view,move}=await accepted(t)
     await post('change',text,media)

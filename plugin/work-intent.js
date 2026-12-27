@@ -1,26 +1,25 @@
 import {createHash} from 'node:crypto'
-import {controlIntent} from './group-followups.js'
+import {digestOf,messageControl,textOf} from './group-followups.js'
 
 const code=anchor=>createHash('sha256').update(anchor).digest('hex').slice(0,10)
-export const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&!!e.data.id
-const textOf=m=>m?.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()||''
+export const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&(!e.data.role||e.data.role==='user')&&!!e.data.id
 
 // Only the native user's own text can request a change. A quote, an
 // attachment or an injected reminder is never a source of permission.
+export function userControl(session,m){
+  if(!session?.snapshotEvents||session.header?.origin||session.header?.id!==session.id)return
+  return messageControl(m)
+}
 export function command(session,m){
-  if(!session?.snapshotEvents||session.header?.origin||session.header?.id!==session.id||
-    m?.source?.kind!=='user'||m.role&&m.role!=='user'||typeof m.id!=='string'||!m.id||m.id.length>240||
-    !Array.isArray(m.content)||!m.content.length||m.content.some(b=>b?.type!=='text'||typeof b.text!=='string'))return
-  const text=textOf(m)
-  const intent=controlIntent(m.source.rpcId?.startsWith?.('leader-')?text.replace(/^@\S+\s+/u,''):text)
-  if(intent)return {intent,source:'u:'+m.id,digest:createHash('sha256').update(text).digest('hex')}
+  const intent=userControl(session,m)
+  if(intent)return {intent,source:'u:'+m.id,digest:digestOf(m)}
 }
 
 // Treat an unknown action as potentially mutating. The tool guard applies
 // independently to every branch, even when a read-only result may return.
 export function writeTask(node){
   const task=node.duty||node.task||''
-  return ['develop','fix'].includes(node.kind)||node.tools?.some(t=>/^(?:write|edit|bash|exec|apply_patch)$/i.test(t))||
+  return node.writeScopes?.length>0||['develop','fix'].includes(node.kind)||node.tools?.some(t=>/^(?:write|edit|bash|exec|apply_patch)$/i.test(t))||
     /修复|修正|修补|修改|改动|更改|改写|替换|删除|新增|添加|写入|开发|实现|提交|发布|部署|发出|上传|更新|生成文件|运行命令|\b(?:edit|write|fix|deploy|commit)\b/iu.test(task)
 }
 export function readTask(node){

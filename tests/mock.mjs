@@ -147,6 +147,21 @@ export const mock=http.createServer(async(req,res)=>{
   const pause1201=process.argv.includes('--pause1201')
   const ix62=input.messages.findLastIndex(m=>m.role==='user'&&(pause1201&&/暂停整个任务|继续执行/.test(read(m))||hold116&&/别直接改|直接修复/.test(read(m))||/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m))))
   let invoke62
+  if(process.argv.includes('--proof124')){
+    const last=model==='vision'?input.messages.findLastIndex(m=>m.role==='user'&&/WORK41-A|只读补证/.test(read(m))):relevant
+    const text=last>=0?read(input.messages[last]):''
+    if(model==='vision'&&text.includes('只读补证'))reply41='核对订单明细，漏了 42 笔订单。'
+    else if(model==='vision'&&task41)reply41='尚未核实缺失数量。'
+    else if(model==='coder'&&text.includes('【团队任务回执】')){
+      const run=text.match(/"results":\[\{.*?"run":"([^"]+)"/)?.[1]
+      if(text.includes('42 笔订单'))reply41='漏了 42 笔订单。'
+      else{
+        if(run&&text.includes('missingEvidence')&&!input.messages.slice(last+1).some(m=>m.role==='tool'))
+          invoke62=['group_review',{decisions:[{run,action:'rework',reason:'缺少订单数量，请核对原始依据'}]}]
+        reply41='已请原成员只读补证。'
+      }
+    }
+  }
   if(ix62>=0){
     const text=read(input.messages[ix62]),called=input.messages.slice(ix62+1).some(m=>m.role==='tool')
     if(model==='vision'&&text.includes('针对原排查问题执行修复'))reply41='验收1：通过 | REPAIRED62 修复分页\n验收2：通过 | 已验证120条'

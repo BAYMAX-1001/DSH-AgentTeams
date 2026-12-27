@@ -136,7 +136,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         return checkSupplement99({api,save,a,lead,child,to,send,click,read,until,edit58})
       }
       const measures117=process.argv.includes('--measures117')
-      if(measures117||process.argv.includes('--closure99')||process.argv.includes('--points99')){
+      const proof124=process.argv.includes('--proof124')
+      if(proof124||measures117||process.argv.includes('--closure99')||process.argv.includes('--points99')){
         const points=process.argv.includes('--points99')
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===a),name:'报告作者'})
@@ -146,8 +147,24 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const {finishFirst41}=await import('./mock.mjs')
         finishFirst41()
         await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,
-          text:measures117?'请解释订单导出原理，说明缺失的订单数量，并给出修复建议（请让报告作者执行 ASK41-A）。': '请让报告作者执行 ASK41-A，介绍一下订单系统的优缺点。'+(points?'\n1. 优势\n2. 局限':''),requestId:'closure99-info'})
+          text:proof124?'请让报告作者执行 ASK41-A，订单导出漏了多少笔？':measures117?'请解释订单导出原理，说明缺失的订单数量，并给出修复建议（请让报告作者执行 ASK41-A）。': '请让报告作者执行 ASK41-A，介绍一下订单系统的优缺点。'+(points?'\n1. 优势\n2. 局限':''),requestId:'closure99-info'})
         const card="document.querySelector('[data-at58-anchor] .at80-close')"
+        if(proof124){
+          await until(card+"?.innerText.includes('已自动结束')")
+          const live=await api('sessionInfo',{session:to})
+          const user=live.group.find(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('ASK41-A'))
+          const jobs=live.projects.filter(p=>p.anchor===user.key)
+          assert.equal(jobs.length,2)
+          assert.equal(new Set(jobs.map(p=>p.member)).size,1)
+          assert.equal(jobs.filter(p=>p.execution.task.includes('只读补证')).length,1)
+          assert.ok(user.delivery80.automatic)
+          await until("document.body.innerText.includes('漏了 42 笔订单')")
+          await read(card+".scrollIntoView({block:'start',behavior:'instant'})")
+          await wait(250)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/proof124.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          console.log('DSH proof: one original member, one read-only lookup, evidence supplied and closed OK')
+          return
+        }
         const button99=label=>"[..."+card+".querySelectorAll('button')].find(b=>b.innerText==="+JSON.stringify(label)+")"
         const state=async label=>{
           await until(card+"?.innerText.includes("+JSON.stringify(label)+")")

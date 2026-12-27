@@ -9,7 +9,7 @@ const active=new Set(['running','approval','queued'])
 const fingerprint=data=>createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const failure='操作未生效，请核对当前分工，在团队面板重试。'
 const label=(mode,scope)=>mode==='halt'?'已停止本次分工':mode==='hold'?
-  scope==='writes'?'已暂停后续修复，允许只读调查回报':'已暂停本次分工':'已恢复本次分工'
+  scope==='writes'?'已拦住后续写入，允许只读调查回报':'已暂停本次分工，已拦住新派工':'已恢复本次分工'
 
 // A reply can extend the visible tree but is a new user request. Controls
 // follow the original dispatch id, not the rendering or a team-wide flag.
@@ -81,8 +81,10 @@ export class GroupWork{
     if(anchor)this.db.sql('INSERT OR IGNORE INTO group_work_claims VALUES(?,?,?)',run,anchor,this.revision(sid,run))
   }
   task(run){
-    return this.room.group.workflow?.step(run)||
+    const node=this.room.group.workflow?.step(run)||
       this.db.get("SELECT json_extract(payload,'$.text') task FROM jobs WHERE run=?",run)||{}
+    const claim=this.db.get("SELECT paths FROM group_writer_claims WHERE run=? AND paths!='[]'",run)
+    return claim?{...node,writeScopes:JSON.parse(claim.paths)}:node
   }
   restricted(sid,run){
     const anchor=this.key(sid,run)
@@ -122,12 +124,13 @@ export class GroupWork{
     const running=rows.filter(r=>active.has(r.status)&&!r.stopped)
     const released=JSON.parse(hold?.released||'[]')
     const workflow=this.room.group.workflow&&this.db.get("SELECT id,version,state FROM group_workflows WHERE session=? AND anchor=? AND state IN ('active','draft')",session,anchor)
-    const inFlight=hold?.mode==='hold'||hold?.mode==='halt'?rows.filter(r=>r.status==='running'&&
-      this.inFlight(r.run)&&writeTask(this.task(r.run))).length:0
-    const message=inFlight?'正在停止，已拦住后续派工，正在核对 '+inFlight+' 项在途写入':
-      hold?label(hold.mode,hold.scope):''
+    const calls=hold?.mode==='hold'||hold?.mode==='halt'?rows.filter(r=>r.status==='running'&&
+      !released.includes(r.run)&&this.inFlight(r.run)):[]
+    const inFlight=calls.filter(r=>writeTask(this.task(r.run))).length
+    const message=(hold?label(hold.mode,hold.scope):'')+(calls.length?'，仍有 '+calls.length+' 项在途调用':'')+
+      (inFlight?'，正在核对其中 '+inFlight+' 项在途写入':'')
     return {anchor,mode:hold?.mode||'release',count:running.length,workflow:!!workflow,
-      revision:hold?.revision||0,scope:hold?.scope||'all',message,inFlight,
+      revision:hold?.revision||0,scope:hold?.scope||'all',message,inFlight,activeCalls:calls.length,
       runs:running.map(r=>r.run),allRuns:rows.map(r=>r.run),released,
       version:fingerprint([session,anchor,hold,rows,workflow])}
   }
@@ -142,16 +145,16 @@ export class GroupWork{
     data.workNotices=[...(data.workNotices||[]),...this.notices(sid,team,data.bindingId)]
     for(const notice of data.workNotices){
       const control=data.workControls.find(c=>c.anchor===notice.anchor)
-      if(control?.inFlight&&control.revision===notice.revision)notice.message=control.message
+      if(control&&control.revision===notice.revision)
+        Object.assign(notice,{message:control.message,inFlight:control.inFlight,activeCalls:control.activeCalls})
     }
   }
   inFlight(run){
     return !!this.db.get(`SELECT 1 FROM group_deliveries d JOIN stages s ON s.run=d.run AND s.request=d.request
       WHERE d.run=? AND s.state IN ('running','stopping')`,run)
   }
-  claim(session,m){
+  claim(session,m,cmd=command(session,m)){
     if(this.pending.has(session?.id))this.flush(session)
-    const cmd=command(session,m)
     if(!cmd)return false
     if(this.reserved(session.id,cmd.source))return true
     const claim=prepare(this,session,cmd)
@@ -213,8 +216,7 @@ export class GroupWork{
     if(error?.binding===binding&&error.team===team)notices.push(error.notice)
     return notices
   }
-  observe(session,m){
-    const cmd=command(session,m)
+  observe(session,m,cmd=command(session,m)){
     if(!cmd)return
     const sid=session.id,pending=this.pending.get(sid)
     const claim=pending?.source===cmd.source?pending:null
@@ -338,8 +340,8 @@ export class GroupWork{
       }
       audit(db,thread,'用户',ops[op],run)
     }
-    return {source,anchor:key,revision,mode,scope:p.scope,affected:op==='wake'?1:info.count,
-      message:this.info(sid,key,rows).message}
+    const {message,inFlight,activeCalls}=this.info(sid,key,rows)
+    return {source,anchor:key,revision,mode,scope:p.scope,affected:op==='wake'?1:info.count,message,inFlight,activeCalls}
   }
   async act(p){
     const sid=field(p.session,128),binding=field(p.bindingId,128),team=field(p.team,50)

@@ -10,6 +10,8 @@ import {WorkflowMaterials} from './workflow-materials.js'
 import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
 import {readTask} from './work-intent.js'
+import {scopeSchema,writerWait} from './group-writers.js'
+import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
 const denied='仅限当前团队已获委派权限的负责人'
@@ -90,6 +92,7 @@ function stepSpecs(nodes,prior=[]){
     const {id,kind,acceptance,model,tools}=n
     const after=[...new Set(n.after.map(parent=>lookup.get(parent)||parent))]
     const step={id,kind,acceptance,model,tools,after}
+    if(n.writeScopes)step.writeScopes=n.writeScopes
     if(n.phase)Object.assign(step,{phase:n.phase,phaseTitle:n.phaseTitle})
     if(!n.stageId)return {...step,task:n.task,member:n.member}
     const group=nodes.filter(t=>t.stageId===id)
@@ -112,6 +115,7 @@ const toolProps={
   fromRun:{type:'string',description:'仅在用户明确要求沿用某项已交付的分工时，从 list.deliveries 选择唯一对应的 run。仅新草案可用。'},
   tasks:{type:'array',minItems:1,maxItems:16,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
     id:{type:'string',description:'本次计划唯一，如 A、B、C'},task:{type:'string'},
+    writeScopes:scopeSchema,
     phase:{type:'string',description:'计划总图的步骤编号。同一步内的多项动作共用 phase，各用独立 id，通过 after 编排串行、并行和汇合。'},
     phaseTitle:{type:'string',description:'步骤目标，同一 phase 保持一致，不超过 120 字。task 细化为本次具体动作。'},
     member:{type:'string',description:'固定成员完整姓名，留空由空闲执行成员领取'},
@@ -257,6 +261,7 @@ export class GroupWorkflow{
       const actor=who&&snap.agents.find(a=>byName?a.name===who.replace(/^[@＠]/,''):a.id===who)
       need(!who||actor?.enabled,'请从本群已启用的固定成员中选择')
       const node={id,task,kind,acceptance,member:actor?.id||'',after,model:field(t.model??'',240,true),tools:fields(t.tools??[],16,100),...meta}
+      if(t.writeScopes!==undefined)node.writeScopes=normalizeScopes(t.writeScopes)
       node.eligible=snap.agents.filter(a=>this.eligible(snap,a,node,catalog)).map(a=>digest(snap,a))
       need(node.eligible.length,unavailable)
       return node
@@ -445,6 +450,7 @@ export class GroupWorkflow{
           const use=p.op==='use'
           const tasks=use?this.templates(team).find(t=>t.id===p.template)?.tasks:p.tasks
           w.draft=this.prepare(snap,tasks,w.tasks,catalog,!!source&&!use)
+          this.group.baseline.plan(w)
         }
         this.limit(w)
       }
@@ -460,6 +466,7 @@ export class GroupWorkflow{
         w.draft=[]
         w.state='active'
       }
+      if(fresh||p.op==='edit'||p.op==='append')this.materials.draft(r,w)
       this.save(w)
       // Only the user can opt into per-phase sign-off. A tool proposal can
       // neither enable it based on phase labels nor override a user's choice.
@@ -575,6 +582,7 @@ export class GroupWorkflow{
     })
   }
   validate(run,actor){
+    this.materials.before(run)
     const step=this.step(run)
     if(!step)return
     const w=this.read(step.workflow),snap=this.verify(w)
@@ -650,6 +658,8 @@ export class GroupWorkflow{
     this.revisions.capture(w)
     need(this.db.sql('UPDATE group_workflow_runs SET current=0 WHERE run=? AND current=1',run).changes,stale)
     this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',newRun,w.id,node.id)
+    this.materials.copy(run,newRun)
+    this.materials.before(newRun)
     this.replay.record(run,step.afterRuns)
     this.replay.record(newRun,step.afterRuns,this.replay.inputs(run)?.reference)
     node.member=member
@@ -708,6 +718,7 @@ export class GroupWorkflow{
     const snap=this.verify(w)
     this.results(w,node,rows)
     this.materials.check(w,node,rows)
+    this.group.baseline.claim(w,node,this.replay.parents(node,rows))
     const busy=this.busy(w.session)
     need(!busy.full,'等待并行名额')
     const candidates=snap.agents.filter(a=>(!node.replay||a.id===node.replay.member)&&this.canRunAs(snap,a,node,catalog))
@@ -729,8 +740,10 @@ export class GroupWorkflow{
         task={...t,title:(node.duty||node.task).slice(0,60)}
         const request=['workflow',id,nodeId]
         if(replay)request.push(replay.revision)
-        this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]))
+        this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
+          {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
+        this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
         this.replay.record(t.run,this.replay.parents(node,rows),replay&&{run:replay.source,ordinal:replay.ordinal})
         if(replay)this.db.sql("INSERT INTO group_replacements VALUES(?,?,'rework')",replay.previous,t.run)
@@ -799,7 +812,11 @@ export class GroupWorkflow{
   settle(run){
     const row=this.db.get("SELECT s.session FROM team_session_runs s WHERE s.run=? AND EXISTS "+
       "(SELECT 1 FROM group_workflows w WHERE w.session=s.session AND w.state='active')",run)
-    if(row)return this.wake(row.session).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
+    const sessions=new Set(row?[row.session]:[])
+    for(const other of this.db.all(`SELECT DISTINCT w.session FROM group_workflow_wait q JOIN group_workflows w ON q.workflow=w.id
+      JOIN group_writer_claims c ON c.run=? AND c.paths!='[]' WHERE w.state='active' AND q.reason=?`,run,writerWait))
+      sessions.add(other.session)
+    if(sessions.size)return Promise.all([...sessions].map(sid=>this.wake(sid))).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
   }
   async recover(){
     for(const {session} of this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'"))await this.wake(session)
@@ -832,7 +849,8 @@ export class GroupWorkflow{
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
         updated:w.updated,...basis?{basis}:{},
-        held,tasks,draft:w.draft.map(t=>({...publicTask(t),phaseRound:rounds.number(t),round:0})),
+        held,...held&&this.group.control.work.effective(w.session,w.anchor)?.scope==='writes'?
+          {holdMessage:'已暂停后续写入，排查结果可查看。恢复后按原计划继续。'}:{},tasks,draft:w.draft.map(t=>({...publicTask(t),phaseRound:rounds.number(t),round:0})),
         ...w.draft.some(n=>n.stageId||n.after.some(id=>w.tasks.some(t=>t.stageId&&t.id===id)))?{editTasks:stepSpecs(w.draft,w.tasks)}:{}}
     })
   }

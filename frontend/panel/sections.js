@@ -34,8 +34,9 @@ function GroupMailbox({sid,data,letters}){
     box('at9-subtle','成员在本次任务中传递的资料、求助和答复。'),
     ...letters.map(m=>h('div',{key:m.mailId,className:'at26-fields',style:{overflowWrap:'anywhere'}},
       box('at9-row',member(m.from,m.srcRun),'→',member(m.to,m.dstRun),span('at9-small',m.label)),
-      box('at9-plain',(m.intent==='support'?'求助 · ':'消息 · ')+m.text),
-      m.answer&&box('at9-plain','答复 · '+m.answer))))
+      box('at9-plain',(m.intent==='support'?(m.pending?'求助待答 · ':'求助 · '):'告知 · ')+m.text),
+      m.answer&&box('at9-plain',(m.answerSource?.name||'')+'答复 · '+m.answer),
+      m.issue&&m.issue!==m.label&&box('at9-small',m.issue))))
 }
 // Scheduled nodes may not have a run yet. Join only by the server-issued
 // request anchor; never infer a relationship from text, member or timing.

@@ -349,10 +349,20 @@ export class GroupMemory{
         return [{title,text,...ref&&{source:ref.key},...trace&&{meta:item,pinned:trace.selected('knowledge',item.id)}}]
       })
   }
-  find(sid,memberId,{query,offset=0},trace){
-    const needle=normalize(field(query,100))
+  find(sid,memberId,{query,offset=0,start},trace){
+    const needle=normalize(field(query,start==null?100:180))
     need(Number.isSafeInteger(offset)&&offset>=0,'请提供有效的查询位置')
     const hits=this.accessible(sid,memberId,needle,trace).filter(n=>normalize(n.title+' '+n.text).includes(needle))
+    if(start!=null){
+      const exact=hits.filter(n=>n.meta?.category==='uploads'&&normalize(n.title)===needle)
+      need(exact.length===1&&Number.isSafeInteger(start)&&start>=0,'请选择唯一且有权读取的文档完整标题和位置')
+      const {meta,title}=exact[0]
+      const data=this.db.get('SELECT extracted FROM group_documents WHERE id=?',meta.id)?.extracted
+      need(data&&start<data.length&&!/[\uDC00-\uDFFF]/.test(data[start]),'请核对文档读取位置')
+      const text=clip(data.slice(start),12000),end=start+text.length
+      const id=trace.knowledge(meta,text,undefined,{offset:start,total:data.length,partial:!!start||end<data.length})
+      return {total:1,items:[{title,text,version:meta.version,citation:trace.citation(id)}],next:end<data.length?end:undefined}
+    }
     const items=hits.slice(offset,offset+3).map(({meta,pinned,...row})=>{
       const id=trace?.knowledge(meta,row.text)
       return id&&row.text?{...row,version:meta.version,citation:trace.citation(id)}:row

@@ -114,6 +114,7 @@ function lines(text){
 const conditions={
   answer:'写出本项的具体结论或依据',
   count:'按要求的统计范围说明数量和单位',
+  version:'按本轮交付说明实际文件版本',
   file:'指出本轮可核验的交付文件',
   test:'说明执行结果，保留失败和未执行项，必测项全部通过才可宣称通过',
   opinion:'分别说明各方观点，保留分歧'
@@ -124,7 +125,8 @@ function evidenceFor(title,standalone){
   if(/(?:收集|汇总|整理|列出|呈现|转述).{0,24}(?:意见|观点|看法|分歧)/u.test(s))return 'opinion'
   if(/^(?:提交|给出|提供|附上|生成|输出|交付|补交|创建|导出|另附|再附上|保存)/u.test(s)&&
     /(?:文件|附件|\.csv|\.xlsx?|\.pdf|\.md|\.docx?|\.patch|\.diff)$/iu.test(s))return 'file'
-  if(/如何|怎么|为什么|怎样|为何|能否|支持|原理|机制|方法|示例|举例|文章|教程|方案|建议|计划|无需|不用|不要/u.test(s))return 'answer'
+  if(/如何|怎么|为什么|怎样|为何|能否|支持|原理|机制|方法|示例|举例|文章|教程|方案|建议|计划|无需|不用|不要|文案|故事|小说|诗歌|创作|看法|观点|意见/u.test(s))return 'answer'
+  if(/(?:文件|附件|文档|报告|补丁|交付物|[.][a-z0-9]{1,8}).{0,20}(?:版本号?|哪一?版)(?:是(?:什么|多少|哪一?版))?$/iu.test(s))return 'version'
   // Asking someone to check a figure or run tests as part of a repair
   // does not itself ask for a second verdict after the work is reviewed.
   if(standalone&&!/多少|是否|给出|列出|说明|写清|报告|汇报|通过|失败/u.test(s)&&
@@ -165,6 +167,17 @@ export function requirementPoints({anchor,request,followups}){
 
 export function singlePoint({anchor,request}){
   return {...describe(anchor,-1,1,span(bodyOf(request),0)),unlisted:true}
+}
+
+// Measuring a result requires an explicit request. Mentions in a story,
+// an optional item or a request for advice do not create a new assignment.
+export const needsMeasure=p=>p.required!==false&&(
+  p.evidence==='count'||p.evidence==='version'||
+  p.evidence==='test'&&/通过|失败|是否|给出|说明|写清|报告|汇报|分析|情况/u.test(p.title))
+export function measuredPoints(request){
+  if(!request)return []
+  const points=requirementPoints({request})
+  return (points.length?points:[singlePoint({request})]).filter(needsMeasure)
 }
 
 // A stored range survives parser changes. Rebuild legacy {source,part}

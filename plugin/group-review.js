@@ -184,7 +184,7 @@ export class GroupReview{
     }
     const verified=result.status==='done'&&checks.every(c=>c.passed===true)
     if(verified)choices.unshift('accept')
-    if(restricted)return choices
+    if(restricted||spec.proofOnly)return choices
     const {binding}=this.db.get('SELECT binding FROM group_dispatches WHERE run=?',run)
     const grant=this.db.get('SELECT mode FROM group_receipt_grants WHERE run=?',run)
     const session=this.group.ctx.agents.get(sid)?.session
@@ -213,6 +213,18 @@ export class GroupReview{
       if(!spec.repaired)choices.push('rework')
     }
     return choices
+  }
+  // Always compare complete replies in the same batch, not one worker
+  // against the entire user request, nor the shortened model excerpts.
+  evidence(sid,snap,request,results){
+    const full=results.map(r=>{
+      if(r.status!=='done'||!r.source)return r
+      const row=this.group.control.row(sid,r.run)
+      const reply=this.group.plan.answer(row)
+      if(!reply||'m:'+reply.seq!==r.source||reply.deleted||reply.edited)return {...r,status:'unconfirmed'}
+      return {...r,result:reply.text,partial:false,hasFiles:!!(r.attachments?.length||reply.media?.length)}
+    })
+    return evidenceReview(request,full,snap.agents.filter(a=>a.id!==snap.leader))
   }
   decorateNotice(payload,batch,snap,sid){
     const prior=this.prior(batch,snap,sid)
@@ -261,6 +273,7 @@ export class GroupReview{
     const spec=this.spec(task.run)
     if(!spec)return ''
     const lines=[]
+    if(spec.proofOnly)lines.push('本轮仅向你核实原分工的事实。禁止写入、命令、外发或转派。请按同一口径注明实际值、单位和来源，缺少依据就明确说明未核实。')
     if(spec.cycle)lines.push('只在本分支授权范围内操作，可用 group_project 查阅已授权项目。不能运行命令，无实际依据时明确标未通过。')
     if(spec.cycle==='repair')lines.push('修复成果限 source/ 或 deliverables/。')
     if(spec.noPublish)lines.push('用户明确禁止发布。仅在已授权范围内修复和验证，未获准或未实际运行的测试要注明。')
@@ -342,17 +355,23 @@ export class GroupReview{
           '同一验收条件的结论相互矛盾，请核对双方依据后处理争议项，暂不能接力。')
       }
     }
+    const batch=decisions.map(({run})=>{
+      const row=control.row(sid,run),spec=this.spec(run)
+      need(row?.team===snap.id&&row.anchor===anchor&&row.sender===actor.id&&row.kind==='group'&&!row.parent&&spec,stale)
+      return dispatch.result(row,snap,0)
+    })
+    const evidence=this.evidence(sid,snap,request,[...batch,...this.prior(batch.map(r=>({...r,anchor})),snap,sid)])
     const tasks=[]
     for(const {run,action,member:name,reason} of decisions){
       const row=control.row(sid,run),spec=this.spec(run)
-      need(row?.team===snap.id&&row.anchor===anchor&&row.sender===actor.id&&row.kind==='group'&&!row.parent&&spec,stale)
-      const result=dispatch.result(row,snap,0)
+      const result=batch.find(r=>r.run===run)
+      const missing=evidence.issues.find(i=>i.run===run&&i.missingEvidence)
+      const proof=missing&&!repair&&!spec.cycle&&!spec.reviewOf&&!spec.userImpact&&!notice.source.supplementRun
+      if(proof)need(action==='ask'||action==='rework'&&!spec.proofOnly,'本轮缺少实际结果，仅可请原成员只读补证一次或说明缺口。')
       const allowed=this.options(row,result,snap,spec,request)
       // Re-evaluate against the actual delivery, including text omitted
       // from the compact receipt. A reported failure is not a passing check.
       if((action==='accept'||action==='relay')&&result.status==='done'&&!repair&&!spec.cycle&&!spec.userImpact){
-        const answer=this.group.plan.answer(row)
-        const evidence=evidenceReview(request,[{...result,result:answer?.text,hasFiles:!!answer?.media?.length,partial:false}])
         need(!evidence.issues.some(i=>i.run===run),'本次核验仍有失败、未执行、缺少结果或版本不符的项目，请先核对原交付。')
       }
       if(!allowed.includes(action)&&action==='accept'&&spec.acceptance?.length){
@@ -405,7 +424,10 @@ export class GroupReview{
         refs:revision&&spec.reviewOf?[subject.run,run]:[run],
         repaired:revision||spec.repaired,retried:spec.retried,
         reviewOf:action==='review'?run:undefined}
-      if(revision){
+      if(proof){
+        need(notice.source.proofRuns?.includes(run)&&result.source===missing.source&&workflow.replay.unchanged(sid,result.source),stale)
+        next.proofOnly=true
+      }else if(revision){
         const gaps=gapsFor(this.checks(row,result,spec))
         if(gaps)next.recheck=gaps
         if(!gaps&&!spec.cycle&&!spec.reviewOf&&notice.source.supplementRun===run&&
@@ -449,7 +471,8 @@ export class GroupReview{
         next.acceptance=['已复现原问题，给出根因和修改范围',next.tester?'已修复并提供自测证据，独立回归由另一名成员负责':'验证修复并提供测试结果，未验证项明确标记']
       }
       const requestLabel=spec.cycle?'按原问题要求，':'按用户追加要求，'
-      const text=repair?.impact?'只读核查'+(repair.similar?'「'+repair.target+'」是否存在与原问题相同或类似的问题':'原问题是否影响「'+repair.target+'」')+
+      const text=proof?'只读补证 · '+missing.metric.split('，')[0]+'，请核对原始记录并标明来源。':
+        repair?.impact?'只读核查'+(repair.similar?'「'+repair.target+'」是否存在与原问题相同或类似的问题':'原问题是否影响「'+repair.target+'」')+
           '，报告影响范围、证据和未覆盖部分。禁止修改或对外操作。':
         repair?.testing?requestLabel+'依据原故障和修复交付做独立回归测试。仅执行授权范围内测试，报告实际操作、结果证据和未覆盖部分。':
         repair?requestLabel+'针对原排查问题执行修复并做'+(repair.regression?'必要自测':'回归验证')+'。'+

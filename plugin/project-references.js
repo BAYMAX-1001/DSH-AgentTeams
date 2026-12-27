@@ -14,7 +14,8 @@ import {checkedProjectText,projectFileKind,regular,version} from './project-inde
 
 const stale='项目资料或会话已变化，请刷新后重试'
 const clip=(value,n)=>String(value||'').slice(0,n).replace(/[\uD800-\uDBFF]$/,'')
-const scope=r=>fingerprint([homeKey(r),r.bindingId,r.team,r.session])
+export const referenceScope=r=>fingerprint([homeKey(r),r.bindingId,r.team,r.session])
+const scope=referenceScope
 const empty={repos:[],include:[],exclude:[]}
 export function initReferences(db){
   db.db.exec(`CREATE TABLE IF NOT EXISTS project_references(
@@ -109,12 +110,26 @@ const layerOf=entry=>entry.layer||(entry.kind==='code'?projectLayer(entry):entry
 // the location nor a permission to open the source. IDs include the actor,
 // binding, run, original request and revision, including attachment index.
 export const citation=id=>id&&'【资料#'+id.slice(0,16)+'】'
+// A last page, an automatic excerpt or repeated overlapping reads cannot
+// prove a complete read. Merge only explicit ranges of this exact version.
+function coverage(before,{offset=0,total,partial},length){
+  if(before?.complete||!partial&&!offset)return {complete:true}
+  if(!Number.isSafeInteger(total)||total<=0||offset<0||offset+length>total)return {}
+  const ranges=[]
+  for(const [start,end] of [...(before?.ranges||[]),[offset,offset+length]].sort((a,b)=>a[0]-b[0])){
+    const last=ranges.at(-1)
+    if(last&&last[1]>=start)last[1]=Math.max(end,last[1])
+    else ranges.push([start,end])
+  }
+  return ranges[0][0]===0&&ranges[0][1]===total?{complete:true,ranges:undefined}:{ranges:ranges.slice(0,512)}
+}
 export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reuse=false,topic}={}){
   const selection=resourcesFor(group.room,r)||empty
-  const nodes=new Map(),repeated=new Set()
-  const allowed=(...args)=>allowedSource(selection,...args)
+  const nodes=new Map(),repeated=new Set(),tracked=new Set()
+  const omitted=automatic&&run&&group.workflow?.materials?.omitted?.(r,anchor,run)
+  const allowed=(...args)=>!(omitted&&omitted(...args))&&allowedSource(selection,...args)
   const selected=(...args)=>selection.include.some(row=>match(row,...args))
-  const record=(entry,text,reason,{row,required,bodyId,offset,partial}={})=>{
+  const record=(entry,text,reason,{row,required,bodyId,offset,partial,total,image}={})=>{
     if(!entry.name||!safeForRecall(entry.name))return
     const home=scope(r)
     // Repeated prompt composition and subsequent tool reads coalesce for
@@ -124,7 +139,7 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
     if(!anchor)return id
     const prior=group.db.get('SELECT entry FROM project_references WHERE id=?',id)
     const before=prior&&JSON.parse(prior.entry)
-    const content=typeof text==='string'&&text.length>0
+    const content=typeof text==='string'&&(text.length>0||image===true)
     if(!content&&prior)return id
     const read=content&&!automatic
     const window=content&&automatic?fingerprint([selection.version,actor.revision,topic,text]):undefined
@@ -137,6 +152,10 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
       try{excerpt=clip(checkedProjectText(text),1000)}catch{/* Keep metadata only. */}
     }
     const now=Date.now()
+    if(read&&run&&entry.root&&!tracked.has(entry.root)){
+      group.baseline?.observe(r,run,entry.root)
+      tracked.add(entry.root)
+    }
     const range=read&&fingerprint([offset,partial,text])
     // Before proof fields existed, the old read bit covered both an
     // automatic excerpt and a tool result. Never promote it to a tool read.
@@ -144,7 +163,7 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
       excerpt:before?.readAt&&!read?before.excerpt:excerpt,
       ...bodyId&&{bodyId},...window&&{window},...read&&{readAt:before?.readAt||now,
         range,repeats:(before?.repeats||0)+Number(before?.range===range),
-        offset,chars:text.length,partial:!!partial}})
+        offset,chars:text.length,partial:!!partial,...coverage(before,{offset,total,partial},text.length)}})
     group.db.sql(`INSERT INTO project_references VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET read=excluded.read,entry=excluded.entry,at=excluded.at`,
       id,home,run,anchor,actor.id,now,Number(read||!!before?.readAt),value)
@@ -164,15 +183,19 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
     knowledge(row,text,reason,options){
       return record({kind:'knowledge',key:row.id,name:row.title,stamp:row.version,
         source:row.public?'公共知识':row.scope==='member'?'成员经验':row.scope==='group'?'会话知识':'工作区知识'},text,reason,
-        {...options,...row.category==='uploads'?{partial:true}:row.text&&{bodyId:fingerprint(row.text)}})
+        {...options,...row.category==='uploads'&&options?.total==null?{partial:true}:row.text&&row.category!=='uploads'&&{bodyId:fingerprint(row.text)}})
     },
     delivery(key,index,name,stamp,text,reason,options){
       // The message revision alone (often 0) is not a file revision. Pin the
       // original immutable publication, never a forwarded copy or a local path.
-      const file=text&&/^m:\d+$/.test(key)&&group.db.get(
+      const file=(text||options?.image)&&/^m:\d+$/.test(key)&&group.db.get(
         "SELECT digest FROM group_media WHERE session=? AND seq=? AND seq>0 AND idx=? AND name=? AND ref IS NULL AND parents='[]'",
         r.session,Number(key.slice(2)),index,name)
-      return record({kind:'delivery',key,index,name,stamp,...file&&{fileDigest:file.digest},
+      const session=key.startsWith('u:')&&(group.ctx?.agents?.get?.(r.session)?.session||group.ctx?.sessions?.get?.(r.session))
+      const message=session?.snapshotEvents?.().find(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&'u:'+e.data.id===key)?.data
+      const ref=message?.content?.filter(b=>b.type==='file'||b.type==='image')[index]?.attachment
+      return record({kind:'delivery',key,index,name,stamp,...file&&{fileDigest:file.digest},...options?.image&&{image:true},
+        ...ref&&{attachmentId:fingerprint(ref)},
         source:'交付中心 · '+key},text,reason,options)
     }}
 }
@@ -228,8 +251,17 @@ function state(group,r,actor,selection,entry,repos,attachments,observe){
     current=group.memory.reference(r,actor.id,key)?.version
     if(!allowedSource(selection,kind,key,undefined,stamp))return 'unavailable'
   }else if(kind==='delivery'){
-    if(veto(actor,'group_read_attachment',{})||veto(actor,'read',{})||!allowedSource(selection,kind,key,index,stamp))return 'unavailable'
+    if(veto(actor,'group_read_attachment',{})||veto(actor,entry.image?'read_image':'read',{})||!allowedSource(selection,kind,key,index,stamp))return 'unavailable'
     const item=attachments.find(m=>m.key===key&&!m.deleted&&m.media?.some(f=>f.index===index&&f.name===name))
+    if(entry.attachmentId){
+      const ref=item&&group.media.sources.get(item)?.[index]?.ref
+      if(!ref||fingerprint(ref)!==entry.attachmentId)return 'unavailable'
+    }
+    if(entry.fileDigest){
+      const media=item&&group.media.sources.get(item)?.[index]
+      if(media?.digest!==entry.fileDigest||media.ref||media.run!==item.run||
+         group.db.get('SELECT 1 FROM group_replacements WHERE previousRun=?',item.run))return 'unavailable'
+    }
     current=item?.version
   }else{
     if(veto(actor,'group_project',{})||veto(actor,'read',{}))return 'unavailable'

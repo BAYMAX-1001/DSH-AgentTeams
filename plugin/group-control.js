@@ -9,6 +9,7 @@ import {resumeReason} from './group-resume.js'
 import {mainModel} from './group-model.js'
 import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining} from './group-remaining.js'
 import {recheckWrites} from './group-recheck.js'
+import {reserveWriter} from './group-writers.js'
 
 const stale='成员任务或群聊已变更，请刷新后核对'
 const busy='原成员仍在执行或有待处理消息，请等待退出后核对'
@@ -419,7 +420,9 @@ export class GroupControl{
         this.validate(p,fresh.session)
         if(remaining)copyRemaining(db,task,verifyRemaining(this,row,member,remaining.stamp,events))
         run=task.run
-        room.sessions.record(task,p.session,row.kind,member.id,request,digest([p.op,text,member.id]))
+        const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',p.run)
+        room.sessions.record(task,p.session,row.kind,member.id,request,digest([p.op,text,member.id]),
+          {text,replace:p.op==='verify'?undefined:p.run,readOnly:p.op==='verify',plan:stage?.root,stage:stage?.stage})
         if(row.kind==='group')db.sql('INSERT INTO group_jobs VALUES(?,?,?,?,?,?)',run,p.session,row.anchor,row.parent,row.sender,
           JSON.stringify([...JSON.parse(row.chain).slice(0,-1),member.id]))
         else db.sql('INSERT INTO group_references VALUES(?,?,?,?)',run,p.session,'m:'+input.seq,p.op)
@@ -552,6 +555,8 @@ export class GroupControl{
         }
       }else if(op==='supplement'){
         need(db.get('SELECT count(*) n FROM group_notes WHERE run=?',run).n<10,'本次补充已达上限，请另行点名')
+        const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',run)
+        reserveWriter(room,p.session,run,{text,replace:run,supplement:true,plan:stage?.root,stage:stage?.stage})
         noteId=randomUUID()
         db.sql("INSERT INTO group_notes(id,run,body,status) VALUES(?,?,?,'queued')",noteId,run,text)
         onNote?.(noteId)
