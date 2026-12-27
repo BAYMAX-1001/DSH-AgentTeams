@@ -1,60 +1,170 @@
-// Compare only explicit measurements in this receipt. Never infer that a
-// whole business task passed from matching numbers. Keep copies of the
-// values out of the source metadata and reconstruct them from the notice.
+import {optionalPoint,prose} from './summary-requirements.js'
+
+// Derive facts from confirmed delivery text on each replay. A summary
+// mismatch references the original source, never a copy of the report.
 const categories=[
   ['缺失',/缺失|缺少|漏掉|漏了|漏导|遗漏|少了|未导出|丢失|少导|漏出/],
   ['受影响',/受影响|涉及|影响/],
-  ['失败',/失败|未通过|未成功/],
+  ['未执行',/未执行|跳过|未运行|未跑/],
+  ['失败',/失败|未通过|未成功|没通过/],
   ['通过',/通过|成功/],
-  ['耗时',/耗时|用时|耗费|时长/],
+  ['耗时',/耗时|用时|耗费|时长|消耗时间/],
   ['峰值',/峰值|最高内存/],
   ['导出',/导出|导了/],
   ['总计',/合计|总数|总计|总量|共计/]
 ]
-const count=/数量|多少|几笔|几条|笔数|行数|总数|条数|总共/
-const scope=/之前|之后|上周|本周|上月|本月|今日|今天|昨日|昨天|历史|本次|去年|今年|本批|本页|全量|部分|一共|累计|修复前|修复后|修改前|修改后|第[一二三四五六七八九十\d]+[批页轮次]|(?:\d{1,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/g
 const classify=s=>categories.find(([,re])=>re.test(s))?.[0]
-const qualifier=s=>(s.match(scope)||[]).filter(t=>!['本次','一共'].includes(t)).join('/')
-const number=/(?<![.\d+\-~约超至到])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(笔|条|行|单(?!位)|个订单|人|份|项|件|秒|毫秒|分钟|MB|GB|元|%)/gu
+const count=/数量|多少|几笔|几条|笔数|行数|总数|条数|总共/
+const tests=/测试|回归|单测|实测|必测|用例|验收|自测|验证/
+const scope=/之前|之后|上周|本周|上月|本月|今日|今天|昨日|昨天|历史|去年|今年|本批|本页|全量|部分(?!通过|失败|测试|用例|未执行)|累计|修复前|修复后|修改前|修改后|第[一二三四五六七八九十\d]+[批页轮次]|(?:\d{1,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?/g
+const versionPattern=/(?<![a-z0-9])(?:v|版本\s*v?)\d+(?:\.\d+){0,3}(?![a-z0-9]|\.\d)/gi
+const versions=s=>[...new Set((s.match(versionPattern)||[]).map(v=>'v'+v.replace(/^\D+/,'')))]
+const single=list=>list.length===1?list[0]:''
+const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)||[]).join('/')
+const subject=s=>single([...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单/gu)||[])])
+const number=/(?<![.\d+\-~约超至到])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]{1,12})\s*(笔|条|行|单(?!位|测)|个订单|人|份|项|件|个|秒|毫秒|分钟|小时|MB|GB|元|%)/gu
+const digits='零一二三四五六七八九'
+const magnitudes={十:10,百:100,千:1000,万:10000}
+function valueOf(text){
+  if(/^\d/.test(text))return Number(text.replaceAll(',',''))
+  let value=0,digit=0,last=Infinity
+  for(const c of text.replaceAll('两','二').replaceAll('〇','零')){
+    const factor=magnitudes[c]
+    if(!factor){digit=digit*10+digits.indexOf(c);continue}
+    if(factor>=last||(!digit&&factor!==10))return NaN
+    value+=(digit||1)*factor
+    last=factor
+    digit=0
+  }
+  return value+digit
+}
 
-function measures(line,title=''){
-  const facts=[]
-  if(line.length>16000)return facts
-  // Skip uncertain statements, code, ranges and alternative figures.
-  for(const clause of line.replace(/\x60[^\x60]*\x60/gu,'').split(/[，。；;！？]|,(?!\d)/u)){
-    if(/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?？~≈]|(?:\d|\d\s*笔)\s*[-到至]/u.test(clause))continue
-    const values=[...clause.matchAll(number)]
-    if(values.length!==1)continue
-    const [m]=values
-    const value=Number(m[1].replaceAll(',','')+(m[2]||''))
+// Avoid matching quoted examples, filtered excerpts and fenced commands.
+function* statements(text){
+  for(const {line} of prose(text||'')){
+    if(line.length>16000)continue
+    const plain=line.replace(/\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|"[^"]*"|\*\*/gu,'').normalize('NFKC')
+    if(/^(?:例如|举例|示例|比如|假设|如果)/.test(plain.trim()))continue
+    yield plain
+  }
+}
+export function measureVersions(text){
+  return versions([...statements(text)].join('\n'))
+}
+function* clauses(text){
+  for(const plain of statements(text)){
+    for(const clause of plain.split(/[。;!、]|,(?!\d{3}(?!\d))/u)){
+      if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]/u.test(clause))continue
+      yield clause.trim()
+    }
+  }
+}
+
+const notRun=/(?:未|没有|没|无法|未能)(?:实际|进行|开始|做)?(?:执行|跑|运行|测试|实测|验证|回归)|已?跳过|\bskipped\b/i
+const failure=/(?:未能?|没(?:有)?|不(?:是)?|并非)(?:全部|全|完全|都)?通过|失败(?!重试|处理|分支|率)|未成功|\bfailed\b/i
+const noFailure=/(?:没有|无|零|未发现|不存在|(?<!\d)0)\s*(?:任何|一项)?(?:失败|未通过)|失败(?:项|数|数量)?\s*[:为是]?\s*0(?!\d)/
+const noLoss=/(?:没有|不存在|未发现|无|零)(?:任何|订单)?(?:漏单|漏导|遗漏|缺失|丢失)/
+const allPassed=/(?:全(?:部)?|均|都|一致|所有).{0,10}(?:通过|成功|正常)|(?:通过率|成功率)\s*[:为]?\s*100%/
+const passed=/(?:通过|成功)(?:$|[了:|\s\d一二三四五六七八九十])|结果正常|全绿|\bpassed\b/i
+const discussion=/(?:只|仅|单纯)?(?:需|要|用)?(?:收集|整理|汇总|列出|呈现).{0,16}(?:观点|意见|看法|分歧)/
+const outcomeRequest=s=>tests.test(s)&&!/原因|根因|建议|方案|原理|怎么|如何|为何|为什么|方法|耗时|数量|总数|覆盖率/.test(s)
+function needsExecution(s){
+  if(/不要|无需|不必|不用|不要求|先别|仅需|如何|怎么|为什么|能否|是否需要|例如|假设|如果|建议|方案|原因|原理|方法|[?吗]/.test(s))return false
+  if(/分析|整理|说明|解释|概述|统计|列出|总结|汇总|介绍|写一篇/.test(s)&&!/必须|确保|务必|执行|实际运行/.test(s))return false
+  return /(?:必须|确保|要求|务必|保证).{0,24}(?:通过|成功|跑通|修好)|(?:修复|解决).{0,16}(?:成功|通过|跑通)|必测|实测/.test(s)||
+    /(?:执行|运行|完成|跑|进行|做).{0,12}(?:测试|单测|回归|验证|验收)/.test(s)||
+    /(?:^|请|并|再|然后|实际|必须|需要|独立|分别|各自)\s*(?:验证|测试|回归|验收)(?!结果|情况|报告|记录|通过了吗)/.test(s.trim())
+}
+
+// Keep the total separate from the outcome in “80 项测试中 4 项失败”.
+// An unlabelled count can inherit its unit only from one unambiguous fact.
+function quantities(clause,title,inTests){
+  const values=[...clause.matchAll(number)]
+  if(!values.length&&count.test(clause+title)){
+    const lone=/(?:^|数量|总数|多少|共|缺失|漏了|少了)\s*[:为是]?\s*(\d+|[零〇一二两三四五六七八九十百千万]{1,12})$/.exec(clause)
+    if(lone)values.push([lone[1],lone[1],''])
+  }
+  const rows=[]
+  for(const [i,m] of values.entries()){
+    const value=valueOf(m[1]),unit=m[2]
     if(!Number.isFinite(value)||value>Number.MAX_SAFE_INTEGER)continue
-    const context=clause.slice(Math.max(0,m.index-42),m.index)+clause.slice(m.index+m[0].length,m.index+m[0].length+12)
-    const metric=classify(context)||classify(title)
-    const unit=m[3]
-    const subject=(context.match(/退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|用例|订单/u)||[])[0]||
-      (/笔|单|个订单/u.test(unit)?'订单':'')
-    const range=qualifier(context)||qualifier(title)
-    facts.push({value,metric,unit,range,subject})
+    const first=i===0,only=values.length===1
+    const left=first?clause.slice(0,m.index):clause.slice(values[i-1].index+values[i-1][0].length,m.index)
+    const right=clause.slice(m.index+m[0].length,values[i+1]?.index)
+    const total=first&&!only&&inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)&&!classify(left)
+    const metric=total?'总计':classify(left+right)||
+      (inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)?'总计':undefined)||
+      (only?classify(title):undefined)
+    if(!only&&(!metric||!inTests))continue
+    rows.push({value,metric,unit})
+  }
+  return rows
+}
+
+function conclusion(clause,numbers,inTests){
+  const byMetric=metric=>numbers.find(m=>m.metric===metric)
+  const missing=byMetric('缺失')
+  if(noLoss.test(clause)||missing?.value===0)return '无缺失'
+  if(missing)return '缺失'
+  if(!inTests&&!/^(?:v[\d.]+)?\s*(?:[全部已均都未没尚]*通过|失败|未执行|未运行|没跑|跳过|弃权|无失败|未通过|全绿)[。!]?$/i.test(clause))return
+  if(/无法(?:断言|证明|确定|判断)|不能(?:说|认定|确认)|不代表|不等于|未确认|待确认|不确定|不可(?:认为|断言)/.test(clause))return
+  if(notRun.test(clause)&&byMetric('未执行')?.value!==0)return '未执行'
+  if(/明确弃权|^弃权$|本次弃权/.test(clause))return '弃权'
+  if(noFailure.test(clause)||byMetric('失败')?.value===0)return '无失败'
+  if(failure.test(clause))return '失败'
+  if(allPassed.test(clause))return '全部通过'
+  if(passed.test(clause))return '通过'
+  if(/已(?:经)?(?:执行|实测|运行|跑完)/.test(clause))return '已执行'
+}
+
+function measures(text,title='',target=''){
+  const facts=[]
+  const parts=[...clauses(text)]
+  const joined=parts.join('。')
+  const inTests=tests.test(joined)||tests.test(title)
+  let version=single(versions(joined))||target
+  let context
+  for(const clause of parts){
+    const tags=versions(clause)
+    if(tags.length>1)continue
+    if(tags.length){
+      if(tags[0]!==version)context=undefined
+      version=tags[0]
+    }
+    // Keep "昨日测试 80 项，4 项失败" in one scope. An unrelated
+    // measurement or a new version does not inherit that scope.
+    const follow=inTests&&!tests.test(clause)&&/^(?:其中|有|共|还剩|剩余)?\s*(?:[零一二两三四五六七八九十\d]|通过|成功|失败|未通过|未执行|跳过)/.test(clause)
+    const range=qualifier(clause)||(follow&&context?.range)||qualifier(title)
+    const common={range,version,subject:subject(clause)||(follow&&context?.subject)||subject(title)}
+    context=tests.test(clause)||follow?common:undefined
+    const numbers=quantities(clause,title,inTests)
+    for(const m of numbers){
+      const topic=common.subject||(/^(笔|单|个订单)$/.test(m.unit)?'订单':'')
+      facts.push({...common,...m,subject:topic})
+    }
+    const state=conclusion(clause,numbers,inTests)
+    if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
   }
   return facts
 }
 
-export function receiptMeasures(results){
-  const facts=[]
+export function receiptMeasures(results,request=''){
+  const facts=[],seen=new Set()
+  const target=single(measureVersions(request))
   for(const r of results||[]){
-    if(r.status!=='done'||r.partial||!r.source||typeof r.result!=='string')continue
-    let fence=''
-    for(const line of r.result.split(/\r?\n/)){
-      const mark=line.trimStart().match(/^(\x60{3,}|~{3,})/)?.[1]
-      if(mark){fence=fence?mark===fence?'':fence:mark;continue}
-      if(fence||/^(?: {4}|\t|>)/u.test(line))continue
-      for(const m of measures(line)){
-        if(m.metric)facts.push({...m,source:r.source})
-        if(facts.length>64)return [] // A long table is not a summary.
-      }
+    if(r?.status!=='done'||r.partial||!r.source||typeof r.result!=='string')continue
+    const title=tests.test(request)||tests.test(r.task)?'测试':''
+    for(const m of measures(r.result,title,single(measureVersions(r.task))||target)){
+      if(!m.metric)continue
+      const key=JSON.stringify([r.memberId||r.source,m])
+      if(seen.has(key))continue
+      seen.add(key)
+      facts.push({...m,source:r.source,run:r.run,memberId:r.memberId,target})
     }
   }
-  return facts
+  // A long table isn't a summary. Preserve explicit outcomes even when
+  // its rows are too numerous to cross-check as individual measurements.
+  return facts.length>64?facts.filter(m=>m.kind==='outcome'):facts
 }
 
 export function noticeMeasures(message){
@@ -64,21 +174,82 @@ export function noticeMeasures(message){
   try{
     const payload=JSON.parse(text.slice(text.indexOf('\n')+1))
     if(payload.anchor!==message.source.anchor||!Array.isArray(payload.results))return []
-    return receiptMeasures(payload.results.filter(r=>message.source.deliveries?.includes(r?.source)))
+    return receiptMeasures(payload.results.filter(r=>message.source.deliveries?.includes(r?.source)),payload.request)
   }catch{return []}
 }
 
-// Under a quantity heading a lone "共 42 笔" may match a unique count.
-// Do not compare two different scopes, totals with subsets, or choose
-// arbitrarily between conflicting measurements supplied by members.
-export function measurementMismatch(facts,body,title){
-  if(!facts?.length)return
-  for(const m of measures(body,title)){
-    if(!m.metric&&!count.test(title||''))continue
-    const matching=facts.filter(f=>f.unit===m.unit&&f.range===m.range&&
-      (!m.metric||m.metric===f.metric)&&(!m.subject||!f.subject||m.subject===f.subject))
+// A real failure is independent of a summary error. A truthful explanation
+// may complete a question, but not a request for a passing verification.
+const blocker=m=>['失败','未执行','弃权'].includes(m.state)
+export function outcomeEvidence(results,request=''){
+  if(!request||discussion.test(request))return []
+  const required=[...statements(request)].join('\n').split(/[,;。\n]/u).filter(s=>!optionalPoint(s))
+  const checks=required.filter(needsExecution)
+  if(!checks.length)return []
+  const requested=versions(required.join('\n'))
+  const area=subject(checks.join('\n'))
+  return receiptMeasures(results,request).filter(m=>blocker(m)&&
+    (!requested.length||requested.includes(m.version))&&
+    (!area||!m.subject||area===m.subject)&&
+    (!m.range||!/(?:历史|修复前|修改前|之前|上周|上月|昨[天日])/.test(m.range)||qualifier(request)===m.range)
+  ).map(({source,memberId,metric,run,version})=>({source,memberId,metric,run,...version?{version}:{}}))
+}
+
+const durations={毫秒:1,秒:1000,分钟:60000,小时:3600000}
+function unitOf(m){
+  if(durations[m.unit])return '毫秒'
+  if(m.subject==='订单'&&/^(条|笔|单|个订单)$/.test(m.unit))return '笔'
+  if(/^(失败|通过|未执行|总计)$/.test(m.metric)&&/^(项|个)$/.test(m.unit))return '项'
+  return m.unit
+}
+const value=m=>m.value*(durations[m.unit]||1)
+const sameRange=(a,b)=>a.range===b.range&&a.version===b.version&&
+  (!a.subject||!b.subject||a.subject===b.subject)
+const sameNumber=(a,b)=>Math.abs(value(a)-value(b))<=Number.EPSILON*Math.max(value(a),value(b))
+const discrepancy=({source,metric,unit,kind})=>({source,metric,unit,...kind?{kind}:{}})
+const success=m=>['无失败','通过','全部通过'].includes(m.state)
+
+export function measurementMismatch(facts,body,title=''){
+  if(!facts?.length||typeof body!=='string')return
+  const target=single(measureVersions(title))||facts[0].target||single([...new Set(facts.map(m=>m.version))])
+  const claims=measures(body,title,target)
+  let numeric
+  for(const m of claims){
+    if(m.kind||!m.metric&&!count.test(title))continue
+    const matching=facts.filter(f=>!f.kind&&sameRange(f,m)&&(!m.metric||m.metric===f.metric)&&
+      (!m.unit||unitOf(f)===unitOf(m)))
     const first=matching[0]
-    if(!first||first.value===m.value||matching.some(f=>f.value!==first.value||f.metric!==first.metric||f.subject!==first.subject))continue
-    return {source:first.source,metric:first.metric,unit:first.unit}
+    // Conflicting numeric reports are not votes. A bare number is comparable
+    // only when a unique metric, subject and actual unit are known.
+    if(!first||matching.some(f=>!sameNumber(first,f)||f.metric!==first.metric||f.subject!==first.subject||
+      (m.unit?unitOf(f)!==unitOf(first):f.unit!==first.unit)))continue
+    if(!sameNumber(first,m.unit?m:{...m,unit:first.unit}))numeric??=discrepancy(first)
   }
+  const outcomes=facts.filter(f=>f.kind==='outcome')
+  const views=discussion.test(title)
+  const disclosed=f=>claims.some(c=>sameRange(c,f)&&c.state===f.state)
+  for(const m of claims.filter(c=>c.kind==='outcome')){
+    const matching=outcomes.filter(f=>sameRange(f,m))
+    if(m.metric==='缺失'){
+      if(matching.some(f=>f.state===m.state))continue
+      const reversed=matching.find(f=>f.metric==='缺失')
+      if(reversed)return discrepancy(reversed)
+      continue
+    }
+    if(success(m)||m.state==='已执行'){
+      const hidden=matching.find(f=>blocker(f)&&(m.state!=='已执行'||f.state==='未执行')&&
+        (!disclosed(f)||!views&&(m.state==='全部通过'||m.state==='无失败'&&f.state==='失败')))
+      if(hidden)return discrepancy(hidden)
+    }
+    if(blocker(m)&&!matching.some(blocker)){
+      const reversed=matching.find(success)
+      if(reversed)return discrepancy(reversed)
+    }
+  }
+  // Omission is local to the requested outcome. Explanations, other
+  // numbered points and requests for independent opinions need no consensus.
+  if(numeric||!outcomeRequest(title)||views)return numeric
+  const point={version:target,range:qualifier(title),subject:subject(title)}
+  const omitted=outcomes.find(f=>blocker(f)&&sameRange(f,point)&&!disclosed(f))
+  if(omitted)return discrepancy(omitted)
 }

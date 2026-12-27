@@ -1,0 +1,100 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {fixture,item,parse} from './dispatch-fixture.mjs'
+import {evidenceReview,pointEvidence} from '../plugin/requirement-evidence.js'
+
+const ask='对 v3 进行回归测试，所有用例必须通过'
+const report=(memberId,i,result)=>({memberId,run:'run'+i,source:'m:'+i,result,status:'done'})
+const ok='v3 通过 80 项。'
+const fail='v3 回归 80 项测试，4 项失败。'
+test('an explicit current failure survives two positive reviews, a stale target is its own gap',()=>{
+  const majority=[report('A',1,ok),report('B',2,ok)]
+  const evidence=last=>evidenceReview(ask,[...majority,last])
+  assert.equal(evidence(report('C',3,fail)).issues.find(i=>i.metric==='失败')?.source,'m:3')
+  const other=evidence(report('C',3,'v2 回归测试有 4 项失败。'))
+  assert.equal(other.reports[2].state,'旧版本')
+  assert.equal(other.issues.length,1)
+  assert.match(other.issues[0].metric,/旧版/)
+  assert.equal(evidenceReview('仅收集三方观点，比较不同看法',[...majority,report('C',3,fail)]).issues.length,0)
+})
+test('two runs from one member cannot cover a second participant, speaker identity is stable',()=>{
+  const a=report('A',1,ok),again=report('A',2,ok)
+  const before=evidenceReview('请两人分别验证 v3',[a,again,a,{memberId:'B',run:'b',status:'failed'}])
+  assert.deepEqual(before.reports.map(r=>r.state),['已回报','同一成员再次回报','缺席'])
+  assert.match(before.issues[0].metric,/缺少 1 位/)
+  const abstain=report('B',3,'本人弃权。')
+  const after=evidenceReview('请两人分别验证 v3',[a,abstain])
+  assert.equal(after.reports.at(-1).state,'弃权')
+  assert.ok(after.issues.some(i=>i.memberId==='B'))
+  assert.equal(evidenceReview('仅收集两人各自的观点',[a,abstain]).issues.length,0)
+  assert.deepEqual(pointEvidence([{n:1,title:'回归结果'}],[a,abstain])[0].links,[])
+  assert.equal(pointEvidence([{n:1,title:'回归结果'}],[{...a,task:'核对 R1'},abstain])[0].links[0].memberId,'A')
+})
+async function dispatch(t,request){
+  const f=fixture(t)
+  f.user('A',request)
+  const [r]=await f.send([item('执行回归测试并报告本次结果')])
+  await f.pending(1)
+  await f.end('已安排')
+  await f.deliver(r,fail)
+  return {f,r}
+}
+const original=async f=>(await f.room.sessionInfo('main')).group.find(m=>m.key==='u:A')
+test('a fabricated pass gets one read-only correction, not a second execution or automatic acceptance',async t=>{
+  const {f,r}=await dispatch(t,ask)
+  const payload=parse(f.notices[0])
+  assert.ok(payload.evidence.issues.some(i=>i.metric==='失败'))
+  assert.ok(!payload.results[0].actions.includes('accept'))
+  await assert.rejects(f.call('group_review',{decisions:[{run:r.run,action:'accept',reason:'不应该接受'}]}))
+  await f.end('v3 全部通过。')
+  assert.equal(f.notices.length,2)
+  assert.equal(f.notices.at(-1).source.summaryOnly,true)
+  assert.ok(f.guard('write'))
+  await f.end('实测 v3 有 4 项失败。')
+  assert.equal(f.calls.length,1)
+  assert.equal(f.notices.length,2)
+  const m=await original(f)
+  assert.equal(m.leaderTasks.state,'blocked')
+  assert.ok(!m.delivery80?.closed)
+  assert.equal(m.requirementEvidence.reports[0].memberId,f.a)
+  await f.restart()
+  assert.equal((await original(f)).leaderTasks.state,'blocked')
+  assert.equal(f.calls.length,1)
+})
+test('source and expected conditions survive a restart, optional points never block the requested response',async t=>{
+  const f=fixture(t)
+  f.user('A','请说明订单导出问题\n1. 分析根因\n2. 可选：改进建议')
+  const [r]=await f.send([item('分析根因')])
+  await f.pending(1)
+  await f.end('已安排')
+  await f.deliver(r,'订单查询只取第一页。')
+  const refs=f.notices[0].source.checkRefs
+  assert.equal(refs[0].id,'R1')
+  assert.ok(!JSON.stringify(refs).includes('分析根因'))
+  assert.equal(refs[1].required,false)
+  await f.end('1. 查询只取第一页。')
+  await f.restart()
+  const m=await original(f)
+  assert.equal(m.leaderTasks.state,'done')
+  assert.equal(m.requirementEvidence.requirements[0].links[0].run,r.run)
+  assert.equal(m.requirementEvidence.requirements[1].required,false)
+  assert.equal(f.notices.length,1)
+})
+test('an empty completion receipt cannot substantiate measured results',()=>{
+  const bare=report('A',1,'已交付。')
+  assert.match(evidenceReview(ask,[bare]).issues[0].metric,/实际结果/)
+  assert.equal(evidenceReview('整理一份建议',[bare]).issues.length,0)
+  assert.equal(evidenceReview(ask,[{...bare,hasFiles:true}]).issues.length,0)
+})
+test('plain text API lists count distinct endpoints before closing',async t=>{
+  const f=fixture(t)
+  f.user('A','生成一份接口清单，包含至少 3 个接口')
+  const [r]=await f.send([item('列出接口')])
+  await f.pending(1)
+  await f.end('已安排')
+  await f.deliver(r,'GET /orders?id=1\nGET /orders?id=2')
+  await f.end('接口清单见交付。')
+  const m=await original(f)
+  assert.ok(!m.delivery80?.closed)
+  assert.match(m.delivery80?.reason||'',/1 \/ 3 个独立接口/)
+})

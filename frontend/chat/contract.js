@@ -109,6 +109,33 @@ function context93(view,locate,inspect){
     }))
 }
 
+function evidenceList122({evidence,view,locate}){
+  if(!evidence)return null
+  const {reports,issues,requirements}=evidence
+  const jobs=new Map(view.jobs.map(j=>[j.run,j]))
+  const link=(r,detail)=>{
+    const job=jobs.get(r.run)
+    if(!job||job.member!==r.memberId)return null
+    const m=delivery93(view.index,view.round,job)
+    const label=[job.name||'成员',r.version,detail].filter(Boolean).join(' · ')
+    return m&&m.key===r.source?h('button',{type:'button',className:'at9-link',key:r.run,
+      onClick:()=>locate(m),title:'查看本轮原始交付'},label+' ↗'):span('at9-subtle',label)
+  }
+  const checked=requirements.filter(p=>p.required)
+  const summary=checked.length?'逐项核对 · 已回答 '+checked.filter(r=>r.found).length+' / '+checked.length:'本轮交付依据'
+  return h('details',{className:'at122-evidence'},
+    h('summary',null,summary,issues.length>0&&' · '+issues.length+' 项待核对'),
+    ...issues.map((r,i)=>h('div',{className:'at122-issue',key:i},link(r,r.metric)||r.metric)),
+    ...requirements.map(p=>h('div',{key:p.id,className:'at122-point'},
+      box('at9-row',h('strong',null,p.id),span('at9-fill',p.title),
+        span(p.mismatch||p.required&&p.found===false?'at122-issue':'at9-subtle',
+          p.mismatch?'与交付不符':p.found?'已回答':!p.required?'可选':p.found===false?'未答全':'待核对')),
+      p.condition&&box('at9-subtle',p.condition),
+      !!p.links.length&&box('at9-row',...p.links.map(r=>link(r))))),
+    (reports.length>1||!requirements.length||reports.some(r=>r.state!=='已回报'))&&
+      box('at9-row',...reports.map(r=>link(r,r.state))))
+}
+
 function TaskContract93({sid,data,item}){
   const [open,toggle]=useState(false),[busy,lock]=useState(false),[error,report]=useState('')
   const view=scope43(sid,data)&&contract93(data,item)
@@ -170,6 +197,7 @@ function TaskContract93({sid,data,item}){
       h('strong',null,heading),span('at93-state',phase),hint&&span('at9-ell',hint)),
     open&&box('at93-body',
       remainingRows97(view,locate,inspect),
+      item.requirementEvidence&&h(evidenceList122,{evidence:item.requirementEvidence,view,locate}),
       reason&&!shown(reason)&&field(attention?'需留意':'进展',reason),
       field('目标',i?.goal),field('范围',i?.scope?.join('、')),
       field('验收条件',i?.acceptance?.join('；')),field('禁止事项',i?.prohibitions?.join('；')),

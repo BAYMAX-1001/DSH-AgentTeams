@@ -132,9 +132,9 @@ const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
 
 const order=['approval','alert','running','summary','input','paused','review','advance','archive','waiting','failed','stopped','done']
 function memberState(r){
-  if(r.status==='approval')return ['approval','待审批']
   if(r.stopped||r.status==='cancelled')return ['stopped',r.live?'正在停止':'已停止']
   if(r.paused)return ['paused','已暂停后续步骤']
+  if(r.status==='approval')return ['approval','待审批']
   if(r.status==='queued')return ['waiting','排队中']
   if(r.status==='recovering'||r.resuming)return ['alert','正在恢复']
   if(r.status==='running'){

@@ -78,8 +78,11 @@ async function scenario(t,mode){
   peer.dispose()
   const report=mode==='no-result'?'已运行分页用例':mode==='negative'?'分页测试没有通过':'分页测试 1 项通过'
   await f.deliver(b,report+'，测试文件 '+suite+(multi?' 和 '+pySuite:'')+'。')
-  if(mode!=='no-review')await f.call('group_review',{decisions:[a,b].map(({run})=>({run,action:'accept',reason:'分页和测试结果一致。'}))})
+  const confirm=()=>f.call('group_review',{decisions:[a,b].map(({run})=>({run,action:'accept',reason:'分页和测试结果一致。'}))})
+  if(mode==='negative')await assert.rejects(confirm(),/核验仍有失败/)
+  else if(mode!=='no-review')await confirm()
   await f.end('分页已修复，甲乙分别完成开发与验证，测试通过。')
+  if(mode==='negative'&&f.notices.at(-1).source.summaryOnly)await f.end('分页测试没有通过。')
   return {f,a,b,writer,peer}
 }
 
@@ -102,7 +105,12 @@ test('114 no cross-member approval on statements, names alone, unrelated suites 
   for(const mode of ['no-read','late-read','no-test','namesake','extra','wrong-cwd','suite-only','generic','failed',
     'during','no-review','no-result','negative']){
     const {f}=await scenario(t,mode)
-    assert.equal((await outcome(f))?.state,'review',mode)
+    if(mode==='negative'){
+      const request=(await f.room.sessionInfo('main')).group.find(m=>m.key==='u:root')
+      assert.equal(request.leaderTasks.state,'blocked')
+      assert.ok(!request.delivery80?.closed)
+      assert.ok(request.requirementEvidence.issues.some(i=>i.metric==='失败'))
+    }else assert.equal((await outcome(f))?.state,'review',mode)
   }
 })
 

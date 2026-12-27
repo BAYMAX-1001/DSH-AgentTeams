@@ -30,49 +30,100 @@ const followOf=m=>{
 const impactFields=i=>i?.impact?{impact:i.impact,conditional:i.conditional,similar:i.similar,requires:i.requires}:{}
 const eligibleImpact=i=>!!i&&(!i.requires||i.gate==='met')
 const sameImpact=(a,b)=>a?.impact&&a.impact===b?.impact&&a.similar===b.similar&&a.requires===b.requires
-const intentOf=(row,m)=>row.anchor===row.source?cycleIntent(requestOf(m))||readIntent(requestOf(m)):followOf(m)
-// Conditions can withhold permission without mentioning the verb "修复".
-// This branch can only restrict work. Never use a topic extracted here to
-// authorize a repair, or treat an example/status question as a new order.
+function intentOf(row,m){
+  if(row.anchor===row.source)return cycleIntent(requestOf(m))||readIntent(requestOf(m))
+  const intent=followOf(m)
+  if(intent?.kind!=='resume'||!row.resumes)return intent
+  return {kind:'repair',resumed:true,regression:!!row.resumeTest,noPublish:!!row.localOnly}
+}
+// Parse restrictive language separately. Text stripped of quotations or
+// examples must never be reused to infer permission to continue or modify.
+const newSubject=/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u
+const issuePin=/^【追加 #([a-f0-9]{10})】\s*/u
+const quoted=/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'|《[^》]*》|〈[^〉]*〉|\x60[^\x60]*\x60/gu
+const meta=/(?:日志|记录如下|聊天记录|原文|原话|文件(?:正文|内容)|示例|举例|例子|比如|例如|假设|假如|如果|假定|引述|引用|讨论|转述|转达|据说|听说|解释|分析一下|什么意思|这句话|这个词|文案|提示词|说过|写着|曾经|之前说|刚才说|上次说|要求是|(?:他|她|对方|客户|用户|同事|成员|负责人|助理|系统|有人)(?:刚才|之前|曾|在群里)?(?:说|要求|让|发来|回复|提到)|(?:^|[\s\[])(?:log|debug|info|warn|error|assistant|user)\b)/iu
+const asking=/[?？]|(?:吗|么|呢|嘛)$|为什么|为何|如何|怎么|是否|能否|什么时候|有没有|是不是|会不会|要不要|可不可以|能不能|该不该|需不需要|已经(?:暂停|停止|取消)|(?:暂停|停止|取消)(?:了|的原因|状态|按钮|功能|失败|成功|后(?!续)|时)|不要(?:暂停|停止|取消)|别(?:暂停|停止|取消)|不用(?:暂停|停止|取消)|不(?:用|必|需要)?等我/u
+const topicOf=subject=>{
+  const name=subject.replace(/^(?:请|你|麻烦|关于|对于|针对|把|将|刚才的|之前的|上面那个|刚才那个|那个|这个|该|这次|算了|现在|先|暂时)+/u,'')
+    .replace(/(?:先|暂时|都|也|就|的|了|这边|那边|这个|那个|这项|那项|问题|任务|分工|后续|计划)+$/u,'')
+  if(!/^[\p{Script=Han}a-zA-Z0-9_-]{1,60}$/u.test(name)||
+    /^(?:我|等|请|希望|注意|算了|还是|目前|现在|只|仅|刚才|刚刚|先前|之前|原来|上次|这|那|上述|当前|本次|本轮|原|查|定位|排查|分析|修复|自动修复|后续|回归|不要|不用|直接|确认|麻烦|任何|所有|全部|整个|代码|文件|修改|改动|操作|执行|工作|流程|指令|要求|一下|接续|自动|独立|结果|原因|报告|结论|方案|下一步|动|碰|改|不|处理|继续|做|等一下|好|行|再|开发|未发|正在|缓一缓)/u.test(name))return
+  return name
+}
 function restriction(text){
-  if(/[“”「」‘’"'〈〉《》\x60]|示例|举例|比如|假设|引用|讨论|转述|是否(?:已)?暂停|(?:为什么|为何|怎么|有没有|是不是|该不该|要不要|是否已经).{0,12}(?:暂停|取消|停止|撤销|撤回)/u.test(text))return
+  if(/^(?:我)?(?:就|只是?|仅仅?)?(?:问问|想问|问一下|了解一下|想了解|想知道)|^(?:请问|能不能|可不可以|能否|要不要|是否|怎么|为什么|假如|如果)/u.test(text))return
   if(text.includes('只读')&&readIntent(text))return
-  const compact=text.replace(/\s/g,'')
-  const gate=/(?:先|只|仅)(?:需(?:要)?)?(?:要|给我|让我|发(?:给)?我|告诉我|给我发|向我汇报|给我汇报|给我说|说|说明|看)(?:看(?:一下|看)?|过目|一下)?(?:原因|根因|结论|方案|排查结果|结果|分析|计划|报告)|先(?:给我|发(?:给)?我|让我)(?:看(?:看|一下)?|过目)|(?:等(?:待)?|待我|先问|先请|需(?:要)?|必须)(?:我|我来|我先|用户)?(?:确认|同意|批准|点头|审核|看过|看完)|(?:我|用户)?(?:确认|同意|批准|审核)(?:之|以)?后(?:才|再|才能)(?:动手|修|改|做|执行|继续|处理)/u
-  const preview=/(?:先|(?:查完|查明|定位|排查完)(?:原因|问题)?后)(?:把|将|发)?(?:方案|原因|结论|计划|结果)?(?:发|给|发给)我(?:看看?|过目)/u
-  const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|先停|停一下|先等等|先问我|先确认(?=[，,。！!]|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:再|直接|马上|擅自|自动|自行|着急|立刻|继续|先)*(?:动手|动代码|动文件|动(?=[了，,。！!]|$)|改|修|执行|操作|提交修改|处理|回归|后续回归|独立回归|自动接续|继续))/u
-  const match=compact.match(gate)||compact.match(preview)||compact.match(/先(?:把|将)?(?:方案|原因|结论|计划|结果)(?:发|给|发给)我/u),stop=compact.match(halt)
+  const speech=text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)/gu,'')
+    .replace(/^[ \t]*[>＞].*$/gmu,'')
+    .replace(quoted,s=>{
+      const value=s.slice(1,-1)
+      // A quoted issue name can narrow a restriction, but a quoted verb
+      // is inert, including the future signal in 等我说“开始”再动手.
+      return /^[\p{Script=Han}a-zA-Z0-9_-]{1,60}$/u.test(value)&&
+        !/暂停|先停|暂缓|停止|撤销|撤回|取消|别|不要|开始|继续|等我|确认|动手|改|修|先|只读/u.test(value)?value:'□'
+    })
+  const parts=[]
+  for(const clause of speech.split(/[，,。！!；;\n]+/u)){
+    if(meta.test(clause))break
+    const part=clause.replace(/\s/g,'')
+    if(part&&!asking.test(part)&&!/[“”「」『』‘’"'〈〉《》\x60]|^(?:请)?(?:帮我)?(?:排查|调查|核查|分析|定位|检查|查看|查询|复现|解决|测试)(?:一下)?(?:暂停|停止|取消|撤回|撤销)/u.test(part))parts.push(part)
+  }
+  const compact=parts.join('，')
+  const gate=/(?:先|只|仅)(?:需(?:要)?)?(?:要|给我|让我|发(?:给)?我|告诉我|给我发|向我汇报|给我汇报|给我说|说|说明|看)(?:看(?:一下|看)?|过目|一下)?(?:原因|根因|结论|方案|排查结果|结果|分析|计划|报告)|先(?:给我|发(?:给)?我|让我)(?:看(?:看|一下)?|过目)|先(?:汇报|报告|列个方案)|(?:等(?:待)?|待我|先问|先请|需(?:要)?|必须)(?:我|我来|我先|用户)?(?:确认|同意|批准|点头|审核|看过|看完|说(?:□|可以了?|开始|继续|好))|(?:我|用户)?(?:确认|同意|批准|审核|看完)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理)|我(?:还)?没(?:有)?(?:确认|点头|同意|批准)(?:之前|前)/u
+  const preview=/(?:先|(?:查完|查明|定位|排查完)(?:原因|问题)?后)(?:把|将|发)?(?:方案|原因|结论|计划|结果)?(?:发|给|发给)我(?:看看?|过目)|先(?:把|将)?(?:方案|原因|结论|计划|结果)(?:发|给|发给)我|(?:先把|先将|(?:把|将)(?=[^，]{0,60}先))(?:[\p{Script=Han}a-zA-Z0-9_-]{1,50}的)?(?:定位|排查|调查|分析)?(?:结果|原因|根因|结论|方案|报告)(?:先)?(?:发给?|同步给|给|告诉)我(?:看看?|过目|再说)?/u
+  const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|停下|先停|停一下|先等等|先缓一缓|先问我|先确认(?=，|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:你|再|直接|马上|擅自|自动|自行|着急|立刻|继续|先)*(?:动手|动代码|动文件|碰代码|碰文件|动(?=[了，]|$)|改|修|做|执行|操作|提交修改|处理|回归|后续回归|独立回归|自动接续|继续))/u
+  const match=[compact.match(gate),compact.match(preview)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
+  const stop=compact.match(halt)
   if(!match&&!stop)return
-  // "排查取消订单失败" describes the operation under investigation.
-  if(!match&&/^(?:撤销|撤回|取消|停止|暂停)$/u.test(stop[0])&&
-     /^(?:请)?(?:帮我)?(?:排查|调查|检查|核查|查看|分析|定位)/u.test(compact)&&
-     !/修复|修改|后续|执行|回归|操作|任务|分工/u.test(compact))return
   const start=Math.min(match?.index??Infinity,stop?.index??Infinity)
-  const before=compact.slice(0,start)
-  const topic=before.replace(/^(?:请|你|麻烦|关于|对于|针对|把|将|刚才的|之前的|上面那个|刚才那个|那个|这个|该|这次|算了|[：:，,])+/u,'')
-    .replace(/[。；;，,：:请你先暂时只要还都也就的了]+$/u,'')
-    .replace(/(?:查完|查到|查清楚?|查明|排查完|定位到?|找到|分析完|检查完?)(?:原因|根因|问题)?(?:之|以)?后$/u,'')
-    .replace(/(?:的?问题|这(?:边|个|项)|那(?:边|个|项)|任务|分工|后续)$/u,'')
-  // Only a short, explicit subject qualifies. A sequence of actions in
-  // front of the stop belongs to the same instruction.
-  const named=/^[\p{Script=Han}a-zA-Z0-9_-]{2,60}$/u.test(topic)&&
-    !/^(?:我|等|先|请|希望|注意|算了|还是|目前|现在|只要|只需|刚才|刚刚|先前|之前|原来|上次|这|那|上述|当前|原|查|定位|排查|分析|修复|自动修复|后续|回归|不要|不用|暂时|直接|确认|麻烦)/u.test(topic)
-  const verb=/^(?:请)?(?:你)?(?:先|暂时?)?(?:别|不要|不用|取消|暂停|停止|撤销|撤回)(?:直接|自动|再|继续)?(?:改动?|修改|修复?)/u.exec(compact)?.[0]
-  const object=verb?/^([\p{Script=Han}a-zA-Z0-9_-]{2,50})(?:[，,。！!]|$)/u.exec(compact.slice(verb.length))?.[1]:
-    /^(?:请)?(?:先)?(?:取消|暂停|停止|撤销|撤回)([\p{Script=Han}a-zA-Z0-9_-]{2,50}?)的(?:自动)?修复/u.exec(compact)?.[1]
-  const stopTopic=named?topic:object&&!/^(?:复|任何|所有|任务|代码|文件|动手|后续|方案|这个|刚才|自动|问题|操作|执行|回归|原因|一下|要求|指令|分工|接续)/u.test(object)?object.replace(/(?:的?问题|的?修复|了)$/u,''):''
-  const cancel=/(?:取消|撤销|撤回|停止|不用|无需|不必|不需要)(?!发布)/u.test(compact)
-  return {kind:cancel?'cancel':'hold',question:false,
-    ...stopTopic&&{stopTopic},...match&&!cancel&&{confirmation:true},repairOnly:!!match||/修|改|动手/u.test(compact),
+  const before=compact.slice(0,start).replace(/，$/u,'').split('，').at(-1)
+  const after=compact.slice(start).split('，')[0]
+  const previewTopic=/(?:把|将)([\p{Script=Han}a-zA-Z0-9_-]{1,50})的(?:原因|根因|结果|方案|报告)/u.exec(after)?.[1]
+  const object=after.replace(/^(?:暂停|暂缓|停止|撤销|撤回|取消|先停|停一下|别|不要|不用|先)(?:一下)?(?:你|直接|自动|再|继续)?(?:改动?|修改|修复?)?/u,'')
+    .replace(/(?:的?(?:自动)?(?:修复|修改)|了)$/u,'')
+  const stopTopic=topicOf(before)||topicOf(previewTopic||'')||(stop?.index===start&&object!==after&&topicOf(object))
+  const cancel=/(?:取消|撤销|撤回|停止|不用|无需|不必|不需要)(?!发布)|(?:别|不要)再做了/u.test(compact)
+  const planOnly=/(?:整个|当前|这个|本次|全部|原)?计划/u.test(compact)&&!/看.{0,3}计划|计划.{0,3}给我/u.test(compact)
+  const whole=planOnly||/(?:整个|全部|所有|本次|这个|这次|当前)(?:分工|任务|工作|流程)|(?:暂停|停止|取消)[\p{Script=Han}a-zA-Z0-9_-]{0,40}(?:分工|任务|工作)(?!流)|(?:别|不要)再做了/u.test(compact)
+  return {kind:cancel?'cancel':'hold',question:false,...stopTopic&&{stopTopic},
+    ...match&&!cancel&&{confirmation:true},...planOnly&&{planOnly},...whole&&{whole},
+    ...cancel&&(whole||/停止/u.test(compact))&&{halt:true},
+    repairOnly:!whole&&(!!match||/修|改|动手|代码|文件|只查|只排查|只分析|只读|只定位/u.test(compact)),
+    .../后续操作|后续分工|后续任务|下一步/u.test(compact)&&{continuation:true},
     .../回归/u.test(compact)&&!/修复|别改|不改|动手/u.test(compact)&&!match&&{regressionOnly:true}}
+}
+function resume(text){
+  // A resume never grants permission on its own. Accept one unquoted,
+  // imperative command only; revalidate its target and prior grant later.
+  const command=text.trim().replace(/[。！!]$/u,'').replace(/^(?:请|你|我确认了[，,]|我同意了[，,]|现在)/u,'')
+  if(meta.test(command)||asking.test(command))return
+  const m=/^([\p{Script=Han}a-zA-Z0-9_-]{1,50}?[，,]?)?(继续|恢复|解除暂停)([\p{Script=Han}a-zA-Z0-9_-]{0,50})$/u.exec(command)
+  if(!m)return
+  const before=(m[1]||'').replace(/[，,]$/u,''),after=m[3]
+  if(/别|不|无需|应该|建议|可以|允许|已|需要|希望|确认|等|再说|还|时|后(?!续)|前|如何|还是|说|假如|再|暂|条件|解释|申请|讨论|要|吗|呢|只|且|并|汇报|查|核对|解释|回答|讲解|分析/u.test(before+after))return
+  // With a named prefix the suffix must be a single operation. Never
+  // discard a second topic, as in 订单导出继续修复发票.
+  if(before&&after&&!/^(?:(?:自动)?修复|修改|执行|推进|处理|操作|做|运行|下一步|计划|任务|分工|工作)?(?:吧|了)?$/u.test(after))return
+  const target=(before||after).replace(/(?:的?(?:自动)?修复|修改|执行|推进|处理|操作|运行|做|吧|了)+$/u,'')
+  const planOnly=/计划/u.test(command),whole=planOnly||/整个|分工|任务|工作/u.test(command)
+  const stopTopic=topicOf(target)
+  if(!stopTopic&&target&&!/^(?:本次|这次|整个|这个|当前|原|全部)?(?:分工|任务|工作|计划|后续|下一步|流程|自动修复|修复)?$/u.test(target))return
+  return {kind:'resume',question:false,...stopTopic&&{stopTopic},...whole&&{whole},...planOnly&&{planOnly},repairOnly:/修复|修改/u.test(command)}
+}
+export function controlIntent(raw){
+  if(!raw||raw.length>2000)return
+  const pin=raw.match(issuePin),text=raw.slice(pin?.[0].length||0).trim()
+  if(!text||newSubject.test(text))return
+  const intent=resume(text)||restriction(text)
+  if(intent)return {...intent,pin:pin?.[1]}
 }
 // Deliberately narrow. Similar topics, pasted examples and member output never
 // authorize a change. Issue IDs are routing hints, not permission tokens.
 export function followIntent(raw){
   if(!raw||raw.length>2000)return
-  const pin=raw.match(/^【追加 #([a-f0-9]{10})】\s*/u)
+  const pin=raw.match(issuePin)
   let text=raw.slice(pin?.[0].length||0).trim()
-  if(!text||!pin&&/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/.test(text))return
+  if(!text||!pin&&newSubject.test(text))return
   const limited=publicationLimit(text)
   if(limited!==undefined){
     if(!limited)return {kind:'limit',noPublish:true,pin:pin?.[1],question:false}
@@ -81,7 +132,7 @@ export function followIntent(raw){
     if(publicationLimit(limited)!==undefined)return
     text=limited
   }
-  const restricted=restriction(text)
+  const restricted=controlIntent(text)
   if(restricted)return {...restricted,pin:pin?.[1],...limited&&{noPublish:true}}
   const impact=impactIntent(text)
   if(impact)return {...impact,pin:pin?.[1]}
@@ -121,10 +172,16 @@ export class GroupFollowups{
     this.group=group
     this.db=group.db
     this.claims=new WeakMap()
+    this.errors=new Map()
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_addenda('+
       'session TEXT NOT NULL,binding TEXT NOT NULL,source TEXT NOT NULL,digest TEXT NOT NULL,kind TEXT NOT NULL,'+
       'anchor TEXT,choices TEXT NOT NULL,state TEXT NOT NULL,nextRun TEXT,note TEXT,PRIMARY KEY(session,binding,source));'+
       'CREATE INDEX IF NOT EXISTS group_addenda_anchor ON group_addenda(session,binding,anchor);')
+    // A new user event must own the resumed dispatch. Retain the original
+    // authorization and pause by ID, without copying the conversation.
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_repair_resumes('+
+      'session TEXT,binding TEXT,source TEXT,grantSource TEXT,holdSource TEXT,regression INTEGER,noPublish INTEGER,'+
+      'PRIMARY KEY(session,binding,source));')
     // Audit only identities and state transitions. Keep the user text on its
     // native, withdrawable message. No synthetic dates for pre-upgrade rows.
     this.db.db.exec("CREATE TABLE IF NOT EXISTS group_directive_events("+
@@ -139,6 +196,31 @@ export class GroupFollowups{
   active(sid,binding){
     return this.db.all("SELECT DISTINCT anchor FROM group_dispatches WHERE session=? AND binding=? AND state IN ('pending','sent')",sid,binding)
       .map(r=>r.anchor).filter(a=>this.group.workflow.replay.unchanged(sid,a)&&!this.group.control.isWorkStopped(sid,a))
+  }
+  // Whole assignments and plans use GroupWork. A restriction on an
+  // ordinary hand-off leaves the investigator free to return evidence.
+  controls(sid,binding,anchor,intent){
+    if(intent.whole||intent.planOnly)return false
+    const rows=this.rows(sid,binding,anchor)
+    if(intent.kind==='resume')return rows.some(r=>r.kind==='repair'&&r.state==='held')
+    if(intent.repairOnly||intent.regressionOnly||intent.continuation)return true
+    return rows.some(r=>['repair','investigate'].includes(r.kind)&&['pending','held','started','regression-cancelled'].includes(r.state))
+  }
+  pausedRepair(sid,binding,anchor,inputs,exclude){
+    if(this.group.control.isWorkPaused(sid,anchor)||this.group.control.isWorkStopped(sid,anchor)||
+      this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state='sent'",sid,binding,anchor))return
+    const rows=this.rows(sid,binding).filter(r=>r.source!==exclude&&affects(r,anchor))
+    if(rows.some(r=>r.state==='choose'&&stopping(r.kind)))return
+    const grant=rows.findLast(r=>r.anchor===anchor&&r.kind==='repair')
+    const gate=rows.findLast(r=>r.anchor===anchor&&stopping(r.kind)&&
+      !(inputs.has(r.source)&&followOf(inputs.get(r.source))?.regressionOnly))
+    if(grant?.state!=='held'||grant.nextRun||gate?.kind!=='hold'||gate.ordinal<=grant.ordinal||
+      !this.valid(grant,inputs)||!this.valid(gate,inputs))return
+    const rule=intentOf(grant,inputs.get(grant.source))
+    if(rule?.kind!=='repair')return
+    const test=rule.regression&&!rows.some(r=>r.ordinal>grant.ordinal&&r.state==='pending'&&
+      stopping(r.kind)&&inputs.has(r.source)&&followOf(inputs.get(r.source))?.regressionOnly)
+    return {grant:grant.resumes||grant.source,hold:gate.source,test:!!test,noPublish:!!rule.noPublish}
   }
   // Reading the committed user event again avoids granting a repair from
   // tool arguments, the most recent unrelated message or a quoted handoff.
@@ -187,31 +269,39 @@ export class GroupFollowups{
       sid,binding,anchor,intent.digest,intent.kind,anchor,JSON.stringify([anchor])).changes,stale)
   }
   prepare(session,m){
-    if(!session||session.header?.origin||m?.source?.kind!=='user'||!m.id||!m.content?.every(b=>['text','image','file'].includes(b.type)))return
+    if(!session||session.header?.origin||m?.source?.kind!=='user'||m.role&&m.role!=='user'||
+      !m.id||!m.content?.every(b=>['text','image','file'].includes(b.type)))return
     const text=textOf(m)
-    if(!text||text.length>2100||text.includes('\n\n'))return
+    if(!text||text.length>2100)return
     const intent=followOf(m)
-    if(!intent)return
+    if(!intent||intent.whole||text.includes('\n\n')&&!stopping(intent.kind))return
     const sid=session.id,source='u:'+m.id,r=this.group.room.workspace.route(sid)
     if(!r?.bindingId||r.kind!=='team'||r.denied||!r.active||r.archived||r.pending)return
     const binding=r.bindingId
     const candidates=this.active(sid,binding)
     if(!candidates.length&&!intent.pin)return
     const inputs=humanInputs(session.snapshotEvents())
+    if(inputs.has(source)&&[...inputs.keys()].at(-1)!==source)return
     inputs.delete(source)
     let choices=candidates.filter(a=>inputs.has(a))
     if(!choices.length&&!intent.pin)return
     const previous=[...inputs.keys()].at(-1)
     const prior=this.db.get('SELECT anchor FROM group_addenda WHERE session=? AND binding=? AND source=?',sid,binding,previous)
     const focus=this.group.workflow.focus
-    if(!intent.pin&&focus.active(sid)&&(focus.refersToStep(text)||!intent.stopTopic&&
+    const resuming=intent.kind==='resume'
+    if(!intent.pin&&!resuming&&focus.active(sid)&&(focus.refersToStep(text)||!intent.stopTopic&&
       !choices.includes(previous)&&!choices.includes(prior?.anchor)))return
-    if(!intent.pin&&intent.stopTopic){
+    if(intent.stopTopic){
       choices=choices.filter(a=>textOf(inputs.get(a)).replace(/\s/g,'').includes(intent.stopTopic))
-      if(!choices.length)return
-    }else if(!intent.pin&&intent.repairOnly&&choices.length>1){
+      if(!choices.length&&!intent.pin)return
+    }
+    if(resuming){
+      const held=choices.filter(a=>this.pausedRepair(sid,binding,a,inputs))
+      if(!held.length&&!intent.pin&&!choices.some(a=>this.rows(sid,binding,a).some(r=>stopping(r.kind)||r.kind==='repair'&&r.state==='cancelled')))return
+      choices=held
+    }else if(!intent.pin&&!intent.stopTopic&&intent.repairOnly&&choices.length>1){
       const repairs=new Set(this.rows(sid,binding).filter(r=>r.kind==='repair'&&
-        ['pending','started','regression-cancelled'].includes(r.state)).map(r=>r.anchor))
+        ['pending','held','started','regression-cancelled'].includes(r.state)).map(r=>r.anchor))
       const conflicts=choices.filter(a=>repairs.has(a))
       if(conflicts.length)choices=conflicts
     }
@@ -225,10 +315,10 @@ export class GroupFollowups{
     const safeTopic=(!topic||original.includes(topic))&&(!['repair','investigate'].includes(intent.kind)||
       /查|定位|原因|分析|排除|问题|故障|异常|调查|核实|诊断|漏数据|漏单|缺失|报错|失败/.test(original)||
       intent.kind==='investigate'&&!!readIntent(requestOf(inputs.get(matches[0])||{})))
-    const selected=matches.length===1&&!!(intent.pin||intent.stopTopic||intent.repairOnly&&candidates.length>1||
+    const selected=matches.length===1&&!!(intent.pin||intent.stopTopic||stopping(intent.kind)||resuming||
       safeTopic&&(matches[0]===previous||matches[0]===prior?.anchor))
     const anchor=selected?matches[0]:null
-    return {sid,binding,source,choices:intent.pin?matches:choices,anchor,kind:intent.kind,digest:digestOf(m),regressionOnly:intent.regressionOnly,
+    return {sid,binding,source,choices:matches,anchor,kind:resuming?'repair':intent.kind,resuming,digest:digestOf(m),regressionOnly:intent.regressionOnly,
       noPublish:intent.noPublish,confirmation:intent.confirmation,media:mediaOf(m).length>0}
   }
   claim(session,m){
@@ -255,22 +345,71 @@ export class GroupFollowups{
     return '本条追加属于 '+row.anchor+'。'+action+(row.noPublish?'禁止发布。':'')+
       (row.confirmation?'先说明现有结论或方案，等待用户明确确认，不得修改。':'')+' 简短回复，不重复新建分工。'
   }
+  controlClaim(session,m){
+    let row=this.claims.get(session)
+    // Some host paths publish a committed event without a pre-turn claim.
+    // Only admit a fresh restriction here, never a grant from history.
+    if(!row&&session?.snapshotEvents&&m?.source?.kind==='user'&&stopping(followOf(m)?.kind)){
+      const events=session.snapshotEvents(),latest=events.findLast(human)
+      if(latest?.data.id===m.id&&events.lastIndexOf(latest)>events.findLastIndex(e=>e.type==='turn/start'||e.type==='turn/end')){
+        row=this.prepare(session,m)
+        if(row)this.claims.set(session,row)
+      }
+    }
+    return row?.source==='u:'+m?.id&&(row.resuming||stopping(row.kind)||row.kind==='limit')
+  }
+  // A mixed choice (plan or ordinary follow-up) is selected in GroupWork's
+  // transaction. Never turn an old selection into a new repair permission.
+  applyControl(session,m,anchor){
+    const sid=session.id,binding=this.group.room.workspace.route(sid)?.bindingId
+    const source='u:'+m.id,rule=followOf(m),inputs=humanInputs(session.snapshotEvents())
+    const order=[...inputs.keys()]
+    need(binding&&m.source?.kind==='user'&&inputs.has(source)&&digestOf(inputs.get(source))===digestOf(m)&&
+      this.active(sid,binding).includes(anchor)&&this.group.workflow.replay.unchanged(sid,source)&&
+      (stopping(rule?.kind)||rule?.kind==='resume')&&this.controls(sid,binding,anchor,rule),stale)
+    const newer=new Set(order.slice(order.indexOf(source)+1))
+    need(!this.rows(sid,binding).some(r=>affects(r,anchor)&&newer.has(r.source)&&
+      (stopping(r.kind)||r.kind==='repair'||r.kind==='limit')),stale)
+    const kind=rule.kind==='resume'?'repair':rule.kind
+    need(this.db.sql("INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL)",
+      sid,binding,source,digestOf(m),kind,anchor,JSON.stringify([anchor])).changes,stale)
+    this.attach(session,{sid,binding,anchor,source,kind},m)
+  }
   observe(session,m){
     const row=this.claims.get(session)
     if(!row||row.source!=='u:'+m?.id||m.source?.kind!=='user'||digestOf(m)!==row.digest)
       return this.group.intents?.observe(session,m)
     const {sid,binding,anchor,choices,kind,source,digest}=row
+    if(row.failed)return
+    const inputs=humanInputs(session.snapshotEvents())
+    if(!inputs.has(source)||digestOf(inputs.get(source))!==digest)return
+    if(['repair','investigate'].includes(kind)&&[...inputs.keys()].at(-1)!==source)return
     if(this.group.intents?.cancelled(sid,binding,source))return
-    const inserted=this.db.tx(()=>{
-      const result=this.db.sql('INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
-        sid,binding,source,digest,kind,anchor,JSON.stringify(choices),anchor?'pending':'choose')
-      if(result.changes&&kind!=='note')this.attach(session,row,m)
-      return result.changes
-    })
+    let inserted
+    try{
+      inserted=this.db.tx(()=>{
+        const route=this.group.room.workspace.route(sid)
+        need(route?.bindingId===binding&&route.active&&!route.denied&&!route.archived&&!route.pending&&
+          this.group.room.sessions.current(this.group.room.sessions.binding(sid),session)&&
+          this.group.workflow.replay.unchanged(sid,source),stale)
+        const result=this.db.sql('INSERT OR IGNORE INTO group_addenda VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+          sid,binding,source,digest,kind,anchor,JSON.stringify(choices),anchor?'pending':'choose')
+        if(result.changes&&kind!=='note')this.attach(session,row,m)
+        return result.changes
+      })
+      if(inserted&&this.controlClaim(session,m))this.errors.delete(sid)
+    }catch(error){
+      if(!this.controlClaim(session,m))throw error
+      row.failed=true
+      const notice={source,anchor,binding,failed:true,message:'操作未生效，请核对原分工后重试，或在团队面板暂停。'}
+      this.errors.set(sid,notice)
+      return notice
+    }
     if(inserted&&kind==='note')this.attach(session,row,m)
     this.group.intents?.observe(session,m)
   }
   flush(session){
+    this.group.control?.work?.flush?.(session)
     const row=this.claims.get(session)
     if(row)this.observe(session,session.snapshotEvents().findLast(e=>human(e)&&'u:'+e.data.id===row.source)?.data)
     this.group.intents?.flush(session)
@@ -284,10 +423,16 @@ export class GroupFollowups{
   }
   attach(session,{sid,binding,anchor,source,kind,choices},m){
     const db=this.db
-    const regressionOnly=followOf(m)?.regressionOnly
+    const rule=followOf(m),regressionOnly=rule?.regressionOnly
     // An unresolved stop freezes candidates at admission. Do not mutate
     // their grants until the user identifies the affected original issue.
     if(!anchor)return
+    if(rule?.kind==='resume'){
+      const inputs=humanInputs(session.snapshotEvents())
+      const prior=this.pausedRepair(sid,binding,anchor,inputs,source)
+      need(prior,stale)
+      db.sql('INSERT INTO group_repair_resumes VALUES(?,?,?,?,?,?,?)',sid,binding,source,prior.grant,prior.hold,+prior.test,+(prior.noPublish||!!rule.noPublish))
+    }
     if(!regressionOnly&&['repair','cancel','hold'].includes(kind)){
       db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? "+
         "AND (kind='repair' OR kind='investigate' AND ?!='repair') AND (state IN ('pending','held') OR "+
@@ -317,11 +462,17 @@ export class GroupFollowups{
     }catch{ /* A finished worker cannot take a note. Keep it in the leader's receipt. */ }
   }
   rows(sid,binding,anchor){
-    return this.db.all('SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=?'+
-      (anchor?' AND anchor=?':'')+' ORDER BY rowid',sid,binding,...anchor?[anchor]:[])
+    return this.db.all('SELECT a.rowid AS ordinal,a.*,p.grantSource AS resumes,p.holdSource AS gate,p.regression AS resumeTest,p.noPublish AS localOnly '+
+      'FROM group_addenda a LEFT JOIN group_repair_resumes p USING(session,binding,source) WHERE a.session=? AND a.binding=?'+
+      (anchor?' AND a.anchor=?':'')+' ORDER BY a.rowid',sid,binding,...anchor?[anchor]:[])
   }
   valid(row,inputs){
     const m=inputs.get(row.source)
+    if(row.resumes){
+      const prior=this.db.all('SELECT * FROM group_addenda WHERE session=? AND binding=? AND anchor=? AND source IN (?,?)',
+        row.session,row.binding,row.anchor,row.resumes,row.gate)
+      if(prior.length!==2||!prior.every(r=>this.valid(r,inputs)))return false
+    }
     return m&&digestOf(m)===row.digest&&this.group.workflow.replay.unchanged(row.session,row.source)&&
       (!row.anchor||inputs.has(row.anchor)&&this.group.workflow.replay.unchanged(row.session,row.anchor))
   }
@@ -397,8 +548,7 @@ export class GroupFollowups{
   regression(sid,binding,anchor,events,run){
     const spec=this.group.review.spec(run)
     if(!spec?.userRepair||!spec.tester)return
-    const row=this.db.get("SELECT rowid AS ordinal,* FROM group_addenda WHERE session=? AND binding=? AND anchor=? AND source=? AND state='started' AND nextRun=?",
-      sid,binding,anchor,spec.userRepair,run)
+    const row=this.rows(sid,binding,anchor).find(r=>r.source===spec.userRepair&&r.state==='started'&&r.nextRun===run)
     const inputs=humanInputs(events)
     if(!row||this.regressionStopped(row)||!this.valid(row,inputs)||!intentOf(row,inputs.get(row.source))?.regression)return
     return {source:row.source,owner:run,testing:true,tester:spec.tester}
@@ -438,12 +588,24 @@ export class GroupFollowups{
     return {source:next.source,owner,target:next.impact,similar:next.similar,requires:next.requires,gate,
       conditional:matching.some(r=>r.conditional),sources:matching.map(r=>r.source)}
   }
+  // Consult the same restrictions before a member uses a write tool. No
+  // model response or tool arguments can select a different original job.
+  restricted(sid,anchor){
+    const session=this.group.ctx.agents.get(sid)?.session
+    const binding=this.group.room.workspace.route(sid)?.bindingId
+    if(!binding||!anchor)return false
+    return this.continuationHeld([],sid,binding,anchor,session?.snapshotEvents()||[])
+  }
   // A free-form continuation cannot replace a cancelled user instruction.
   // A later explicit repair/check still follows its own source and grant.
   continuationHeld(items,sid,binding,anchor,events){
     // A stop with several possible targets must also hold ordinary review
     // branches. A regression-only cancellation leaves its upstream fix alone.
     const inputs=humanInputs(events)
+    const claim=this.claims.get(this.group.ctx.agents.get(sid)?.session)
+    if(claim?.binding===binding&&stopping(claim.kind)&&!claim.regressionOnly&&
+      (claim.anchor===anchor||!claim.anchor&&claim.choices.includes(anchor))&&!this.db.get(
+        'SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=?',sid,binding,claim.source))return true
     const rows=this.rows(sid,binding).filter(r=>affects(r,anchor))
     for(const row of rows){
       if(row.state!=='choose'||!stopping(row.kind))continue
@@ -453,8 +615,13 @@ export class GroupFollowups{
     // the same cancelled repair with a free-form relay or a retry.
     const last=rows.findLast(r=>r.anchor===anchor&&['repair','investigate'].includes(r.kind))
     if(last&&['cancelled','held'].includes(last.state))return true
-    const latest=items.findLast(i=>!i.regressionOnly&&['hold','cancel','repair','investigate'].includes(i.kind))
-    return stopping(latest?.kind)
+    // An unrelated question or additional read-only check is not consent
+    // to lift a write restriction. A removed grant cannot lift it either.
+    const directive=rows.findLast(r=>r.anchor===anchor&&(r.kind==='repair'||
+      stopping(r.kind)&&!(inputs.has(r.source)&&followOf(inputs.get(r.source))?.regressionOnly)))
+    if(stopping(directive?.kind)||directive&&(['cancelled','held'].includes(directive.state)||!this.valid(directive,inputs)))return true
+    return stopping(items.findLast(i=>!i.regressionOnly&&i.kind!=='investigate'&&
+      (stopping(i.kind)||i.kind==='repair'))?.kind)
   }
   decorate(payload,sid,binding,events,snap){
     const {anchor,results}=payload
@@ -645,6 +812,9 @@ export class GroupFollowups{
     // progress question becomes its most recent supplement. The source is
     // the immutable human message, never a generated summary.
     const directives=new Map(),limits=new Set(),held=new Map()
+    const notices=[]
+    const error=this.errors.get(sid)
+    if(error?.binding===binding)notices.push(error)
     for(const row of rows){
       if(!this.valid(row,inputs))continue
       const rule=intentOf(row,inputs.get(row.source))
@@ -696,6 +866,15 @@ export class GroupFollowups{
       const superseded=effect&&!active&&(row.kind==='repair'||stopping(row.kind)&&!intent?.regressionOnly)
       const frozen=held.has(row.anchor)&&['repair','investigate'].includes(row.kind)&&row.state==='pending'
       const state=frozen?'held':row.state==='regression-cancelled'?'started':row.state
+      if(active&&stopping(row.kind)&&row.state==='pending'){
+        const message=row.kind==='cancel'?'已撤销后续操作，保留已收到的调查结果。':
+          intent?.confirmation?'已暂停后续修改，先汇报调查结果，等待你确认。':'已暂停后续操作，允许调查结果返回。'
+        notices.push({source:row.source,anchor:row.anchor,message})
+      }
+      if(active&&intent?.resumed&&row.state==='pending')
+        notices.push({source:row.source,anchor:row.anchor,message:'已恢复原修复授权，仍需核实排查结果和成员权限。'})
+      if(intent?.kind==='resume'&&row.state==='choose'&&!JSON.parse(row.choices).length)
+        notices.push({source:row.source,failed:true,message:'没有可继续的暂停修复。已撤销的操作需要重新授权。'})
       m.followup={anchor:row.anchor,kind:row.kind,label:labels[row.kind],state,nextRun:row.nextRun,note,
         ...active&&{effective:effect.label},...superseded&&{supersededBy:effect.source},
         ...this.awaitingStart(row)&&{awaitingStart:true},
@@ -709,6 +888,10 @@ export class GroupFollowups{
         restorable:this.restorable(row)||undefined,
         choices:row.state==='choose'?JSON.parse(row.choices).filter(a=>selectable.has(a)&&messages.has(a)&&!messages.get(a).deleted&&!messages.get(a).edited&&
           (!['repair','investigate'].includes(row.kind)||!this.laterDirective(row,a,inputs))):undefined}
+    }
+    if(notices.length){
+      const known=new Set(data.workNotices?.map(n=>n.source))
+      data.workNotices=[...(data.workNotices||[]),...notices.filter(n=>!known.has(n.source))]
     }
   }
 }

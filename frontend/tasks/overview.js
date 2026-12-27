@@ -70,6 +70,7 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
   const [value,setValue]=useState(null),[issue,setIssue]=useState(''),[version,reload]=useState(0)
   const [busy,setBusy]=useState(false),[memo,setMemo]=useState('')
   const [extra,updateExtra]=useState(''),[stopping,confirmStop]=useState(false)
+  const controlVersion=data.workControls?.find(c=>c.runs?.includes(p.run))?.version
   useEffect(()=>{
     let disposed=false,timer
     const load=async()=>{
@@ -86,7 +87,7 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
     }
     if(!busy)load()
     return ()=>{disposed=true;clearTimeout(timer)}
-  },[sid,p.thread,p.run,p.status,version,busy])
+  },[sid,p.thread,p.run,p.status,version,busy,controlVersion])
   useEffect(()=>{setMemo('')},[value?.waiting?.slot])
   const d=value?.run===p.run?value:null
   const all=d?.stages||[],assignments=all.filter(n=>n.phase==='执行任务'||n.native)
@@ -97,7 +98,7 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
     if(!waiting||busy||!data.canPost)return
     setBusy(true);setIssue('')
     try{
-      await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo})
+      await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,controlRevision:waiting.controlRevision,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo})
       setMemo('');setValue(null);refresh(sid,true)
     }catch(e){setIssue(e.message)}
     finally{setBusy(false)}
@@ -124,9 +125,9 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
         metrics(n)&&box('at9-subtle',metrics(n)),failureOf(n)&&box('at9-error',failureOf(n)))),
       !stages.length&&box('at9-subtle',statusName(d.status))),
     waiting&&box('at9-approval',
-      h('strong',null,waiting.title),box('at9-plain',waiting.details),
+      h('strong',null,waiting.title),waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),box('at9-plain',waiting.details),
       data.canPost&&box('',h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),
-        box('at9-row',btn('批准',()=>post(true),'at9-primary',busy),btn('拒绝',()=>post(false),'at9-action',busy)))),
+        box('at9-row',btn('批准',()=>post(true),'at9-primary',busy||waiting.controlHeld),btn('拒绝',()=>post(false),'at9-action',busy)))),
     data.group&&!p.receipt&&d?.status==='running'&&data.canPost&&box('at9-approval',
       h('input',{type:'text',value:extra,onChange:e=>updateExtra(e.target.value),maxLength:4000,disabled:busy,
         placeholder:'补充给 '+p.name+' 的要求','aria-label':'补充要求'}),

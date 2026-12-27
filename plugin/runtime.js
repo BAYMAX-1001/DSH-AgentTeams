@@ -209,6 +209,7 @@ export class DshRuntime {
     try {
       signal.addEventListener('abort',stop,{once:true})
       if(!earlier){
+        if(task.groupControl?.wait)await task.groupControl.wait(task,signal)
         if(resume){
           // Rebuild the proof immediately before synchronous admission. Never
           // reopen an old checkpoint after another turn or a changed link.

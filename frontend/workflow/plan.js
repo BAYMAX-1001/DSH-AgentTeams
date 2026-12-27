@@ -470,6 +470,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       ...roundList(rounds),historyNote))
   const stepAction=(op,extra={})=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp,...extra})
   const requirements=()=>{
+    const phaseLabel=id=>stages.get(id)?.find(t=>t.phaseTitle)?.phaseTitle||id
     const history=w.requirements
     if(!history)return null
     const source=history.original&&data.group.find(m=>m.key===history.original&&m.mine&&!m.deleted&&!m.edited)
@@ -480,9 +481,18 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         source?box('at9-plain',source.text):box('at9-plain',w.goal),
         ...history.tasks.map(t=>h('div',{className:'at9-subtle',key:t.id},t.id+' · '+t.task,
           t.acceptance?.length?' · 验收条件 '+t.acceptance.join('、'):'')),
+        !!history.acceptances?.length&&h('details',null,
+          h('summary',null,'历史验收 · '+history.acceptances.length),
+          ...history.acceptances.map(a=>h('div',{className:'at63-prior',key:a.revision},
+            h('strong',null,phaseLabel(a.phase)+' · 验收修订 #'+a.revision+' · 计划版本 '+a.planVersion),
+            box('at9-subtle',format(a.at)+' · 第 '+a.round+' 轮 · '+a.runs.length+' 项分工'),
+            stages.has(a.phase)&&a.round>0&&btn('查看该轮',()=>showRound(a.phase,a.round),'at9-link'),
+            ...(a.sources||[]).map((key,i)=>btn('定位依据 '+(i+1),()=>locate43(sid,data,key),'at9-link'))))),
         ...history.changes.map(c=>h('div',{className:'at63-prior',key:c.seq},
-          h('strong',null,'用户变更 #'+c.seq+' · '+c.phase+(c.planVersion?' · 计划版本 '+c.planVersion:'')),
-          box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.join('、')),
+          h('strong',null,'用户变更 #'+c.seq+' · '+phaseLabel(c.phase)+(c.planVersion?' · 计划版本 '+c.planVersion:'')),
+          c.baseRevision&&box('at9-subtle','基于验收 #'+c.baseRevision+' 修改，保留原验收记录'),
+          c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
+          box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
           box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
           c.condition&&box('at9-plain','补充验收条件 '+c.condition))),
         history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),

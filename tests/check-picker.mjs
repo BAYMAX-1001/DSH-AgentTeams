@@ -188,6 +188,20 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         assert.ok(automatic.automatic&&automatic.closed&&!automatic.closedAt)
         assert.equal(automatic.revision,0)
         if(measures117){
+          if(process.argv.includes('--evidence122')){
+            const toggle="document.querySelector('.at93-contract .at93-toggle')"
+            await until(toggle+'?.clientWidth>0')
+            if(await read(toggle+".getAttribute('aria-expanded')")==='false')await click(toggle)
+            const evidence="document.querySelector('.at122-evidence')"
+            await until(evidence+"?.querySelectorAll('.at122-point').length===3")
+            await click(evidence+".querySelector('summary')")
+            await until(evidence+"?.innerText.includes('已回答 3 / 3')")
+            await until(evidence+"?.querySelectorAll('button').length>=3")
+            await read(evidence+".scrollIntoView({block:'center'})")
+            await wait(250)
+            if(process.argv.includes('--screenshots'))await writeFile('.sandbox/evidence122.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+            await click(toggle)
+          }
           await click("document.querySelector('.at62-latest')")
           await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('42 笔')")
           await wait(450)
@@ -278,6 +292,33 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--worker-live')||process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      if(process.argv.includes('--pause1201')){
+        const {finishLookup62}=await import('./mock.mjs')
+        const say=async(text,requestId,ack)=>{
+          await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,text,requestId})
+          await until('document.body.innerText.includes('+JSON.stringify(ack)+')')
+        }
+        const active=async()=>api('sessionInfo',{session:to})
+        try{
+          await say('ASK62 排查订单漏导','lookup1201','ACK62')
+          await say('暂停整个任务','hold1201','PAUSED1201')
+          await until("document.querySelector('.at1201-notice')?.innerText.includes('已暂停本次分工')")
+          const room=await active()
+          assert.equal(room.projects.length,1)
+          assert.equal(room.workControls[0].mode,'hold')
+          assert.equal(room.workNotices[0].anchor,room.projects[0].anchor)
+          await until("document.querySelector('.at1201-notice .at31-release')?.getBoundingClientRect().width>32")
+          await until("document.querySelector('[data-at56-status=paused]')?.closest('[data-row-key]')?.dataset.rowKey==="+JSON.stringify('session:'+to))
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/paused1201.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await say('继续执行','resume1201','CONTINUE1201')
+          await until("document.querySelector('.at1201-notice')?.innerText.includes('已恢复本次分工')")
+          assert.equal((await active()).workControls[0].mode,'release')
+        }finally{finishLookup62()}
+        await until("document.body.innerText.includes('RETURN1201')")
+        assert.equal((await active()).projects.length,1)
+        console.log('Real DSH controls, active task, chat receipt, resume and no duplicate work OK')
+        return
+      }
       if(process.argv.includes('--hold116')){
         const {finishLookup62}=await import('./mock.mjs')
         const say=async(text,requestId,ack)=>{
@@ -290,6 +331,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("document.body.innerText.includes('撤销自动修复')")
           await say('查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
           await until("document.body.innerText.includes('当前要求 · 先汇报，等你确认后再改')")
+          await until("document.querySelector('.at62-follow') && !document.querySelector('.at1201-notice')")
+          const holdRoom=await api('sessionInfo',{session:to})
+          assert.ok(holdRoom.workNotices.some(n=>n.message.includes('已暂停后续修改')))
           if(process.argv.includes('--screenshots'))await writeFile('.sandbox/hold116.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
         }finally{finishLookup62()}
         await until("document.body.innerText.includes('HOLD116')")

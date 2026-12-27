@@ -48,12 +48,16 @@ test('unrelated interruptions stay outside the reviewed phase, pure questions ap
   await f.pending(2)
   assert.doesNotMatch(JSON.stringify(f.calls[1].prompt),/这一步为什么|知识库可以/)
 })
-test('question about prior execution retains the acceptance but a new instruction does not',async t=>{
-  const {post,view}=await accepted(t)
+test('questions about prior or possible execution do not authorize work or revoke acceptance',async t=>{
+  const {f,post,view,initial}=await accepted(t)
   await post('status','这一步为什么没有执行？')
   assert.equal((await view()).focus.accepted,true)
   await post('act','这一步现在可以执行吗？')
-  assert.equal((await view()).focus.accepted,false)
+  await post('maybe','能否增加退款字段？')
+  const w=await view()
+  assert.deepEqual(w.focus,initial)
+  assert.deepEqual(w.turns.map(t=>[t.source,!!t.proposal]),[['u:status',false],['u:act',false],['u:maybe',true]])
+  assert.equal(f.calls.length,1)
 })
 test('removing a display-only question does not revoke the accepted delivery',async t=>{
   const {post,view,move,initial}=await accepted(t)
@@ -64,7 +68,7 @@ test('removing a display-only question does not revoke the accepted delivery',as
   assert.equal(w.focus.stamp,initial.stamp)
   assert.equal(w.turns?.length||0,0)
 })
-for(const [text,media] of [['需求改成也导出订单金额'],['能否增加退款字段？'],['这一步是什么？另外改掉导出格式'],['订单号是什么？',true]]){
+for(const [text,media] of [['需求改成也导出订单金额'],['请增加退款字段'],['这一步是什么？另外改掉导出格式'],['订单号是什么？',true]]){
   test('scope or evidence changes still block advancement: '+text,async t=>{
     const {f,post,view,move}=await accepted(t)
     await post('change',text,media)

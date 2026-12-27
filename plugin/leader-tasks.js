@@ -1,3 +1,4 @@
+import {evidenceReview,pointEvidence} from './requirement-evidence.js'
 import {assessReport} from './group-quality.js'
 import {impactTitle,impactReason} from './leader-cycle.js'
 import {conflictsFor,gapReason,gapsFor} from './leader-coordination.js'
@@ -138,7 +139,8 @@ export function receiptTasks(payload){
   if(regression||repair?.regression)next(regression?.source||repair.source,'独立回归',regression?.member||repair.tester,'修复验收后继续')
   const points=payload.points||(!payload.partial&&requirementPoints(payload))||[]
   const tracked=new Set(points.map(p=>p.source))
-  for(const {source,n,title} of points){
+  for(const {source,n,title,required} of points){
+    if(required===false)continue
     const missing=payload.missingPoints?.includes(n)
     items.push({id:source+':point:'+n,source,owner:'负责人',title:short(n+'. '+title),
       ...missing?blocked('汇总缺少第 '+n+' 项说明','只按已有交付补全汇总，无法核实时说明缺口。'):
@@ -197,16 +199,39 @@ export function attachLeaderTasks(data,checks=new Map()){
       anchor:key,request:m.text,followups:additions.filter(a=>a.followup.state==='pending'||activeQuestion(a.followup))
         .map(a=>({source:a.key,text:a.text,kind:activeQuestion(a.followup)?'question':a.followup.kind}))}):[]
     const covered=new Set(points.map(p=>p.source))
+    const required=points.filter(p=>p.required!==false||p.found)
+    // Bind to the real accepted member reply. A summary cannot invent a
+    // delivery, and superseded runs do not participate in the verdict.
+    if(jobs.length&&jobs.every(p=>!active(p))){
+      const results=jobs.map(p=>{
+        const reply=byKey.get('m:'+p.receipt?.replySeq)
+        const valid=p.status==='done'&&p.receipt?.accepted&&p.receipt.state==='done'&&
+          reply?.run===p.run&&reply.thread===p.thread&&reply.agent===p.member&&!reply.edited&&!reply.deleted&&p.execution?.task!==null
+        return {run:p.run,memberId:p.member,task:p.execution?.task,status:valid?'done':p.status==='done'?'unconfirmed':p.status,
+          ...valid&&{source:reply.key,result:reply.text,hasFiles:!!reply.media?.length}}
+      })
+      const evidence=evidenceReview(m.text,results,(data.members||[]).filter(a=>a.id!==data.leader))
+      if(points.length||jobs.length>1||evidence.issues.length||evidence.reports.some(r=>r.state==='弃权'))
+        m.requirementEvidence={...evidence,requirements:pointEvidence(points,results)}
+      if(settled)for(const [i,issue] of evidence.issues.entries()){
+        const problem=issue.metric+(issue.version?' · '+issue.version:'')
+        items.push({id:key+':evidence:'+i,source:key,title:'核对本轮交付',owner:members.get(issue.memberId),
+          ...blocked(problem,'请查看原交付，只核对未通过或未完成的部分。')})
+        last.summaryGap??=problem
+      }
+    }
     if(settled&&points.length){
-      for(const {n,source,title,found,mismatch} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
+      for(const {n,source,title,found,mismatch} of required)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
         title:short(n+'. '+title),...found?status('done','已定位对应说明'):mismatch?
+          mismatch.kind==='outcome'?blocked('第 '+n+' 项未如实保留成员的「'+mismatch.metric+'」结论','请核对原交付，仅更正汇总。'):
           blocked('第 '+n+' 项的'+mismatch.metric+'数字与成员交付不符','请按原始交付核对统计范围和单位，只需修正汇总。'):blocked('未找到第 '+n+' 项的汇总说明','请对照原交付补齐结论或说明缺口，无需重派。')})
-      const gaps=points.filter(p=>!p.found)
+      const gaps=required.filter(p=>!p.found)
       const conflict=gaps.find(p=>p.mismatch)
-      if(conflict)last.summaryGap='第 '+conflict.n+' 项的'+conflict.mismatch.metric+'数字与成员交付不符，请核对原始依据。'
+      if(conflict?.mismatch.kind==='outcome')last.summaryGap='第 '+conflict.n+' 项结论与成员交付不符 · '+conflict.mismatch.metric
+      else if(conflict)last.summaryGap='第 '+conflict.n+' 项的'+conflict.mismatch.metric+'数字与成员交付不符，请核对原始依据。'
       else if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)
     }else if(points.length){
-      for(const {n,source,title} of points)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
+      for(const {n,source,title} of required)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
         title:short(n+'. '+title),...pending('等待负责人结合交付逐项核对')})
     }
     for(const extra of additions){

@@ -117,8 +117,16 @@ export class GroupControl{
     need(!this.isStopped(row.session,task.run),stale)
     checkRemainingSend(this,task,a)
     this.room.group.review.beforeSend(task)
-    need(this.db.sql('INSERT OR IGNORE INTO group_deliveries VALUES(?,?,?,?,NULL)',task.run,request,session.id,Date.now()).changes,
-      '该成员请求已经发送，请核对原会话')
+    const send=()=>{
+      need(!this.isStopped(row.session,task.run)&&!this.isPaused(row.session,task.run),paused)
+      const claim=this.db.get('SELECT anchor,revision FROM group_work_claims WHERE run=?',task.run)
+      if(claim)need(this.work.key(row.session,task.run)===claim.anchor&&
+        (task.controlRevision??claim.revision)===this.work.revision(row.session,task.run),paused)
+      need(this.db.sql('INSERT OR IGNORE INTO group_deliveries VALUES(?,?,?,?,NULL)',task.run,request,session.id,Date.now()).changes,
+        '该成员请求已经发送，请核对原会话')
+    }
+    if(this.db.db.isTransaction)send()
+    else this.db.tx(send)
   }
   received(run,request,session,event){
     const h=session.header
@@ -204,7 +212,8 @@ export class GroupControl{
     const checking=row.command.startsWith('["self-check",')||prev?.op==='verify'||prev?.op==='remaining'
     const scopeHold=this.work.flags(session,run)
     const held=!!(ctrl?.paused||scopeHold?.paused)
-    if(status==='approval')set('approval',approval==='final'?'待确认交付':'等待审批','请在原审批卡片中处理。')
+    if(status==='approval'&&held)set('paused','已暂停审批','继续后请重新核对审批内容。')
+    else if(status==='approval')set('approval',approval==='final'?'待确认交付':'等待审批','请在原审批卡片中处理。')
     else if(status==='running'&&ctrl?.stopped)set('stopping','正在停止','等待本次成员请求退出。')
     else if(held&&['queued','running'].includes(status))set('paused','已暂停后续','本次正在执行的调用可以完成，后续步骤将等待。')
     else if(status==='queued')set('queued','排队中','等待上游完成，尚未发送。')
@@ -274,7 +283,7 @@ export class GroupControl{
       elapsedMs:stages.reduce((sum,s)=>sum+(s.started?Math.max(0,(s.ended??(status==='running'?now:row.updated))-s.started):0),0),
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,
       warning:toolCount?'原分支已调用工具，请先核对结果，避免重复操作。':'',
-      version:digest([run,status,row.updated,ctrl,priority,scopeHold,prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
+      version:digest([run,status,row.updated,ctrl,priority,scopeHold,this.work.revision(session,run),prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
         last?.request,last?.state,accepted,toolCount,supplements,team.agents.map(a=>[a.id,a.revision,a.duty]),reviewStamp])}
   }
   decorate(data){
@@ -305,9 +314,10 @@ export class GroupControl{
   }
   isPaused(sid,run){return !!(this.flags(sid,run).paused||this.work.flags(sid,run)?.paused)}
   isStopped(sid,run){return !!(this.flags(sid,run).stopped||this.work.flags(sid,run)?.stopped)}
-  isWorkPaused(sid,anchor){return this.work.state(sid,anchor)?.mode==='hold'}
+  isWorkPaused(sid,anchor){return this.work.effective(sid,anchor)?.mode==='hold'}
   isWorkStopped(sid,anchor){return this.work.state(sid,anchor)?.mode==='halt'}
   assertDispatch(sid,anchor,parent){
+    need(!this.work.reserved(sid,anchor),'这条消息只用于控制原分工，请勿据此创建新分工。')
     need(!this.isWorkStopped(sid,anchor)&&!this.isWorkPaused(sid,anchor),'本次分工已暂停或停止，请先在团队面板恢复。')
     if(!parent)return
     const row=this.row(sid,parent)
@@ -494,6 +504,8 @@ export class GroupControl{
     }
     signal.throwIfAborted()
     need(!this.isStopped(sid,run),stale)
+    this.work.pin(sid,run)
+    task.controlRevision=this.work.revision(sid,run)
   }
   intervene(p,session,onNote,attachmentLabel){
     const {db,room}=this

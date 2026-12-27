@@ -1,3 +1,4 @@
+import {evidenceReview} from './requirement-evidence.js'
 import {createHash} from 'node:crypto'
 import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
@@ -347,6 +348,13 @@ export class GroupReview{
       need(row?.team===snap.id&&row.anchor===anchor&&row.sender===actor.id&&row.kind==='group'&&!row.parent&&spec,stale)
       const result=dispatch.result(row,snap,0)
       const allowed=this.options(row,result,snap,spec,request)
+      // Re-evaluate against the actual delivery, including text omitted
+      // from the compact receipt. A reported failure is not a passing check.
+      if((action==='accept'||action==='relay')&&result.status==='done'&&!repair&&!spec.cycle&&!spec.userImpact){
+        const answer=this.group.plan.answer(row)
+        const evidence=evidenceReview(request,[{...result,result:answer?.text,hasFiles:!!answer?.media?.length,partial:false}])
+        need(!evidence.issues.some(i=>i.run===run),'本次核验仍有失败、未执行、缺少结果或版本不符的项目，请先核对原交付。')
+      }
       if(!allowed.includes(action)&&action==='accept'&&spec.acceptance?.length){
         if(this.checks(row,result,spec).some(c=>c.passed!==true))
           need(false,'验收项未通过或证据不完整，请按失败项返工、请另一位成员核验或询问用户。')

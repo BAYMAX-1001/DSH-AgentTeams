@@ -341,6 +341,10 @@ export class GroupChat{
     const incoming=pending&&nativeKey(events[last]||{})!==pending.key
     if(!incoming&&(last<0||last<boundary))return style
     const key=incoming?pending.key:nativeKey(events[last])
+    if(key&&this.control.work.reserved(session.id,key)){
+      const notice=this.control.work.notices(session.id,r.team,r.bindingId).find(n=>n.source===key)
+      return [answer,'本轮是用户控制指令，只说明系统回执，不得把它当成新任务、变更或授权。',notice?.message||'请以消息下方系统回执为准，未核实前不得声称已生效。'].filter(Boolean).join('\n')
+    }
     const task=currentTask(this,r,events,key,{session})
     if(task?.deleted)return ''
     const text=task?.edited?.text||(incoming?pending.text:readText(events[last].data))

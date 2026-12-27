@@ -247,12 +247,25 @@ export class Flow {
     })
     this.launch(task,input)
   }
-  approve(id,run,slot,yes,noteText='',actor='Web') {
+  approvalControl(run){
+    const control=this.team?.group?.control
+    if(!control?.owns(run))return
+    const {session}=this.db.get('SELECT session FROM team_session_runs WHERE run=?',run)
+    // A priority or supplement changes the branch, not its execution gate.
+    return {controlRevision:control.work.revision(session,run),
+      controlHeld:control.isPaused(session,run)||control.isStopped(session,run)}
+  }
+  approve(id,run,slot,yes,noteText='',actor='Web',controlRevision=0) {
     const d=this.db.detail(id)
     need(d.run===run && d.status==='approval'&&d.waiting?.slot===slot,'审批已过期，请刷新任务')
     const why=field(noteText,3000,true)
     this.db.tx(()=>{
       need(this.db.get("SELECT 1 FROM threads t JOIN jobs j ON j.run=t.run WHERE t.id=? AND t.run=? AND t.status='approval' AND json_extract(j.waiting,'$.slot')=?",id,run,slot),'审批已过期，请刷新任务')
+      const gate=this.approvalControl(run)
+      if(gate&&yes){
+        need(!gate.controlHeld,'分工已暂停或停止，请先核对任务进度')
+        need(gate.controlRevision===controlRevision,'分工控制状态已变化，请刷新后重新审批')
+      }
       this.db.sql('INSERT INTO decisions VALUES(?,?,?,?)',run,slot,yes?'approve':'reject',why)
       this.db.sql('UPDATE jobs SET waiting=NULL WHERE run=?',run)
       this.db.sql('UPDATE threads SET status=?,updated=? WHERE id=?',yes?'interrupted':'rejected',Date.now(),id)

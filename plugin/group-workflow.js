@@ -9,6 +9,7 @@ import {WorkflowFocus} from './workflow-focus.js'
 import {WorkflowMaterials} from './workflow-materials.js'
 import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
+import {readTask} from './work-intent.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
 const denied='仅限当前团队已获委派权限的负责人'
@@ -351,6 +352,7 @@ export class GroupWorkflow{
       }
       const now=source?.check()
       if(source){
+        need(p.op==='list'||!this.group.control?.work?.reserved(sid,source.anchor),'控制消息不能用来创建或变更计划。')
         need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&now.direct&&!now.notice&&
           !veto(leader,'group_plan',{})&&['list','draft','edit','append','use'].includes(p.op),denied)
         need(p.op==='list'||policy.autoPlan,'本会话已关闭自动多步计划，请直接用 group_mention 把完整任务交给一位成员')
@@ -426,6 +428,7 @@ export class GroupWorkflow{
         if(old)this.basis(old)
         need(!this.group.control?.isWorkStopped?.(sid,anchor),'本次工作已停止')
         if(p.op==='confirm'){
+          need(this.group.control?.work?.effective(sid,anchor)?.mode!=='hold',stale)
           need(p.confirmed===true&&w.draft.length&&w.leader===digest(snap,leader),stale)
           const checked=this.prepare(snap,stepSpecs(w.draft,w.tasks),w.tasks,catalog,false)
           need(hash(checked)===hash(w.draft),stale)
@@ -529,8 +532,19 @@ export class GroupWorkflow{
     this.basis(w)
     return snap
   }
-  hold(w){
+  beforeResume(id){
+    const w=this.read(id),snap=this.verify(w)
+    const rows=this.runs(id).filter(r=>r.current)
+    for(const node of w.tasks){
+      const row=rows.find(r=>r.node===node.id)
+      if(node.supersededBy||row&&['done','cancelled','interrupted','blocked','rejected'].includes(row.status))continue
+      need(snap.agents.some(a=>(!row||a.id===row.member)&&this.canRunAs(snap,a,node)),unavailable)
+      if(node.after.every(id=>rows.some(r=>r.node===id&&r.status==='done')))this.materials.check(w,node,rows)
+    }
+  }
+  hold(w,node){
     const c=this.group.control
+    if(node&&c?.work?.effective(w.session,w.anchor)?.scope==='writes'&&readTask(node))return ''
     return c?.isWorkStopped?.(w.session,w.anchor)?'本次工作已停止':
       c?.isWorkPaused?.(w.session,w.anchor)?'本次工作已暂停':''
   }
@@ -689,7 +703,7 @@ export class GroupWorkflow{
     if(rows.some(r=>r.node===nodeId))need(node.replay,stale)
     const focus=this.focus.get(w)
     need(!focus||focus.phase===(node.phase||node.stageId||node.id),'等待用户确认当前步骤交付并明确推进')
-    const held=this.hold(w)
+    const held=this.hold(w,node)
     need(!held,held)
     const snap=this.verify(w)
     this.results(w,node,rows)
@@ -717,6 +731,7 @@ export class GroupWorkflow{
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]))
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
+        this.group.control?.work?.pin(w.session,t.run)
         this.replay.record(t.run,this.replay.parents(node,rows),replay&&{run:replay.source,ordinal:replay.ordinal})
         if(replay)this.db.sql("INSERT INTO group_replacements VALUES(?,?,'rework')",replay.previous,t.run)
       }})
@@ -754,7 +769,9 @@ export class GroupWorkflow{
         }
       }
       if(w.tasks.every(finished)){
-        db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
+        db.tx(()=>{
+          if(!this.hold(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
+        })
         continue
       }
       // Named assignments get first choice. Each claim rechecks membership,
@@ -800,7 +817,7 @@ export class GroupWorkflow{
         const quality=row&&this.group.quality?.result(row.run)
         const answer=row?.status==='done'&&this.group.plan.answer(row)
         const reason=row?row.status==='done'&&(!answer?.text?.trim()||answer.deleted)?'缺少可用的公开交付':''
-          :held||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
+          :this.hold(w,node)||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
         const phaseRound=rounds.number(node)
         const versions=history.filter(r=>r.node===node.id).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,

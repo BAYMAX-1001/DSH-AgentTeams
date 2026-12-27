@@ -1,5 +1,37 @@
 const groupOps={supplement:'补充要求',pause:'暂停后续',continue:'继续执行',stop:'停止执行',
   remaining:'仅继续剩余工作',retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
+function WorkNotice1201({sid,data,source}){
+  const notice=data.workNotices?.find(n=>n.source===source)
+  const [busy,lock]=useState(false),[error,report]=useState('')
+  if(!notice)return null
+  // A live conditional follow-up has its own receipt, including the active
+  // instruction and the original question. Keep error, choice and work controls.
+  if(!notice.mode&&!notice.failed&&!notice.choices?.length&&notice.anchor){
+    const index=teamRounds37(data),item=index.rounds.get(source)?.prompt
+    if(item?.followup?.anchor===notice.anchor&&item.followup.effective&&
+      !index.feeds.get(source)?.items?.length&&!index.plans.get(source))return null
+  }
+  const act=async(op,anchor)=>{
+    if(busy)return
+    lock(true);report('')
+    try{
+      await api('groupWork',{session:sid,bindingId:data.bindingId,team:data.team,source,
+        op,anchor,version:notice.version,confirmed:true})
+    }catch(e){report(e.message||'操作未确认，请刷新后核对。')}
+    finally{lock(false);refresh(sid,true)}
+  }
+  return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed},
+    h('strong',null,notice.message),
+    notice.failed&&notice.version&&data.canPost&&btn('重新核对并执行',()=>act('retry'),'at9-link',busy),
+    notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
+    notice.mode==='hold'&&!notice.failed&&!notice.choices?.length&&
+      data.workControls?.some(w=>w.anchor===notice.anchor&&w.mode==='hold'&&!w.inFlight&&w.revision===notice.revision)&&
+      h(WorkControls,{sid,data,anchor:notice.anchor,inline:true}),
+    !!notice.choices?.length&&data.canPost&&box('at9-row',
+      ...notice.choices.map(c=>btn(c.title,()=>act('choose',c.anchor),'at9-action',busy)),
+      btn('取消本次指令',()=>act('dismiss'),'at9-link',busy)),
+    error&&box('at9-error',error))
+}
 function WorkControls({sid,data,anchor,inline=false}){
   const [form,edit]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
   const work=data.workControls?.find(w=>w.anchor===anchor)
@@ -24,7 +56,7 @@ function WorkControls({sid,data,anchor,inline=false}){
   const choice=open.map(run=>data.projects.find(p=>p.run===run)).filter(Boolean)
   if(inline&&stopped)return null
   return h('div',{className:inline?'at78-control':'at26-controls at26-fields','data-confirm':!!form},
-    !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':'本次分工已暂停，执行中的模型请求会先结束'),
+    !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':work.message||'本次分工已暂停，执行中的模型请求会先结束'),
     !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
     !form&&(inline?(held?control('release','play'):control('hold','pause')):box('at9-links',
       (!held&&!stopped||held&&work.released.length>0)&&control('hold','pause'),

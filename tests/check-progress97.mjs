@@ -184,6 +184,18 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await verify()
   await click(pick('[data-step-next]'))
   await ready('开发验证')
+  if(process.argv.includes('--stage121')){
+    const history=(await current()).requirements
+    assert.ok(history.acceptances.some(a=>a.phase==='P0'&&a.runs.includes(runs[0])))
+    const details=pick('[data-requirement-history]')
+    await until(details+"?.textContent.includes('历史验收')")
+    await read(details+".open=true")
+    await read(details+".querySelector('details').open=true")
+    await read(details+".scrollIntoView({block:'center'})")
+    await shot('history121')
+    await read(details+".open=false")
+    console.log('Stage signoffs retain the execution that was accepted OK')
+  }
   assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
   await verify()
   await until(stage+"?.textContent.includes('待归档')")

@@ -158,7 +158,17 @@ function phaseTimeline(data,w,phase,current,prior){
     const stopped=child?.held==='本次工作已停止'||halted.has(source)
     records.push({...link,child,tasks,question,title,replies,stopped,created:question.time||link.created})
   }
-  const sorted=records.sort((a,b)=>a.created-b.created)
+  // Legacy turns lack an execution marker. Preserve their timestamp order.
+  // A recorded user event always follows the execution it observed and
+  // precedes the next run, even across equal timestamps or clock resets.
+  const times=records.filter(f=>!f.source)
+  const order=f=>{
+    if(!f.source)return 2*f.round
+    const run=f.executionRound??times.findLast(t=>t.created<=f.created)?.round??0
+    return 2*run+1
+  }
+  const sorted=records.sort((a,b)=>order(a)-order(b)||
+    (a.position!=null&&b.position!=null?a.position-b.position:a.created-b.created))
   const timeline=sorted.map((f,i)=>({...f,number:i+1})).reverse().filter(f=>f.tasks)
   if(!current.round)timeline.push({...current,number:0})
   return timeline

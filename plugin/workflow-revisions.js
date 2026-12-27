@@ -127,6 +127,14 @@ export class WorkflowRevisions{
     const nodes=this.nodes(w,this.flow.runs(w.id))
     this.db.sql('INSERT OR IGNORE INTO group_workflow_frames VALUES(?,?,?,?)',w.id,w.version,Date.now(),JSON.stringify(nodes))
   }
+  // Control revisions may advance the version without editing any nodes.
+  // The first graph saved before an actual edit is the relevant old graph.
+  previous(w,version){
+    if(!version||version>=w.version)return []
+    const frame=this.db.get('SELECT nodes FROM group_workflow_frames WHERE workflow=? AND version>=? AND version<? ORDER BY version LIMIT 1',
+      w.id,version,w.version)
+    return frame?JSON.parse(frame.nodes).filter(t=>!t.pending):[]
+  }
   // The compact index contains only phase/node/run keys, numbers and dates.
   // Recover pre-upgrade plans from immutable snapshots, never by comparing
   // message contents, member names or timestamps. Reads do not mutate storage.
@@ -216,6 +224,7 @@ export class WorkflowRevisions{
     const budget=16-locked.length-this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
     need(budget>0,'本次分工已达上限，请新建计划')
     const focus=this.flow.focus.get(w)
+    need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')
     const stamp=hash([w.id,w.version,w.state,w.leader,snap.revision,snap.agents.map(a=>[a.id,a.revision]),rows,budget,focus?.revision])
     return {snap,locked,editable,budget,stamp}
   }
@@ -280,11 +289,14 @@ export class WorkflowRevisions{
     need(proposal.token===p.token,changed)
     w.goal=proposal.goal
     w.tasks=draftOnly?[]:[...context.locked,...tasks]
+    const focus=this.flow.focus.get(w)
+    if(focus)need(w.tasks.some(t=>phase(t)===focus.phase),'请保留正在验收的步骤。')
     w.draft=draftOnly?tasks:[]
     w.state=draftOnly?'draft':'active'
     this.flow.limit(w)
     this.db.sql('DELETE FROM group_workflow_wait WHERE workflow=?',w.id)
     this.flow.save(w)
+    if(focus)this.flow.focus.pin(w)
     this.db.sql('UPDATE group_plan_advice SET applied=? WHERE workflow=? AND token=?',w.version,w.id,proposal.token)
     audit(this.db,'','用户','按建议调整计划',w.id+' v'+w.version)
     return {id:w.id,version:w.version,state:w.state}

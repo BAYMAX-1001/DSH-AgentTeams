@@ -57,6 +57,7 @@ function NativeGroupActions({sid,messageId,mine}){
     ready&&createPortal(h(React.Fragment,null,
       item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
         item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
+      mine&&!item.edited&&!item.deleted&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
       mine&&origin===item&&!item.deleted&&!item.edited&&
         (item.intent||item.scheduler||item.leaderPlan||item.leaderTasks||!!teamRounds37(data).rounds.get(key)?.context93)&&
         h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),

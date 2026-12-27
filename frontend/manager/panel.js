@@ -119,7 +119,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
   const section=(title,...body)=>h('details',{className:'at-section'},h('summary',null,title),box('at-stack',...body))
   const saveRate=()=>action(async()=>{await api('price',rate);await reload();setFeedback('计价与预算已更新')})
   const update=(name,p={})=>action(async()=>{
-    const body={id:chat.id,run:chat.run,slot:chat.waiting?.slot,round:chat.collab?.round,revision:chat.collab?.revision,...p,...windowParams()}
+    const body={id:chat.id,run:chat.run,slot:chat.waiting?.slot,controlRevision:chat.waiting?.controlRevision,round:chat.collab?.round,revision:chat.collab?.revision,...p,...windowParams()}
     if(name==='direct'||bound&&name==='intervene'){
       const key=JSON.stringify([body.id,body.run,body.round,body.agent,body.text])
       if(pendingDirect.current?.key!==key)pendingDirect.current={key,id:newMessageId()}
@@ -230,7 +230,8 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
         hint('补充会在下一个模型步骤加入。若需改变正在执行的操作，请先停止。'),
         input(extra,setExtra,pending?'审批备注或补充要求':'补充本轮要求',3000,true),
         row(btn('补充要求',()=>update('intervene',{text:extra}),'border',busy||!extra.trim()),
-          pending&&btn('批准',()=>update('approve',{yes:true,note:extra}),'primary',busy),
+          pending&&chat.waiting?.controlHeld&&hint('分工已暂停或停止'),
+          pending&&btn('批准',()=>update('approve',{yes:true,note:extra}),'primary',busy||chat.waiting?.controlHeld),
           pending&&btn('拒绝',()=>update('approve',{yes:false,note:extra}),'danger',busy),hint(feedback))))
   }
   function editor(){

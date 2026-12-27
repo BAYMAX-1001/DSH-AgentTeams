@@ -1,3 +1,5 @@
+import {optionalPoint} from './summary-requirements.js'
+
 // A delivery can be linked under a member response and again in a summary.
 // Count original documents, never links, empty files or successive revisions.
 // Callers supply only the current request's visible, non-withdrawn originals.
@@ -17,10 +19,11 @@ const title=fmt=>fmt?.split('|').map(k=>({markdown:'Markdown',word:'Word',excel:
 const revision=/(?:[ _.-]+|(?<=[\u3400-\u9fff])|(?=[（(第]))[（(]?(?:v(?:ersion)?[ ._-]*\d{1,6}(?:\.\d{1,6}){0,3}|第?\s*(?:\d{1,6}(?:\.\d{1,6}){0,3}|[一二三四五六七八九十])版|初稿|修订[版稿]?|更新[版稿]|终稿|定稿|最终版|draft|revised|final)[)）]?$/iu
 const canonical=s=>s.normalize('NFC').toLowerCase().trim()
 const stem=s=>s.replace(ext,'').replace(revision,'').trimEnd()
+const apiList=/接口(?:清单|列表)|api[-_ ]?(?:list|inventory)|^api$/iu
 const rolePatterns=[
   ['需求设计文档',/需求(?:设计|文档|规格|说明书?)/u,/需求|requirements?|\bprd\b/iu],
   ['数据库设计文档',/数据库(?:设计|文档|说明书?|清单)/u,/数据库|database|\bdb\b|schema/iu],
-  ['接口清单',/接口(?:清单|列表)/u,/接口(?:清单|列表)|api[-_ ]?(?:list|inventory)|^api$/iu],
+  ['接口清单',/接口(?:清单|列表)/u,apiList],
   ['接口设计文档',/接口(?:设计|文档|说明书?|规范)/u,/接口|api|swagger/iu],
   ['设计文档',/设计(?:文档|说明书?|方案)/u,/设计|design|architecture/iu],
   ['测试用例',/(?:测试|回归)用例/u,/用例|(?:test[-_ ]?)?cases?/iu],
@@ -28,6 +31,8 @@ const rolePatterns=[
   ['操作手册',/(?:操作|使用|用户)手册/u,/手册|指南|guide|manual/iu]
 ]
 const namedFile=/[\p{L}\p{N}_.-]{1,150}\.(?:md|markdown|mdx|txt|rst|docx?|pdf|rtf|odt|pptx?|xlsx?|csv|tsv)\b/giu
+const tableFormat=/\b(?:excel|xlsx?|[ct]sv)\b|表格/iu
+const tableSuffix=/^(?:xlsx?|[ct]sv)$/u
 
 export const documentCandidate=f=>f&&Number.isSafeInteger(f.bytes)&&f.bytes>=0&&typeof f.name==='string'&&ext.test(f.name)
 export const isDocument=f=>documentCandidate(f)&&f.bytes>0
@@ -53,22 +58,96 @@ function output(text){
 // Apply a column list only to a table. A mention of a number, a data
 // value or a paragraph describing the sheet does not define a header.
 function requestedColumns(text){
-  text=text.replace(/，(?!(?:按|并|再|然后|要|需|不|请|其中|分别|每|只|且|同时|其他|共|最后|排序|将|保留))/gu,',')
-  const list=/(?:表头|列名|字段名?|(?:以下|这些)[\d一二两三四五六七八九十]*列|列(?=必须|需要|应|需|为|是|包括|包含|[:：]))\s*(?:必须|至少|需要|需|应|请)?\s*(?:包含|包括|含有|含|为|是|有)?\s*[:：]?\s*([^。；;，\n]{1,240})/u.exec(text)||
+  text=text.replace(/[,，]\s*(?=(?:按|并|再|然后|要|需|无[需须]|不|请|其中|分别|每|只|仅|且|同时|另|其他|共|最后|排序|将|保留|至少|最少|提供|数据(?:行|至少|最少|不)|包含\s*\d|≥|>=|[0-9０-９一二两三四五六七八九十]+\s*[行条笔]))/gu,'。')
+    .replaceAll('，',',').replace(/[“”「」]/gu,'"')
+  const list=/(?:表头|列名|字段名?|(?:以下|这些)[\d一二两三四五六七八九十]*列|列(?=必须|需要|应|需|为|是|包括|包含|[:：]))\s*(?:必须|至少|需要|需|要|应|请)?\s*(?:包含|包括|含有|含|为|是|有)?\s*[:：]?\s*([^。；;，\n]{1,240})/u.exec(text)||
     /(?:包含|包括|含有|含|保留|带有)\s*[:：]?\s*([^。；;，\n]{1,240}?)(?:(?:共|这)?[\d一二两三四五六七八九十]+个?)?(?:列|字段)(?=$|[，。；;\s])/u.exec(text)||
     /(?:包含|包括|含有|含|保留|带有)\s*[:：]?\s*([^。；;，\n]{1,80}、[^。；;，\n]{1,160})/u.exec(text)
   if(!list)return []
-  const columns=list[1].replace(/(?:共|这)?[\d一二两三四五六七八九十]+个?列$/u,'').split(/(?:、|,|以及|和|(?<!参)与|及)/u)
+  const columns=list[1].replace(/(?:共|这)?[\d一二两三四五六七八九十]+个?列$/u,'')
+    .split(/(?:、|,|以及|和|(?<!参)与|及)(?=(?:[^"]*"[^"]*")*[^"]*$)/u)
     .map(s=>s.replace(/["'“”‘’「」\x60]/gu,'').trim()).filter(Boolean)
-  return columns.every(s=>/^[\p{L}\p{N}_ /().（）%-]{1,40}$/u.test(s))?columns:[]
+  return columns.every(s=>/^[\p{L}\p{N}_ /().（）%,、-]{1,40}$/u.test(s))?columns:[]
+}
+
+function total(n){
+  const parts=n.split('十')
+  return parts.length===1?amount(n):10*(parts[0]?amount(parts[0]):1)+(parts[1]?amount(parts[1]):0)
+}
+
+// A list can be delivered inline. Only an explicit minimum and request for
+// an inventory warrants counting routes, never a mention in an explanation.
+export function requestedEndpoints(text){
+  if(!text||text.length>4000||optionalPoint(text))return 0
+  const out=output(text)?.normalize('NFKC')
+  if(!out||!/(?:接口|API)\s*(?:的)?(?:清单|列表)/iu.test(out))return 0
+  const match=/(?:至少|最少|不得少于|不少于|不低于|>=|≥)\s*(?:需|要|应)?\s*(?:包含|包括|提供|列出|给出|有|含)?\s*(\d{1,9}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*(?:个|条|项)?\s*(?:(?:独立|不同)的?)?\s*(?:HTTP\s*)?(?:接口|API)/iu.exec(out)
+  return match?total(match[1]):0
+}
+
+export function countEndpoints(text){
+  const unique=new Set()
+  // Recognize list items and Markdown table cells, never dereference URLs.
+  const route=/(?:^|[|,，、;；:：])[ \t]*(?:(?:[-+#]+|\d{1,5}[.)）])[ \t]*)?(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT)(?:[ \t]+|[ \t]*[|:：][ \t]*)(\/(?!\/)[^\s|,，、;；：。？!！<>"'）)]*)/gimu
+  for(const m of (text||'').replace(/[\x60*]/gu,'').matchAll(route)){
+    if(m[2].length>2048)continue
+    const path=m[2].split(/[?#]/u,1)[0].replace(/[/:.]+$/u,'').replace(/\/(?::[\w-]+|\{[^/{}]+\})(?=\/|$)/gu,'/{}')
+    unique.add(m[1].toUpperCase()+' '+(path||'/'))
+  }
+  return unique.size
+}
+
+// Counts of columns, files, tests and paragraphs are not row requirements.
+function requestedRows(text){
+  const clause=/(?:(至少|最少|不得少于|不少于|不低于|>=|≥|需要|提供|包含|含有|生成|导出|共|为)\s*(?:应|需|要)?\s*(?:提供|填写|给出|包含|包括|生成|导出|保留|达到|有|含|为)?\s*)?(\d{1,9}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*(?:个?(?:有效)?数据)?(?:行|条|笔)(?!件|目|款|建议|说明|要求|用例|测试|结论|规则|理由)(以上)?/gu
+  let minimum=0
+  for(const m of text.normalize('NFKC').matchAll(clause)){
+    if(!m[1]&&!m[3])continue
+    minimum=Math.max(minimum,total(m[2]))
+  }
+  return minimum
+}
+
+function headerOnly(text){
+  const positive=text.replace(/(?:不[能可得]|不要|禁止|避免|无需|不必|不用|不需要)[^，,。；;\n]{0,20}(?:空表|模板|表头)/gu,'')
+  return /模板|空表|(?:只|仅)(?:要|需|保留|含|包含|输出|生成|提供)?表头|(?:无[需须]|不用|不需要|不要)(?:提供|填写|生成)?(?:任何)?数据/u.test(positive)
+}
+
+// Apply a regeneration instruction only to the file(s) it names. Preserve
+// an explicit instruction to reuse a deliverable in a later correction.
+export function regeneration(text,name){
+  let result
+  for(const clause of text.split(/[，,。；;\n]/u)){
+    const action=/(?:重新|再次|重)(?:生成|导出|制作|编写|撰写|输出|写|做)|再生成|再导出|regenerate\b/iu.exec(clause)
+    if(!action)continue
+    const before=clause.slice(0,action.index),after=clause.slice(action.index+action[0].length)
+    if(/如何|怎么|能否|是否|例如|示例|如果|假如/u.test(before))continue
+    const target=after.search(namedFile)>=0?after:before
+    const names=[...target.matchAll(namedFile)].map(m=>canonical(m[0]))
+    if(names.length&&!names.some(n=>n===name||n.endsWith(name)&&/(?:把|将|对|仅|只|文件|附件|名为|和|与|及)$/u.test(n.slice(0,-name.length))))continue
+    if(!names.length){
+      const kinds=[...after.matchAll(format)].map(m=>canonical(m[0]))
+      if(kinds.length&&!kinds.some(k=>accepts(k,name.split('.').at(-1))))continue
+      const roles=rolePatterns.filter(([,pattern])=>pattern.test(after))
+      if(roles.length&&!roles.some(([,,match])=>match.test(stem(name))))continue
+    }
+    result=!/(?:无[需须]|不要|不用|禁止|不必|请勿|别|不需要|不要求|不能|不允许|不)(?:再|另外|重复)?\s*$/u.test(before)
+  }
+  return result
 }
 
 function requirements(requests){
-  let count=0
+  let count=0,minimum=0,template=false
+  let table=false
   const named=new Set(),roles=new Map(),groups=new Map(),columns=new Set()
   for(const text of requests){
     if(!text||text.length>4000)continue
     const out=output(text)
+    if(tableFormat.test(out||''))table=true
+    if(table&&(!out||tableFormat.test(out)||out.search(format)<0)){
+      minimum=Math.max(minimum,requestedRows(text.replace(/(?:无需|不用|不需要|不要求|不要|不必)[^，,。；;\n]*/gu,'')))
+      if(headerOnly(text))template=true
+    }
     if(!out){
       if(/^(?:补充要求[:：])?\s*(?:表头|列名|字段)/u.test(text)&&[...groups.keys()].some(k=>/^(?:excel|xlsx?|[ct]sv)$/u.test(k)))
         for(const key of requestedColumns(text))columns.add(key)
@@ -113,7 +192,7 @@ function requirements(requests){
     if(files.length<Math.max(types.length,expected)&&!(expected===1&&amounts.length&&types.length>1&&!/各|分别/u.test(out)))
       for(const t of types.sort((a,b)=>a.position-b.position))roles.set(t.label,t)
     for(const [kind,n] of kinds)groups.set(kind,Math.max(groups.get(kind)||0,kinds.size===1?expected:n))
-    if(/\b(?:excel|xlsx?|[ct]sv)\b|表格/iu.test(out))for(const key of requestedColumns(out))columns.add(key)
+    if(tableFormat.test(out))for(const key of requestedColumns(out))columns.add(key)
   }
   // Names already identify their roles. Consume the corresponding format
   // quota once and leave any other formats as independent requirements.
@@ -133,32 +212,59 @@ function requirements(requests){
     total+=n
   }
   if(total<count)specs.push({n:count-total})
-  return {count:Math.max(count,total),specs,columns:[...columns]}
+  return {count:Math.max(count,total),specs,columns:[...columns],minimum,template}
 }
 
-function checkFile(f,columns){
+function checkFile(f,{columns,minimum,template,endpoints,count},requests){
   if(!f.bytes)return {problem:'文件为空'}
   const proof=f.inspect?.()||{digest:f.digest}
-  if(proof.problem||!columns.length||!/^(?:xlsx?|[ct]sv)$/u.test(f.suffix))return proof
+  if(proof.reused&&(proof.regenerate??regeneration(requests.join('\n'),f.name)))
+    return {problem:'要求重新生成，但同名文件与上轮内容相同，待核实',unverified:true}
+  if(proof.problem)return proof
+  if(endpoints&&(count===1||apiList.test(f.key))){
+    if(!proof.endpoints)return {problem:'接口清单未能识别 HTTP 方法和路由，待核实',unverified:true}
+    if(proof.endpoints<endpoints)return {problem:'已识别 '+proof.endpoints+' 个不同接口，至少需要 '+endpoints+' 个'}
+  }
+  if(!tableSuffix.test(f.suffix)||!f.inspect&&!columns.length&&!minimum)return proof
   if(!proof.headers)return {problem:'表头未能核实，需人工核对',unverified:true}
-  let missing=columns
-  for(const row of proof.headers){
-    const header=new Set(row.map(canonical))
+  let missing=columns,best=-1
+  const needed=minimum||Number(!template)
+  for(const [i,row] of proof.headers.entries()){
+    const header=new Map()
+    row.forEach((c,index)=>header.set(canonical(c),index))
     const absent=columns.filter(c=>!header.has(canonical(c)))
     if(absent.length<missing.length)missing=absent
-    if(!missing.length)return proof
+    if(absent.length)continue
+    if(!needed)return proof
+    // Unconstrained workbooks may have sparsely populated rows. A concrete
+    // quota or a delimited export requires all requested fields in one row.
+    const sparse=f.suffix==='xlsx'&&!minimum
+    const rows=proof.counts?.[i]?.(sparse?undefined:columns.map(c=>header.get(canonical(c))))
+    if(rows>=needed)return proof
+    if(Number.isSafeInteger(rows))best=Math.max(best,rows)
   }
-  return {problem:'表头缺少列 '+missing.slice(0,5).join('、')}
+  if(missing.length)return {problem:'表头缺少列 '+missing.slice(0,5).join('、')}
+  if(best<0)return {problem:'有效数据行未能核实，需人工核对',unverified:true}
+  return {problem:'有效数据行 '+best+' 条，至少需要 '+needed+' 条'}
 }
 
 export function documentCheck(request,attachments=[]){
-  const {count,specs,columns}=requirements(Array.isArray(request)?request:[request])
-  if(!count)return
-  const mixed=new Set(specs.map(s=>s.kind).filter(Boolean)).size>1
+  const requests=Array.isArray(request)?request:[request]
+  const required=requests.map(text=>text?.length<=4000?text.replace(/[^，,。；;\n]+/gu,clause=>optionalPoint(clause)?'':clause):'')
+  const rules=requirements(required)
+  rules.endpoints=Math.max(0,...required.map(requestedEndpoints))
+  if(!rules.count&&!rules.endpoints)return
   const files=attachments.filter(documentCandidate).map(f=>{
     const name=canonical(f.name),suffix=name.split('.').at(-1)
     return {...f,name,suffix,key:stem(name)}
   })
+  if(!rules.count){
+    if(!files.length)return
+    rules.count=1
+    rules.specs.push({label:'接口清单',test:files.length===1?/./u:apiList})
+  }
+  const {count,specs}=rules
+  const mixed=new Set(specs.map(s=>s.kind).filter(Boolean)).size>1
   const seen=new Set(),content=new Set(),missing=[],issues=new Set()
   let matched=0,unverified=false
   for(const {label,test,kind,n=1} of specs){
@@ -171,7 +277,7 @@ export function documentCheck(request,attachments=[]){
       }
       const key=mixed?f.key+'.'+f.suffix:f.key
       if(seen.has(key))continue
-      const proof=f.proof??=checkFile(f,columns)
+      const proof=f.proof??=checkFile(f,rules,required)
       if(proof.problem){
         if(!problem?.unverified)problem=proof
         continue

@@ -6,6 +6,7 @@ const phase=t=>t.phase||t.stageId||t.id
 const stages=w=>[...new Set(w.tasks.map(phase))]
 const title=t=>t.phaseTitle||t.task
 const messageText=m=>(m.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()
+const latest=session=>session?.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id)
 const command=text=>text?.trim().match(/^(?:请)?(?:现在)?(?:开始|进入|进行|推进到|转入)(?:下一步|下个阶段|需求确认|开发|修复|测试|验收|归档|步骤\s*[A-Za-z0-9_-]{1,32})[。！!]?$/u)?.[0]
 const target=text=>text.replace(/^(?:请)?(?:现在)?(?:开始|进入|进行|推进到|转入)(?:步骤\s*)?/u,'').replace(/[。！!]$/u,'')
 const kinds={开发:'develop',修复:'fix',测试:'verify',验收:'review'}
@@ -15,46 +16,55 @@ const scope=w=>[w.session,w.binding,w.team]
 const done=t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed'||t.supersededBy)
 const stampOf=m=>[m.key,m.version,m.text,m.deleted,(m.media||[]).map(f=>[f.name,f.digest,f.bytes])]
 
-const independent=/^【追加 #|^(?:另一个问题|另外一个问题|新问题|新任务|换个话题|题外话|另问)[：:，,\s]/u
+const independent=/^【追加 #|^(?:另一个问题|另外(?:一(?:个|件))?问题|新问题|新任务|换个话题|题外话|另问|另有一事|顺便问|另外帮|另(?:外)?问|(?:我)?想问.*另外一件事)/u
 const stepRef=/(?:这一步|这步|本步|当前步骤|这个步骤|该步骤|当前阶段|本阶段|这个阶段|该阶段|当前计划|这个计划)/u
-function progressQuestion(text){
-  const subject=text.replace(/^(?:请问|问一下|想问一下|看一下|说一下|告诉我)?[，, ]*(?:现在|目前)?/u,'')
-    .replace(/^(?:这一步|这步|本步(?:骤)?|当前步骤|这个步骤|该步骤|这个阶段|当前阶段|本阶段|该阶段|这个计划|当前计划)(?:的|[，, ])?/u,'')
-    .replace(/^(?:现在|目前|当前|已经|都)/u,'').replace(/(?:没(?:有)?|吗|呢|么)$/u,'')
-  return /^(?:做|进行|执行|处理|推进|进展|进度|完成|跑|开发|测试)(?:到哪(?:里|儿|一步|个阶段)?|得怎么样|得如何|了多少|到什么(?:阶段|程度)|完(?:成)?|好了)(?:了|啦)?$/u.test(subject)||
-    /^(?:(?:进度|进展|状态)(?:如何|怎么样|怎样|是什么|多少)?|有(?:什么|新)进展|还(?:需|要|得)多久|什么时候(?:能|可以)?(?:做完|完成|结束)|(?:处理|完成|结束|通过|验收|交付|确认)(?:好|完)?了)$/u.test(subject)
-}
-const possibleChange=/(?:能否|能不能|可否|是否可以|可不可以|可以|支持|(?<!不)能)[^，,]{0,48}(?:包含|带上|包括|导出|输出|显示|展示|提供|生成|统计|支持|列出|保留|覆盖|加进|放进)/u
 const proposalGuide='当前计划保持原范围。只回答可行性，用户可点「纳入本步」登记变更。本轮不派单或推进。'
-
-// Test only a single, plain question. Keep explicit changes, mixed requests
-// and evidence in the existing approval path even when they end in a '?'.
+const discussionGuide='本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。'
+// Look for a change only in the user's own words. Keep the original on its
+// native message for display, withdrawal and (only on adoption) hand-off.
+const unquote=text=>text.replace(/^ *[>＞].*$/gmu,'').replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/gu,'…')
+const query=/(?:[?？]|吗|么$|呢$|几号|几点|几天|几个|多久|几时|何时|何处|何种|哪|请问|想问|问一?下|为什么|为何|如何|怎么|怎样|什么|多少|有没有|是否|行不行|好不好|看起来|解释|说明一下)/u
+const possibility=/(?:能否|能不能|可否|可不可以|可以|(?<![不功性])能(?=把|再|加|也|增加|导出|支持|将|改|处理|显示|提供|带|在|补|删|给|看)|要不要|建议|考虑|如果|假如|希望|可行|支持.*[?？吗])/u
+const change=/(?:改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|必须|务必|新增|增加|删除|去掉|移除|只要|改需求|需求改|换成|改用|补上|加上|改[下成到为]|再[加做写补]|加一|多加|还要(?:导出|显示|保留|包含|加|补)|只(?:导出|显示|保留|包含|要|允许|核对)|\b(?:add|update|change|delete)\b)/iu
+const addition=/(?:包含|带上|包括|导出|输出|显示|展示|提供|生成|统计|支持|列出|保留|覆盖|加进|放进|加个|加上|加点|加.{1,18}(?:列|字段))/u
+const progress=/(?:进度|进展|卡在哪|卡住|做到哪|进行到|什么时候(?:能|可以)?(?:好|结束|交付|完成|做完)|还(?:要|需|得|剩|有)多久|还剩多少|做完了|做好了|执行完|完成了|现在(?:的)?情况|目前(?:的)?情况|看起来如何|有什么(?:问题|风险)|材料发我|(?:上一轮|上次|本轮).*(?:结果|交付|文件)|(?:发我|给我)(?:看|看看|看下|看一下)(?:.*(?:材料|文件|结果|交付))?)/u
+const supplemental=/^(?:请|麻烦|帮我|再|还要|继续|另外|然后|同时|顺便|也|先|现在|直接|我需要|我要求)*(?:补查|核对|再查|核实|检查一下|处理一下|补上|复核|修复一下|补一|只查|确认一下)/u
+const control=/^(?:现在|请|麻烦|先|暂时|这一步|本步|当前计划)*(?:暂停|撤销|取消|停止|继续|恢复|别再做|先别|先不|不要|不必|等我|暂不|不用改|不改|别改|别修|别动|停一下|停下)/u
+const reported=/(?:举例|示例|例如|比如|假设|原文|日志|文件内容|转述|引用|(?:用户|客户|他|她|负责人|成员|同事|对方|你)(?:说|要求|提到|写的|之前说))/u
+const progressOnly=/(?:汇报|说说|更新|看一下|看看|同步|告知|问问).{0,18}(?:进度|进展|情况|状态)[了呢吗么?？]*$|^(?:现在|目前|当前)?(?:改动|修改|更新|新增|删除|调整)(?:进展|进度|情况|状态|完成了|好了吗|了吗)/u
+const advancing=/(?:开始|进入|进行|推进到|转入)(?:下一步|下个阶段|需求确认|开发|修复|测试|验收|归档|步骤)/u
 function turnKind(text,w,focus){
-  if(independent.test(text))return 'independent'
-  if(!text||text.length>360||/^[@/#]|【追加/u.test(text))return 'input'
-  const plain=text.replace(/[？?。！!….\s]+$/u,'')
-  if(/[\n。；;！!?？]/u.test(plain))return 'input'
-  if(progressQuestion(plain))return 'discussion'
-  if(/^(?:谢谢(?:你)?|辛苦了|收到|好的|明白了|知道了)$/u.test(plain))return 'independent'
-  // Past-tense status questions refer to an existing action. Permit a
-  // narrow set even when the name of the action normally implies a change.
-  if(/^(?:请问)?(?:当前步骤|这一步|本步骤|这个阶段|当前阶段|本阶段|本步)(?:(?:为什么|为何|怎么)(?:还)?(?:没能|没有|没|未|无法)|(?:已经|是否已|有没有|已)?)(?:发布|执行|运行|提交|启动|合并|部署|停止|暂停)(?:了|过|完|完毕|完成|失败|成功|完了)?(?:吗|呢|么|了吗)?$/u.test(plain)&&
-    /(?:为什么|为何|怎么|是否|有没有|过|完|失败|成功|了|已经)/u.test(plain))return 'discussion'
-  if(!/[?？]/u.test(text)&&!/(?:吗|呢|么|怎样|几号|几点|星期几|周几|多久|哪了)$|请问|为什么|为何|如何|怎么|哪里|哪个|哪些|解释一下|什么|多少|有没有|是否|能不能|可否|能否|可不可以|要不要/u.test(plain))return 'input'
-  const brief=[w.goal,...w.tasks.filter(t=>phase(t)===focus.phase).flatMap(t=>[t.phaseTitle,t.task])].join(' ').toLowerCase()
-  const related=Array.from(text.toLowerCase().matchAll(/(?=([\p{Script=Han}]{2}))|([a-z][a-z0-9_.-]{2,})/gu),
-    m=>m[1]||m[2]).some(k=>!['如何','怎么','什么','是否','哪里','为何','顺便','问题','一下','可以'].includes(k)&&brief.includes(k))
-  const inScope=stepRef.test(plain)||related||/(?:本次|这次|上面|刚才|这份|刚刚|这里|上述|第.{1,4}步)/u.test(plain)
-  if(!inScope&&/^(?:请问|顺便问一下|想问一下|麻烦问一下)?[，, ]*(?:如何|怎么|为什么|什么是)/u.test(plain)&&
-    !/[，,].*(?:同时|另外|然后|顺便|还要|必须|改成|请把)/u.test(plain))return 'independent'
-  if(/改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|还要|必须|务必|要求|新增|增加|删|取消|撤销|重新|暂停|停止|先别|不要|暂不|不再|只要|请帮|帮我|麻烦|再查|核对一下|修复一下|请执行|改需求|换成|改用|顺便把|请把|补上|加上|处理一下|请(?!问)|改[下成到为]|再[加做写补]|\b(?:add|update|change|fix|delete|execute|deploy|run)\b/iu.test(plain))return 'input'
-  if(!inScope)return 'independent'
-  if(/部署|上线|发布|重启|下单|付款|委派|写入|启动|提交|运行|执行|合并|重做|再做|要不要/u.test(plain))return 'input'
-  if(!/为什么|为何|怎么|如何|(?<!能)不能|(?<!可)不可以|不支持|[，,].*(?:再|然后|另外)/u.test(plain)&&possibleChange.test(plain))return 'proposal'
-  if(/能不能|可否|是否可以|能否|可不可以|[，,].{0,8}(?:修复|开发|修改|加|改|写|补|建|做|查|跑|测|导出|生成)/u.test(plain))return 'input'
-  return 'discussion'
+  if(independent.test(text)||/^[@/#]|【追加/u.test(text))return 'independent'
+  const plain=unquote(text).replace(/[。！!….\s]+$/u,'')
+  if(!plain||independent.test(plain))return 'independent'
+  const current=stepRef.test(plain)||/(?:本次|这次|上面|刚才|这份|刚刚|这里|上述|上一步|上一轮|本轮|第.{1,4}步)/u.test(plain)
+  // A fully named duty can be discussed, but topic similarity alone must
+  // never assign an unrelated message or authorize a change.
+  const named=w.tasks.some(t=>phase(t)===focus.phase&&[t.phaseTitle,t.task,t.task.replace(/^核对|^检查|^确认/u,'')]
+    .some(title=>title&&title.length>=3&&plain.includes(title)))
+  const related=current||named
+  const parts=plain.split(/[，,。；;！!\n]+|(?<=[?？])/u).map(s=>s.trim()).filter(Boolean)
+  const readOnly=/(?:只(?:是)?问|就问|问问|不用改|不要改|先不改|不需要改|仅讨论|只讨论|不做改动|先讨论|仅咨询|不执行|不动手|分析一下)/u.test(plain)
+  if(readOnly||reported.test(plain))return related||query.test(plain)||progress.test(plain)?'discussion':'independent'
+  if(parts.some(s=>control.test(s)&&!query.test(s)))return 'independent'
+  let kind='independent'
+  for(const part of parts){
+    const ask=query.test(part)||possibility.test(part)
+    const action=change.test(part)||/^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
+    if(progressOnly.test(part)){
+      if(kind!=='proposal')kind='discussion'
+      continue
+    }
+    if(action&&!ask&&!/(?:已经|曾经|之前|并未|尚未|没有|没改|有无|无需|不必|不需要|不用|发生了|了没|了吗|了$)/u.test(part))return 'change'
+    if(!ask&&supplemental.test(part))return 'input'
+    if(kind==='proposal')continue
+    if(ask&&(possibility.test(part)||action&&/[?？]$/u.test(part))&&(addition.test(part)||action)&&
+      !/(?:为什么|为何|怎么|如何|(?<!能)不能|(?<!可)不可以|不支持|已经|是否已|有没有|了[吗么]|过[吗么]|还没|没有|没能|做过|之前)/u.test(part)&&
+      (related||/^(?:请问|我们|建议|考虑|能否|能不能|可否|可不可以|要不要|可以|是否可以|如果|假如|再加|新增|添加|增加)/u.test(part)))kind='proposal'
+    else if(progress.test(part)||related||advancing.test(part)||/^(?:怎么了|还有什么问题|怎么样了|看起来如何|什么时候完成|还要多久|做得如何|是否完成|结束了吗|完成了吗|好了没|还有多久|目前状态|现在状态|状态如何|有新消息|有结果|情况如何|只看结果)/u.test(part))kind='discussion'
+  }
+  return kind
 }
-
 // Exactly one conversational focus per binding. Suspending collection never
 // releases a gate or cancels work. The scheduler still checks each dependency.
 export class WorkflowFocus{
@@ -69,14 +79,22 @@ export class WorkflowFocus{
       CREATE TABLE IF NOT EXISTS group_step_commands(session TEXT,binding TEXT,team TEXT,source TEXT,notice TEXT,
         PRIMARY KEY(session,binding,team,source));
       CREATE TABLE IF NOT EXISTS group_step_returns(workflow TEXT,phase TEXT,PRIMARY KEY(workflow,phase));
+      CREATE TABLE IF NOT EXISTS group_step_cursor(workflow TEXT PRIMARY KEY,source TEXT);
       CREATE TABLE IF NOT EXISTS group_step_handoffs(workflow TEXT,phase TEXT,source TEXT,stamp TEXT,refs TEXT,
         PRIMARY KEY(workflow,phase))`)
   }
   get(w){return this.db.get('SELECT * FROM group_workflow_focus WHERE workflow=? AND session=? AND binding=? AND team=?',w.id,...scope(w))}
   refersToStep(text){return stepRef.test(text)&&!independent.test(text)}
-  proposal(w,id,m){return digest([w.id,w.version,id,m.key,m.text])}
+  proposal(w,id,m,revision){return digest([w.id,w.version,id,m.key,m.text,...revision==null?[]:[revision]])}
+  // A delayed copy of the last user event must not run against a new
+  // sign-off, a resumed collection, or a phase reached via rollback.
+  pin(w,session){
+    const ctx=this.flow.group.ctx
+    const event=latest(session||ctx.agents?.get?.(w.session)?.session||ctx.sessions?.get?.(w.session))
+    if(event)this.db.sql('INSERT OR REPLACE INTO group_step_cursor VALUES(?,?)',w.id,'u:'+event.data.id)
+  }
   otherTask(w,key){
-    return this.flow.group.followups.reserved(w.session,w.binding,key)||
+    return this.flow.group.control?.work?.reserved?.(w.session,key)||this.flow.group.followups.reserved(w.session,w.binding,key)||
       this.db.get('SELECT 1 FROM group_addenda WHERE session=? AND binding=? AND source=?',w.session,w.binding,key)
   }
   active(sid){
@@ -90,6 +108,7 @@ export class WorkflowFocus{
   }
   start(w,id){
     need(stages(w).includes(id)&&!this.flow.hold(w),stale)
+    this.pin(w)
     this.db.sql('UPDATE group_workflow_focus SET following=0,revision=revision+1 WHERE session=? AND binding=? AND team=? AND following=1',...scope(w))
     this.db.sql(`INSERT INTO group_workflow_focus VALUES(?,?,?,?,?,1,NULL,'',1) ON CONFLICT(workflow)
       DO UPDATE SET phase=excluded.phase,following=1,accepted=NULL,notice='',revision=revision+1`,w.id,...scope(w),id)
@@ -130,9 +149,14 @@ export class WorkflowFocus{
       WHERE l.workflow=? AND l.phase=? AND t.status IN ('running','approval','queued','recovering') LIMIT 1`,plan.id,focus.phase)
     const changes=this.stage.changes(plan,focus.phase,group)
     const changeImpact=this.stage.impact(plan,changes)
-    const stamp=digest([plan.id,plan.version,focus.phase,...changes,...changeImpact.filter(t=>t.state!=='unaffected'),
-      tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related])
-    const blocked=inflight||!tasks.length||plan.draft.length||plan.held||!tasks.every(done)||changeImpact.some(t=>t.state==='adjust'||t.staleProof)
+    // The complete plan version is still required on every action. Changes
+    // to an independent branch or a control revision are not new evidence.
+    const evidence=[focus.phase,...changes,...changeImpact.filter(t=>t.state!=='unaffected'),
+      tasks.map(t=>[t.id,t.run,t.status,t.quality?.status]),visible,...related]
+    const local=digest([plan.id,tasks.map(t=>[t.task,t.after,t.kind,t.member,t.acceptance,t.phaseTitle,t.duty]),...evidence])
+    const legacy=focus.accepted&&focus.accepted!==local&&digest([plan.id,plan.version,...evidence])
+    const stamp=legacy&&focus.accepted===legacy?legacy:local
+    const blocked=inflight||!tasks.length||!tasks.every(done)||changeImpact.some(t=>t.state==='adjust'||t.staleProof)
     const stage=tasks[0]&&title(tasks[0])||focus.phase
     const label=id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))})
     const ids=stages(plan)
@@ -142,8 +166,9 @@ export class WorkflowFocus{
     const previous=prior&&ids.includes(prior.phase)&&prior.phase!==focus.phase?label(prior.phase):null
     const canBack=!!previous&&!inflight&&!plan.held&&!plan.draft.length&&
       !plan.tasks.some(t=>t.run&&['running','approval','queued','recovering'].includes(t.status))
-    return {phase:focus.phase,stage,stageReview:true,changes,changeImpact,impact:affectedPhases(plan.tasks,focus.phase),revision:focus.revision,following:!!focus.following,notice:focus.notice,
-      previous,canBack,returning:!!resume,stamp,accepted:!blocked&&focus.accepted===stamp,ready:!blocked,next,keys:messages.map(m=>m.key)}
+    return {phase:focus.phase,stage,stageReview:true,changes,changeImpact,impact:this.stage.scope(plan,focus.phase).impact,revision:focus.revision,following:!!focus.following,notice:focus.notice,
+      previous,canBack,returning:!!resume,stamp,accepted:!blocked&&focus.accepted===stamp,
+      ready:!blocked&&!plan.draft.length&&!plan.held,next,keys:messages.map(m=>m.key)}
   }
   handoff(w,node){
     if(!this.get(w))return ''
@@ -176,21 +201,29 @@ export class WorkflowFocus{
     const changes=new Set(view.changes.map(c=>c.sourceKey))
     const refs=group.filter(m=>m.mine&&m.key.startsWith('u:')&&view.keys.includes(m.key)&&!changes.has(m.key)).map(m=>[m.key,digest(stampOf(m))])
     const report=this.stage.report(w,focus,group)
-    if(report.drift&&view.accepted){
-      view.accepted=false
-      this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=?",w.id)
-    }
+    if(report.drift)view.accepted=false
     return {view,plan,refs,report}
   }
   // Both the main chat and the panel pass the same gate inside the caller's
   // transaction. Re-entering a finished phase never replays its side effects.
   advance(w,focus,view,refs,id,source){
-    need(view.accepted,'请先核对并确认当前步骤的最新交付。')
+    need(view.ready&&view.accepted,'请先核对并确认当前步骤的最新交付。')
+    const snap=this.flow.verify(w)
     if(id==null){
       need(w.state==='done'&&!view.next.length&&!view.returning,'还有步骤未完成，暂不能归档。')
       this.db.sql("UPDATE group_workflow_focus SET following=0,notice='已归档',revision=revision+1 WHERE workflow=?",w.id)
     }else{
       need(view.next.some(n=>n.id===id),'目标步骤暂不能推进，请核对依赖和当前进度。')
+      const rows=this.flow.runs(w.id)
+      const claimed=new Set(rows.filter(r=>r.current).map(r=>r.node))
+      for(const node of w.tasks.filter(t=>phase(t)===id&&!claimed.has(t.id))){
+        need(snap.agents.some(a=>(!node.replay||node.replay.member===a.id)&&this.flow.canRunAs(snap,a,node)),
+          '目标步骤的成员或权限已变化，请重新核对。')
+        if(node.after.every(parent=>claimed.has(parent))){
+          this.flow.results(w,node,rows,false)
+          this.flow.materials.check(w,node,rows)
+        }
+      }
       this.start(w,id)
       this.db.sql('DELETE FROM group_step_returns WHERE workflow=? AND phase=?',w.id,id)
     }
@@ -213,14 +246,15 @@ export class WorkflowFocus{
         const q=this.db.get('SELECT q.proposal FROM group_step_questions q LEFT JOIN group_workflow_turns l USING(session,binding,team,source) '+
           'WHERE q.session=? AND q.binding=? AND q.team=? AND q.source=? AND q.workflow=? AND q.phase=? AND l.source IS NULL',
           ...scope(w),source,w.id,focus.phase)
-        need(msg&&q?.proposal===this.proposal(w,focus.phase,msg)&&!this.otherTask(w,source)&&
+        need(msg&&q?.proposal===this.proposal(w,focus.phase,msg,focus.revision)&&!this.otherTask(w,source)&&
           this.active(w.session)?.w.id===w.id&&!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',w.session,source),stale)
         // The click promotes the original question. Client-supplied details
         // and the leader's answer are never treated as user requirements.
         this.stage.record(w,focus,{note:msg.text},plan,source)
         // Keep the original receipt until unlink so a later edit or manual
         // relink cannot grant this change to a different message or step.
-        this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?)',...scope(w),source,w.id,focus.phase)
+        this.db.sql('INSERT INTO group_workflow_turns SELECT session,binding,team,source,workflow,phase,executionRound,position,proposal '+
+          'FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...scope(w),source)
       }else if(p.op==='stageCheck'){
         need(!plan.held&&!plan.draft.length,stale)
         this.stage.decide(w,focus,p,view)
@@ -240,7 +274,7 @@ export class WorkflowFocus{
       if(p.op==='pauseStep')this.db.sql("UPDATE group_workflow_focus SET following=0,revision=revision+1,notice='' WHERE workflow=?",w.id)
       else{
         need(focus.following,stale)
-        const {view,refs,report}=this.inspect(w,focus,session)
+        const {view,refs,report,plan:viewPlan}=this.inspect(w,focus,session)
         need(view.stamp===p.stamp,stale)
         if(p.op==='backStep'){
           need(view.canBack&&view.previous.id===p.target,'请先处理进行中的任务、审批或计划调整，再回退。')
@@ -249,7 +283,7 @@ export class WorkflowFocus{
           this.start(w,p.target)
         }else if(p.op==='advanceStep'||p.op==='finishStep'){
           if(report.drift){
-            this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,notice='阶段资料版本有变化，请重新核对资料并确认交付。' WHERE workflow=?",w.id)
+            this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1,notice='阶段资料版本有变化，请重新核对资料并确认交付。' WHERE workflow=?",w.id)
             return {id:w.id,version:w.version}
           }
           this.advance(w,focus,view,refs,p.op==='finishStep'?null:field(p.target,32),'panel:'+focus.revision)
@@ -257,20 +291,21 @@ export class WorkflowFocus{
         }else{
           need(p.op==='acceptStep'&&view.ready,stale)
           need(!report.stamp&&!p.materialStamp||report.stamp===p.materialStamp,'阶段资料版本有变化，请重新核对阶段资料。')
+          this.stage.sign(w,focus,viewPlan,view)
           this.db.sql('INSERT OR REPLACE INTO group_stage_review VALUES(?,?,?)',w.id,focus.phase,report.stamp)
           this.db.sql("UPDATE group_workflow_focus SET accepted=?,revision=revision+1,notice='' WHERE workflow=?",view.stamp,w.id)
         }
       }
     }
+    this.pin(w,session)
     return {id:w.id,version:w.version}
   }
   commandNotice(sid,binding,team,key){
     return this.db.get('SELECT notice FROM group_step_commands WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)?.notice
   }
   notice(sid,binding,team,key){
-    return this.commandNotice(sid,binding,team,key)||
-      (this.db.get('SELECT 1 FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=? AND proposal IS NOT NULL',
-        sid,binding,team,key)?proposalGuide:undefined)
+    const saved=this.db.get('SELECT proposal FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)
+    return this.commandNotice(sid,binding,team,key)||(saved?(saved.proposal?proposalGuide:discussionGuide):undefined)
   }
   hint(sid,text,key){
     const entry=this.active(sid)
@@ -285,40 +320,49 @@ export class WorkflowFocus{
     if(kind==='independent')return ''
     const step=w.tasks.filter(t=>phase(t)===focus.phase)
     return (kind==='proposal'?proposalGuide:
-      kind==='discussion'?'本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。':
+      kind==='discussion'?discussionGuide:
       '本轮属于正在跟进的计划步骤。仅处理当前步骤的补充和澄清，其他步骤由用户验收后明确推进。不要重复派发总计划。')+'以下资料仅作背景。\n'+
       this.stage.prompt(w,focus.phase)+'\n'+JSON.stringify({goal:w.goal,phase:focus.phase,actions:step.map(({task,phaseTitle,acceptance})=>({task,phaseTitle,acceptance}))}).slice(0,3500)
   }
-  observe(session,m){
-    if(m?.source?.kind!=='user'||!m.id||session.header?.origin||!this.db.get('SELECT 1 FROM group_workflow_focus WHERE session=? AND following=1',session.id))return
+  observe(session,m,controlChecked=false){
+    if(m?.source?.kind!=='user'||m.role&&m.role!=='user'||!m.id||session.header?.origin||
+      !controlChecked&&this.flow.group.control.work.observe(session,m)||
+      !this.db.get('SELECT 1 FROM group_workflow_focus WHERE session=? AND following=1',session.id))return
     const entry=this.active(session.id)
     if(!entry)return
     const {w,focus}=entry,source='u:'+m.id
+    const events=session.snapshotEvents(),sessions=this.flow.room.sessions
+    const position=events.findLastIndex(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id)
+    const event=events[position]
+    if(event?.data.id!==m.id||event.data!==m&&digest(event.data)!==digest(m)||
+      position<events.findLastIndex(e=>e.type==='turn/end'||e.type==='turn/start')||
+      !sessions.current(sessions.binding(session.id),session)||!this.flow.replay.unchanged(session.id,source)||
+      this.db.get('SELECT 1 FROM group_step_cursor WHERE workflow=? AND source=?',w.id,source))return
     const text=m.source.rpcId?.startsWith?.('leader-')?messageText(m).replace(/^@\S+\s+/u,''):messageText(m)
     const media=m.content?.some(b=>['file','image'].includes(b.type))
     if(!text&&!media||source===w.anchor||independent.test(text)||this.otherTask(w,source))return
-    const kind=media||command(text)?'input':turnKind(text,w,focus)
+    const kind=media?'input':command(text)?'command':turnKind(text,w,focus)
     if(kind==='independent')return
     const fields=scope(w)
+    const ambiguous=!stepRef.test(text)&&this.db.get("SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' AND id<>?",
+      ...fields,w.id)
+    if(ambiguous&&kind!=='command')return
     let wake=false
     this.db.tx(()=>{
       if(this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=?',...fields,source)||
         this.commandNotice(...fields,source)||this.db.get('SELECT 1 FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...fields,source))return
-      if(kind==='discussion'||kind==='proposal'){
-        const proposal=kind==='proposal'?this.proposal(w,focus.phase,{key:source,text:messageText(m)}):null
-        this.db.sql('INSERT INTO group_step_questions VALUES(?,?,?,?,?,?,?)',...fields,source,w.id,focus.phase,proposal)
-        return
-      }
       let id=focus.phase,notice=''
-      if(command(text)&&m.content.every(b=>b.type==='text')){
+      if(kind==='command'&&m.content.every(b=>b.type==='text')){
         let checked=false
         try{
+          need(!ambiguous,'还有其他计划正在进行，请在对应计划中选择下一步。')
+          need(!this.flow.hold(w)&&!w.draft.length,'请先恢复计划并处理草案，再推进步骤。')
           need(focus.accepted,'请先查看并确认本步骤的验收文件，再发出推进指令。')
           const {view,plan,refs}=this.inspect(w,focus,session)
           need(view.accepted,'步骤内容有变化，请重新确认最新交付。')
           checked=true
           const to=target(text)
-          const candidates=view.next.filter(n=>['下一步','下个阶段'].includes(to)||n.id===to||n.name.includes(to)||
+          const candidates=view.next.filter(n=>text.includes('步骤')?n.id===to:['下一步','下个阶段'].includes(to)||n.id===to||n.name.includes(to)||
             kinds[to]&&plan.tasks.some(t=>phase(t)===n.id&&t.kind===kinds[to]))
           if(!candidates.length&&to==='归档'&&w.state==='done'){
             this.advance(w,focus,view,refs,null,source)
@@ -332,7 +376,7 @@ export class WorkflowFocus{
           }
         }catch(e){
           notice=e instanceof Notice?e.message:'暂时无法核对交付，请刷新后重试。'
-          if(focus.accepted&&!checked){
+          if(focus.accepted&&!checked&&!ambiguous&&!this.flow.hold(w)&&!w.draft.length){
             notice+=' 原确认已失效，请核对交付文件并重新验收。'
             this.db.sql('UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=?',w.id)
           }
@@ -342,8 +386,11 @@ export class WorkflowFocus{
         // A control message does not also create an empty clarification round.
         return
       }
-      this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?)',...fields,source,w.id,id)
-      this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,notice='',revision=revision+1 WHERE workflow=?",w.id)
+      this.flow.turns.observe(w,focus,source,kind,{key:source,text:messageText(m)},event.seq??position)
+      if(kind==='change'&&!w.draft.length&&!this.flow.hold(w)&&messageText(m).length<=600){
+        const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+        this.stage.record(w,focus,{note:messageText(m)},plan,source,'request')
+      }else if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
     })
     if(wake)this.flow.wake(session.id).catch(()=>this.flow.group.ctx?.logger?.warn?.('步骤已切换，请重新检查待办'))
   }

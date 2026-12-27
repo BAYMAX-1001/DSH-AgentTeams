@@ -462,6 +462,29 @@ function writeTarget(ctx,link,exec){
   }
   try{if(authorized(link))return {root:link.root,file,guard:fileVeto,authorized}}catch{}
 }
+const safeDuringHold=new Set(['read','read_image','glob','grep','group_history','group_status',
+  'group_read_attachment','group_progress','group_knowledge','group_project','group_permissions'])
+
+// Each tool call crosses this guard, including a worker that was already
+// running when the user froze writes. This never grants new permissions.
+export function workToolDenial(control,link,exec){
+  if(!control?.work||(!exec.host&&!exec.parent?.host&&safeDuringHold.has(exec.name)))return
+  const session=exec.agent?.session
+  if(link.project?.kind==='team'&&link.run){
+    const sid=session?.header?.parentSession
+    if(sid&&(control.work.restricted(sid,link.run)||control.isPaused(sid,link.run)||control.isStopped(sid,link.run)))
+      return '本次分工已受限，不能进行新的写入或派工。可返回已有证据。'
+  }else if(isLeader(link)&&session){
+    const events=session.snapshotEvents?.()||[]
+    const receipt=resultTurn(session,events)
+    const source=receipt?.source?.anchor||(!receipt&&events.findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')?.data?.id)
+    if(!source)return
+    const key=receipt?source:'u:'+source
+    const held=control.work.effective(session.id,key)
+    if(control.work.reserved(session.id,key)||held&&held.mode!=='release')
+      return '这是控制消息或受限工作，只可查阅进度和已有资料。'
+  }
+}
 export function installPolicy(ctx,db,health) {
   const identity=session=>access(ctx,db,session)
   const billing=new WeakMap()
@@ -471,7 +494,7 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))
+    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||workToolDenial(health?.team?.group?.control,link,exec)
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path

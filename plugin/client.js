@@ -1583,7 +1583,7 @@ window.__ModuleLoader__.load({
       const section=(title,...body)=>h('details',{className:'at-section'},h('summary',null,title),box('at-stack',...body))
       const saveRate=()=>action(async()=>{await api('price',rate);await reload();setFeedback('计价与预算已更新')})
       const update=(name,p={})=>action(async()=>{
-        const body={id:chat.id,run:chat.run,slot:chat.waiting?.slot,round:chat.collab?.round,revision:chat.collab?.revision,...p,...windowParams()}
+        const body={id:chat.id,run:chat.run,slot:chat.waiting?.slot,controlRevision:chat.waiting?.controlRevision,round:chat.collab?.round,revision:chat.collab?.revision,...p,...windowParams()}
         if(name==='direct'||bound&&name==='intervene'){
           const key=JSON.stringify([body.id,body.run,body.round,body.agent,body.text])
           if(pendingDirect.current?.key!==key)pendingDirect.current={key,id:newMessageId()}
@@ -1694,7 +1694,8 @@ window.__ModuleLoader__.load({
             hint('补充会在下一个模型步骤加入。若需改变正在执行的操作，请先停止。'),
             input(extra,setExtra,pending?'审批备注或补充要求':'补充本轮要求',3000,true),
             row(btn('补充要求',()=>update('intervene',{text:extra}),'border',busy||!extra.trim()),
-              pending&&btn('批准',()=>update('approve',{yes:true,note:extra}),'primary',busy),
+              pending&&chat.waiting?.controlHeld&&hint('分工已暂停或停止'),
+              pending&&btn('批准',()=>update('approve',{yes:true,note:extra}),'primary',busy||chat.waiting?.controlHeld),
               pending&&btn('拒绝',()=>update('approve',{yes:false,note:extra}),'danger',busy),hint(feedback))))
       }
       function editor(){
@@ -2164,6 +2165,20 @@ window.__ModuleLoader__.load({
       .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
       .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}
       .at62-follow select{max-width:100%;min-width:0;flex:1 1 200px;padding:5px;border:1px solid var(--at9-border);border-radius:7px;background:var(--at9-bg);color:inherit}
+
+      .at9.at1201-notice{margin:8px 0;padding:9px 12px;border-radius:8px;background:var(--at-soft,rgba(0,135,110,.08));border-inline-start:3px solid var(--at-accent,#087e6d);overflow-wrap:anywhere}
+      .at9.at1201-notice[data-error=true]{border-color:#be5b24;background:rgba(204,120,36,.1)}
+      .at1201-notice>strong{margin-inline-end:12px}
+      .at1201-notice .at9-row{margin-top:6px;flex-wrap:wrap}
+
+      .at122-evidence{margin-block:6px;padding:6px 0;overflow-wrap:anywhere}
+      .at122-evidence>summary{cursor:pointer;font-weight:600}
+      .at122-point{margin:8px 0;padding:8px 10px;background:rgba(105,135,129,.08);border-radius:8px}
+      .at122-evidence .at9-row{flex-wrap:wrap;gap:8px}
+      .at122-issue,.at122-issue .at9-link{color:var(--at-warn,#b45814)}
+      .at1201-notice>.at78-control[data-confirm=false]{display:inline-flex;vertical-align:middle;margin-inline-start:8px}
+      .at1201-notice>.at78-control[data-confirm=false] button.at9-link{display:inline-flex;align-items:center;gap:4px;min-inline-size:max-content;white-space:nowrap}
+      .at1201-notice>.at78-control[data-confirm=true]{display:block;margin-top:6px}
       .at9.at93-contract{align-self:stretch;min-width:0;max-width:100%;margin-block:5px;text-align:start;
         --at93-tone:var(--at9-sea);border-inline-start:2px solid color-mix(in srgb,var(--at93-tone) 45%,transparent)}
       .at93-contract[data-attention=true]{--at93-tone:light-dark(#904605,#ffbf84);background:color-mix(in srgb,var(--at93-tone) 6%,transparent)}
@@ -7279,6 +7294,7 @@ window.__ModuleLoader__.load({
           ready&&createPortal(h(React.Fragment,null,
             item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
+            mine&&!item.edited&&!item.deleted&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
             mine&&origin===item&&!item.deleted&&!item.edited&&
               (item.intent||item.scheduler||item.leaderPlan||item.leaderTasks||!!teamRounds37(data).rounds.get(key)?.context93)&&
               h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
@@ -8920,6 +8936,33 @@ window.__ModuleLoader__.load({
           }))
       }
 
+      function evidenceList122({evidence,view,locate}){
+        if(!evidence)return null
+        const {reports,issues,requirements}=evidence
+        const jobs=new Map(view.jobs.map(j=>[j.run,j]))
+        const link=(r,detail)=>{
+          const job=jobs.get(r.run)
+          if(!job||job.member!==r.memberId)return null
+          const m=delivery93(view.index,view.round,job)
+          const label=[job.name||'成员',r.version,detail].filter(Boolean).join(' · ')
+          return m&&m.key===r.source?h('button',{type:'button',className:'at9-link',key:r.run,
+            onClick:()=>locate(m),title:'查看本轮原始交付'},label+' ↗'):span('at9-subtle',label)
+        }
+        const checked=requirements.filter(p=>p.required)
+        const summary=checked.length?'逐项核对 · 已回答 '+checked.filter(r=>r.found).length+' / '+checked.length:'本轮交付依据'
+        return h('details',{className:'at122-evidence'},
+          h('summary',null,summary,issues.length>0&&' · '+issues.length+' 项待核对'),
+          ...issues.map((r,i)=>h('div',{className:'at122-issue',key:i},link(r,r.metric)||r.metric)),
+          ...requirements.map(p=>h('div',{key:p.id,className:'at122-point'},
+            box('at9-row',h('strong',null,p.id),span('at9-fill',p.title),
+              span(p.mismatch||p.required&&p.found===false?'at122-issue':'at9-subtle',
+                p.mismatch?'与交付不符':p.found?'已回答':!p.required?'可选':p.found===false?'未答全':'待核对')),
+            p.condition&&box('at9-subtle',p.condition),
+            !!p.links.length&&box('at9-row',...p.links.map(r=>link(r))))),
+          (reports.length>1||!requirements.length||reports.some(r=>r.state!=='已回报'))&&
+            box('at9-row',...reports.map(r=>link(r,r.state))))
+      }
+
       function TaskContract93({sid,data,item}){
         const [open,toggle]=useState(false),[busy,lock]=useState(false),[error,report]=useState('')
         const view=scope43(sid,data)&&contract93(data,item)
@@ -8981,6 +9024,7 @@ window.__ModuleLoader__.load({
             h('strong',null,heading),span('at93-state',phase),hint&&span('at9-ell',hint)),
           open&&box('at93-body',
             remainingRows97(view,locate,inspect),
+            item.requirementEvidence&&h(evidenceList122,{evidence:item.requirementEvidence,view,locate}),
             reason&&!shown(reason)&&field(attention?'需留意':'进展',reason),
             field('目标',i?.goal),field('范围',i?.scope?.join('、')),
             field('验收条件',i?.acceptance?.join('；')),field('禁止事项',i?.prohibitions?.join('；')),
@@ -9632,6 +9676,38 @@ window.__ModuleLoader__.load({
       },Dock)
       const groupOps={supplement:'补充要求',pause:'暂停后续',continue:'继续执行',stop:'停止执行',
         remaining:'仅继续剩余工作',retry:'单独重试',reassign:'改派',takeover:'负责人接管',rework:'局部返工'}
+      function WorkNotice1201({sid,data,source}){
+        const notice=data.workNotices?.find(n=>n.source===source)
+        const [busy,lock]=useState(false),[error,report]=useState('')
+        if(!notice)return null
+        // A live conditional follow-up has its own receipt, including the active
+        // instruction and the original question. Keep error, choice and work controls.
+        if(!notice.mode&&!notice.failed&&!notice.choices?.length&&notice.anchor){
+          const index=teamRounds37(data),item=index.rounds.get(source)?.prompt
+          if(item?.followup?.anchor===notice.anchor&&item.followup.effective&&
+            !index.feeds.get(source)?.items?.length&&!index.plans.get(source))return null
+        }
+        const act=async(op,anchor)=>{
+          if(busy)return
+          lock(true);report('')
+          try{
+            await api('groupWork',{session:sid,bindingId:data.bindingId,team:data.team,source,
+              op,anchor,version:notice.version,confirmed:true})
+          }catch(e){report(e.message||'操作未确认，请刷新后核对。')}
+          finally{lock(false);refresh(sid,true)}
+        }
+        return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed},
+          h('strong',null,notice.message),
+          notice.failed&&notice.version&&data.canPost&&btn('重新核对并执行',()=>act('retry'),'at9-link',busy),
+          notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
+          notice.mode==='hold'&&!notice.failed&&!notice.choices?.length&&
+            data.workControls?.some(w=>w.anchor===notice.anchor&&w.mode==='hold'&&!w.inFlight&&w.revision===notice.revision)&&
+            h(WorkControls,{sid,data,anchor:notice.anchor,inline:true}),
+          !!notice.choices?.length&&data.canPost&&box('at9-row',
+            ...notice.choices.map(c=>btn(c.title,()=>act('choose',c.anchor),'at9-action',busy)),
+            btn('取消本次指令',()=>act('dismiss'),'at9-link',busy)),
+          error&&box('at9-error',error))
+      }
       function WorkControls({sid,data,anchor,inline=false}){
         const [form,edit]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
         const work=data.workControls?.find(w=>w.anchor===anchor)
@@ -9656,7 +9732,7 @@ window.__ModuleLoader__.load({
         const choice=open.map(run=>data.projects.find(p=>p.run===run)).filter(Boolean)
         if(inline&&stopped)return null
         return h('div',{className:inline?'at78-control':'at26-controls at26-fields','data-confirm':!!form},
-          !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':'本次分工已暂停，执行中的模型请求会先结束'),
+          !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':work.message||'本次分工已暂停，执行中的模型请求会先结束'),
           !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
           !form&&(inline?(held?control('release','play'):control('hold','pause')):box('at9-links',
             (!held&&!stopped||held&&work.released.length>0)&&control('hold','pause'),
@@ -9882,6 +9958,7 @@ window.__ModuleLoader__.load({
         const [value,setValue]=useState(null),[issue,setIssue]=useState(''),[version,reload]=useState(0)
         const [busy,setBusy]=useState(false),[memo,setMemo]=useState('')
         const [extra,updateExtra]=useState(''),[stopping,confirmStop]=useState(false)
+        const controlVersion=data.workControls?.find(c=>c.runs?.includes(p.run))?.version
         useEffect(()=>{
           let disposed=false,timer
           const load=async()=>{
@@ -9898,7 +9975,7 @@ window.__ModuleLoader__.load({
           }
           if(!busy)load()
           return ()=>{disposed=true;clearTimeout(timer)}
-        },[sid,p.thread,p.run,p.status,version,busy])
+        },[sid,p.thread,p.run,p.status,version,busy,controlVersion])
         useEffect(()=>{setMemo('')},[value?.waiting?.slot])
         const d=value?.run===p.run?value:null
         const all=d?.stages||[],assignments=all.filter(n=>n.phase==='执行任务'||n.native)
@@ -9909,7 +9986,7 @@ window.__ModuleLoader__.load({
           if(!waiting||busy||!data.canPost)return
           setBusy(true);setIssue('')
           try{
-            await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo})
+            await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,controlRevision:waiting.controlRevision,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo})
             setMemo('');setValue(null);refresh(sid,true)
           }catch(e){setIssue(e.message)}
           finally{setBusy(false)}
@@ -9936,9 +10013,9 @@ window.__ModuleLoader__.load({
               metrics(n)&&box('at9-subtle',metrics(n)),failureOf(n)&&box('at9-error',failureOf(n)))),
             !stages.length&&box('at9-subtle',statusName(d.status))),
           waiting&&box('at9-approval',
-            h('strong',null,waiting.title),box('at9-plain',waiting.details),
+            h('strong',null,waiting.title),waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),box('at9-plain',waiting.details),
             data.canPost&&box('',h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),
-              box('at9-row',btn('批准',()=>post(true),'at9-primary',busy),btn('拒绝',()=>post(false),'at9-action',busy)))),
+              box('at9-row',btn('批准',()=>post(true),'at9-primary',busy||waiting.controlHeld),btn('拒绝',()=>post(false),'at9-action',busy)))),
           data.group&&!p.receipt&&d?.status==='running'&&data.canPost&&box('at9-approval',
             h('input',{type:'text',value:extra,onChange:e=>updateExtra(e.target.value),maxLength:4000,disabled:busy,
               placeholder:'补充给 '+p.name+' 的要求','aria-label':'补充要求'}),
@@ -11379,7 +11456,17 @@ window.__ModuleLoader__.load({
           const stopped=child?.held==='本次工作已停止'||halted.has(source)
           records.push({...link,child,tasks,question,title,replies,stopped,created:question.time||link.created})
         }
-        const sorted=records.sort((a,b)=>a.created-b.created)
+        // Legacy turns lack an execution marker. Preserve their timestamp order.
+        // A recorded user event always follows the execution it observed and
+        // precedes the next run, even across equal timestamps or clock resets.
+        const times=records.filter(f=>!f.source)
+        const order=f=>{
+          if(!f.source)return 2*f.round
+          const run=f.executionRound??times.findLast(t=>t.created<=f.created)?.round??0
+          return 2*run+1
+        }
+        const sorted=records.sort((a,b)=>order(a)-order(b)||
+          (a.position!=null&&b.position!=null?a.position-b.position:a.created-b.created))
         const timeline=sorted.map((f,i)=>({...f,number:i+1})).reverse().filter(f=>f.tasks)
         if(!current.round)timeline.push({...current,number:0})
         return timeline
@@ -11888,6 +11975,7 @@ window.__ModuleLoader__.load({
             ...roundList(rounds),historyNote))
         const stepAction=(op,extra={})=>act({...action(op),phase:pinned,revision:w.focus?.revision||0,stamp:w.focus?.stamp,...extra})
         const requirements=()=>{
+          const phaseLabel=id=>stages.get(id)?.find(t=>t.phaseTitle)?.phaseTitle||id
           const history=w.requirements
           if(!history)return null
           const source=history.original&&data.group.find(m=>m.key===history.original&&m.mine&&!m.deleted&&!m.edited)
@@ -11898,9 +11986,18 @@ window.__ModuleLoader__.load({
               source?box('at9-plain',source.text):box('at9-plain',w.goal),
               ...history.tasks.map(t=>h('div',{className:'at9-subtle',key:t.id},t.id+' · '+t.task,
                 t.acceptance?.length?' · 验收条件 '+t.acceptance.join('、'):'')),
+              !!history.acceptances?.length&&h('details',null,
+                h('summary',null,'历史验收 · '+history.acceptances.length),
+                ...history.acceptances.map(a=>h('div',{className:'at63-prior',key:a.revision},
+                  h('strong',null,phaseLabel(a.phase)+' · 验收修订 #'+a.revision+' · 计划版本 '+a.planVersion),
+                  box('at9-subtle',format(a.at)+' · 第 '+a.round+' 轮 · '+a.runs.length+' 项分工'),
+                  stages.has(a.phase)&&a.round>0&&btn('查看该轮',()=>showRound(a.phase,a.round),'at9-link'),
+                  ...(a.sources||[]).map((key,i)=>btn('定位依据 '+(i+1),()=>locate43(sid,data,key),'at9-link'))))),
               ...history.changes.map(c=>h('div',{className:'at63-prior',key:c.seq},
-                h('strong',null,'用户变更 #'+c.seq+' · '+c.phase+(c.planVersion?' · 计划版本 '+c.planVersion:'')),
-                box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.join('、')),
+                h('strong',null,'用户变更 #'+c.seq+' · '+phaseLabel(c.phase)+(c.planVersion?' · 计划版本 '+c.planVersion:'')),
+                c.baseRevision&&box('at9-subtle','基于验收 #'+c.baseRevision+' 修改，保留原验收记录'),
+                c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
+                box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
                 box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
                 c.condition&&box('at9-plain','补充验收条件 '+c.condition))),
               history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),
@@ -14278,7 +14375,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.120.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.122.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

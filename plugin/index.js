@@ -1,3 +1,4 @@
+import {observeTeamInput} from './group-input.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeFileSync,renameSync } from 'node:fs'
@@ -115,6 +116,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       const workspace=flow.windows?.bindingForThread(d.id)
       const traced=workspace?evidence(db,flow.live.decorate(d)):null
       const result=flow.live.decorate(flow.native.decorate(flow.collab.decorate(traced?{...traced,stages:traced.stageHistory}:d)))
+      if(result.waiting)result.waiting={...result.waiting,...flow.approvalControl(d.run)}
       if(flow.windows)flow.windows.decorate(result)
       if(result.window?.code&&result.window.session===p.session)
         result.verifications=flow.windows.source.verify.history(d.id)
@@ -209,7 +211,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       flow.collab.rework(p);return {}
     case 'intervene': flow.intervene(field(p.id,50),p.text);return {}
     case 'resume': flow.resume(field(p.id,50));return {}
-    case 'approve': flow.approve(field(p.id,50),p.run,p.slot,p.yes===true,p.note);return {}
+    case 'approve': flow.approve(field(p.id,50),p.run,p.slot,p.yes===true,p.note,'Web',p.controlRevision);return {}
     case 'memo': {
       const d=db.detail(field(p.id,50))
       memo(db,d.id,field(p.text,12000,true));return {}
@@ -339,9 +341,7 @@ export function apply(ctx) {
       })
     }
     if(event.type==='user/message'&&event.data?.source?.kind==='user'){
-      try{team.group.workflow.focus.observe(session,event.data)}
-      catch{ctx.logger?.warn?.('未能记录计划步骤，请在调用链核对当前轮次。')}
-      team.group.followups.observe(session,event.data)
+      observeTeamInput(team.group,session,event.data,ctx.logger)
       try{sampleRequest(team,session,event.data)}catch{ctx.logger?.warn?.('项目复盘未记录本次请求版本')}
     }
     // DSH can immediately claim another queued turn without ever going idle.

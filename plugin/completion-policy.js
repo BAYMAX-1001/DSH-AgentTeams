@@ -1,4 +1,4 @@
-import {documentCandidate,documentCheck,isDocument} from './delivery-check.js'
+import {documentCandidate,documentCheck,isDocument,requestedEndpoints,countEndpoints} from './delivery-check.js'
 
 // Guard obvious sensitive instructions before sharing anything with a new
 // member. Tool restrictions apply independently of this conservative check.
@@ -81,8 +81,17 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
   if(requests.some(m=>m.edited||m.deleted||!m.text||m.text.length>4000||waiting(m)||risky(actions(m.text))))
     return hold('要求中有人工确认、受限操作或尚未解决的事项。')
   const outputs=originals||[...documentFiles(answer),...live.flatMap(p=>documentFiles(byRun.get(p.run)?.reply))]
-  documents=documentCheck(requests.filter(m=>m===prompt||m.followup?.kind!=='question').map(m=>m.text),outputs)
+  const requiredTexts=requests.filter(m=>m===prompt||m.followup?.kind!=='question').map(m=>m.text)
+  documents=documentCheck(requiredTexts,outputs)
   if(documents?.missing.length)return hold(documents.reason)
+  if(!outputs.length){
+    const needed=Math.max(0,...requiredTexts.map(requestedEndpoints))
+    if(needed){
+      const found=countEndpoints([answer?.text,...live.map(p=>byRun.get(p.run)?.reply?.text)].join('\n'))
+      if(found<needed)return hold(found?'本次仅核对到 '+found+' / '+needed+' 个独立接口，请补齐方法和路由。':
+        '未能核实接口数量，请查看原文中的请求方法和路由。')
+    }
+  }
   if(kind==='unknown')return hold('需核对原要求和交付范围。')
   if(prompt.leaderTasks?.items.some(i=>!['done','cancelled'].includes(i.state))||
     prompt.leaderPlan&&!prompt.leaderPlan.accepted)return hold('还有未完成的步骤或待核对的依据。')

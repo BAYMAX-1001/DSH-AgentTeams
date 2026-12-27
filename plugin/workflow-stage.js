@@ -7,14 +7,28 @@ const phase=t=>t.phase||t.stageId||t.id
 const stale='需求、步骤或分工已经变化，请重新核对。'
 // Include all participants of a multi-member phase and follow actual DAG edges,
 // not the order in which the cards happen to appear on screen.
-export function affectedPhases(tasks,id){
-  const affected=new Set([id])
-  const byNode=new Map(tasks.map(t=>[t.id,phase(t)]))
-  for(let n=affected.size;n<=tasks.length;n++){
-    for(const t of tasks)if(t.after.some(parent=>affected.has(byNode.get(parent))))affected.add(phase(t))
-    if(n===affected.size)break
+export function affectedPhases(tasks,id,...prior){
+  // Traverse the union, including paths that use one old and one new edge.
+  // A removed edge cannot silently clear a requirement on an existing output.
+  const edges=new Map()
+  const connect=(from,to)=>{
+    if(!edges.has(from))edges.set(from,new Set())
+    edges.get(from).add(to)
   }
-  return [...affected].map(key=>{
+  const current=new Map(tasks.map(t=>[t.id,phase(t)]))
+  for(const graph of [...prior,tasks]){
+    const ids=new Map(graph.map(t=>[t.id,phase(t)]))
+    for(const t of graph){
+      for(const parent of t.after)if(ids.has(parent))connect(ids.get(parent),phase(t))
+      if(current.has(t.id)){
+        connect(phase(t),current.get(t.id))
+        connect(current.get(t.id),phase(t))
+      }
+    }
+  }
+  const affected=new Set([id])
+  for(const key of affected)for(const next of edges.get(key)||[])affected.add(next)
+  return [...affected].filter(key=>tasks.some(t=>phase(t)===key)).map(key=>{
     const members=tasks.filter(t=>phase(t)===key)
     const t=members[0]
     return {id:key,name:t.phaseTitle||t.task,nodes:members.map(t=>t.id),started:members.some(t=>t.run)}
@@ -72,6 +86,9 @@ export class WorkflowStage{
       workflow TEXT,phase TEXT,seq INTEGER,at INTEGER,detail TEXT,PRIMARY KEY(workflow,seq));
       CREATE TABLE IF NOT EXISTS group_stage_review(
       workflow TEXT,phase TEXT,stamp TEXT,PRIMARY KEY(workflow,phase));
+      CREATE TABLE IF NOT EXISTS group_stage_signoffs(
+      workflow TEXT,phase TEXT,revision INTEGER,at INTEGER,planVersion INTEGER,stamp TEXT,refs TEXT,
+      PRIMARY KEY(workflow,revision));
       CREATE TABLE IF NOT EXISTS group_stage_actions(
       workflow TEXT NOT NULL,seq INTEGER NOT NULL,run TEXT NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,
       evidence TEXT,proof TEXT,note TEXT UNIQUE,PRIMARY KEY(workflow,seq,run,kind));
@@ -91,29 +108,38 @@ export class WorkflowStage{
       group=session?.snapshotEvents?this.flow.group.timeline(sid,this.db.snapshot(team),session.snapshotEvents(),[]):[]
     }
     const inputs=new Map(group.filter(m=>m.mine&&!m.deleted&&!m.edited).map(m=>[m.key,m]))
-    const links=new Map(this.db.all('SELECT source,proposal FROM group_workflow_turns JOIN group_step_questions '+
-      'USING(session,binding,team,workflow,phase,source) WHERE workflow=?',w.id).map(r=>[r.source,r.proposal]))
+    const links=new Map(this.db.all('SELECT source,coalesce(receipt,proposal) receipt FROM group_workflow_turns LEFT JOIN group_step_questions '+
+      'USING(session,binding,team,workflow,phase,source) WHERE workflow=?',w.id).map(r=>[r.source,r.receipt]))
     return rows.filter(c=>{
       if(!c.sourceKey)return true
       const m=inputs.get(c.sourceKey)
-      if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m))return false
-      c.note='用户已纳入本步的要求（原话）'+m.text
+      if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m,c.sourceRevision))return false
+      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+m.text
       return true
     })
   }
+  scope(w,id){
+    const base=this.db.get('SELECT revision,planVersion FROM group_stage_signoffs WHERE workflow=? AND phase=? ORDER BY revision DESC LIMIT 1',w.id,id)
+    const impact=affectedPhases(w.tasks,id,this.flow.revisions.previous(w,base?.planVersion))
+    return {base,impact}
+  }
   changes(w,id,group){
-    return this.entries(w,group)
-      .flatMap(({seq,at,phase:from,...detail})=>{
-        if(!w.tasks.some(t=>phase(t)===from)||!affectedPhases(w.tasks,from).some(a=>a.id===id))return []
-        return [{seq,at,from,...detail}]
-      })
+    const prior=new Map()
+    const graph=version=>{
+      if(!prior.has(version))prior.set(version,this.flow.revisions.previous(w,version))
+      return prior.get(version)
+    }
+    return this.entries(w,group).flatMap(({seq,at,phase:from,...detail})=>{
+      const impact=affectedPhases(w.tasks,from,graph(detail.baseVersion),graph(detail.planVersion)).map(a=>a.id)
+      return impact.includes(id)?[{seq,at,from,...detail,impact}]:[]
+    })
   }
   // A note applies through actual dependency edges. Preserve the run keys
   // present when it was recorded so a later assignment isn't called stale.
   impact(w,changes){
     if(!changes.length)return []
     const byPhase=new Map()
-    for(const c of changes)for(const row of affectedPhases(w.tasks,c.from))byPhase.set(row.id,c)
+    for(const c of changes)for(const id of c.impact)byPhase.set(id,c)
     const actions=new Map()
     for(const row of this.db.all(`SELECT a.seq,a.run,a.kind,a.at,a.evidence,a.proof,n.status FROM group_stage_actions a
       LEFT JOIN group_notes n ON n.id=a.note AND n.run=a.run WHERE a.workflow=? ORDER BY a.rowid`,w.id)){
@@ -151,12 +177,23 @@ export class WorkflowStage{
     const advice=this.db.all('SELECT version,at,feedback,summary,applied FROM group_plan_advice WHERE workflow=? ORDER BY rowid DESC LIMIT 8',w.id)
     const changes=this.entries(w,group).reverse()
     if(!advice.length&&!changes.length&&!w.focus)return
+    const acceptances=this.db.all('SELECT phase,revision,at,planVersion,stamp,refs FROM group_stage_signoffs WHERE workflow=? ORDER BY revision DESC',w.id)
+      .map(({refs,...item})=>({...item,...JSON.parse(refs)}))
     const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
     const base=this.db.get(`SELECT version,nodes FROM group_workflow_frames WHERE workflow=?
       AND json_extract(nodes,'$[0].pending')=0 ORDER BY version LIMIT 1`,w.id)
     const tasks=(base?JSON.parse(base.nodes):w.tasks).filter(t=>!t.pending)
       .map(({id,task,acceptance})=>({id,task,acceptance}))
-    return {original:original?.key,version:base?.version||w.version,tasks,changes,advice}
+    const version=Math.min(base?.version||w.version,acceptances.at(-1)?.planVersion||w.version)
+    return {original:original?.key,version,tasks,changes,advice,acceptances}
+  }
+  // Keep immutable version and run references only. Old records can be
+  // inspected after rollback but are never consulted as a live approval.
+  sign(w,focus,plan,view){
+    const tasks=plan.tasks.filter(t=>phase(t)===focus.phase)
+    const refs={round:tasks[0].phaseRound,runs:tasks.map(t=>t.run),sources:view.keys}
+    this.db.sql('INSERT INTO group_stage_signoffs VALUES(?,?,?,?,?,?,?)',w.id,focus.phase,focus.revision+1,
+      Date.now(),w.version,view.stamp,JSON.stringify(refs))
   }
   // A keep/adjust decision concerns one delivered version. It never creates
   // a quality verdict or a phase sign-off, and it cannot dispatch work.
@@ -211,9 +248,7 @@ export class WorkflowStage{
       sid,binding,team,anchor,w.id,focus.phase))return
     const changes=this.changes(w,focus.phase)
     if(!changes.length)return
-    const impacted=new Set()
-    for(const from of new Set(changes.map(c=>c.from)))
-      for(const it of affectedPhases(w.tasks,from))impacted.add(it.id)
+    const impacted=new Set(changes.flatMap(c=>c.impact))
     const work=w.tasks.filter(t=>impacted.has(phase(t))&&!t.supersededBy)
     return {phase:focus.phase,total:changes.length,
       recent:changes.slice(-4).map(({seq,from,note,deliverable,condition})=>({seq,from,note,deliverable,condition})),
@@ -262,16 +297,19 @@ export class WorkflowStage{
     const previous=this.db.get('SELECT stamp FROM group_stage_review WHERE workflow=? AND phase=?',w.id,focus.phase)
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }
-  record(w,focus,p,view,sourceKey){
+  record(w,focus,p,view,sourceKey,sourceKind='question'){
     const note=field(p.note,600).trim(),deliverable=field(p.deliverable||'',180,true).trim()
     const condition=field(p.condition||'',300,true).trim()
     need(note&&focus.following&&!w.draft.length&&!view.held,'请先填写变更原因，并确认本步骤正在跟进。')
     const seq=this.db.get('SELECT coalesce(max(seq),0)+1 n FROM group_stage_changes WHERE workflow=?',w.id).n
     need(seq<=64,'本计划已记录 64 次变更，请整理后新建计划。')
-    const impact=affectedPhases(view.tasks,focus.phase).map(t=>t.id)
+    const {base,impact:affected}=this.scope(view,focus.phase)
+    const impact=affected.map(t=>t.id)
     const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)
     this.db.sql('INSERT INTO group_stage_changes VALUES(?,?,?,?,?)',w.id,focus.phase,seq,Date.now(),
-      JSON.stringify({...sourceKey?{sourceKey}:{note},deliverable,condition,impact,assigned,source:'user',planVersion:w.version}))
+      JSON.stringify({...sourceKey?{sourceKey,sourceKind,sourceRevision:focus.revision}:{note},
+        deliverable,condition,impact,assigned,source:'user',planVersion:w.version,
+        ...base&&{baseRevision:base.revision,baseVersion:base.planVersion}}))
     this.invalidate(w)
   }
   prompt(w,id){

@@ -144,7 +144,8 @@ export const mock=http.createServer(async(req,res)=>{
   // the reviewer receives the report and both return to the same leader.
   const read=m=>typeof m.content==='string'?m.content:(m.content||[]).map(part=>part.text||'').join('\n')
   const hold116=process.argv.includes('--hold116')
-  const ix62=input.messages.findLastIndex(m=>m.role==='user'&&(hold116&&/别直接改|直接修复/.test(read(m))||/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m))))
+  const pause1201=process.argv.includes('--pause1201')
+  const ix62=input.messages.findLastIndex(m=>m.role==='user'&&(pause1201&&/暂停整个任务|继续执行/.test(read(m))||hold116&&/别直接改|直接修复/.test(read(m))||/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m))))
   let invoke62
   if(ix62>=0){
     const text=read(input.messages[ix62]),called=input.messages.slice(ix62+1).some(m=>m.role==='tool')
@@ -158,8 +159,9 @@ export const mock=http.createServer(async(req,res)=>{
       else if((hold116||text.includes('历史订单也受影响吗'))&&run){
         if(!called)invoke62=['group_review',{decisions:[{run,action:'accept',reason:'已复现分页漏导并查明根因。'}]}]
         reply41=hold116?'HOLD116 订单只读取了第一页，未修改。':'FOUND62 历史订单也受影响，已提交修复。'
-      }else reply41='MISSING62'
-    }else if(hold116&&text.includes('别直接改'))reply41='WAIT116 等你确认。'
+      }else reply41=pause1201?'RETURN1201 订单只读取了第一页。':'MISSING62'
+    }else if(pause1201&&/暂停整个任务|继续执行/.test(text))reply41=text.includes('暂停整个任务')?'PAUSED1201':'CONTINUE1201'
+    else if(hold116&&text.includes('别直接改'))reply41='WAIT116 等你确认。'
     else if(hold116&&text.includes('直接修复')||text.includes('历史订单也受影响吗'))reply41='ADDED62 已登记，等待排查。'
     else{
       if(!called)invoke62=['group_mention',{tasks:[{member:'报告作者',task:'LOOKUP62 查明漏导原因'}]}]

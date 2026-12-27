@@ -22,6 +22,23 @@ export class WorkflowTurns{
     // by reclassifying text against a later revision of the plan.
     if(!this.db.all('PRAGMA table_info(group_step_questions)').some(c=>c.name==='proposal'))
       this.db.db.exec('ALTER TABLE group_step_questions ADD COLUMN proposal TEXT')
+    for(const table of ['group_step_questions','group_workflow_turns']){
+      const names=new Set(this.db.all('PRAGMA table_info('+table+')').map(c=>c.name))
+      if(!names.has('executionRound'))this.db.db.exec('ALTER TABLE '+table+' ADD COLUMN executionRound INTEGER')
+      if(!names.has('position'))this.db.db.exec('ALTER TABLE '+table+' ADD COLUMN position INTEGER')
+      if(table==='group_workflow_turns'&&!names.has('receipt'))this.db.db.exec('ALTER TABLE group_workflow_turns ADD COLUMN receipt TEXT')
+    }
+  }
+  // Pin the execution round when the user speaks. The wall clock may be
+  // shared by several turns or move backwards while the plan is running.
+  observe(w,focus,source,kind,message,position){
+    const {session,binding,team,id}=w
+    const at=[session,binding,team,source,id,focus.phase]
+    const round=this.flow.revisions.rounds(w,this.flow.runs(id)).number({phase:focus.phase})
+    const receipt=['proposal','change'].includes(kind)?this.flow.focus.proposal(w,focus.phase,message,focus.revision):null
+    if(kind==='proposal'||kind==='discussion')
+      this.db.sql('INSERT INTO group_step_questions VALUES(?,?,?,?,?,?,?,?,?)',...at,receipt,round,position)
+    else this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?,?,?,?)',...at,round,position,receipt)
   }
   resolve(sid,binding,team,plans,messages){
     const rows=this.db.all('SELECT * FROM group_workflow_turns WHERE session=? AND binding=? AND team=?',sid,binding,team)
@@ -30,19 +47,26 @@ export class WorkflowTurns{
       if(!manual.has(q.source))manual.set(q.source,{...q,discussion:true})
     }
     const ids=new Map(plans.map(w=>[w.id,w]))
+    const focus=this.db.get('SELECT workflow,phase,revision FROM group_workflow_focus WHERE session=? AND binding=? AND team=? AND following=1',
+      sid,binding,team)
     const links=new Map()
     for(const m of messages){
       if(!human(m))continue
       const stored=manual.get(m.key),w=ids.get(stored?.workflow),id=stored?.phase
       if(!w||w.anchor===m.key||!valid(w,id))continue
       if(stored.discussion&&m.edited)continue
-      const proposal=stored.proposal&&this.flow.focus.proposal(w,id,m)===stored.proposal
-      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...stored.discussion&&{discussion:true},...proposal&&{proposal:true}})
+      const proposal=stored.proposal&&focus?.workflow===w.id&&focus.phase===id&&
+        this.flow.focus.proposal(w,id,m,focus.revision)===stored.proposal
+      const {position,executionRound}=stored
+      links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...position!=null&&{position,executionRound},
+        ...stored.discussion&&{discussion:true},...proposal&&{proposal:true}})
     }
     return links
   }
   update(w,p,session,snap){
-    need(this.flow.focus.get(w)?.notice!=='已归档','计划已归档，请查看历史轮次。')
+    const focus=this.flow.focus.get(w)
+    need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')
+    need(p.revision==null||p.revision===(focus?.revision||0),stale)
     const source=field(p.source,180),id=field(p.phase,32)
     need(p.confirmed===true&&valid(w,id)&&w.anchor!==source,stale)
     const messages=this.flow.group.timeline(w.session,snap,session.snapshotEvents())
@@ -54,6 +78,7 @@ export class WorkflowTurns{
     if(remove)need(old?.workflow===w.id&&old.phase===id,stale)
     else{
       need(!old,'这条会话已归入其他步骤，请先从原步骤移出。')
+      need(!this.flow.focus.commandNotice(w.session,w.binding,w.team,source)&&!this.flow.focus.otherTask(w,source),stale)
       const owners=new Map(plans.map(row=>[row.id,row.anchor])),seen=new Set([source])
       for(let cursor=w.anchor;cursor;cursor=owners.get(links.get(cursor)?.workflow)){
         need(!seen.has(cursor),'不能把上级计划归入自己的下级步骤。')
@@ -62,8 +87,9 @@ export class WorkflowTurns{
     }
     this.db.sql('DELETE FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',w.session,w.binding,w.team,source)
     if(!old?.discussion)this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=? AND phase=?",w.id,id)
-    this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?) ON CONFLICT(session,binding,team,source) DO UPDATE SET '+
-      'workflow=excluded.workflow,phase=excluded.phase',w.session,w.binding,w.team,source,remove?null:w.id,remove?null:id)
+    this.db.sql('INSERT INTO group_workflow_turns(session,binding,team,source,workflow,phase) VALUES(?,?,?,?,?,?) '+
+      'ON CONFLICT(session,binding,team,source) DO UPDATE SET workflow=excluded.workflow,phase=excluded.phase,'+
+      'receipt=NULL,executionRound=NULL,position=NULL',w.session,w.binding,w.team,source,remove?null:w.id,remove?null:id)
     return {id:w.id,version:w.version}
   }
   decorate(data){
