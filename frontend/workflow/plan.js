@@ -25,13 +25,14 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const otherFocus=plans.find(plan=>plan.id!==w?.id&&followingStep(plan))
   const conflict=otherFocus&&'请先暂停其他计划的归入，再跟进本计划。'
   const people=data.members.filter(a=>a.enabled)
+  const memberLimit=16
   const who=id=>id?data.members.find(a=>a.id===id)?.name||'原成员':'空闲成员领取'
   const claim=(label,fn,secondary=false,disabled=false)=>btn(label,fn,secondary?'at9-link':'at9-action',pending||disabled)
   const input=(label,value,change,maxLength=100)=>h('input',{'aria-label':label,placeholder:label,maxLength,value,
     disabled:pending,onChange:e=>change(e.target.value)})
   const area=(label,value,change,maxLength,rows=3)=>h('textarea',{'aria-label':label,placeholder:label,maxLength,rows,
     value,disabled:pending,onChange:e=>change(e.target.value)})
-  const tick=(label,on,change)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending,onChange:e=>change(e.target.checked)}),label)
+  const tick=(label,on,change,disabled=false)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending||disabled,onChange:e=>change(e.target.checked)}),label)
   const clear=()=>{edit(null);confirm(null);report('');highlight(null);review(null);tell(null);choose(null);expand(false);peekExecution(false)}
   useEffect(()=>{
     if(!focus||!w||focus!==w.id)return
@@ -205,6 +206,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const ids=t.members
     const options=[['','待办池 · 空闲成员领取'],['$group','多人协作 · 并行交付'],...people.map(a=>[a.id,a.name+' · '+a.model])]
     const toggle=(id,on)=>{
+      if(on&&(ids.length>=memberLimit||ids.includes(id)))return
       const next=on?[...ids,id]:ids.filter(x=>x!==id)
       update(t,{members:next,duties:next.map(x=>t.duties?.[ids.indexOf(x)]||'')})
     }
@@ -212,14 +214,16 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       if(member==='$group')update(t,{member:'',members:t.member?[t.member]:[],duties:t.member?['']:[]})
       else update(t,{member,members:undefined,duties:undefined})
     },t.id+' 执行成员'),ids&&box('at26-fields at65-assign',
-      box('at9-subtle','选择至少两人。每人独立交付，全部通过验收后再进入下游。'),
+      box('at9-subtle','每步可选 2 至 '+memberLimit+' 人。每人独立交付，全部通过验收后再进入下游。'),
       ...people.map(m=>{
         const i=ids.indexOf(m.id)
         return h('div',{key:m.id,className:'at65-person'},
-          tick(m.name,i>=0,on=>toggle(m.id,on)),
+          tick(m.name,i>=0,on=>toggle(m.id,on),i<0&&ids.length>=memberLimit),
           i>=0&&area(t.id+' · '+m.name+' 的个人分工（可选）',t.duties?.[i]||'',value=>
             update(t,{duties:ids.map((_,j)=>j===i?value:t.duties?.[j]||'')}),2000,2))
       }),
+      ids.length>=memberLimit&&box(ids.length>memberLimit?'at9-error':'at9-subtle',
+        ids.length>memberLimit?'超出单步人数上限，请取消部分勾选。':'已达到单步人数上限，可取消勾选后换人。'),
       ids.some(id=>!people.some(m=>m.id===id))&&box('at9-error','原协作成员不可用，请重新选择。',
         claim('清除成员',()=>update(t,{members:[],duties:[]}),true)),
       ids.length>1&&box('at9-subtle','已选 '+ids.length+' 人。建议分别说明负责的文件和范围，避免重复写入。')))
@@ -230,7 +234,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   const editor=()=>{
     const all=[...form.prior.filter(t=>!t.stageId||t.id===t.stageId),...form.tasks]
     const used=form.prior.length+form.tasks.reduce((count,t)=>count+(t.members?.length||1),0)
-    const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
+    const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.length>memberLimit||t.members.some(id=>!people.some(m=>m.id===id))))
     const stale=form.id&&!plans.some(x=>x.id===form.id&&x.version===form.version)
     return box('at26-fields',h('strong',null,form.prior.length?'追加待确认步骤':'编辑计划草案'),
       form.prior.length?box('at9-plain',form.goal):area('本次总目标',form.goal,goal=>change({goal}),2000,2),

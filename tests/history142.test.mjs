@@ -92,6 +92,26 @@ test('huge histories open exact records without unbounded native loads and never
   assert.deepEqual(f.loads(),[9500])
 })
 
+test('large native jumps restore full layout before landing, on cancellation and on missing rows',async()=>{
+  for(const mode of ['land','cancel','missing']){
+    const f=history(1000),attrs=new Set()
+    f.host.setAttribute=key=>attrs.add(key)
+    f.host.removeAttribute=key=>attrs.delete(key)
+    const stop=f.choose(1)
+    assert.ok(attrs.has('data-at142-loading'))
+    if(mode==='cancel')stop()
+    if(mode==='land')f.row(1)
+    await f.complete(0)
+    if(mode==='missing')for(let i=0;i<12;i++){
+      for(const [k,timer] of f.timers)if(timer.ms===55){f.timers.delete(k);timer.fn();break}
+    }
+    assert.equal(attrs.size,0,mode)
+    assert.deepEqual(f.scrolled,mode==='land'?['u:1']:[])
+    if(mode==='land')assert.equal(f.samples[0].fallback,false)
+    if(mode==='missing')assert.equal(f.samples[0].fallback,true)
+  }
+})
+
 test('142 identical and covered requests share one host read and only the latest selection scrolls',async()=>{
   const f=history()
   f.view().folds.set('u:0',true)

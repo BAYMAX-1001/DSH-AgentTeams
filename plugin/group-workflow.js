@@ -891,14 +891,29 @@ export class GroupWorkflow{
         if(prior.get(node.id)!==reason)db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
       }
       const focus=this.focus.get(w)
+      // Busy is only a scheduling hint. A changed input must still surface
+      // its review action even if its consumer is waiting for an occupied seat.
+      // Share this read-only check within this synchronous pass, never at launch.
+      let inputsClear
+      const clearToWait=()=>{
+        if(progress.blocked||this.hold(w)||this.focus.requirements.pending(w))return false
+        const done=new Map(current.filter(r=>r.status==='done').map(r=>[r.run,r]))
+        return !this.materials.evaluate(w,current,done).some(x=>!x.kept)
+      }
       let busy=this.busy(sid)
       for(const {node} of waiting.sort((a,b)=>b.rank-a.rank||Number(!!b.node.member)-Number(!!a.node.member))){
         if(room.closing||room.flow.closing)return
         if(!focus&&!node.replay){
           const missing=node.after.find(id=>!byNode.has(id)||byNode.get(id).status==='running')
           if(missing){wait(node,'等待前置步骤 '+missing);continue}
-          if(!node.after.length&&busy.full){wait(node,'等待并行名额');continue}
-          if(!node.after.length&&node.member&&busy.members.has(node.member)){wait(node,'等待指定成员空闲');continue}
+          const reason=busy.full?'等待并行名额':node.member&&busy.members.has(node.member)?'等待指定成员空闲':''
+          if(reason){
+            if(!node.after.length){wait(node,reason);continue}
+            if(node.after.every(id=>byNode.get(id)?.status==='done')){
+              try{inputsClear??=clearToWait()}catch{inputsClear=false}
+              if(inputsClear){wait(node,reason);continue}
+            }
+          }
         }
         let launch
         try{launch=db.tx(()=>this.claim(w.id,node.id,catalog))}

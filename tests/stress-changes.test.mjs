@@ -183,3 +183,51 @@ test('material matching · same-length titles, distinct duties, criteria, pinned
     assert.throws(()=>relevant(pins,identical),/明确/)
   }
 })
+
+const changePressure=Number(process.env.CHANGE_PRESSURE||12)
+assert.ok(Number.isInteger(changePressure)&&changePressure>0&&changePressure<=4096)
+test('separate range owners in either order, preserve the selected owner on short replies',()=>{
+  const verbs=['导出','查询','统计']
+  for(let n=1;n<=changePressure;n++)for(const v of verbs)for(const other of verbs){
+    if(v===other)continue
+    const {apply,items,intent}=ledger()
+    apply('订单'+v+'范围改成最近'+n+'天。')
+    apply('就7天吧。')
+    assert.match(items()[0][1],new RegExp(v+'范围为7天'))
+    apply('订单'+other+'范围改为最近'+(n+1)+'天。')
+    assert.equal(intent('就15天吧。').decision,true)
+    apply('订单'+v+'范围改为最近'+(n+2)+'天。')
+    assert.deepEqual(items(),[['R2','订单'+other+'范围改为最近'+(n+1)+'天',3],
+      ['R1','订单'+v+'范围改为最近'+(n+2)+'天',4]])
+  }
+})
+test('audience changes replace only the named restriction, preserve exclusions and additive grants',()=>{
+  for(let n=1;n<=changePressure;n++)for(const phrase of ['改成仅财务可见','只允许财务查看','调整为只有财务能看']){
+    const {apply,items}=ledger()
+    const field='支付渠道'+n
+    apply('新增'+field+'列，仅管理员可见，退款单不展示这一列。')
+    apply('新增退款金额列，仅管理员可见。')
+    apply(field+'列'+phrase+'。')
+    const updated=items().find(([id])=>id==='R1')[1]
+    assert.match(updated,/财务.*退款单不展示/)
+    assert.doesNotMatch(updated,/管理员/)
+    assert.deepEqual(items().find(([id])=>id==='R2'),['R2','新增退款金额列，仅管理员可见',2])
+    apply('撤销上一条。')
+    assert.deepEqual(items().find(([id])=>id==='R1'),['R1','新增'+field+'列，仅管理员可见，退款单不展示这一列',4])
+  }
+})
+test('undo follows revision order, stays bound when source disappears, never drops a different field',()=>{
+  for(let n=1;n<=changePressure;n++){
+    const {apply,changes,items,intent}=ledger()
+    apply(duration(90))
+    apply('订单号保留前导零，同时加一列支付渠道。')
+    assert.equal(intent('撤销上一条。').decision,true)
+    apply('导出范围改为最近'+(n+100)+'天。')
+    apply('撤销上一条。')
+    assert.deepEqual(items().map(([id])=>id),['R2','R3','R1'])
+    assert.match(items().at(-1)[1],/90天/)
+    changes.splice(2,1)
+    assert.deepEqual(items().map(([id])=>id),['R1','R2','R3'])
+    assert.equal(items()[0][2],1)
+  }
+})

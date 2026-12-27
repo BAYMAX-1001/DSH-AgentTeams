@@ -16,6 +16,10 @@ function order(raw){
 const pointer=/^(?:它|这一?列|那一?列|这项|那项|这个(?:字段|要求)?|那个(?:字段|要求)?|该字段|该列|此列|此字段|刚才那条|上一条|上一个要求)$/u
 const period=/(?:最近|近|过去)?\s*(?:\d+|[一二三四五六七八九十百两]+)\s*(?:天|日|周|个?月|年|小时)/gu
 const windowPrefix=/^(?:只(?:能)?|仅(?:限|可)?)?(?:(?:订单|数据|记录|报表|文件)?(?:导出|输出|查询|统计))?(?:(?:时间|日期)?范围|时间|日期|周期)?(?:只能|仅可|只|仅|限制为|限制在)?(?:导出|输出|查询|统计)?(?:从|由|为|调整为|调整到|缩短到|改为|改成|换成|改到|改用|改回|只要|改)?$/u
+// Keep the subject separate from a change verb ("渠道列改成仅财务可见").
+// Explicit replacement and additive access use different operations.
+const fieldAudience=/^(.{1,40}?)(?:改成|改为|调整为|变更为|设为|设置为)?((?:只有|仅限|仅|只)(?:允许|对|供|让|给)?([\p{L}\d、_-]{1,50}?)(?:可见|能看|能查看|可以查看|查看))$/u
+const audience=/(只有|仅限|仅|只)(允许|对|供|让|给)?([\p{L}\d、_-]{1,50}?)(可见|能看|能查看|可以查看|查看)/u
 const access=/^(?:(?:只(?:有|允许|限)?|仅(?:限|允许)?)(?:对|让|供|给)?(.{1,18}?)(?:才能|能|可以|可|允许|有权)(?:查?看|访问|见|使用)(.*)|(.{1,24}?)(?:仅|只)(?:对|允许|让|给|供)?(.{1,18}?)(?:可见|能看|可以查看))$/u
 const exception=/^(?:(?:但(?:是)?|其中|除非|对|对于)?(?:.{1,24}?)(?:不(?:再|得|可|能|要)?(?:显示|展示|可见|查看|看见|导出|包含|适用|计入)|隐藏|不可见|除外|例外)(?:这(?:一?列|个字段|项)|此列|该列|它)?|(?:仅限|只限|只适用|仅适用|不适用|例外|验收(?:标准|要求|条件)[：:为]|以.{1,32}为准|别把.{0,18}零.{0,6}(?:吃掉|去掉|删掉)).*)$/u
 const cancelPrefix=/^(?:撤销|撤回|取消|砍掉|去掉|删掉|删去|删除|移除|不用再?加|不要再?加|别加)(?:刚才|之前|上一条)?(?:说的|提的|的)?(.+?)了?$/u
@@ -47,18 +51,21 @@ export function requirementAction(raw){
   const first=body.split(/[，,。；;！!\n（(]/u,1)[0]
   const tail=body.slice(first.length)
   const short=shortWindow.exec(first)||dayCount.exec(first)
-  if(short)return {kind:'range',range:short[1]+(short[2]||'天'),explicit:false,tail}
+  const scope=first.match(/导出|输出|查询|统计/u)?.[0]
+  if(short)return {kind:'range',scope,range:short[1]+(short[2]||'天'),explicit:false,tail}
   const more=alsoVisible.exec(first)
   if(more)return {kind:'limit',role:true,additional:more[1],tail}
   const ranges=[...first.matchAll(period)]
   if(ranges.length&&windowPrefix.test(first.slice(0,ranges[0].index).trim())){
     const range=ranges.at(-1)[0].trim()
-    const explicit=/(?:范围|导出|查询|统计|时间|日期|周期)/u.test(first)
+    const explicit=!!scope||/(?:范围|时间|日期|周期)/u.test(first)
     if(explicit||ranges.length>1||/^(?:从|由|改为|改成|改用|改到|调整为|换成|改回)/u.test(first))
-      return {kind:'range',range,explicit,tail,from:ranges.length>1}
+      return {kind:'range',scope,range,explicit,tail,from:ranges.length>1}
   }
+  const restricted=!/^(?:只|仅|新增|增加|添加|加一列)/u.test(first)&&fieldAudience.exec(first)
+  if(restricted)return {kind:'limit',name:clean(restricted[1]),role:true,audience:restricted[2],tail}
   const policy=access.exec(first)
-  if(policy)return {kind:'limit',name:clean(policy[2]||policy[3]||''),role:true}
+  if(policy)return {kind:'limit',name:clean(policy[2]||policy[3]||''),role:true,audience:first.match(audience)?.[0],tail}
   if(exception.test(first)&&!/(?:列|字段)(?:隐藏|不再显示)$/u.test(first))return {kind:'limit'}
   if(/^(?:不用|不要|不必|无需|不再|不)改名(?:了|吧)?$/u.test(first))return {kind:'cancel',rename:true}
   const cancel=cancelPrefix.exec(first)||cancelSuffix.exec(first)
@@ -99,10 +106,20 @@ export function itemTargets(action,items){
     const same=items.filter(item=>item.id==='R'+action.order)
     return same.length?same:items.filter(item=>item.id.includes('.')&&item.index===action.order)
   }
-  if(action.last)return items.slice(-1)
+  // Stable R numbers denote identity, not edit order. Let the existing
+  // chooser disambiguate a last turn that amended several items.
+  if(action.last){
+    const latest=items.reduce((version,item)=>Math.max(version,item.version),0)
+    return items.filter(item=>item.version===latest)
+  }
   if(action.pointer)return items.filter(isField)
   if(action.rename)return items.filter(item=>item.action.kind==='rename')
-  if(action.kind==='range')return items.filter(item=>item.action.kind==='range')
+  if(action.kind==='range'){
+    const ranges=items.filter(item=>item.action.kind==='range')
+    if(!action.scope)return ranges
+    const exact=ranges.filter(item=>item.action.scope===action.scope)
+    return exact.length?exact:ranges.filter(item=>!item.action.scope)
+  }
   if(action.kind==='limit'&&!action.name)return items.filter(isField)
   if(!action.name)return []
   const matched=items.filter(({action:a})=>[a.name,a.value].includes(action.name))
@@ -121,7 +138,8 @@ function revisedText(text,action,prior){
   const old=prior?.action
   if(action.kind==='range'){
     // Never include an obsolete “from” value in the execution input.
-    if(action.from||!action.explicit)return '导出范围为'+action.range+action.tail
+    if(action.from||!action.explicit||!action.scope&&old?.scope)
+      return (action.scope||old?.scope||'导出')+'范围为'+action.range+action.tail
   }
   if(!prior)return text
   if(action.kind==='rename'){
@@ -135,10 +153,11 @@ function revisedText(text,action,prior){
     if(action.additional){
       // A business field's readers are a requirement, not a tool grant.
       // Preserve all unrelated constraints when widening a named audience.
-      const audience=/(仅|只)(对|允许)?([\p{L}\d、_-]{1,50}?)(可见|能看|可以查看)/u
       if(audience.test(prior.text))return prior.text.replace(audience,(_,prefix,prep,roles,verb)=>
         prefix+(prep||'')+roles+(roles.split('、').includes(action.additional)?'':'、'+action.additional)+verb)
     }
+    if(action.audience&&audience.test(prior.text))
+      return prior.text.replace(audience,()=>action.audience)+action.tail
     if(old.kind==='limit')return text
     return prior.text+'，'+text
   }
@@ -163,7 +182,10 @@ export function bindItems(parts,current,last,selected){
     if(same||prior&&!repeat&&(action.kind==='keep'||revisedText(text,action,prior)===prior.text))op='duplicate'
     else if(prior&&action.kind==='cancel')op='revoke'
     else if(prior&&action.kind!=='other')op=action.kind==='limit'?'extend':'replace'
-    operations.push({id,op})
+    // Pin undo to a revision. If its source becomes unavailable the
+    // command must never revoke another revision with the same stable id.
+    const undo=op==='revoke'&&action.last&&prior.version
+    operations.push(undo?{id,op:'undo',version:undo}:{id,op})
     if(op==='duplicate')continue
     if(prior)items.splice(items.indexOf(prior),1)
     if(op==='revoke')continue
@@ -186,8 +208,15 @@ export function effectiveChanges(changes,decorate=false){
     const parts=[]
     for(const [i,source] of row.items.entries()){
       const index=i+1
-      const {id,op}=operations?.[i]||{id:'R'+row.seq+'.'+index,op:'add'}
-      const prior=active.get(id)
+      const operation=operations?.[i]||{id:'R'+row.seq+'.'+index,op:'add'}
+      const {id}=operation,prior=active.get(id)
+      let {op}=operation
+      let restored
+      if(op==='undo'){
+        if(prior?.version!==operation.version)continue
+        restored=prior.previous
+        op=restored?'replace':'revoke'
+      }
       const duplicate=op==='duplicate'&&prior
       const state=duplicate?'duplicate':op==='revoke'?'revoke':'current'
       const version=duplicate?prior.version:row.seq
@@ -196,8 +225,9 @@ export function effectiveChanges(changes,decorate=false){
       if(duplicate)continue
       if(prior&&decorate)Object.assign(prior.source,{state:op==='revoke'?'revoked':'replaced',supersededBy:row.seq})
       const action=requirementAction(source.text)
-      if(op!=='revoke')item.text=revisedText(source.text,action,prior)
+      if(op!=='revoke')item.text=restored?.text??revisedText(source.text,action,prior)
       const entry={id,item,source,version,op,text:item.text,action:item.text===source.text?action:requirementAction(item.text)}
+      if(prior&&prior.op!=='revoke')entry.previous=prior
       active.set(id,entry)
       parts.push(entry)
     }

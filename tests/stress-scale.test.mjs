@@ -103,6 +103,9 @@ for(const n of sizes)for(const shape of ['join','chain',...Array.from({length:gr
     const ms=performance.now()-start
     assert.equal(peak,shape==='chain'?1:3)
     assert.equal(done.size,n)
+    // No failed prerequisites or approvals here. Each successful launch
+    // should be the only transactional claim even under concurrent wakes.
+    assert.equal(count,n,'unnecessary transactional claims on '+shape)
     assert.equal(flow.read(draft.id).state,'done')
     assert.equal(f.calls.length,n)
     const view=flow.list('main',f.team).find(w=>w.id===draft.id)

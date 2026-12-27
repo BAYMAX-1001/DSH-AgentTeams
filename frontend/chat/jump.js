@@ -221,7 +221,14 @@ function jump43(host,sid,data,jump){
   // @commands may have no hostSeq. Read older pages only while advancing.
   let firstSeen,waiting=0,filtered=!!jump.filter&&jump.filter===view?.only,paged=false,started,loadMs=0,restoring=jump.restoring
   const now=jumpNow142
+  // Only while DSH is prepending a large native page, let the browser
+  // skip off-screen layout. Restore full layout before verifying the target.
+  let skipping=false
+  const restoreLayout=()=>{
+    if(skipping){host.removeAttribute('data-at142-loading');skipping=false}
+  }
   const sample=fallback=>{
+    restoreLayout()
     jump.pending=false
     jump.measured?.({fallback,paged,loadMs:loadMs+(started==null?0:now()-started),restoreMs:restoring==null?0:now()-restoring})
   }
@@ -273,6 +280,10 @@ function jump43(host,sid,data,jump){
       loading(live)
       paged=true
       started??=now()
+      if(through&&index.rounds.size>=400&&first-seq>1500&&host.setAttribute){
+        host.setAttribute('data-at142-loading','')
+        skipping=true
+      }
       const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
       read={session,pending,first,through:through?seq:null,deadline}
       historyReads142.set(view,read)
@@ -381,6 +392,11 @@ function jump43(host,sid,data,jump){
       frame=requestAnimationFrame(find)
       return
     }
+    if(skipping){
+      restoreLayout()
+      focus=findMessage75(host,key,jump.original)
+      if(!focus){fail(live,{key});return}
+    }
     position()
     if(paged)verifyPage(flowPort75(host))
     else landed(live)
@@ -390,7 +406,7 @@ function jump43(host,sid,data,jump){
     const live=current()
     if(live&&jump.pending)loading(live)
   },Math.max(0,300-(now()-jump.start)))
-  return ()=>{stopped=true;unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+  return ()=>{stopped=true;restoreLayout();unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
 }
 // Host rows have no one-to-one correspondence to questions. In
 // particular, steering can share a turn, and a notice can open a new

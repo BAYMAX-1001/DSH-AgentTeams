@@ -2489,6 +2489,7 @@ window.__ModuleLoader__.load({
       .at43c-progress>.at18-tools{margin-inline-start:auto}
       .at43c-ref,.at43c-follow{font-size:12px;white-space:nowrap}
       [data-at43c-focus]{outline:2px solid light-dark(#22836e,#64d8bf);outline-offset:3px;border-radius:8px;background:color-mix(in srgb,#27b294 8%,transparent)}
+      [data-at142-loading] [data-chat-flow-kind]{content-visibility:auto;contain-intrinsic-block-size:auto 80px}
       [data-at43c-skip],[data-at43c-process],[data-at58-merged]{display:none!important}
       .at58-turn .at58-state{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;font-size:15px;line-height:1.6;
         margin-block:6px;color:light-dark(#142f30,#eefdfa)}
@@ -7658,11 +7659,32 @@ window.__ModuleLoader__.load({
           return ()=>{live=false}
         },[sid])
         useStyles(group===sid)
+        const key=(mine?'u:':'a:')+messageId
+        const timeline=data?.projects&&data.members&&data.group?teamRounds37(data):null
+        const index=group===sid&&scope43(sid,data)?timeline:null
+        const item=timeline?timeline.messages.get(key):data?.group?.find(m=>m.key===key)
+        const origin=index?.owners.get(key)?.prompt
+        const showFeed=!index||index.feeds.has(key)||index.plans.has(key)||item?.followup||index.rounds.get(key)?.dispatch58
+        // Avoid a second React commit and a portal (including its delegated event
+        // listeners) per ordinary historical row. Any later edit, attachment,
+        // notice, assignment or menu interaction opts that slot back into the full path.
+        const lazy=item&&index&&!item.edited&&!item.deleted&&!item.run&&!item.pin&&!item.emoji&&!item.solved&&
+          data.group.length>=500&&opened!==key
+        const own=mine&&item&&!item.edited&&!item.deleted
+        const notice=own&&requirementNotices(sid,data,item)
+        const contract=own&&origin===item&&!!(item.intent||item.scheduler||item.leaderPlan||item.leaderTasks||index.rounds.get(key)?.context93)
+        const action=!mine&&item&&questionAction(sid,data,item,origin)
+        const summary=!mine&&item?.originKey&&!item.deleted&&summaryByKey142(data.reviewRows,item.originKey)
+        const simple=!!(lazy&&!item.formerLeader&&(mine?!showFeed&&!contract&&!data.workNotices?.length&&!notice:
+          !item.deliveries?.length&&!action&&!summary))
         onLayout(()=>{
           if(group!==sid||!slot.current)return
           const container=slot.current.closest('[data-chat-flow-kind]')
           if(!container||container.closest('[data-conversation-content]')?.dataset.conversationSession!==sid)return
-          setRow(container)
+          if(!simple)setRow(container)
+        },[sid,group,messageId,simple])
+        onLayout(()=>{
+          if(group!==sid||slot.current?.closest('[data-conversation-content]')?.dataset.conversationSession!==sid)return
           // An action slot may mount before the host has committed the turn.
           const st=streamFor(sid)
           // A historical slot isn't a new send. Keep normal polling, but don't
@@ -7678,9 +7700,7 @@ window.__ModuleLoader__.load({
             if(streams.get(sid)===st)refresh(sid,true)
           },125)
         },[sid,group,messageId])
-        const key=(mine?'u:':'a:')+messageId
-        const item=data?.projects&&data.members&&data.group?teamRounds37(data).messages.get(key):data?.group?.find(m=>m.key===key)
-        const ready=group===sid&&row?.isConnected&&row.closest('[data-conversation-content]')?.dataset.conversationSession===sid&&!!item&&data.sessionId===sid
+        const ready=simple||group===sid&&row?.isConnected&&row.closest('[data-conversation-content]')?.dataset.conversationSession===sid&&!!item&&data.sessionId===sid
         onLayout(()=>{
           if(!ready||mine||!item.formerLeader||!row.dataset.chatTurn)return
           const sender={id:item.agent,name:item.name,isLeader:true,avatar:data.members.find(a=>a.id===item.agent)?.avatar}
@@ -7708,32 +7728,23 @@ window.__ModuleLoader__.load({
           return ()=>target.removeAttribute('data-at18-hidden')
         },[row,key,ready,item?.version])
         if(group!==sid)return null
-        const index=ready&&scope43(sid,data)?teamRounds37(data):null
-        const origin=index?.owners.get(key)?.prompt
-        const showFeed=!index||index.feeds.has(key)||index.plans.has(key)||item.followup||index.rounds.get(key)?.dispatch58
-        // Plain historical messages need only an accessible trigger until the
-        // first click. Mount the full editor, menu and positioning effects then.
-        const lazy=ready&&index&&!item.edited&&!item.deleted&&!item.run&&!item.pin&&!item.emoji&&!item.solved&&
-          data.group.length>=500&&opened!==key
         return h('span',{ref:slot,className:'at9 at18-native','data-group-message':key},
-          !mine&&origin&&!origin.deleted&&!item.deleted&&!item.replyTo&&h('button',{type:'button',className:'at9-link at43c-ref',
+          ready&&!mine&&origin&&!origin.deleted&&!item.deleted&&!item.replyTo&&h('button',{type:'button',className:'at9-link at43c-ref',
             title:roundExcerpt37(origin.text),onClick:()=>locate43(sid,data,origin.key)},'定位原问题'),
           ready&&!item.edited&&!item.deleted&&(lazy?h('span',{className:'at9 at18-tools'},
             h('button',{type:'button',className:'at18-more',title:'更多操作','aria-label':(item.mine?'我':item.name)+' 的消息操作',
               'aria-haspopup':'menu','aria-expanded':false,onClick:()=>open(key)},'•••')):
             h(GroupMenu,{sid,data,item,native:true,initialMenu:opened===key})),
-          ready&&createPortal(h(React.Fragment,null,
+          ready&&!simple&&createPortal(h(React.Fragment,null,
             item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
-            mine&&!item.edited&&!item.deleted&&requirementNotices(sid,data,item),
-            mine&&!item.edited&&!item.deleted&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
-            mine&&origin===item&&!item.deleted&&!item.edited&&
-              (item.intent||item.scheduler||item.leaderPlan||item.leaderTasks||!!teamRounds37(data).rounds.get(key)?.context93)&&
-              h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
+            notice,
+            own&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
+            contract&&h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
             mine?showFeed&&h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
               h(DeliveryFiles,{sid,data,item,row}),
-              questionAction(sid,data,item,origin),
-              data.reviewRows&&!item.deleted&&item.originKey&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))
+              action,
+              summary&&box('at9',h(ExecutionSummary59,{sid,data,anchor:item.originKey,answer:key})))),row))
       }
       for(const [role,mine] of [['user',true],['assistant',false]]){
         const name='conversation.chat.'+role+'-actions'
@@ -8681,7 +8692,14 @@ window.__ModuleLoader__.load({
         // @commands may have no hostSeq. Read older pages only while advancing.
         let firstSeen,waiting=0,filtered=!!jump.filter&&jump.filter===view?.only,paged=false,started,loadMs=0,restoring=jump.restoring
         const now=jumpNow142
+        // Only while DSH is prepending a large native page, let the browser
+        // skip off-screen layout. Restore full layout before verifying the target.
+        let skipping=false
+        const restoreLayout=()=>{
+          if(skipping){host.removeAttribute('data-at142-loading');skipping=false}
+        }
         const sample=fallback=>{
+          restoreLayout()
           jump.pending=false
           jump.measured?.({fallback,paged,loadMs:loadMs+(started==null?0:now()-started),restoreMs:restoring==null?0:now()-restoring})
         }
@@ -8733,6 +8751,10 @@ window.__ModuleLoader__.load({
             loading(live)
             paged=true
             started??=now()
+            if(through&&index.rounds.size>=400&&first-seq>1500&&host.setAttribute){
+              host.setAttribute('data-at142-loading','')
+              skipping=true
+            }
             const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
             read={session,pending,first,through:through?seq:null,deadline}
             historyReads142.set(view,read)
@@ -8841,6 +8863,11 @@ window.__ModuleLoader__.load({
             frame=requestAnimationFrame(find)
             return
           }
+          if(skipping){
+            restoreLayout()
+            focus=findMessage75(host,key,jump.original)
+            if(!focus){fail(live,{key});return}
+          }
           position()
           if(paged)verifyPage(flowPort75(host))
           else landed(live)
@@ -8850,7 +8877,7 @@ window.__ModuleLoader__.load({
           const live=current()
           if(live&&jump.pending)loading(live)
         },Math.max(0,300-(now()-jump.start)))
-        return ()=>{stopped=true;unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+        return ()=>{stopped=true;restoreLayout();unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
       }
       // Host rows have no one-to-one correspondence to questions. In
       // particular, steering can share a turn, and a notice can open a new
@@ -12246,13 +12273,14 @@ window.__ModuleLoader__.load({
         const otherFocus=plans.find(plan=>plan.id!==w?.id&&followingStep(plan))
         const conflict=otherFocus&&'请先暂停其他计划的归入，再跟进本计划。'
         const people=data.members.filter(a=>a.enabled)
+        const memberLimit=16
         const who=id=>id?data.members.find(a=>a.id===id)?.name||'原成员':'空闲成员领取'
         const claim=(label,fn,secondary=false,disabled=false)=>btn(label,fn,secondary?'at9-link':'at9-action',pending||disabled)
         const input=(label,value,change,maxLength=100)=>h('input',{'aria-label':label,placeholder:label,maxLength,value,
           disabled:pending,onChange:e=>change(e.target.value)})
         const area=(label,value,change,maxLength,rows=3)=>h('textarea',{'aria-label':label,placeholder:label,maxLength,rows,
           value,disabled:pending,onChange:e=>change(e.target.value)})
-        const tick=(label,on,change)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending,onChange:e=>change(e.target.checked)}),label)
+        const tick=(label,on,change,disabled=false)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending||disabled,onChange:e=>change(e.target.checked)}),label)
         const clear=()=>{edit(null);confirm(null);report('');highlight(null);review(null);tell(null);choose(null);expand(false);peekExecution(false)}
         useEffect(()=>{
           if(!focus||!w||focus!==w.id)return
@@ -12426,6 +12454,7 @@ window.__ModuleLoader__.load({
           const ids=t.members
           const options=[['','待办池 · 空闲成员领取'],['$group','多人协作 · 并行交付'],...people.map(a=>[a.id,a.name+' · '+a.model])]
           const toggle=(id,on)=>{
+            if(on&&(ids.length>=memberLimit||ids.includes(id)))return
             const next=on?[...ids,id]:ids.filter(x=>x!==id)
             update(t,{members:next,duties:next.map(x=>t.duties?.[ids.indexOf(x)]||'')})
           }
@@ -12433,14 +12462,16 @@ window.__ModuleLoader__.load({
             if(member==='$group')update(t,{member:'',members:t.member?[t.member]:[],duties:t.member?['']:[]})
             else update(t,{member,members:undefined,duties:undefined})
           },t.id+' 执行成员'),ids&&box('at26-fields at65-assign',
-            box('at9-subtle','选择至少两人。每人独立交付，全部通过验收后再进入下游。'),
+            box('at9-subtle','每步可选 2 至 '+memberLimit+' 人。每人独立交付，全部通过验收后再进入下游。'),
             ...people.map(m=>{
               const i=ids.indexOf(m.id)
               return h('div',{key:m.id,className:'at65-person'},
-                tick(m.name,i>=0,on=>toggle(m.id,on)),
+                tick(m.name,i>=0,on=>toggle(m.id,on),i<0&&ids.length>=memberLimit),
                 i>=0&&area(t.id+' · '+m.name+' 的个人分工（可选）',t.duties?.[i]||'',value=>
                   update(t,{duties:ids.map((_,j)=>j===i?value:t.duties?.[j]||'')}),2000,2))
             }),
+            ids.length>=memberLimit&&box(ids.length>memberLimit?'at9-error':'at9-subtle',
+              ids.length>memberLimit?'超出单步人数上限，请取消部分勾选。':'已达到单步人数上限，可取消勾选后换人。'),
             ids.some(id=>!people.some(m=>m.id===id))&&box('at9-error','原协作成员不可用，请重新选择。',
               claim('清除成员',()=>update(t,{members:[],duties:[]}),true)),
             ids.length>1&&box('at9-subtle','已选 '+ids.length+' 人。建议分别说明负责的文件和范围，避免重复写入。')))
@@ -12451,7 +12482,7 @@ window.__ModuleLoader__.load({
         const editor=()=>{
           const all=[...form.prior.filter(t=>!t.stageId||t.id===t.stageId),...form.tasks]
           const used=form.prior.length+form.tasks.reduce((count,t)=>count+(t.members?.length||1),0)
-          const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.some(id=>!people.some(m=>m.id===id))))
+          const invalid=used>planCapacity||form.tasks.some(t=>t.members&&(t.members.length<2||t.members.length>memberLimit||t.members.some(id=>!people.some(m=>m.id===id))))
           const stale=form.id&&!plans.some(x=>x.id===form.id&&x.version===form.version)
           return box('at26-fields',h('strong',null,form.prior.length?'追加待确认步骤':'编辑计划草案'),
             form.prior.length?box('at9-plain',form.goal):area('本次总目标',form.goal,goal=>change({goal}),2000,2),
@@ -15226,7 +15257,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.2',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.3',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

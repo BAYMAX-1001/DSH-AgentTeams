@@ -25,6 +25,7 @@
 .at43c-progress>.at18-tools{margin-inline-start:auto}
 .at43c-ref,.at43c-follow{font-size:12px;white-space:nowrap}
 [data-at43c-focus]{outline:2px solid light-dark(#22836e,#64d8bf);outline-offset:3px;border-radius:8px;background:color-mix(in srgb,#27b294 8%,transparent)}
+[data-at142-loading] [data-chat-flow-kind]{content-visibility:auto;contain-intrinsic-block-size:auto 80px}
 [data-at43c-skip],[data-at43c-process],[data-at58-merged]{display:none!important}
 .at58-turn .at58-state{display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;font-size:15px;line-height:1.6;
   margin-block:6px;color:light-dark(#142f30,#eefdfa)}
