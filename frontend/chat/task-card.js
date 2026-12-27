@@ -99,7 +99,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
       visible&&!activity&&(report?.text||monitor?.detail)
     const update=live&&(!step||!achieved||report?.blocker)&&(report?.text?'上次汇报 '+when(report.time)+' · '+roundExcerpt37(report.text):
       !receipts&&last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
-    const label=p.receipt?.label||p.execution?.label||statusName(p.status)
+    const label=p.execution?.label||p.receipt?.label||statusName(p.status)
     const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
     const rows=trails.get(p.run)||[]
     const showMail=p.execution?.task!==null&&!round.prompt.deleted
@@ -201,15 +201,22 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
   const {anchor}=round
   const current=new Set(w.tasks.filter(t=>!t.supersededBy).map(t=>t.run).filter(Boolean))
   const projects=round.projects.filter(p=>current.has(p.run)&&p.workflow===w.id)
-  const problem=w.tasks.some(t=>!t.supersededBy&&workflowState(t)[0]==='error')
+  const problem=w.tasks.some(t=>!t.supersededBy&&workflowState(t)[0]==='error')||
+    projects.some(p=>p.receipt?.state==='unconfirmed')
+  const active=projects.filter(p=>['queued','running','recovering'].includes(p.status))
   const status=projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
-    w.focus?.ready&&!w.focus.accepted?'待验收':w.state==='done'?'已完成':
+    w.focus?.following&&w.turns?.some(t=>t.decision&&t.phase===w.focus.phase)?'变更待确认':
+    w.focus?.notice==='已归档'?'已归档':
+    w.focus?.ready&&!w.focus.accepted?'待验收':
+    w.focus?.following&&w.focus.ready?(w.state==='done'&&!w.focus.returning&&!w.focus.next?.length?'待归档':'待推进'):
+    w.state==='done'?'已完成':active.every(p=>p.status==='queued'||p.execution?.waiting)?'等待中':
+    active.every(p=>p.status==='recovering')?'正在恢复':
     '执行中')
   const index=teamRounds37(data)
   const finals=round.answers58?.filter(m=>m.replyTo===anchor&&!m.deleted&&index.owners.get(m.key)===round)||[]
   return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at43c-anchor':anchor,
     'aria-label':'本次分步计划'},
-    h('div',{className:'at78-card at86-card','data-active':status!=='已完成'},
+    h('div',{className:'at78-card at86-card','data-active':!['已完成','已归档'].includes(status)},
       box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
         span('at9-role',status)),
       h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display})),

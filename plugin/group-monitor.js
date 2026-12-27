@@ -98,7 +98,8 @@ export class GroupMonitor{
     try{this.log.stream(this.active.get(agent?.session),frame)}catch{}
   }
   observe(session,event){
-    if(this.stop.signal.aborted||session?.header?.origin!=='side'||count(event?.seq)===null)return
+    if(this.stop.signal.aborted||session?.header?.origin!=='side'||count(event?.seq)===null||
+      session.header.id&&session.header.id!==session.id)return
     try{
       const id=session.id,parent=session.header.parentSession
       if(event.type==='compaction/summary'){
@@ -109,7 +110,11 @@ export class GroupMonitor{
       }
       if(event.type==='user/message'&&event.data?.source?.rpcId){
         const request=event.data.source.rpcId
-        const row=this.db.get(`SELECT d.run FROM group_deliveries d
+        // A replayed acknowledgement must not rewind the observed sequence,
+        // discard a live stream cursor or replace the current waiting phase.
+        const current=this.active.get(session)
+        if(current&&(current.request===request||event.seq<=current.seq))return
+        const row=this.db.get(`SELECT d.run,r.thread FROM group_deliveries d
           JOIN team_session_runs r ON r.run=d.run AND r.session=? AND r.kind IN ('mention','group')
           JOIN links l ON l.thread=r.thread AND l.agent=r.member AND l.session=d.branch
           JOIN stages s ON s.run=d.run AND s.agent=r.member AND s.request=d.request AND s.state='running'
@@ -120,7 +125,7 @@ export class GroupMonitor{
           // The committed input on the bound branch is the first real receipt.
           this.group.control?.received(row.run,request,session,event)
           const previous=this.db.get('SELECT seq,data FROM group_samples WHERE run=? AND request=?',row.run,request)
-          this.active.set(session,{run:row.run,request,seq:previous?.seq??event.seq,
+          this.active.set(session,{run:row.run,thread:row.thread,request,seq:previous?.seq??event.seq,
             sample:previous?JSON.parse(previous.data):{scheduled:0,started:0,pending:null}})
           if(!previous)this.log.event(this.active.get(session),event.type,Date.now())
         }
@@ -132,9 +137,14 @@ export class GroupMonitor{
       if(event.type==='turn/end')this.active.delete(session)
       if(event.type!=='user/message')this.log.event(active,event.type,Date.now())
       if(!update(active.sample,event))return
-      this.db.sql(`INSERT INTO group_samples VALUES(?,?,?,?) ON CONFLICT(run,request) DO UPDATE
+      // A disconnected driver may still emit a late retry or model response.
+      // Only the live request may change the persisted sample for this run.
+      this.db.sql(`INSERT INTO group_samples SELECT ?,?,?,? WHERE EXISTS(
+          SELECT 1 FROM stages s JOIN threads t ON t.run=s.run AND t.id=?
+          WHERE s.run=? AND s.request=? AND s.state='running' AND t.status='running')
+        ON CONFLICT(run,request) DO UPDATE
         SET seq=excluded.seq,data=excluded.data WHERE excluded.seq>group_samples.seq`,
-        active.run,active.request,event.seq,JSON.stringify(active.sample))
+        active.run,active.request,event.seq,JSON.stringify(active.sample),active.thread,active.run,active.request)
     }catch{
       // A missing optional measurement must never break host event publication.
       this.active.delete(session)
@@ -233,6 +243,11 @@ export class GroupMonitor{
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
       attachLog(p.execution,p.progress?.at(-1))
       const phase=phases.get(p.run),activity=p.execution.monitor?.activity
+      if(p.status==='running'&&!['paused','stopping','replaced'].includes(r.state)){
+        const wait=pending?.phase==='waiting'||!pending&&children.length?label:
+          !r.accepted?'等待接单':activity?.phase==='等待模型'?'等待模型响应':null
+        if(wait)Object.assign(p.execution,{waiting:true,label:wait})
+      }
       if(activity&&phase&&phase.workflow===p.workflow&&phase.node===p.node){
         activity.stage='计划第 '+phase.position+' / '+phase.total+' 步'+(phase.title?' · '+phase.title:'')
       }

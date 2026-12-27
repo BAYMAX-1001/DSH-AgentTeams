@@ -240,7 +240,7 @@ export class GroupReview{
       if(result.actions.includes('accept')&&result.actions.length===2&&checks.length)
         result.decisionHint='请核对已交付内容。满足原要求时用 accept 收尾，禁止转派或自动启动后续操作。只有确需用户决定才用 ask。'
       if(!result.decisionHint&&result.actions.includes('accept')&&informational(payload.request))
-        result.decisionHint='普通问答或文稿完成后直接给出成果。已有充分依据时用 accept 收尾，无需询问是否满意、是否再写一版。确实缺少用户决定时才用 ask。'
+        result.decisionHint='普通问答、结果查询或文稿完成后直接给出成果，无需询问是否满意。逐项保留统计口径、原始来源和未验证的结论。仅有推测时说明原因待验证，不要重复执行。答复有依据时用 accept 收尾，确实需要用户决定时才用 ask。'
       if(spec?.round)result.round=spec.round
       if(spec?.reviewOf)result.reviewOf=spec.reviewOf
       if(checks.length)result.checks=checks

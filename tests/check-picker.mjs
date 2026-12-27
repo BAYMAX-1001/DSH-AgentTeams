@@ -30,7 +30,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/标准模式|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/标准模式|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -55,7 +55,11 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     const second=first==='工作组'?'界面测试组':'工作组'
     const edit58="document.querySelector('[data-composer-card] [contenteditable=true]')"
     if(process.argv.includes('--conversation58')){
+      // Chrome may still be replacing the initial editor when the workspace
+      // picker appears. Type only after a real click has focused that editor.
       await click(edit58)
+      if(!await read(edit58+'?.contains(document.activeElement)'))await click(edit58)
+      await until(edit58+'?.contains(document.activeElement)')
       await send('Input.insertText',{text:'切换后仍保留的一句需求'})
       await until(edit58+"?.innerText.includes('切换后仍保留的一句需求')")
       await read(`(()=>{
@@ -283,7 +287,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const {checkProgress97}=await import('./check-progress97.mjs')
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
-        return checkProgress97({api,send,click,read,until,session:to,child,target:a,button})
+        return checkProgress97({api,send,click,read,until,session:to,child,target:a,lead,button})
       }
       if(process.argv.includes('--navigation97')){
         const {checkNavigation97}=await import('./check-navigation97.mjs')
@@ -640,7 +644,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
         const merged="document.querySelectorAll('[data-at58-anchor]')"
         await until(merged+".length===1")
         const live=merged+"[0]?.querySelector('.at61-progress')"
-        await until(live+"?.innerText.includes('正在处理')")
+        // A held provider request must advertise the actual wait, not generic execution.
+        await until(live+"?.innerText.includes('等待模型响应')")
         const member=merged+"[0].querySelector('.at78-person')"
         await until(member+"?.clientWidth>0")
         if(process.argv.includes('--worker-live')){
@@ -684,7 +689,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await click(log+".querySelector('.at55-technical>summary')")
           await until(log+".querySelector('.at55-technical[open] .at55-history')?.clientHeight>0")
           await panelView('calls')
-          await until("document.querySelector('.at19-live-list .at65-action')?.innerText.includes('等待模型响应')")
+          const waitingNode="document.querySelector('.at19-live-list .at50-node[data-tone=wait][data-call-run]')"
+          await until(waitingNode+"?.querySelector('.at50-id')?.innerText.includes('等待模型响应')")
+          await until(waitingNode+"?.querySelector('.at65-action')?.innerText.includes('比对订单导出规则')")
           finishFirst41()
           const settled107=await waitFor('SUMMARY41-A')
           if(estimate110){
@@ -731,6 +738,10 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
                 await until(baseline+"?.innerText.includes('同类任务基线')")
                 await click(baseline+".querySelector('summary')")
                 await until(baseline+"?.innerText.includes('同文重复委派')")
+                const table=baseline+".querySelector('[aria-label=同类任务按实际参与成员对比]')"
+                await until(table+"?.clientWidth>0")
+                assert.equal(await read(table+".querySelectorAll('tbody tr').length"),7)
+                assert.ok(await read(baseline+".innerText.includes('可比样本不足')"))
                 assert.ok(!await read(baseline+".innerText.includes('可比路径中最高')"))
                 await snapshot('baseline134',baseline)
               }

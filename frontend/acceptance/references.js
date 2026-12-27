@@ -86,23 +86,30 @@ function requiredEvidence129(sid,data,items,current=[],jump,assignment){
     const member=data.members?.find(a=>a.id===task?.member)
     if(!member||item.status==='unavailable'||item.status==='ambiguous')return null
     const step=task.phaseTitle||task.phase||task.stageId
-    return box('at9-subtle',[step&&'步骤 '+step,'要求 '+member.name+' 阅读',item.status==='read'&&'已核实 '+member.name+' 完整读取'].filter(Boolean).join(' · '))
+    return box('at9-subtle',[step&&'步骤 '+step,'要求 '+member.name+' 阅读',item.status==='read'&&'已核实 '+member.name+' 完整读取',
+      task.duty||task.task].filter(Boolean).join(' · '))
   }
-  const status={unread:'未读取',partial:'仅部分读取',read:'已完整读取',changed:'版本已变化',ambiguous:'同名待确认',unavailable:'已失效'}
+  const status={unread:'未读取',partial:'仅部分读取',read:'已完整读取',changed:'版本已变化',ambiguous:'同名待确认',unavailable:'已失效',unverified:'来源未核实'}
   const labels={matched:'已匹配表头',missing:'未找到该列',linked:'有对应记录',unknown:'待核实'}
+  const basis=item=>{
+    if(item.status==='changed')return box('at9-subtle','需按新版重新核对。')
+    if(item.files?.length)return box('at9-subtle','交付中引用此版本的文件 · '+item.files.map(f=>f.name+' 第 '+f.ordinal+' 版').join('、'))
+    if(item.cited)return box('at9-subtle','交付答复已引用此版本。')
+    if(!item.points?.some(p=>p.status==='matched'||p.status==='linked'))return box('at9-subtle','成果依据未核实。')
+  }
   return h('div',{className:'at26-fields','data-required-evidence':''},
     h('strong',null,'必读资料 · 已分配 '+items.length+' 份 · 完整读取 '+items.filter(x=>x.status==='read').length+' 份'),
-    box('at9-subtle','落实依据仅核对可见摘录中的表头与条款编号。同轮工具回执不能证明测试通过或要求已全部落实。'),
+    box('at9-subtle','按交付答复中的引用标记关联资料版本。文件名、表头、条款与工具回执可供核对，无法证明测试通过或要求已全部落实。'),
     ...items.map((item,i)=>h('div',{key:i,className:'at63-prior'},
       box('at9-row',h('strong',{className:'at9-fill'},[item.node,item.name,item.version,item.current&&'→ '+item.current].filter(Boolean).join(' · ')),
         span('at9-subtle',status[item.status]),
         item.reference&&current.some(x=>x.id===item.reference)&&btn('定位资料',()=>jump(item.reference),'at9-link'),
         item.source&&btn('查看交付',()=>locate43(sid,data,item.source,true),'at9-link')),
       reader(item),
-      item.points?.length?item.points.map((p,j)=>h('div',{key:j,className:['missing','unknown'].includes(p.status)?'at9-error':'at9-plain'},
+      basis(item),
+      item.points?.map((p,j)=>h('div',{key:j,className:['missing','unknown'].includes(p.status)?'at9-error':'at9-plain'},
         [p.kind==='column'?'列「'+p.label+'」':p.label,labels[p.status],p.file&&p.file+' 第 '+p.ordinal+' 版',
-          p.testAt&&'测试回执 '+format(p.testAt),p.changeAt&&'变更回执 '+format(p.changeAt)].filter(Boolean).join(' · '))):
-        box('at9-subtle',item.status==='changed'?'需按新版重新核对。':'暂无可核对的落实依据。'))))
+          p.testAt&&'测试回执 '+format(p.testAt),p.changeAt&&'变更回执 '+format(p.changeAt)].filter(Boolean).join(' · '))))))
 }
 // Both endpoints must still belong to the current, visible reference list.
 // A title match is a clue only, never an incoming or outgoing dependency.

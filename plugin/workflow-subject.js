@@ -1,6 +1,6 @@
 // Match the object being changed, never the proposed replacement. A new
 // value can name an item in a completely different project.
-const prefix=/^(?:另外|顺便|请你?|帮我|麻烦你?|先|现在|再|把|将|之前的|原来的|原有的|现有的|当前的|这一?步|本步|(?:这个|该|当前)(?:步骤|阶段)|本阶段)+/u
+const prefix=/^(?:第[一二三四五六七八九十\d]+[条项][：:]\s*|另外|同时|并且|顺便|请你?|帮我|麻烦你?|先|现在|再|把|将|之前的|原来的|原有的|现有的|当前的|本次|这次|这一?步|本步骤?|(?:这个|该|当前)(?:步骤|阶段)|本阶段)+/u
 const column=/(?:的?(?:这一?列|这项|这个字段|字段|列名|一列)|的名字|的名称|的?表头)$/u
 const clean=value=>value.trim().replace(/^[“「『‘"'`]|[”」』’"'`]$/gu,'').trim()
 const name=value=>clean(value.trim().replace(prefix,'').replace(column,''))
@@ -12,6 +12,11 @@ const rename=/^(.{1,80}?)(?:(?:替换|更换|换|改名|重命名|更名|改)(?:
 const hide=/(?:隐藏(?:掉|起来)?|不再显示|不要显示)(?:吧)?$/u
 const remove=/(?:去掉|移除|删掉|删了|删去|删除|拿掉|去除|不要了|不用了|不需要了)(?:吧)?$/u
 const otherEdit=/^(?:修改|调整|更新|改一下|改掉|删除|去掉|删掉|移除|拿掉|去除|(?:不要|不再|别)(?:导出|显示|展示|列出|包含|保留)|隐藏掉?)(?:一下)?/u
+// A constraint edits the scope or representation of an existing output.
+// Match its subject before the verb. Identifiers after it are new values.
+const constraint=/^(.*?)(?:需要|应该|必须|务必|要|须)?(?:挪到|放在|放到|移到|排在|调整到|改用|增加限制|脱敏|去重|去掉重复行|分批|保留前导零|以.{1,16}格式(?:导出|输出|显示)|(?:只能|仅可|只要|仅限|只)(?:导出|输出|保留|显示))/u
+const constraintSubject=raw=>constraint.exec(raw.trim().replace(prefix,''))?.[1]
+export const constrainsOutput=raw=>constraintSubject(raw)!==undefined
 
 // Derive values from the still-visible excerpt instead of
 // saving a second copy of a field name or changing an old sign-off digest.
@@ -32,12 +37,13 @@ export function stepSubject(w,id,evidence){
   const tasks=w.tasks.filter(t=>(t.phase||t.stageId||t.id)===id)
   const titles=tasks.flatMap(t=>[t.phaseTitle,t.task,t.task.replace(/^(?:核对|检查|确认)/u,'')])
     .filter(t=>t&&t.length>=3)
-  const context=[w.goal,...titles,...tasks.flatMap(t=>[t.duty,...(t.acceptance||[])])].filter(Boolean).join('\n')
+  const local=[...titles,...tasks.flatMap(t=>[t.duty,...(t.acceptance||[])])].filter(Boolean).join('\n')
+  const context=[w.goal,local].filter(Boolean).join('\n')
   const table=/(?:导出|表格|清单|字段|列名|报表)/u.test(context)
   let delivered
   const known=value=>value.length>=2&&value.length<=80&&(context.includes(value)||(delivered??=evidence()).includes(value))
   return {
-    known,table,
+    known,table,localTable:/(?:导出|表格|清单|字段|列名|报表)/u.test(local),
     // A generic step title may have a concrete table only in the current
     // member's delivery. It can warrant a choice, never an automatic edit.
     tableEvidence:()=>table||/字段|列名|表头|导出.{0,24}(?:号|金额|日期|数量|名称|地址)/u.test(delivered??=evidence()),
@@ -52,10 +58,16 @@ export function stepSubject(w,id,evidence){
         return table&&bare!==edit.before&&known(bare)
       }
       const body=raw.trim().replace(prefix,'')
+      const scope=constraintSubject(raw)
+      if(scope!=null){
+        if(!scope)return table
+        const object=name(scope.replace(/^按/u,'').split(/(?:里|中|内)的?/u,1)[0])
+        if(known(object)||table&&/^(?:导出文件|导出结果|导出|结果文件)$/u.test(object))return true
+      }
       if(otherEdit.test(body)&&known(name(body.replace(otherEdit,''))))return true
       // Additions need not already exist in the delivery. Keep explicit
       // continuations and additions to the kind of output under review.
-      if(/^(?:补充(?:核对|检查|复核|说明|字段|要求|测试|交付)|需求改|改需求)/u.test(body))return true
+      if(/^(?:补充(?:核对|检查|复核|说明|字段|要求|测试|交付)|验收新增条件|需求改|改需求)/u.test(body))return true
       if(table){
         if(/^(?:改为|改成|改用)\s*(?:csv|xlsx?|pdf|json|表格)/iu.test(body))return true
         if(/^(?:增加|添加|新增|加|补上|多加).{0,32}(?:列|字段)(?:吧)?$/u.test(body))return true

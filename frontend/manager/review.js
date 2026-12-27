@@ -78,7 +78,8 @@ function ReviewSegments115({data}){
     open&&box('at-stack',
       hint('耗时按中位数 / P95 展示。首次结果取直答或成员首份交付。界面耗时取本标签页各类最近 128 次操作中的成功样本。仅展示备用记录计为未定位，取消不计入。'),
       ...ui.map(([k,s])=>hint(({plan:'切到整体计划',qa:'切到问答轮次',jump:'定位主会话消息'})[k]+
-        (s.attempts?' · 成功 '+s.n+'/'+s.attempts:'')+' · '+latency(s))),
+        (s.attempts?' · 成功 '+s.n+'/'+s.attempts:'')+' · '+latency(s)+
+        (s.request&&s.after?' · 请求等待 '+latency(s.request)+' · 收到后至下一帧 '+latency(s.after):''))),
       data.interfaceMs?.jump?.history&&hint('其中需加载历史消息 · 成功 '+data.interfaceMs.jump.history.n+'/'+
         data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
       data.interfaceMs?.jump?.history?.loading&&hint('成功定位中的历史加载等待 '+latency(data.interfaceMs.jump.history.loading)+
@@ -97,6 +98,32 @@ function ReviewSegments115({data}){
       hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
 }
 const efficiencyModes130={answer:'简单问答',investigate:'单人调查',parallel:'并行协作',plan:'整体计划',other:'其他或执行记录不足'}
+function reviewRoutes138(data){
+  if(!data)return null
+  const {routes,comparable,excluded}=data
+  const time=v=>v.median+' / '+v.p95
+  const share=v=>Math.round(v.count/v.n*1000)/10+'%（'+v.count+'/'+v.n+'）'
+  const metrics=[
+    ['tokens','合格交付平均 Token',v=>v.mean==null?'未知':Math.round(v.mean).toLocaleString()],
+    ['first','首个有效结果（毫秒）',time],['elapsed','完成耗时（毫秒）',time],
+    ['repeats','重复派发',v=>share(v)+' · '+v.total+' 次'],['rework','返工',share],['intervention','用户介入',share]
+  ]
+  const cell=(r,key,format)=>{
+    const v=r[key]
+    const value=v.n?format(v):v.missing?'未知':'暂无样本'
+    return h('td',{key:r.actual},value,
+      !!(v.n||v.missing)&&hint([comparable[key].includes(r.actual)&&'可比',v.n+' 项',v.missing&&'缺 '+v.missing+' 项'].filter(Boolean).join(' · ')))
+  }
+  return h('div',{className:'at105-compare'},
+    h('table',{'aria-label':'同类任务按实际参与成员对比'},
+      h('thead',null,h('tr',null,...['实际执行','负责人直答','单人','多人'].map(t=>h('th',{key:t,scope:'col'},t)))),
+      h('tbody',null,
+        h('tr',null,h('th',{scope:'row'},'合格 / 完成 / 总数'),...routes.map(r=>h('td',{key:r.actual},[r.passed,r.done,r.total].join(' / '),
+          !!r.unverified&&hint('无验收结论 '+r.unverified+' 项')))),
+        ...metrics.map(([key,label,format])=>h('tr',{key},h('th',{scope:'row'},label),...routes.map(r=>cell(r,key,format)))))),
+    !Object.values(comparable).some(v=>v.length)&&hint('直答、单人、多人可比样本不足，仅展示记录。'),
+    !!excluded&&hint('整体计划或执行人数不明 '+excluded+' 项，仅列入下方路径明细。'))
+}
 function ReviewBaseline134({data}){
   const [open,expand]=useState(false),[limit,more]=useState(6)
   if(!data)return null
@@ -128,15 +155,17 @@ function ReviewBaseline134({data}){
     h('summary',null,'同类任务基线 · '+data.groups.length+' 组'),
     open&&box('at-stack',
       hint('仅比较本会话内版本、类型和规模相同的需求。每项指标至少需要两条路径，各有 '+data.minimum+' 项完整样本。类别或路径未知、费用含补估时不参与相应比较。'),
+      hint('单人和多人按实际执行成员去重，合并点名与委派。标有「可比」的单元格可在同行对照。无明确通过记录的直答不计入合格交付。'),
+      hint('耗时为完成项的中位数 / P95。重复派发、返工、用户介入按涉及的需求占比计算，限已完成、需核对或汇总失败的需求。用户介入统计已记录的界面操作、关联纠错或催办，每项需求计一次。'),
       data.unassigned&&hint('有调用或分工无法归属，合格交付平均用量和费用暂不计算。'),
       ...data.groups.slice(0,limit).map(g=>h('div',{key:[g.release,g.category,g.size].join('/'),className:'at-item'},
         h('strong',null,['v'+g.release,area115[g.category],size115[g.size],g.total+' 项'].join(' · ')),
-        hint(Math.max(...Object.values(g.eligible))<2?'可比样本不足，仅展示记录。':
+        reviewRoutes138(g.comparison),
+        hint(Math.max(...Object.values(g.eligible))<2?'路径明细 · 可比样本不足，仅展示记录。':
           '满足比较条件的路径数 · 耗时 '+g.eligible.elapsed+' · Token '+g.eligible.tokens+' · 费用 '+g.eligible.fee),
         ...g.paths.map(path))),
       limit<data.groups.length&&btn('查看更多基线',()=>more(n=>n+6),'border'),
-      hint('耗时取完成项的中位数 / P95。人工操作只统计已记录的界面操作。操作、纠错、重复委派、补写和返工统计已完成、需核对或汇总失败的需求。'),
-      hint('自动收尾不算验收。比较值仅反映已观察的差异，无法推算节省比例。同文委派可能是必要的复核。')))
+      hint('自动收尾不算验收。重复派发指同一成员收到相同任务文本，可能是必要的复核。观察差异无法推算节省比例，不会自动切换团队。')))
 }
 function reviewEfficiency130(data){
   if(!data)return null

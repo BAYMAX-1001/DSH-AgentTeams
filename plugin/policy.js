@@ -1,5 +1,7 @@
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
+import {taskOperations} from './operation-scope.js'
+import {readTask} from './work-intent.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {readStamp} from './read-proof.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
@@ -484,9 +486,24 @@ const safeDuringHold=new Set(['read','read_image','glob','grep','group_history',
 // A restricted repair can use local file tools under the existing DSH
 // permission checks. An opaque shell, host tool or remote action cannot be
 // verified as local and must not be used to publish on its behalf.
-function publicationDenial(rules,exec){
-  if(rules.some(rule=>rule.noPublish)&&(exec.host||exec.parent?.host||!localFiles.has(exec.name)))
-    return '仅授权本地修复，禁止发布、对外操作或执行无法核实的命令。'
+function operationDenial(rules,exec,node){
+  const scope=rules.find(r=>r.operations)?.operations
+  if(!scope&&!rules.some(rule=>rule.noPublish))return
+  if(node&&readTask(node))return '本步只读排查，不能执行写入、提交或对外操作。'
+  const remote=exec.host||exec.parent?.host
+  if(!remote&&localFiles.has(exec.name))return
+  if(scope&&!remote){
+    // A named external action must be both requested and assigned. Do
+    // not guess an opaque command's effects from keywords in its payload.
+    const command=exec.arguments?.command
+    const exact=typeof command==='string'&&/^(?:bash|pwsh|exec|shell|powershell)$/iu.test(exec.name)&&
+      /^(?:git (commit|push)|(deploy|publish|release|upload)|npm (publish))(?: [a-zA-Z0-9_./:@=-]+| "[\p{L}0-9 _.:-]+")*$/u.exec(command)
+    const name=exact?exact[1]||exact[2]||exact[3]:exec.name
+    const action=/^(?:git[_-])?commit$/iu.test(name)?'commit':/^(?:git[_-])?push$/iu.test(name)?'push':
+      /^(?:deploy|publish|release)$/iu.test(name)?'publish':/^(?:upload|send_email|share)$/iu.test(name)?'share':null
+    if(action&&scope.actions[action]==='allow'&&(!node||taskOperations(node).includes(action)))return
+  }
+  return (!scope||scope.actions.publish==='deny'?'用户已禁止发布。':'')+'不能执行未获准的对外操作、提交或无法核实的命令。'
 }
 // Each tool call crosses this guard, including a worker that was already
 // running when the user froze writes. This never grants new permissions.
@@ -498,7 +515,10 @@ export function workToolDenial(control,link,exec){
     const sid=session?.header?.parentSession
     if(sid&&instructions){
       const rules=instructions.forRun(sid,link.run)
-      const restricted=publicationDenial(rules,exec)
+      const node=rules.length&&control.work.task(link.run)
+      const block=instructions.block(rules,node)
+      if(block)return block.message
+      const restricted=operationDenial(rules,exec,node)
       if(restricted)return restricted
       if(!instructions.allowed(rules,link.agent)||rules.some(rule=>rule.readOnly||rule.scope==='read'))
         return '用户已限制执行成员或指定只读排查，不能写入、运行命令、转派或对外操作。'
@@ -508,8 +528,10 @@ export function workToolDenial(control,link,exec){
   }else if(isLeader(link)&&session){
     const events=session.snapshotEvents?.()||[]
     const receipt=resultTurn(session,events)
-    const source=receipt?.source?.anchor||(!receipt&&events.findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')?.data?.id)
+    const input=!receipt&&events.findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')?.data
+    const source=receipt?.source?.anchor||input?.id
     if(!source)return
+    if(input)instructions?.capture?.(session,input)
     const key=receipt?source:'u:'+source
     const held=control.work.effective(session.id,key)
     if(control.work.reserved(session.id,key)||held&&held.mode!=='release')
@@ -518,7 +540,7 @@ export function workToolDenial(control,link,exec){
     // A leader must not perform a restricted member's work via a direct tool.
     if(instructions&&!['group_plan','group_review','group_mention','group_self_check','group_send','group_intent'].includes(exec.name)){
       const rules=instructions.list(session.id,key)
-      const restricted=publicationDenial(rules,exec)
+      const restricted=operationDenial(rules,exec)
       if(restricted)return restricted
       if(rules.some(rule=>rule.scope!=='solo'&&(rule.scope!=='approval'&&!rule.members.some(a=>a.id===link.agent)||
         rule.readOnly||rule.scope==='read'||rule.approval&&held?.mode!=='release')))

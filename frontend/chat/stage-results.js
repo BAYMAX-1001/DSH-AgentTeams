@@ -46,19 +46,56 @@ function completedStages101(index,w){
   return result.sort((a,b)=>b.time-a.time||b.number-a.number)
 }
 
+// A member's report is not a workflow sign-off. Never attribute a
+// quote, a previous run or an unacknowledged change to this reply.
+function clauseReport138(w,item){
+  if(!item?.run||item.edited||item.deleted)return []
+  const changes=w.requirements?.changes?.filter(c=>c.receivedBy?.includes(item.run)&&c.items?.length)
+  if(!changes?.length)return []
+  let fence=false
+  const verdicts=new Map()
+  for(const line of (item.text||'').split(/\r?\n/)){
+    if(/^\s*(```|~~~)/.test(line)){fence=!fence;continue}
+    if(fence)continue
+    const match=/^ {0,3}(?:[-*] )?变更\s*#(\d+\.\d+)\s*[|｜]\s*(通过|未通过|未验证)\s*[|｜]\s*(.+?)\s*$/u.exec(line)
+    if(!match)continue
+    const [,id,state,proof]=match
+    if(verdicts.has(id))verdicts.set(id,{state:'需核对',proof:'同一项有多条回报'})
+    else if(state==='通过'&&/^(?:无|略|未知|无依据|没有|暂无|未验证|待核实|待确认|无证据|[-—…]+)[。.]?$/.test(proof))
+      verdicts.set(id,{state:'未验证',proof:'缺少具体依据'})
+    else verdicts.set(id,{state,proof})
+  }
+  return changes.flatMap(c=>c.items.map(({text},i)=>{
+    const id=c.seq+'.'+(i+1)
+    return {id,text,...(verdicts.get(id)||{state:'未逐项说明'})}
+  }))
+}
+
 function StageResult101({sid,data,stage,standalone}){
   const {w,phase,title,number,items,status,follow}=stage
   const member=item=>{
     const raw=item.text?.trim()||''
+    const clauses=clauseReport138(w,item)
     // Render as text. A URL or a file path mentioned in a reply isn't an attachment.
-    const plain=raw.slice(0,1600).replace(/!?\[([^\]]*)\]\([^)]+\)/g,'$1')
+    // Keep the complete original accessible without duplicating a member's
+    // structured checklist in the short preview.
+    const preview=clauses.length?raw.split('\n').filter(line=>{
+      const id=/^ {0,3}(?:[-*] )?变更\s*#(\d+\.\d+)\s*[|｜]/u.exec(line)?.[1]
+      return !id||!clauses.some(c=>c.id===id&&c.proof)
+    }).join('\n'):raw
+    const plain=preview.slice(0,1600).replace(/!?\[([^\]]*)\]\([^)]+\)/g,'$1')
       .replace(/^\s*#{1,6}\s+/gm,'').replace(/\*\*|\x60+/g,'').replace(/\s+/g,' ').trim()
     const chars=Array.from(plain)
-    const clipped=chars.length>220||raw.length>1600
-    const excerpt=clipped?chars.slice(0,220).join('')+'…':plain
+    const truncated=chars.length>220||preview.length>1600
+    const clipped=preview!==raw||truncated
+    const excerpt=truncated?chars.slice(0,220).join('')+'…':plain
     return h('div',{className:'at101-result',key:item.key,'data-stage-reply':item.key},
       h('strong',null,item.name||'成员'),
       excerpt&&h('span',null,excerpt),
+      !!clauses.length&&h('div',{className:'at138-checks'},
+        h('strong',null,'成员自报 · 变更核对'),
+        ...clauses.map(c=>h('div',{key:c.id},h('b',null,c.state+' · '),c.text,
+          c.proof&&h('details',null,h('summary',null,'依据'),box('at9-plain',c.proof))))),
       clipped&&h('details',null,h('summary',null,'展开完整回复'),box('at9-plain',raw)),
       !!item.media?.length&&h(DeliveryFiles,{sid,data,item}))
   }

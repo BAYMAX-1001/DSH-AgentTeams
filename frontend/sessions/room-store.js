@@ -143,7 +143,7 @@ const refresh=async(sid,force=false)=>{
   }
 }
 function useRoom(sid){
-  const [view,setView]=useState(null)
+  const [view,setView]=useState(()=>sid?streams.get(sid)?.view:null)
   useEffect(()=>{
     if(!sid)return
     const st=streamFor(sid)
@@ -151,7 +151,7 @@ function useRoom(sid){
     if(!st.last||Date.now()-st.last>3000)refresh(sid)
     return ()=>{
       st.listeners.delete(setView)
-      if(!st.listeners.size){clearTimeout(st.timer);st.controller?.abort();streams.delete(sid)}
+      if(!st.listeners.size){clearTimeout(st.timer);clearTimeout(st.nativeTimer);st.controller?.abort();streams.delete(sid)}
     }
   },[sid])
   return view?.sid===sid?view:{sid}

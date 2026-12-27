@@ -102,6 +102,10 @@ function stepSpecs(nodes,prior=[]){
 // "先拟一份修复计划" and similar requests are previews even in direct mode.
 function draftRequest(input){
   const text=(input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0]
+    .replace(/(?:不(?:用|必|需要)|无需)等我确认/gu,'')
+    // A hold on modifications is applied by GroupWork. It does not
+    // require approval of a preceding inspection or of the whole plan.
+    .replace(/((?:排查|核实|分析|查明|定位)[^。！？\n]{0,60}?)(?:未经我(?:同意|批准|确认)不能动手|(?:修复|修改|改代码)等我确认|等我确认(?=再(?:改|修|动手)))/gu,'$1')
   return /先给我看|仅起草|(?:拟定?|起草|制定|只(?:要|做|出|写|生成|给我)?)(?:一份|一个)?[^。！？\n]{0,12}(?:计划|方案|草案)\s*[。！？! ]*$/.test(text)||
     /(?:暂不|先不|不要|别|禁止|无需|先别|不能)(?:立即|直接|自动|开始|实际)?(?:执行|启动|开工|动手)|等我确认|确认后再|先确认|draft only|do not (?:run|execute)/i.test(text)
 }
@@ -392,6 +396,7 @@ export class GroupWorkflow{
         return this.materials.keep(old,p)
       }
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
+      if(!source&&p.op==='resolveRequirement')return this.focus.requirements.resolve(old,p,session)
       if(!source&&['stageReport','stageChange','stageCheck','includeStepQuestion','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
         need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
         return this.focus.act(old,p,session)
@@ -457,7 +462,8 @@ export class GroupWorkflow{
         const rules=this.group.instructions.list(sid,anchor,binding)
         const current=source&&source.anchor!==anchor?this.group.instructions.list(sid,source.anchor,binding):[]
         for(const node of p.op==='confirm'?w.tasks:w.draft){
-          this.group.instructions.assert([...rules,...current],node.member,node)
+          this.group.instructions.assert(rules,node.member,node,true)
+          this.group.instructions.assert(current,node.member,node)
           if(current.length)need(node.member,'请按用户限定的成员明确指定每一步。')
         }
         this.limit(w)
@@ -484,11 +490,12 @@ export class GroupWorkflow{
       // neither enable it based on phase labels nor override a user's choice.
       const manual=firstConfirmation?p.stepwise??policy.stepwise:policy.stepwise
       const stepwise=(automatic||firstConfirmation)&&manual===true&&this.focus.initial(w)
+      if((automatic||firstConfirmation)&&!stepwise)this.focus.pin(w,session)
       if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
     })
-    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial'].includes(p.op))&&result.state==='active')await this.wake(sid)
+    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
   limit(w){
@@ -558,6 +565,7 @@ export class GroupWorkflow{
     for(const node of w.tasks){
       const row=rows.find(r=>r.node===node.id)
       if(node.supersededBy||row&&['done','cancelled','interrupted','blocked','rejected'].includes(row.status))continue
+      if(this.group.instructions.block(rules,node))continue
       this.group.instructions.assert(rules,row?.member||node.member,node)
       need(snap.agents.some(a=>(!row||a.id===row.member)&&this.group.instructions.allowed(rules,a.id)&&this.canRunAs(snap,a,node)),unavailable)
       if(node.after.every(id=>rows.some(r=>r.node===id&&r.status==='done')))this.materials.check(w,node,rows)
@@ -602,6 +610,7 @@ export class GroupWorkflow{
     if(!step)return
     const w=this.read(step.workflow),snap=this.verify(w)
     const node=w.tasks.find(t=>t.id===step.node)
+    this.group.instructions.assert(this.group.instructions.list(w.session,w.anchor,w.binding),actor.id,node)
     need(step.current&&step.member===actor.id&&w.state==='active'&&
       node.eligible.includes(digest(snap,actor))&&this.eligible(snap,actor,{...node,member:actor.id}),stale)
     const rows=this.runs(w.id)
@@ -648,6 +657,7 @@ export class GroupWorkflow{
     const snap=this.verify(w),actor=snap.agents.find(a=>a.id===member)
     need(step.current&&!step.supersededBy&&!this.hold(w),stale)
     const node=w.tasks.find(t=>t.id===step.node)
+    this.group.instructions.assert(this.group.instructions.list(w.session,w.anchor,w.binding),member,node)
     need(this.eligible(snap,actor,{...node,member}),unavailable)
     if(member===step.member)need(node.eligible.includes(digest(snap,actor)),stale)
     const busy=this.busy(w.session)
@@ -663,6 +673,7 @@ export class GroupWorkflow{
     const w=this.read(step.workflow),snap=this.verify(w)
     const actor=snap.agents.find(a=>a.id===member)
     const node=w.tasks.find(t=>t.id===step.node)
+    this.group.instructions.assert(this.group.instructions.list(w.session,w.anchor,w.binding),member,node)
     need(this.db.get("SELECT 1 FROM team_session_runs WHERE run=? AND thread=? AND member=? AND session=? AND team=? AND kind='mention'",
       newRun,newThread,member,w.session,w.team)&&step.current&&!this.hold(w),stale)
     const busy=this.busy(w.session,newRun)
@@ -728,6 +739,7 @@ export class GroupWorkflow{
     if(rows.some(r=>r.node===nodeId))need(node.replay,stale)
     const focus=this.focus.get(w)
     need(!focus||focus.phase===(node.phase||node.stageId||node.id),'等待用户确认当前步骤交付并明确推进')
+    need(!this.focus.requirements.pending(w,node.phase||node.stageId||node.id),'等待用户在原消息下确认变更')
     const held=this.hold(w,node)
     need(!held,held)
     const snap=this.verify(w)
@@ -776,6 +788,25 @@ export class GroupWorkflow{
     audit(this.db,task.id,'调度器',node.member?'按计划派发':'领取待办',node.id+' · '+actor.name)
     return {task,input}
   }
+  // A prohibited node is kept for audit only. Never synthesize a passing
+  // delivery for it, or run a dependent with missing prerequisites.
+  excluded(w,current){
+    const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
+    const result=new Map()
+    if(!rules.length)return result
+    const pending=w.tasks.filter(t=>!current.some(r=>r.node===t.id))
+    for(const node of pending){
+      const block=this.group.instructions.block(rules,node)
+      if(block?.denied)result.set(node.id,block.message)
+    }
+    let size
+    do{
+      size=result.size
+      for(const node of pending)if(!result.has(node.id)&&node.after.some(id=>result.has(id)))
+        result.set(node.id,'前置操作已禁止，未执行')
+    }while(size!==result.size)
+    return result
+  }
   async wake(sid){
     const {room,db}=this
     if(!sid||room.closing||room.flow.closing)return
@@ -799,9 +830,10 @@ export class GroupWorkflow{
           if(result?.status==='failed'&&this.repair(row.run,result.issues)){w=this.read(w.id);break}
         }
       }
-      if(w.tasks.every(finished)){
+      const excluded=this.excluded(w,current)
+      if(w.tasks.every(t=>excluded.has(t.id)||finished(t))){
         db.tx(()=>{
-          if(!this.hold(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
+          if(!this.hold(w)&&!this.focus.requirements.pending(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
         })
         continue
       }
@@ -810,7 +842,7 @@ export class GroupWorkflow{
       // Prefer a ready successor of an explicitly prioritised delivery.
       // claim() still enforces all dependencies, limits, approvals and holds.
       const ranks=new Map(current.map(r=>[r.run,this.group.control?.rank?.(r.run)??0]))
-      const waiting=w.tasks.filter(t=>!current.some(r=>r.node===t.id)).map(node=>{
+      const waiting=w.tasks.filter(t=>!excluded.has(t.id)&&!current.some(r=>r.node===t.id)).map(node=>{
         const parents=this.replay.parents(node,current)
         const rank=parents.length?Math.max(...parents.map(run=>ranks.get(run)??0)):0
         return {node,rank}
@@ -848,19 +880,20 @@ export class GroupWorkflow{
       const rows=history.filter(r=>r.current)
       const waiting=this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
       const held=this.hold(w)
+      const excluded=this.excluded(w,rows)
       const tasks=w.tasks.map(node=>{
         const row=rows.find(r=>r.node===node.id)
         const quality=row&&this.group.quality?.result(row.run)
         const answer=row?.status==='done'&&this.group.plan.answer(row)
         const reason=row?row.status==='done'&&(!answer?.text?.trim()||answer.deleted)?'缺少可用的公开交付':''
-          :this.hold(w,node)||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
+          :excluded.get(node.id)||this.hold(w,node)||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
         const phaseRound=rounds.number(node)
         const versions=history.filter(r=>r.node===node.id).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
-          status:row?.status||'queued',quality,reason}
+          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason}
       })
-      const stale=w.state==='done'&&tasks.some(t=>t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')
+      const stale=w.state==='done'&&tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed'))
       let basis
       try{
         const ref=this.basis(w)
@@ -890,6 +923,7 @@ export class GroupWorkflow{
   decorate(data){
     data.workflows=this.list(data.sessionId,data.team)
     this.turns.decorate(data)
+    this.focus.requirements.decorate(data)
     const current=new Set(this.db.all('SELECT id FROM group_workflows WHERE session=? AND team=? AND binding=?',
       data.sessionId,data.team,data.bindingId||'').map(w=>w.id))
     for(const w of data.workflows){

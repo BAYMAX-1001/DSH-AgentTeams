@@ -3,7 +3,13 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const pref=useOverviewPins60(data.workspaceId)
   const available=!!data.workspaceId&&!!scope43(sid,data)
   const context=available?overviewContext88(data):{}
-  const [view,setView]=useState('home'),[manual,keep]=useState({})
+  // The host can remount a tab during a session refresh. An explicit
+  // selection belongs to that room stream and navigation, never to disk.
+  const panelStream=available&&typeof streams!=='undefined'&&streams.get(sid)
+  const tabKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId,nav])
+  const retained=()=>panelStream?.selection138?.key===tabKey&&
+    !options?.taskList&&!options?.fromList&&!options?.message&&!options?.thread&&panelStream.selection138.view
+  const [view,setView]=useState(()=>retained()||'home'),[manual,keep]=useState({})
   const hasUsage=data.mainUsage?.missing||Number.isFinite(data.mainUsage?.tokens)&&data.mainUsage.tokens>=0||data.projects.some(p=>p.run&&p.receipt)
   const active=!available?'home':view==='usage'&&!hasUsage?'tools':view
   const home=active==='home'
@@ -43,7 +49,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
   useEffect(()=>{
     showFallbackTools(false)
     setView(options?.remember||options?.summarize?'notes':
-      options?.run||options?.workflow||focusFlow?'calls':'home')
+      options?.run||options?.workflow||focusFlow?'calls':retained()||'home')
     showOverview(!!options?.taskList)
     enableReturn(!!options?.fromList)
     if(options?.fromList)showOverview(true)
@@ -169,7 +175,10 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const openView=key=>{
     if(active==='overview'&&scroll.current)taskScroll.current=scroll.current.scrollTop
     if(key!=='calls')enableReturn(false)
-    if(available)setView(key)
+    if(available){
+      if(panelStream)panelStream.selection138=['home','overview','calls','files','tools'].includes(key)?{key:tabKey,view:key}:null
+      setView(key)
+    }
     if(available&&key==='tools')refresh(sid,true)
     if(key==='overview'){
       showOverview(true)
@@ -223,7 +232,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
     onKeyDown:e=>{
       if(toolsOpen&&e.key==='Escape'&&!e.defaultPrevented){
         e.preventDefault();e.stopPropagation()
-        if(available)setView('home')
+        if(available)openView('home')
         else showFallbackTools(false)
         quickButton.current?.focus()
       }

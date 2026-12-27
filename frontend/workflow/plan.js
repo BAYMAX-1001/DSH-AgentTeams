@@ -493,9 +493,11 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           c.baseRevision&&box('at9-subtle','基于验收 #'+c.baseRevision+' 修改，保留原验收记录'),
           c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
           box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
-          box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
+          c.items?.length>1?h('ol',{className:'at135-clauses'},...c.items.map((part,i)=>h('li',{key:i},part.text))):box('at9-plain',c.note),
+          c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
           c.condition&&box('at9-plain','补充验收条件 '+c.condition),
           h(ChangeRecipients,{sid,data,w,seq:c.seq,key:JSON.stringify([sid,w.id,w.version,c.seq])}))),
+        !w.focus?.following&&impactView(history),
         history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),
         ...history.advice.map((a,n)=>h('div',{className:'at63-prior',key:n},
           h('strong',null,'负责人建议 · 版本 '+a.version+' · '+(a.applied?'已应用到版本 '+a.applied:'未应用')),
@@ -508,6 +510,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const notice={queued:'提醒已排队',sent:'提醒已提交',delivered:'提醒已送达',done:'补充已处理',cancelled:'提醒已取消'}
     const row=it=>{
       const t=w.tasks.find(t=>t.id===it.id),p=t&&projectOf(t,it.run)
+      if(!t)return null
       const version=p?.receipt?.version
       const change=f.changes.find(c=>c.seq===it.seq)
       const key=JSON.stringify([w.id,w.version,f.revision,f.stamp,it.id,it.run,it.seq,version])
@@ -518,7 +521,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       const canEdit=f.following&&!w.held&&!w.draft.length&&f.notice!=='已归档'
       const available=canEdit&&['recheck','adjust'].includes(it.state)
       const remind=canEdit&&it.state==='notify'&&!it.notice&&change&&version&&p.member===t.member&&p.receipt.actions.includes('supplement')
-      return h('div',{key:it.id,className:'at63-prior','data-change-phase':it.phase,'data-change-state':it.state},
+      return h('div',{key:JSON.stringify([it.seq,it.id,it.run]),className:'at63-prior','data-change-phase':it.phase,'data-change-state':it.state},
         h('strong',null,it.id+' · '+(t.phaseTitle||t.task)),
         box('at9-subtle',[it.seq&&'变更 #'+it.seq,who(t.member),it.notice&&it.state==='notify'?'执行中':labels[it.state],
           it.notice&&(notice[it.notice]||'提醒状态待核对')].filter(Boolean).join(' · ')),
@@ -541,7 +544,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
             chosen.choice==='notify'?claim('确认提醒',send):claim(chosen.choice==='kept'?'确认沿用':'确认需调整',check,false,!chosen.evidence.trim()))))
     }
     return h('div',{className:'at26-fields','data-change-impact':''},
-      h('strong',null,'变更影响'),box('at9-subtle','按步骤依赖核对。沿用记录不代替验收，标记需调整后须核对解决才能确认本步骤。'),
+      h('strong',null,'变更影响'),box('at9-subtle',f.following?'按步骤依赖核对。沿用记录不代替验收，标记需调整后须核对解决才能确认本步骤。':'按步骤依赖展示新要求的影响。旧版交付需重新核对，成员收到的版本可在签收记录中查看。'),
       ...f.changeImpact.map(row))
   }
   const pendingCheck=f=>f.changeImpact?.some(it=>it.state==='adjust'||it.staleProof)

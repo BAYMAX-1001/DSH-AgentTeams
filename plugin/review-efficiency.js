@@ -76,6 +76,10 @@ export function safeEfficiency(r){
   const complete=r.partial===false&&count(usage?.input)&&count(usage.output)&&usage.input+usage.output===r.tokens
   const cache=complete&&count(usage.cacheRead)&&count(usage.cacheWrite)&&usage.cacheRead+usage.cacheWrite<=usage.input
   return {mode:efficiencyMode(r),firstResultMs:count(r.firstResultMs)?r.firstResultMs:null,
+    // The legacy export normalizes missing flags to false and invalid
+    // counts to zero. Keep those gaps visible in the comparable sample.
+    ...typeof r.reworked!=='boolean'&&{missingRework:true},
+    ...r.hints&&!count(r.hints.dispatches)&&{missingRepeats:true},
     userCorrections:count(r.userCorrections)?r.userCorrections:null,
     summaryCorrections:count(r.summaryCorrections)?r.summaryCorrections:null,
     ...count(r.unreceived)&&count(r.endedAssignments)&&r.unreceived<=r.endedAssignments&&
@@ -97,11 +101,15 @@ function pathOf(r){
   if(r.mode==='parallel')return r.kind+'/parallel'
   return ['single','collaborate'].includes(r.actual)?r.kind+'/'+r.actual:'unknown'
 }
-function baselinePath(items,unassigned){
+function outcomes(items){
   const done=items.filter(r=>r.state==='done')
   const resolved=items.filter(r=>['done','attention','summaryFailed'].includes(r.state))
   const passed=done.filter(qualifiedDelivery)
   const metered=passed.filter(r=>count(r.tokens)&&!r.partial)
+  return {done,resolved,passed,metered}
+}
+function baselinePath(items,unassigned){
+  const {done,resolved,passed,metered}=outcomes(items)
   const priced=metered.filter(r=>Number.isFinite(r.fee)&&r.fee>=0)
   const mean=(rows,key)=>!unassigned&&rows.length&&rows.length===passed.length?sum(rows,key)/rows.length:null
   return {path:pathOf(items[0]),total:items.length,resolved:resolved.length,done:done.length,
@@ -113,6 +121,40 @@ function baselinePath(items,unassigned){
     estimated:priced.filter(r=>r.estimated).length,
     missingPrice:metered.filter(r=>r.unpriced&&r.fee==null).length,
     meanTokens:mean(metered,'tokens'),meanFee:mean(priced,'fee'),highest:[]}
+}
+
+// Actual is based on distinct members. A retry can increase the run count
+// without adding a second member. A plan remains a separate path.
+function routeOf(r){
+  if(r.kind==='leader'&&r.actual==='answer'&&r.workers===0)return 'answer'
+  if(!['dispatch','mention'].includes(r.kind)||!count(r.workers)||!r.workers)return
+  if(r.actual==='single'&&r.mode!=='parallel')return 'single'
+  if(r.actual==='collaborate'&&r.workers>=2)return 'collaborate'
+}
+function routeComparison(rows,known,unassigned){
+  const byRoute=Map.groupBy(rows,routeOf)
+  const routes=['answer','single','collaborate'].map(actual=>{
+    const items=byRoute.get(actual)||[]
+    const {done,resolved,passed,metered}=outcomes(items)
+    const repeats=frequency(resolved.filter(r=>!r.missingRepeats),'repeatDispatches')
+    const rework=resolved.filter(r=>!r.missingRework&&typeof r.reworked==='boolean')
+    const intervention=resolved.filter(r=>count(r.actions)&&count(r.userCorrections))
+    const mean=!unassigned&&passed.length&&metered.length===passed.length?sum(metered,'tokens')/passed.length:null
+    const measure=(base,stats)=>({...stats,missing:base.length-stats.n})
+    return {actual,total:items.length,done:done.length,resolved:resolved.length,passed:passed.length,
+      unverified:done.filter(r=>r.verdict==='unknown').length,
+      tokens:measure(passed,{n:metered.length,mean}),
+      first:measure(done,latency(done,'firstResultMs')),elapsed:measure(done,latency(done,'elapsedMs')),
+      repeats:measure(resolved,repeats),
+      rework:measure(resolved,{n:rework.length,count:rework.filter(r=>r.reworked).length}),
+      intervention:measure(resolved,{n:intervention.length,count:intervention.filter(r=>r.actions||r.userCorrections||r.reminded).length})}
+  })
+  const comparable={}
+  for(const key of ['tokens','first','elapsed','repeats','rework','intervention']){
+    const complete=routes.filter(r=>known&&r[key].n>=minimum&&!r[key].missing&&(key!=='tokens'||r.tokens.mean!=null))
+    comparable[key]=complete.length>=2?complete.map(r=>r.actual):[]
+  }
+  return {routes,comparable,excluded:byRoute.get(undefined)?.length||0}
 }
 function baseline(tracked,unassigned){
   const buckets=Map.groupBy(tracked,r=>[r.release,r.category,r.size].join('/'))
@@ -133,7 +175,8 @@ function baseline(tracked,unassigned){
     const elapsed=compare('elapsed',p=>p.done>=minimum&&p.elapsed.n===p.done?p.elapsed.median:null)
     const tokens=compare('tokens',p=>p.passed>=minimum?p.meanTokens:null)
     const fee=compare('fee',p=>p.passed>=minimum&&!p.estimated?p.meanFee:null)
-    return {release,category,size,total:rows.length,eligible:{elapsed,tokens,fee},paths}
+    const comparison=routeComparison(rows,category!=='other'&&size!=='unknown',unassigned)
+    return {release,category,size,total:rows.length,eligible:{elapsed,tokens,fee},paths,comparison}
   })
   groups.sort((a,b)=>Number(b.paths.some(p=>p.highest.length))-Number(a.paths.some(p=>p.highest.length))||b.total-a.total)
   return {minimum,unassigned,groups}

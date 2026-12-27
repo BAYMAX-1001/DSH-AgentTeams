@@ -24,27 +24,38 @@ export function separateStepRequest(text){
   return split<0?'':clauses.slice(split).map(c=>c.raw).join('，')
 }
 export function stepClauses(text){
-  const speech=userSpeech(text)
+  const spans=[]
+  const speech=userSpeech(text,spans)
   const masked=speech.replace(quoted,s=>'□'.repeat(s.length))
   const clauses=[]
+  let line=0
   for(const match of masked.matchAll(/[^，,。；;！!？?\n]+[？?]?/gu)){
     const plain=match[0].trim().replace(/□+/gu,'□')
     const raw=speech.slice(match.index,match.index+match[0].length).trim()
-    if(plain)clauses.push({plain,raw,continuation:/[，,]/u.test(masked[match.index-1])})
+    if(!plain)continue
+    while(spans[line+1]&&spans[line+1].offset<=match.index)line++
+    const start=spans[line].start+match.index-spans[line].offset+match[0].length-match[0].trimStart().length
+    clauses.push({plain,raw,start,end:start+raw.length,continuation:/[，,]/u.test(masked[match.index-1])})
   }
   return {speech,clauses,split:clauses.findIndex(c=>switchTopic.test(c.plain))}
 }
 
 // Keep only offsets into the digest-bound public message. This fixes the
 // selected clauses at registration, including when parsing rules later change.
-export function excerpts(text,parts){
-  let cursor=0
-  const slices=parts.map(part=>{
-    const start=text.indexOf(part,cursor)
-    cursor=start+part.length
-    return [start,cursor]
-  })
-  if(!slices.length||slices.some(([start])=>start<0))return
-  return {note:parts.join('\n'),slices}
+export function excerpts(text,parts,request=text){
+  const offset=text.length-request.length
+  if(!parts.length||!text.endsWith(request))return
+  const items=parts.map(({start,end})=>[start+offset,end+offset])
+  if(items.some(([a,b],i)=>text.slice(a,b)!==parts[i].raw))return
+  const slices=[]
+  for(const [start,end] of items){
+    const last=slices.at(-1)
+    if(last&&/^[，,。；;！! \t]+$/u.test(text.slice(last[1],start)))last[1]=end
+    else slices.push([start,end])
+  }
+  // Retain sentence punctuation only when it belongs to the last excerpt.
+  const last=slices.at(-1)
+  if(/^[。！!][ \t]*$/u.test(text.slice(last[1])))last[1]++
+  return {note:excerptText(text,slices),slices,items}
 }
 export const excerptText=(text,slices)=>slices?slices.map(([a,b])=>text.slice(a,b)).join('\n'):text

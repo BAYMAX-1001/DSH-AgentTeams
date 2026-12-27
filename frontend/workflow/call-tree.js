@@ -201,7 +201,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
       if(!children.has(parent))children.set(parent,[])
       children.get(parent).push(n)
       if(p.receipt?.nextRun)continue
-      if(p.status==='queued')queued++
+      if(p.receipt?.state==='unconfirmed'||p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun)problem++
+      else if(p.status==='queued')queued++
       else if(p.status==='done')done++
       else if(p.status==='approval')approval++
       else if(currentRun(p.status))busy++
@@ -209,8 +210,13 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     }
     const waitingForReply=run=>projects.get(run)?.status==='running'&&children.get(run)?.some(child=>
       child.via==='delegate'&&projects.get(child.run)?.status==='running')
-    const waitingCount=c.nodes.filter(n=>waitingForReply(n.run)).length
-    const callState=p=>p.execution?.label||(waitingForReply(p.run)?'等待回复':p.receipt?.label||state(p))
+    const waitingCount=c.nodes.filter(n=>{
+      const p=projects.get(n.run)
+      return p?.status==='running'&&!p.receipt?.nextRun&&(!plan||p.workflow!==plan.id)&&
+        (p.execution?.waiting||waitingForReply(p.run))
+    }).length
+    const callState=p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun?'等待你确认':
+      p.execution?.label||(waitingForReply(p.run)?'等待回复':p.receipt?.label||state(p))
     const chosen=c===match&&projects.get(selected)
     const review=chosen?.execution?.leaderReview,prior=chosen?.execution?.followupOf
     const reviewLabels={accept:'验收通过',ask:'等待你确认',review:'交叉复核',relay:'接力处理',rework:'退回修订',retry:'重新尝试',reassign:'改派成员'}
@@ -242,7 +248,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
       states.includes('hold')?['已暂停 · '+stepsDone,'waiting']:
       states.includes('running')?['执行中 · '+stepsDone,'running']:
       plan.state==='done'?['已完成 · '+stepsDone,'done']:['等待中 · '+stepsDone,'waiting']
-    const summary=c.turn&&!c.nodes.length?(c.answer?'已回复':'暂无回复'):planStatus?planStatus[0]:approval?approval+' 项待审批':waitingCount?(busy-waitingCount)+' 执行 · '+waitingCount+' 等待':
+    const summary=c.turn&&!c.nodes.length?(c.answer?'已回复':'暂无回复'):planStatus?planStatus[0]:approval?approval+' 项待审批':waitingCount?
+      (busy>waitingCount?(busy-waitingCount)+' 执行 · ':'')+(waitingCount+queued)+' 等待':
       busy?busy+' 项执行中'+(queued?' · '+queued+' 等待':''):problem?problem+' 项需处理':queued?queued+' 等待接力':done+' / '+done+' 完成'
     const tone=c.turn&&c.answer&&!c.nodes.length?'done':planStatus?planStatus[1]:approval?'approval':busy||queued?'running':problem?'blocked':done?'done':'history'
     const label=origin?.deleted?'此消息已移除':brief((!plan?.anchor?.startsWith('w:')&&origin?.text)||plan?.goal||projects.get(c.nodes[0]?.run)?.title||'群内协作')

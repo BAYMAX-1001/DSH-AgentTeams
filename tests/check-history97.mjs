@@ -26,19 +26,47 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   const original=q('.at18-native[data-group-message="'+prompt.key+'"]')
   const run=first.projects.find(p=>p.anchor===prompt.key)?.run
   assert.ok(run)
+  const volume=Number(process.argv.find(arg=>arg.startsWith('--turns138='))?.split('=')[1]||0)
+  assert.ok([0,100,500,1000].includes(volume))
   const newer=await api('sessionPost',{session,bindingId:child.bindingId,team:child.team,
-    target:first.projects.find(p=>p.run===run).member,text:'核对后续任务的交付清单',requestId:'history97-newer'})
+    target:first.projects.find(p=>p.run===run).member,text:'核对后续任务的交付清单',requestId:'history97-newer',
+    ...volume&&{file:{name:'历史清单.md',data:Buffer.from('留存旧订单的验收清单').toString('base64')}}})
   assert.notEqual(newer.run,run)
+  if(volume){
+    let oldFile
+    for(let i=0;i<80;i++){
+      const view=await room()
+      oldFile=view.group.find(m=>m.run===newer.run&&m.media?.some(f=>f.name==='历史清单.md'))
+      if(oldFile&&view.projects.some(p=>p.run===newer.run&&p.status==='done'))break
+      await wait(100)
+    }
+    assert.ok(oldFile,'historical attachment must be registered')
+  }
   console.log('Delegation and original prompt linked. Preparing historic turns.')
-  const extra=process.argv.includes('--long134')
-  const turns=extra?84:29
+  const extra=volume>0||process.argv.includes('--long134')
+  const turns=volume||(extra?84:29)
   console.log('Adding consecutive requests in the same DSH session:',turns)
+  // At scale, wait for the local provider instead of serializing the whole
+  // growing session several times a turn. Also check the host every 25 turns.
+  const replies=data=>data.group.filter(m=>m.key.startsWith('a:')).length
+  const mock=volume>=500?(await import('./mock.mjs')).mock:null
+  const initial=replies(await room())
   for(let i=1;i<=turns;i++){
-    const before=(await room()).group.filter(m=>m.key.startsWith('a:')).length
+    const before=mock?initial+i-1:replies(await room())
+    const ready=Promise.withResolvers()
+    const handle=(req,res)=>res.once('finish',()=>ready.resolve())
+    if(mock)mock.once('request',handle)
     await post('核对第 '+i+' 份验收资料，不需要再委派。',i)
+    if(mock){
+      await Promise.race([ready.promise,wait(5000,null,{ref:false})])
+      mock.removeListener('request',handle)
+      await wait(55)
+      if(i%25)continue
+      console.log('Submitted',i,'turns')
+    }
     let replied=false
     for(let poll=0;poll<80;poll++){
-      if((await room()).group.filter(m=>m.key.startsWith('a:')).length>before){replied=true;break}
+      if(replies(await room())>before){replied=true;break}
       await wait(100)
     }
     assert.ok(replied,'round '+i)
@@ -61,6 +89,14 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await until(q('.at35-entry')+'?.clientWidth>0')
   const pos=q('[data-conversation-scroll]')
   const bottom="(()=>{const el="+pos+";return el.scrollHeight-el.clientHeight-el.scrollTop})()"
+  const composer=q('[data-composer-card] [contenteditable=true]')
+  const draft='待发送的补充要求 '+volume
+  if(volume){
+    await click(composer)
+    await until(composer+'?.contains(document.activeElement)')
+    await send('Input.insertText',{text:draft})
+    await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+  }
   const prev=await read(bottom)
   await shot('before')
   assert.equal(await read(original+'==null'),true,'must actually be paged out')
@@ -75,6 +111,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await click(q('.at75-return'))
   await until(q('.at75-back')+'==null')
   const restored=await read(bottom)
+  if(volume)assert.ok(await read(composer+'?.innerText.includes('+JSON.stringify(draft)+')'),'retained draft while jumping')
   console.log('Unloaded historic task located, highlighted and returned without leaving the list',prev,restored)
   assert.ok(Math.abs(restored-prev)<100,'reading position')
   const choice=q('select[aria-label=筛选问题]')
@@ -135,6 +172,10 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await until(trail+'==null')
   assert.equal(await read(active+'.dataset.at97View'),'calls')
   console.log('Boundary context menu locates the exact inline result and restores its closed member row')
+  if(volume){
+    await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+    console.log('Retained historical attachment and draft across jumps, refresh and session switch')
+  }
   if(process.argv.includes('--metrics115')){
     // Both navigations and toggles must remain attributable when leaving
     // the conversation and selecting the same binding in project review.
@@ -144,7 +185,12 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
         await until(mode(k)+'?.clientWidth>0&&!'+mode(k)+'.disabled')
         if(await read(mode(k)+".getAttribute('aria-pressed')==='true'"))continue
         await click(mode(k))
-        await until(mode(k)+".getAttribute('aria-pressed')==='true'&&!"+mode(k)+".disabled")
+        try{
+          await until(mode(k)+".getAttribute('aria-pressed')==='true'&&!"+mode(k)+".disabled")
+        }catch(e){
+          console.log('Failed switch',i,k,'server policy',(await room()).dispatchPolicy.progress)
+          throw e
+        }
       }
     }
     const label=k=>"[...document.querySelectorAll('button,a,[role=button]')].find(e=>e.clientWidth&&e.innerText.trim()==="+JSON.stringify(k)+")"
@@ -177,6 +223,10 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     for(const k of ['qa','plan','jump']){
       assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:extra?11:4),k)
       assert.ok(interfaceMs[k].median>=0&&interfaceMs[k].p95>=interfaceMs[k].median,k)
+      if(volume&&k!=='jump'){
+        assert.equal(interfaceMs[k].request.n,interfaceMs[k].n)
+        assert.ok(interfaceMs[k].after.median>=0)
+      }
     }
   }
 }

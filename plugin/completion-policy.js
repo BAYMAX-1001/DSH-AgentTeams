@@ -1,4 +1,5 @@
 import {inquiryAnswered} from './summary-measures.js'
+import {causeQuestion,uncertainCause,unconfirmed} from './summary-findings.js'
 import {documentCandidate,documentCheck,isDocument,requestedEndpoints,countEndpoints} from './delivery-check.js'
 
 // Guard obvious sensitive instructions before sharing anything with a new
@@ -7,7 +8,7 @@ export const sensitive=/(?:密码|私钥|密钥|口令|验证码|凭据|身份�
 
 // Presentation only. This classifier never grants a tool, launches a job,
 // approves a plan, or supplies a missing leader/user verdict.
-const manual=/等我|我来(?:确认|核对|验收|审核)|我(?:确认|验收|审核)|(?:人工|手动|用户|本人)(?:确认|验收|审批|核验|审核)|请我|等.{0,6}确认|先.{0,4}确认|待确认|问过我|先问我|逐步|多步计划|审批|审核|评审|验收|别自动|不要自动|\b(?:approval|manual review|wait for me)\b/iu
+const manual=/等我|我来(?:确认|核对|验收|审核)|我(?:确认|验收|审核)|(?:人工|手动|用户|本人)(?:确认|验收|审批|核验|审核)|请我|等.{0,6}确认|先.{0,4}确认|待确认|问过我|先问我|逐步|多步计划|审批|批准|审核|评审|验收|别自动|不要自动|\b(?:approval|manual review|wait for me)\b/iu
 const restricted=/生产(?:环境|库)|线上(?:环境|服务)|外发|发给|发送|转发给|上传|汇款|清空|删掉|下架|下发|删除|回滚|迁移|重启|授权|开通|提权|令牌|提交|合并代码|推送|发布|付款|支付|部署|上线|下单|安装|启动|执行脚本|运行命令|\b(?:git\s+(?:push|commit|merge)|publish|deploy|delete|install|restart|execute)\b/iu
 const change=/开发|修复|修好|修正|实现|改动|改好|改一下|改写代码|改代码|帮我改|修改|更改|改成|更新|新增|重构|编写.{0,8}(?:代码|程序|脚本)|\b(?:implement|fix|modify|update|refactor)\b/iu
 const check=/运行|执行(?:命令|脚本|程序|检查|用例)|跑一下|跑一遍|回归|测试|自测|验证|调试|\b(?:run|test|verify|debug)\b/iu
@@ -41,11 +42,16 @@ const risky=t=>manual.test(t)||sensitive.test(t)||restricted.test(t)||privateVal
 // Require one reporting request and reject imperatives in its object.
 function resultInquiry(text){
   const s=text.trim().replace(/^(?:麻烦|请)?(?:帮我)?(?:只需|仅需|只)?/u,'').replace(/[。！？?]$/u,'')
+  // Statistics must be a single read-only request. Classifying an
+  // inquiry does not certify any numbers, group coverage or operations.
+  const stats=/^(?:分别|各自)?统计(?:一下)?([\p{L}\p{N}._ -]{1,64})(?:[，,](?:只|仅)(?:给|要|需|列出)(?:数字|结果|数量))?$/u.exec(s)
+  if(stats&&!change.test(s)&&!check.test(s)&&!other.test(s)&&!risky(s)&&!document.test(s)&&!fileRequested.test(s)&&
+    !/执行|跑|先|并|再|同时|然后|接着|生成|创建|写|保存|制作|导出到|操作|触发|请|重试/u.test(stats[1]))return 'statistics'
   const match=/^(说明|查询|汇报|汇总|列出|描述|查看|统计)(?:一下)?([\p{L}\p{N}._ -]{0,48}?)(测试|回归|单测|验证|修复)?的?(耗时|用时|结果|情况|进度|问题)$/u.exec(s)
   if(!match)return
-  const [,verb,object,target,what]=match
+  const [,,object,target,what]=match
   if(change.test(object)||check.test(object)||other.test(object)||/执行|跑|实测|必测|先|并|再|同时|然后|接着|生成|创建|完成|进行|确保|要求|实际|开始|必须|马上|立刻|给我|导出到|提供|上传|操作|触发|请|去|重试/u.test(object))return
-  if(!target)return verb==='统计'&&what==='问题'&&/导出|导入/u.test(object)?'statistics':undefined
+  if(!target)return
   if(what==='问题')return
   if(what==='耗时'||what==='用时')return 'elapsed'
   return target==='修复'?'repair':'tests'
@@ -64,7 +70,7 @@ function classify(text){
 
 export function informational(request){
   if(!request||request.length>4000||risky(actions(request))||other.test(actions(request)))return false
-  return ['answer','research','document'].includes(classify(request))
+  return ['answer','research','document'].includes(classify(request))||!!resultInquiry(request)
 }
 
 // This permits closing a conceptual explanation only. The raw sensitive
@@ -84,10 +90,13 @@ function incomplete(m,inquiry){
     if(/环境未就绪|环境不可用|无法|待批准|待授权|尚需|仍需|请批准|缺少|必须|证据不足|待补充/u.test(text))return true
     // Excuse just the reported outcome. Pending authorisations, blockers
     // or a request for clarification elsewhere in the text remain active.
-    text=inquiry==='tests'?text.replace(/(?:测试|验证|回归)(?:未通过|失败)|(?:尚?未)(?:执行|运行|通过|验证|回归|测试)/gu,''):
+    text=inquiry==='tests'?text.replace(/(?:测试|验证|回归)(?:未通过|失败)|(?:尚?未)(?:执行|运行|通过|验证|回归|测试)|文件尚未生成/gu,''):
       text.replace(/尚未(?:开始|启动|完成)?修复/gu,'')
   }
-  if(inquiry==='diagnostic')text=text.replace(/尚未复现/gu,'未复现')
+  if(inquiry==='diagnostic'){
+    if(/权限|批准|授权|确认(?:范围|口径|需求)|(?:范围|口径|需求)待确认|待我|请你|请您/u.test(text))return true
+    text=text.replace(/尚未复现/gu,'未复现').split(/([，,。；;\n])/u).map(s=>s.replace(unconfirmed,'')).join('')
+  }
   return unresolved.test(text)
 }
 const waiting=m=>m.intent?.requiresConfirmation||['confirm','held','cancelled','expired'].includes(m.intent?.state)||
@@ -102,7 +111,7 @@ const reasons={
 export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map(),originals,verifyPeer){
   const category=classify(prompt.text)
   const inquiry=resultInquiry(prompt.text)||(['answer','research'].includes(category)&&
-    /原因|为何|为什么/u.test(prompt.text)&&/未复现|没有复现/u.test(answer?.text)?'diagnostic':undefined)
+    causeQuestion.test(prompt.text)&&(uncertainCause(answer?.text)||live.some(p=>uncertainCause(byRun.get(p.run)?.reply?.text)))?'diagnostic':undefined)
   const kind=inquiry&&inquiry!=='diagnostic'?'answer':category
   let documents
   const hold=reason=>({kind,automatic:false,reason,...documents&&{documents}})
@@ -130,7 +139,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
     !dev&&(m.intent?.explicitRepair||m!==prompt&&classify(m.text)==='development')))
     return hold('请核对实际操作范围和授权。')
   const outputRisk=m=>privateValue.test(m.text)||sensitive.test(m.text)&&!loginExplanation(prompt.text,m.text)||
-    !dev&&claimedAction.test(m.text)
+    !dev&&claimedAction.test(inquiry==='tests'?m.text.replace(/请求已提交(?=[，,。；;\s]|$)/gu,''):m.text)
   if(incomplete(answer,inquiry)||answer.formerLeader||outputRisk(answer))return hold('汇总中仍有疑问、受限内容或缺少明确结论。')
   let tested=false,changed=false,peer=false
   for(const p of live){
@@ -142,7 +151,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
       return hold('分工已变化或仍有阻塞项。')
     if(risky(actions(task.text))||!dev&&classify(task.text)==='development'&&!(inquiry&&resultInquiry(task.text)===inquiry)||
       other.test(actions(task.text))&&!(doc&&fileRequested.test(task.text))||
-      incomplete(reply,inquiry)||outputRisk(reply)||review&&unresolved.test(review.reason||''))
+      incomplete(reply,inquiry)||outputRisk(reply)||review?.reason&&incomplete({text:review.reason},inquiry))
       return hold('请核对分工范围、成员回复和负责人判断。')
     if(ops?.unknown||(p.receipt?.toolCount||0)>(ops?.total||0)||ops?.documents&&!doc||
       !edits&&ops?.written!=null||!dev&&ops?.tested!=null)
@@ -173,7 +182,9 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
   }
   if(file&&!outputs.length)return hold('要求交付文件，尚未收到可核对的文档附件。')
   if(dev&&(!tested||edits&&!changed))return hold('缺少实际改动或验证证据。')
-  return {kind,automatic:true,reason:peer?'另一位成员已测试同一交付版本，负责人已核对双方结果。':reasons[kind],...documents&&{documents}}
+  const reason=peer?'另一位成员已测试同一交付版本，负责人已核对双方结果。':
+    inquiry==='diagnostic'&&uncertainCause(answer.text)?'已答复，原因待验证。':reasons[kind]
+  return {kind,automatic:true,reason,...documents&&{documents}}
 }
 
 export function finishWithoutReview(...args){

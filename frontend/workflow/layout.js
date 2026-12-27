@@ -84,12 +84,15 @@ function workflowState(t,p,draft){
   if(draft)return ['draft','待确认']
   if(t.supersededBy)return ['review','已转复审']
   if(t.status==='done'){
+    if(p?.receipt?.state==='unconfirmed')return ['error','交付待核对']
+    if(p?.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun)return ['hold','等待你确认']
     if(t.reason)return ['error','待核对']
     if(t.quality&&t.quality.status!=='passed')return ['error',t.quality.status==='failed'?'验收失败':'待复验']
     return ['done','已完成']
   }
   const r=p?.receipt
   if(t.status==='approval'||['paused','stopping'].includes(r?.state))return ['hold',r?.label||statusName(t.status)]
+  if(t.status==='running'&&p?.execution?.waiting)return ['wait',p.execution.label]
   if(['running','recovering'].includes(t.status))return ['running',r?.label||statusName(t.status)]
   if(['queued','pending'].includes(t.status))return ['wait',r?.label||'等待中']
   return ['error',r?.label||statusName(t.status)]

@@ -26,7 +26,13 @@ export function pendingActivity(data){
   // after the room checked the exact version and original message.
   const decision=data.workflows?.some(w=>w.focus?.following&&!w.held&&
     w.turns?.some(t=>t.phase===w.focus.phase&&t.decision))
+  // One ambiguous source can have several possible plans. Count it once,
+  // without duplicating an existing review card or caching its contents.
+  const choices=data.requirementChoices||[]
+  const planned=new Set(pending.flatMap(card=>card.plans.map(row=>row.plan.id)))
+  const additional=choices.filter(q=>!q.targets.some(t=>planned.has(t.id))).length
   const kinds=new Set()
+  if(choices.length)kinds.add('decision')
   for(const card of pending){
     if(card.ready)kinds.add('review')
     for(const row of card.rows){
@@ -43,7 +49,8 @@ export function pendingActivity(data){
     }
     if(card.follow.length)kinds.add('attention')
   }
-  return {pending:pending.length,...decision&&{decision:true},kind:kinds.size===1?[...kinds][0]:'attention'}
+  return {pending:pending.length+additional,...decision&&{decision:true},...choices.length&&{requirements:choices.length},
+    kind:kinds.size===1?[...kinds][0]:'attention'}
 }
 
 // All fields come from the plugin's indices. Changes to another room or to
@@ -59,6 +66,8 @@ const revisionSQL=`SELECT
      WHERE w.session=?1 AND w.binding=?3 AND w.team=?2) plans,
   (SELECT json_group_array(q.rowid) FROM group_step_questions q
      WHERE q.session=?1 AND q.binding=?3 AND q.team=?2 AND q.needsReview=1) changes,
+  (SELECT json_group_array(q.receipt) FROM group_requirement_choices q
+     WHERE q.session=?1 AND q.binding=?3 AND q.team=?2) choices,
   (SELECT sum(revision) FROM group_user_acceptance WHERE session=?1 AND binding=?3 AND team=?2) accepted,
   (SELECT sum(version) FROM group_marks WHERE session=?1) marks,
   (SELECT sum(revision) FROM group_holds WHERE session=?1) holds,
@@ -109,9 +118,14 @@ const runs=`WITH work AS MATERIALIZED (
 SELECT a.*,p.name,c.stopped,
   EXISTS(SELECT 1 FROM group_leader_reviews rev WHERE rev.run=a.run AND rev.action='ask' AND rev.nextRun IS NULL) needsInput,
   json_extract(l.data,'$.warning') warning,json_extract(l.data,'$.expired') expired,
+  CASE WHEN a.status='running' AND receipt.accepted IS NULL THEN 1
+    WHEN a.status='done' AND receipt.sent IS NOT NULL AND receipt.accepted IS NULL THEN 1 ELSE 0 END unconfirmed,
+  json_extract(l.data,'$.waiting')='等待模型响应' AND json_extract(l.data,'$.tools')='{}' modelWait,
   json_extract(l.data,'$.resuming') resuming,json_extract(sample.data,'$.pending.phase') retry
 FROM work a LEFT JOIN profiles p ON p.id=a.member
 LEFT JOIN group_controls c ON c.run=a.run
+LEFT JOIN group_deliveries receipt ON receipt.run=a.run AND receipt.request=(
+  SELECT s.request FROM stages s WHERE s.run=a.run AND s.agent=a.member ORDER BY s.seq DESC LIMIT 1)
 LEFT JOIN group_execution_logs l ON l.run=a.run AND a.status='running'
 LEFT JOIN group_samples sample ON sample.run=a.run AND sample.request=l.request
 WHERE a.anchor IN (SELECT anchor FROM open) OR
@@ -136,19 +150,23 @@ const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
   WHERE w.session=? AND w.team=? AND w.binding=? AND w.state!='discarded'
     AND (w.state='active' OR w.draft!='[]' OR f.phase IS NOT NULL AND f.notice!='已归档')`
 
-const order=['approval','alert','running','summary','input','paused','decision','review','advance','archive','waiting','failed','stopped','done']
+const order=['approval','alert','running','summary','input','paused','decision','review','advance','archive','attention','waiting','failed','stopped','done']
 function memberState(r){
   if(r.stopped||r.status==='cancelled')return ['stopped',r.live?'正在停止':'已停止']
   if(r.paused)return ['paused','已暂停后续步骤']
   if(r.status==='approval')return ['approval','待审批']
   if(r.status==='queued')return ['waiting','排队中']
-  if(r.status==='recovering'||r.resuming)return ['alert','正在恢复']
+  if(r.status==='recovering')return ['alert','正在恢复']
   if(r.status==='running'){
     if(r.expired)return ['alert','已超时，正在收尾']
     if(r.warning)return ['alert','已达时限的 '+r.warning+'%']
-    if(r.retry)return ['alert','等待重试']
-    return ['running','执行中']
+    if(r.retry==='waiting')return ['alert','等待重试']
+    if(r.retry==='retrying')return ['running','请求重试中']
+    if(r.unconfirmed)return ['waiting','等待接单']
+    if(r.modelWait)return ['waiting','等待模型响应']
+    return ['running',r.resuming?'自动续跑中':'执行中']
   }
+  if(r.status==='done'&&r.unconfirmed)return ['attention','交付待核对']
   if(r.status==='done'&&r.needsInput)return ['input','等待你补充']
   if(r.status==='done')return ['done','已交付']
   if(r.status==='rejected')return ['stopped','审批被拒绝']
@@ -158,6 +176,7 @@ function memberState(r){
 export function summarizeActivity(rows,workflows,leader,inbox){
   const items=[]
   const add=(name,state,detail)=>items.push({name,state,detail})
+  if(inbox?.requirements)add('多步计划','decision','等待确认补充要求')
   const active=new Set(rows.filter(r=>r.live).map(r=>r.anchor))
   const ready=rows.filter(r=>['pending','sent'].includes(r.dispatch)&&!r.live&&!r.stopped&&!active.has(r.anchor))
   const pending=ready.some(r=>!r.held)

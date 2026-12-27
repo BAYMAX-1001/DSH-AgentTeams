@@ -30,7 +30,7 @@ export const mock=http.createServer(async(req,res)=>{
   for await(const chunk of req) chunks.push(chunk)
   const input=JSON.parse(Buffer.concat(chunks).toString() || '{}')
   const model = input.model || 'coder'
-  if(JSON.stringify(input.messages).includes('并行排查导出差异')){
+  if(JSON.stringify(input.messages).includes('并行排查导出差异')||model==='vision'&&JSON.stringify(input.messages).includes('CHECK135')){
     await Promise.race([parallel65.promise,new Promise(r=>setTimeout(r,20000).unref())])
   }
   if(JSON.stringify(input.messages).includes('QUEUE-CANCEL-11'))cancelledDispatched=true
@@ -299,7 +299,9 @@ export const mock=http.createServer(async(req,res)=>{
       policy:'read',needsImages:true,advice:'如需查看界面截图，请选用支持图片的模型。'})
   const scenario=generated&&recent.includes('INVALID-SCENARIO-53')?++scenarioFailures:0
   const cut=scenario===3
-  const text = (cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+  const amendment=process.argv.includes('--change135')&&model==='vision'&&recent.match(/变更#(\d+) 共2项/)
+  const clauseReply=amendment&&'变更#'+amendment[1]+'.1 | 通过 | 已核对交易号表头\n变更#'+amendment[1]+'.2 | 未验证 | 缺少渠道样本'
+  const text = clauseReply||(cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     revisions99?revisions99.map(([name])=>'`deliverables/'+name+'`').join('、'):
     bundle?'本期材料已完成，见 `deliverables/门店简报.md` 和 `deliverables/销量.csv`。':
     agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':

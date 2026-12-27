@@ -15,7 +15,7 @@ const h=(type,props,...children)=>({type,props:props||{},children})
 const box=(className,...children)=>h('div',{className},...children)
 const nodes=el=>Array.isArray(el)?el.flatMap(nodes):el?.type?[el,...nodes(el.children)]:[]
 const find=(el,key,value)=>nodes(el).find(n=>n.props[key]===value)
-function fixture(storage=new Map()){
+function fixture(storage=new Map(),streams=new Map()){
   const localStorage={getItem:key=>storage.get(key),setItem:(key,v)=>storage.set(key,v),removeItem:key=>storage.delete(key)}
   let i=0
   const state=[]
@@ -25,7 +25,7 @@ function fixture(storage=new Map()){
     return [state[slot],value=>state[slot]=typeof value==='function'?value(state[slot]):value]
   }
   const helpers=runInNewContext(source+'\n;({WorkspacePane,overviewContext88,useOverviewPins60,LeaderInbox80})',{
-    localStorage,teamRounds37,leaderInbox80,currentRun:s=>['approval','running','recovering'].includes(s),
+    localStorage,streams,teamRounds37,leaderInbox80,currentRun:s=>['approval','running','recovering'].includes(s),
     h,box,span:box,React:{Fragment:'fragment'},useState,useRef:v=>useState({current:v})[0],
     useEffect:noop,onLayout:noop,refresh:noop,requestAnimationFrame:fn=>fn(),glyph:noop,directoryName:noop,routeLabel:noop,topics79:()=>[],
     ...Object.fromEntries(['Icon','GroupOverview','AttentionCenter','CallTree','RepositoryPanel','WorkspaceResources',
@@ -33,7 +33,7 @@ function fixture(storage=new Map()){
       .map(name=>[name,name]))
   })
   return {read:id=>{i=0;return helpers.useOverviewPins60(id)},context:helpers.overviewContext88,
-    pane:(data,options)=>{i=0;return helpers.WorkspacePane({sid:'s',data,options})},
+    pane:(data,options,nav)=>{i=0;return helpers.WorkspacePane({sid:'s',data,options,nav})},
     inbox:data=>{i=0;return helpers.LeaderInbox80({sid:'s',data})}}
 }
 
@@ -148,4 +148,16 @@ test('overview inbox opens when needed and respects manual collapse across updat
   assert.ok(!pending())
   find(f.inbox(data),'aria-expanded',false).props.onClick()
   assert.ok(pending())
+})
+
+test('138 a room refresh keeps the active tab only for this binding and navigation',()=>{
+  const streams=new Map([['s',{}]])
+  const render=(patch={},nav=3)=>fixture(new Map(),streams).pane({...room(),...patch},{},nav)
+  const active=tree=>nodes(tree).find(n=>n.props['data-at97-view'])?.props['data-at97-view']
+  find(render(),'data-action','calls').props.onClick()
+  assert.equal(active(render()),'calls')
+  assert.equal(active(render({bindingId:'b2'})),'home')
+  assert.equal(active(render({},4)),'home')
+  streams.set('s',{})
+  assert.equal(active(render()),'home')
 })

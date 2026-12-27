@@ -48,9 +48,11 @@ function questionAction(sid,data,item,origin){
   if(choice)return h(IncludeStepQuestion,{sid,data,w,source:choice.source,decision:true,chat:true,
     key:JSON.stringify([sid,data.bindingId,w.id,f.phase,f.revision,choice.source])})
   if(included||feedback){
+    if(included&&!feedback&&data.requirementChoices?.some(q=>q.source===source))return null
     const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
     const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
     return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
+      included?.items?.length>1&&span('',included.items.length+' 项要求'),
       included?.before&&included?.after&&span('',included.before+' → '+included.after),
       included?.edits&&span('',included.edits.map(e=>e.before+' → '+e.after).join('、')),
       !!impact?.length&&span('','影响后续步骤 · '+impact.join('、')),

@@ -6,25 +6,49 @@ const header=/^\s*(?:[-—]+\s*(?:转发|forwarded message)|【(?:转发(?:消�
 const quotedLine=/^\s*(?:[>＞]|(?:“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*')\s*[。！!？?]?\s*$)/u
 const endMaterial=/^\s*(?:[-—]+\s*)?(?:(?:以上|上面)(?:均|都)?(?:是|为)(?:上述|全部|完整)?(?:日志|记录|原文|示例|引用|转述|聊天记录|附件|文件)|(?:日志|引用|转发|原文|示例)(?:原文)?结束)/u
 
-export function userSpeech(text){
+export function userSpeech(text,spans){
   const body=[]
   let pasted=false
-  const lines=text.split(/\n\n(?:交给负责人|回复|接力|转发) · /u,1)[0]
-    .replace(/`{3}[\s\S]*?(?:`{3}|$)|~~~[\s\S]*?(?:~~~|$)/gu,'\n').split(/\r?\n/u)
+  // Keep the original offsets when a stage needs to bind individual clauses.
+  // Searching the cleaned string in the message can hit a quoted duplicate.
+  const blocks=[]
+  const cleaned=text.split(/\n\n(?:交给负责人|回复|接力|转发) · /u,1)[0]
+    .replace(/`{3}[\s\S]*?(?:`{3}|$)|~~~[\s\S]*?(?:~~~|$)/gu,(block,start)=>{
+      blocks.push([start,block.length-1])
+      return '\n'
+    })
+  const lines=cleaned.split(/\r?\n/u)
+  let original=0,offset=0,blockIndex=0,output=0
+  function append(input,start){
+    if(Array.isArray(spans)&&input)spans.push({offset:output,start})
+    body.push(input)
+    output+=input.length+1
+  }
   // A marked transcript can contain multiple paragraphs. With no closing
   // marker, keep the ordinary blank-line boundary for a new user instruction.
   const end=lines.findLastIndex(line=>endMaterial.test(line))
   for(const [i,line] of lines.entries()){
+    const at=original
+    const length=line.length+(cleaned[offset+line.length]==='\r'?2:1)
+    offset+=length
+    original+=length
+    if(blockIndex<blocks.length&&original>blocks[blockIndex][0])original+=blocks[blockIndex++][1]
     if(endMaterial.test(line)){pasted=false;continue}
-    if(!line.trim()){if(i>end)pasted=false;body.push('');continue}
+    if(!line.trim()){if(i>end)pasted=false;append('');continue}
     const input=line.replace(author,'')
+    const start=at+line.length-input.length
     if(input!==line)pasted=false
     if(pasted||quotedLine.test(input))continue
     const block=material.exec(input)
     if(block||header.test(input)){
-      if(block?.index)body.push(input.slice(0,block.index+1))
+      if(block?.index)append(input.slice(0,block.index+1),start)
       pasted=true
-    }else body.push(input)
+    }else append(input,start)
   }
-  return body.join('\n').trim()
+  const result=body.join('\n')
+  if(Array.isArray(spans)){
+    const trim=result.length-result.trimStart().length
+    for(const span of spans)span.offset-=trim
+  }
+  return result.trim()
 }

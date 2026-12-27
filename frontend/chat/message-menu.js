@@ -8,7 +8,7 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
   const people=data.members.filter(a=>a.enabled)
   const member=people.find(a=>a.id===item.agent)
   const leader=people.find(a=>a.id===data.leader)
-  const p=data.projects.find(p=>p.run===item.run&&(!item.thread||p.thread===item.thread))
+  const p=item.run&&data.projects.find(p=>p.run===item.run&&(!item.thread||p.thread===item.thread))
   const scope=scope43(sid,data),index=scope&&teamRounds37(data)
   const parent=index?.owners.get(item.key),branch=branch43(sid,data,item)
   const selected=useRef(null)
@@ -105,7 +105,7 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition}){
   const line=(op,label,click,danger)=>h('button',{key:op,type:'button',className:'at18-choice at18-'+op+(danger?' danger':''),
     role:'menuitem',disabled:busy,onClick:click},label)
   const clip=text=>act(()=>navigator.clipboard.writeText(text))
-  const quote=messageText(item)
+  const quote=view?messageText(item):null
   const from=item.mine?'我':item.name
   const form=['reply','hand','forward','relay','follow','supplement'].includes(view)
   const title=edition?'转交指定版本':{reply:'引用追问',hand:'交给负责人',forward:'转发给群成员',relay:'@ 成员接力',edit:'编辑我的消息',delete:'移除群消息',

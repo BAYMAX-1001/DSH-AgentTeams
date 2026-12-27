@@ -70,7 +70,7 @@ export function delegation(input,roster=[]){
   while(rest){
     const hits=roster.filter(a=>a.name&&rest.startsWith(a.name)).sort((a,b)=>b.name.length-a.name.length)
     const first=hits[0]
-    if(!excluded.size&&!first&&action.test(rest)&&!members.length)return
+    if(!excluded.size&&!first&&!members.length&&(action.test(rest)||/^(?:在)?本地(?:修|改|提交|开发|操作|执行|处理)/u.test(rest)))return
     if(!first||excluded.has(first.id)||first.name===hits[1]?.name||first.enabled===false||members.some(a=>a.id===first.id))return ambiguous
     members.push({id:first.id,name:first.name})
     rest=rest.slice(first.name.length).trimStart()

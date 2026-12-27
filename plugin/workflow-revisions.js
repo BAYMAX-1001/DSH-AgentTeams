@@ -225,7 +225,9 @@ export class WorkflowRevisions{
     need(budget>0,'本次分工已达上限，请新建计划')
     const focus=this.flow.focus.get(w)
     need(focus?.notice!=='已归档','计划已归档，请查看历史轮次。')
-    const stamp=hash([w.id,w.version,w.state,w.leader,snap.revision,snap.agents.map(a=>[a.id,a.revision]),rows,budget,focus?.revision])
+    const changes=this.flow.focus.stage.entries(w).map(c=>c.seq)
+    const waiting=this.db.all('SELECT receipt FROM group_requirement_choices WHERE workflow=? ORDER BY rowid',w.id)
+    const stamp=hash([w.id,w.version,w.state,w.leader,snap.revision,snap.agents.map(a=>[a.id,a.revision]),rows,budget,focus?.revision,changes,waiting])
     return {snap,locked,editable,budget,stamp}
   }
   proposal(w,context,result,catalog){
@@ -291,6 +293,8 @@ export class WorkflowRevisions{
     w.tasks=draftOnly?[]:[...context.locked,...tasks]
     const focus=this.flow.focus.get(w)
     if(focus)need(w.tasks.some(t=>phase(t)===focus.phase),'请保留正在验收的步骤。')
+    for(const pending of this.db.all('SELECT phase FROM group_requirement_choices WHERE workflow=?',w.id))
+      need(w.tasks.some(t=>phase(t)===pending.phase),'请先处理该步骤待确认的变更。')
     w.draft=draftOnly?tasks:[]
     w.state=draftOnly?'draft':'active'
     this.flow.limit(w)

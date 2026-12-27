@@ -4,6 +4,9 @@
    choices above the floating step reminder even at the scroll limit. */
 .at9.at62-follow.at134-decision{margin-block-end:48px}
 .at134-decision button{scroll-margin-block-end:48px}
+.at135-choice .at9-plain{flex-basis:100%;max-height:9em;overflow:auto}
+.at135-choice button.at9-link{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start}
+.at135-clauses{padding-inline-start:1.5em;margin:4px 0;overflow-wrap:anywhere}
 .at9.at62-notice{border-inline-start:3px solid currentColor;font-size:15px}
 .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
 .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}
@@ -26,3 +29,6 @@
 /* The native composer may overlap the lower half of the scrolling pane. */
 .at130-step-receipt,.at130-step-receipt button{scroll-margin-block-end:min(38vh,320px)}
 .at130-step-receipt .at9-links{flex-wrap:wrap;min-width:0}
+
+.at138-checks{display:grid;min-width:0;gap:4px;overflow-wrap:anywhere;margin-block:6px}
+.at138-checks summary{cursor:pointer}

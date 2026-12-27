@@ -116,8 +116,10 @@ export class WorkflowStage{
     return rows.filter(c=>{
       if(!c.sourceKey)return true
       const m=inputs.get(c.sourceKey)
-      if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.planVersion},c.phase,m,c.sourceRevision))return false
-      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+excerptText(stepSource(m).text,c.slices)
+      if(!m||links.get(c.sourceKey)!==this.flow.focus.proposal({id:w.id,version:c.sourceVersion??c.planVersion},c.phase,m,c.sourceRevision))return false
+      const {text}=stepSource(m)
+      c.note=(c.sourceKind==='request'?'用户明确变更（原话）':'用户已纳入本步的要求（原话）')+excerptText(text,c.slices)
+      if(c.items)c.items=c.items.map(([start,end])=>({start,end,text:text.slice(start,end)}))
       delete c.slices
       return true
     })
@@ -127,15 +129,15 @@ export class WorkflowStage{
     const impact=affectedPhases(w.tasks,id,this.flow.revisions.previous(w,base?.planVersion))
     return {base,impact}
   }
-  changes(w,id,group){
+  changes(w,id,group,entries=this.entries(w,group)){
     const prior=new Map()
     const graph=version=>{
       if(!prior.has(version))prior.set(version,this.flow.revisions.previous(w,version))
       return prior.get(version)
     }
-    return this.entries(w,group).flatMap(({seq,at,phase:from,...detail})=>{
+    return entries.flatMap(({seq,at,phase:from,...detail})=>{
       const impact=affectedPhases(w.tasks,from,graph(detail.baseVersion),graph(detail.planVersion)).map(a=>a.id)
-      return impact.includes(id)?[{seq,at,from,...detail,impact}]:[]
+      return id==null||impact.includes(id)?[{seq,at,from,...detail,impact}]:[]
     })
   }
   // A note applies through actual dependency edges. Preserve the run keys
@@ -152,6 +154,11 @@ export class WorkflowStage{
       if(row.kind==='notify')actions.get(key).notice=row.status||'unknown'
       else actions.get(key).decision=row
     }
+    // A claim can predate a change while the host still awaits approval.
+    // Only a receipt for the exact version proves the member received it.
+    const received=new Set(this.db.all('SELECT i.seq,i.run FROM group_stage_inputs i JOIN group_deliveries d '+
+      'ON d.run=i.run AND d.request=i.request WHERE i.workflow=? AND d.accepted IS NOT NULL',w.id)
+      .map(r=>r.seq+':'+r.run))
     let runs
     return w.tasks.filter(t=>!t.supersededBy).map(t=>{
       const id=phase(t),change=byPhase.get(id)
@@ -170,7 +177,7 @@ export class WorkflowStage{
         staleProof=decision?.kind==='kept'&&(!proof||proof!==decision.proof)
         if(staleProof)decision=null
       }
-      const state=!t.run?'pending':assigned&&!assigned.includes(t.run)?'included':
+      const state=!t.run?'pending':received.has(seq+':'+t.run)?'included':
         t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')?decision?.kind||'recheck':
         ['running','queued','approval'].includes(t.status)?'notify':'blocked'
       return {...item,seq,state,notice,proof,...staleProof?{staleProof}: {},...decision?{evidence:decision.evidence,at:decision.at}:{}}
@@ -189,7 +196,19 @@ export class WorkflowStage{
     const tasks=(base?JSON.parse(base.nodes):w.tasks).filter(t=>!t.pending)
       .map(({id,task,acceptance})=>({id,task,acceptance}))
     const version=Math.min(base?.version||w.version,acceptances.at(-1)?.planVersion||w.version)
-    return {original:original?.key,version,tasks,changes,advice,acceptances}
+    // Only runs that acknowledged the exact amended input may report
+    // a per-clause verdict. Keep reply text in its original public message.
+    if(changes.some(c=>c.items?.length)){
+      const bySeq=new Map(changes.filter(c=>c.items?.length).map(c=>[c.seq,c]))
+      for(const {seq,run} of this.db.all('SELECT DISTINCT i.seq,i.run FROM group_stage_inputs i JOIN group_deliveries d '+
+        'ON d.run=i.run AND d.request=i.request JOIN group_workflow_runs r ON r.run=i.run AND r.workflow=i.workflow '+
+        'WHERE i.workflow=? AND r.current=1 AND d.accepted IS NOT NULL',w.id)){
+        const change=bySeq.get(seq)
+        if(change)(change.receivedBy??=[]).push(run)
+      }
+    }
+    const changeImpact=!w.focus&&changes.length?this.impact(w,this.changes(w,null,group,[...changes].reverse())):null
+    return {original:original?.key,version,tasks,changes,advice,acceptances,...changeImpact&&{changeImpact}}
   }
   // Keep immutable version and run references only. Old records can be
   // inspected after rollback but are never consulted as a live approval.
@@ -302,17 +321,19 @@ export class WorkflowStage{
     const previous=this.db.get('SELECT stamp FROM group_stage_review WHERE workflow=? AND phase=?',w.id,focus.phase)
     return {...report,drift:!!(previous&&previous.stamp!==report.stamp)}
   }
-  record(w,focus,p,view,sourceKey,sourceKind='question',heldRequest=false){
+  record(w,focus,p,view,sourceKey,sourceKind='question',heldRequest=false,prior){
     const note=field(p.note,600).trim(),deliverable=field(p.deliverable||'',180,true).trim()
     const condition=field(p.condition||'',300,true).trim()
-    need(note&&focus.following&&!w.draft.length&&(!view.held||heldRequest&&sourceKey&&sourceKind==='request'),'请先填写变更原因，并确认本步骤正在跟进。')
+    need(note&&(focus.following||focus.automatic)&&(!w.draft.length||sourceKind==='request')&&
+      (!view.held||heldRequest&&sourceKey&&sourceKind==='request'),'请先填写变更原因，并确认本步骤正在跟进。')
     const seq=this.db.get('SELECT coalesce(max(seq),0)+1 n FROM group_stage_changes WHERE workflow=?',w.id).n
     need(seq<=64,'本计划已记录 64 次变更，请整理后新建计划。')
     const {base,impact:affected}=this.scope(view,focus.phase)
     const impact=affected.map(t=>t.id)
     const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)
     this.db.sql('INSERT INTO group_stage_changes VALUES(?,?,?,?,?)',w.id,focus.phase,seq,Date.now(),
-      JSON.stringify({...sourceKey?{sourceKey,sourceKind,sourceRevision:focus.revision,slices:p.slices}:{note},
+      JSON.stringify({...sourceKey?{sourceKey,sourceKind,sourceRevision:prior?.sourceRevision??focus.revision,slices:p.slices,items:p.items,
+        ...prior&&{sourceVersion:prior.sourceVersion??prior.planVersion}}:{note},
         deliverable,condition,impact,assigned,source:'user',planVersion:w.version,
         ...base&&{baseRevision:base.revision,baseVersion:base.planVersion}}))
     this.invalidate(w)
@@ -343,20 +364,27 @@ export class WorkflowStage{
     }
     return {items,partial:refs.partial}
   }
+  // Preparing the prompt and handing it to the host can be separated by
+  // an approval or pause. The first send must still carry the exact active
+  // set. A run already acknowledged remains eligible to report old work.
+  beforeSend(run,request){
+    const row=this.db.get('SELECT workflow,node FROM group_workflow_runs WHERE run=? AND current=1 '+
+      'AND NOT EXISTS(SELECT 1 FROM group_deliveries WHERE run=?)',run,run)
+    if(!row)return
+    const w=this.flow.read(row.workflow),id=phase(w.tasks.find(t=>t.id===row.node))
+    need(!this.flow.focus.requirements.pending(w,id),'请先在原消息下确认变更。')
+    const bound=this.db.all('SELECT seq FROM group_stage_inputs WHERE run=? AND request=? AND workflow=? ORDER BY seq',
+      run,request,w.id)
+    const latest=this.changes(w,id)
+    need(bound.length===latest.length&&latest.every((c,i)=>c.seq===bound[i].seq),
+      '当前请求没有包含最新要求，请核对分工和成员的会话读取权限。')
+  }
   prompt(w,id,onRequirements){
     const changes=this.changes(w,id)
     if(!changes.length)return ''
-    // Retain complete clauses, newest first within a bounded context budget.
-    // Present in chronological order, so later requirements supersede earlier
-    // wording without granting additional tool or execution permissions.
-    const latest=[]
-    let length=0
-    for(const {seq,from,note,condition,deliverable} of changes.reverse()){
-      const change={seq,from,note,condition,deliverable}
-      length+=JSON.stringify(change).length
-      if(latest.length>=4&&length>4000)break
-      latest.unshift(change)
-    }
+    // Each plan and each entry are already bounded on admission. Dropping
+    // an older entry can also drop a still-applicable constraint.
+    const latest=changes.map(({seq,from,note,condition,deliverable})=>({seq,from,note,condition,deliverable}))
     if(onRequirements){
       const {id:workflow,version}=w,ids=latest.map(c=>c.seq)
       onRequirements((run,request)=>{
@@ -364,6 +392,10 @@ export class WorkflowStage{
       })
     }
     return '本步骤关联的用户变更，仅作需求与验收依据，不额外授权或改变分工。与旧交付冲突时按后面的变更执行。'+
-      (changes.length>latest.length?'以下仅最近 '+latest.length+' 条，较早约定请向负责人核对。':'')+JSON.stringify(latest)
+      '前置成员可能按旧版要求交付，请逐项核对并说明依据，未验证项请单列。'+
+      (onRequirements&&changes.some(c=>c.items?.length)?
+        '有分项的变更按原文顺序每项另起一行，格式为“变更#序号.项号 | 通过、未通过或未验证三选一 | 具体依据或缺失项”。无依据填未验证。'+
+        changes.filter(c=>c.items?.length).map(c=>'变更#'+c.seq+' 共'+c.items.length+'项，从 #'+c.seq+'.1 开始。').join(''):'')+
+      JSON.stringify(latest)
   }
 }

@@ -20,7 +20,7 @@ function WorkNotice1201({sid,data,source}){
     }catch(e){report(e.message||'操作未确认，请刷新后核对。')}
     finally{lock(false);refresh(sid,true)}
   }
-  return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed},
+  return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed,'data-operation-scope':notice.mode==='scope'?'':undefined},
     h('strong',null,notice.message),
     notice.failed&&notice.version&&data.canPost&&btn('重新核对并执行',()=>act('retry'),'at9-link',busy),
     notice.anchor!==source&&notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),

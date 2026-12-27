@@ -1,6 +1,6 @@
 import {reportedLines} from './summary-tables.js'
 import {measuredPoints,optionalPoint} from './summary-requirements.js'
-import {disagreement,findingMismatch,findings,observations,tentative,independentJudgment,independentMarker,unanimous} from './summary-findings.js'
+import {causeQuestion,disagreement,fileFailure,findingMismatch,findings,observations,tentative,unconfirmed,independentJudgment,independentMarker,unanimous} from './summary-findings.js'
 
 // Derive facts from confirmed delivery text on each replay. A summary
 // mismatch references the original source, never a copy of the report.
@@ -30,8 +30,8 @@ const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)
 const area=s=>single([...new Set(s.match(region)||[])])
 // Keep the target of a result distinct from the work item itself.
 // A finding on the API cannot prove browser coverage or a production run.
-const environment=s=>single([...new Set(s.match(/生产环境|测试环境|预发环境|开发环境|本地|线上/gu)||[])])
-const suite=s=>single([...new Set(s.match(/浏览器|接口|单元|集成|端到端|单测/gu)||[])])
+const environment=s=>single([...new Set(s.match(/生产环境|测试环境|预发(?:布)?环境|开发环境|本地|线上/gu)||[])])
+const suite=s=>single([...new Set(s.match(/Chrome|Edge|Firefox|Safari|普通账号|管理员|浏览器|接口|单元|集成|端到端|单测/gu)||[])])
 const subject=s=>{
   const labels=[...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单|发票|退货|售后|物流|采购|合同|包裹|工单|产品[A-Z甲乙丙丁]|渠道[A-Z甲乙丙丁]|[A-Z甲乙丙丁](?:组|店|渠道|产品|仓库|仓)/gu)||[])]
   return single(labels.length===2&&labels.includes('订单')?labels.filter(l=>l!=='订单'):labels)
@@ -64,20 +64,27 @@ function* statements(text){
 export function measureVersions(text){
   return versions([...statements(text)].join('\n'))
 }
-function* clauses(text){
+function* clauses(text,diagnostic){
   for(const plain of statements(text)){
     for(const sentence of plain.split(/[。;!]/u)){
       const hasEvidence=independentJudgment(sentence)
-      let independent=false
+      let independent=false,continued=false
       for(const clause of sentence.split(/[、]|,(?!\d{3}(?!\d))|(?=其中|而是|而非|并非|并(?:保留|删除|去掉|移除|修改|调整))/u)){
         if(hasEvidence&&independentMarker.test(clause))independent=true
         if(!clause.trim())continue
+        const next={clause:clause.trim(),independent,continued}
+        continued=false
         if(tentative.test(clause)&&!/[?]|例如|举例|示例|假设|如果|是否/u.test(clause)){
-          yield {clause:clause.trim(),uncertain:true,independent}
+          yield {...next,uncertain:true}
+          continue
+        }
+        if(diagnostic&&unconfirmed.test(clause)){
+          yield {...next,boundary:true}
           continue
         }
         if(/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]|(?:尚?未能?|没有|无法|不能|待)(?:查到|查明|确定|确认|核实|核对|获取)|不确定|未知/u.test(clause))continue
-        yield {clause:clause.trim(),independent,pending:/(?:尚未|未能?|没有|没)复现/u.test(sentence)}
+        yield {...next,pending:/(?:尚未|未能?|没有|没)复现/u.test(sentence)||diagnostic&&unconfirmed.test(sentence)}
+        continued=true
       }
     }
   }
@@ -110,7 +117,7 @@ function groupOf(left,metric){
   const pattern=categories.find(([key])=>key===metric)?.[1]
   if(pattern)name=(name+'0').replace(pattern,'').slice(0,-1)
   if(name.length>80)return ''
-  name=name.replace(/(?:导出时?|订单|数量|笔数|条数|总共|合计|总计|共|为|是|有|占|了|的|计|[:：()])+$/u,'')
+  name=name.replace(/(?:导出时?|订单|数量|笔数|条数|总共|合计|总计|共|为|是|有|占|了|的|计|率|[:：()])+$/u,'')
   return /^[\p{L}\p{N}._·-]{1,32}$/u.test(name)&&(name!==subject(name)||name.endsWith('店'))?name:''
 }
 
@@ -137,7 +144,7 @@ function quantities(clause,title,inTests){
     const local=classify(left+right)
     const metric=total?'总计':(aggregate&&local==='总计'?classify(title)||local:local)||
       (inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)?'总计':undefined)||
-      (neutral?classify(title)||(count.test(title)?'总计':undefined):undefined)
+      (neutral?classify(title)||(count.test(title)||aggregate?'总计':undefined):undefined)
     if(!metric||!only&&!inTests)continue
     const group=only&&!inTests&&groupOf(left,metric)
     rows.push({value,metric,unit,...aggregate?{aggregate:true}:{},...group?{group}:{},...breakdown.test(left)?{detail:true}:{}})
@@ -173,14 +180,15 @@ function scoreOf(clause){
 
 function measures(text,title='',target='',recordVersion=false){
   const facts=[]
-  const parts=[...clauses(text)]
+  const diagnostic=causeQuestion.test(title)
+  const parts=[...clauses(text,diagnostic)]
   const joined=parts.map(p=>p.clause).join('。')
   const inTests=tests.test(joined)||tests.test(title)
   let version=single(versions(joined))||target
-  let context
-  for(const {clause,independent,uncertain,pending} of parts){
+  let context,previous
+  for(const {clause,independent,uncertain,boundary,pending,continued} of parts){
     const tags=versions(clause)
-    if(tags.length>1)continue
+    if(tags.length>1){previous=undefined;continue}
     if(tags.length){
       if(tags[0]!==version)context=undefined
       version=tags[0]
@@ -189,7 +197,7 @@ function measures(text,title='',target='',recordVersion=false){
     // Keep "昨日测试 80 项，4 项失败" in one scope. An unrelated
     // measurement or a new version does not inherit that scope.
     const follow=inTests&&!tests.test(clause)&&/^(?:其中|有|共|还剩|剩余)?\s*(?:[零一二两三四五六七八九十\d]|通过|成功|失败|未通过|未执行|跳过)/.test(clause)
-    const score=!uncertain&&inTests&&scoreOf(clause)
+    const score=!uncertain&&!boundary&&inTests&&scoreOf(clause)
     const range=qualifier(score?.prefix??clause)||(follow&&context?.range)||qualifier(title)
     const common={range,version,area:area(clause)||(follow&&context?.area)||area(title),
       subject:subject(clause)||(follow&&context?.subject)||subject(title)}
@@ -198,15 +206,27 @@ function measures(text,title='',target='',recordVersion=false){
     if(env)common.env=env
     if(suiteName)common.suite=suiteName
     context=tests.test(clause)||follow?common:undefined
-    const numbers=uncertain?[]:score?.numbers||quantities(clause,title,inTests)
+    const numbers=uncertain||boundary?[]:score?.numbers||quantities(clause,title,inTests)
+    const response=inTests&&!uncertain&&!boundary&&/(?:接口返回|HTTP(?:状态码)?|响应码)\s*[:为]?\s*([1-5]\d\d)(?!\d)/iu.exec(clause)
+    if(response)numbers.push({metric:'响应状态码',value:Number(response[1]),unit:'码'})
+    const prior=continued&&previous
+    previous=undefined
     for(const m of numbers){
       const topic=(m.group===common.subject?'':common.subject)||(/^(笔|单|个订单)$/.test(m.unit)?'订单':'')
-      facts.push({...common,...m,subject:topic,...independent?{independent}:{}})
+      const row={...common,...m,subject:topic,...independent?{independent}:{}}
+      // A bare continuation "失败 2 笔" inherits the preceding row name
+      // only within a sentence, on the same scale and dimension.
+      if(!row.group&&prior?.group&&prior.unit===row.unit&&prior.metric!==row.metric&&
+        /^(?:其中)?(?:失败|成功|通过|未执行|未通过)/u.test(clause)&&sameRange(prior,row))row.group=prior.group
+      facts.push(row)
+      if(numbers.length===1)previous=row
     }
-    const state=!uncertain&&(score?.state||conclusion(clause,numbers,inTests))
+    const observed=!uncertain?observations(clause,diagnostic):[]
+    const state=!uncertain&&!boundary&&(score?.state||conclusion(clause,numbers,inTests)||inTests&&observed.find(fileFailure)?.metric)
     if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
-    if(!uncertain)for(const fact of observations(clause))facts.push({...common,...fact})
-    for(const finding of findings(clause,pending)){
+    for(const fact of observed)facts.push({...common,...fact})
+    if(boundary)continue
+    for(const finding of findings(clause,pending,diagnostic)){
       // "只取第一页" describes the defect, not the scope of the diagnosis.
       const location=finding.topic==='分页'?range.replace(/第[一1]页\/?/u,'').replace(/\/$/u,''):range
       facts.push({...common,...finding,range:location,...independent?{independent}:{}})
@@ -223,7 +243,8 @@ export function receiptMeasures(results,request=''){
   const recordVersion=points.some(p=>p.evidence==='version')
   for(const r of results||[]){
     if(r?.status!=='done'||r.partial||!r.source||typeof r.result!=='string')continue
-    const title=quantity?.title||(tests.test(request)||tests.test(r.task)?'测试':'')
+    const title=quantity?.title||(tests.test(request)||tests.test(r.task)?'测试':
+      /统计/u.test(request)?request:causeQuestion.test(request)?'原因':'')
     for(const m of measures(r.result,title,single(measureVersions(r.task))||target,recordVersion)){
       if(!m.metric)continue
       const key=JSON.stringify([r.memberId||r.source,m])
@@ -250,7 +271,7 @@ export function noticeMeasures(message){
 
 // A real failure is independent of a summary error. A truthful explanation
 // may complete a question, but not a request for a passing verification.
-const blocker=m=>['失败','未执行','弃权','未全部通过'].includes(m.state)
+const blocker=m=>['失败','未执行','弃权','未全部通过','文件未生成','文件内容为空'].includes(m.state)
 export function outcomeEvidence(results,request=''){
   if(!request||discussion.test(request))return []
   const required=[...statements(request)].join('\n').split(/[,;。\n]/u).filter(s=>!optionalPoint(s))
@@ -296,10 +317,31 @@ function namedRows(rows,claim){
         r.env!==first.env||r.suite!==first.suite||r.metric!==first.metric||r.subject!==first.subject||r.unit!==first.unit||r.source!==first.source||
         !Number.isSafeInteger(r.value)||/合计|小计|全部|所有|总计|其中/u.test(r.group)))return []
     const sum=rows.reduce((n,r)=>n+r.value,0)
-    return Number.isSafeInteger(sum)?[{...first,group:'',value:sum}]:[]
+    return Number.isSafeInteger(sum)?[{...first,group:'',value:sum,derivedFrom:rows}]:[]
   }
   if(claim.detail||claim.group||new Set(rows.map(r=>r.group)).size>1)return []
   return rows
+}
+
+// Compare rates against a complete partition in one original receipt.
+// Never join a total and two subtotals from different workers, dates,
+// groups, units or versions, or derive a rate from an absent denominator.
+const statistic=m=>!m.kind&&/^(?:条|笔|单|行|个订单|项|个|件|份|人|%)$/u.test(m.unit)
+const rate=m=>m.unit==='%'&&['通过','失败'].includes(m.metric)
+function rateRows(rows,claim){
+  const compatible=rows.filter(f=>statistic(f)&&f.group===claim.group&&f.unit!=='%'&&
+    f.env===claim.env&&f.suite===claim.suite&&sameRange(f,claim))
+  const results=[]
+  for(const source of new Set(compatible.map(f=>f.source))){
+    const local=compatible.filter(f=>f.source===source)
+    const total=single(local.filter(f=>['总计','导出','导入'].includes(f.metric)))
+    const passed=single(local.filter(f=>f.metric==='通过')),failed=single(local.filter(f=>f.metric==='失败'))
+    if(!total?.value||!passed||!failed||passed.value+failed.value!==total.value||
+      [total,passed,failed].some(f=>!Number.isSafeInteger(f.value)||f.unit!==total.unit||f.subject!==total.subject))continue
+    const part=claim.metric==='通过'?passed:failed
+    results.push({...part,unit:'%',value:part.value/total.value*100,derivedFrom:[part,total]})
+  }
+  return results
 }
 
 function unsupported(rows,claim){
@@ -346,8 +388,8 @@ export function supportsPoint(facts,body,point){
 export function inquiryAnswered(inquiry,results,request,body){
   const evidence=receiptMeasures(results,request)
   const relevant=m=>inquiry==='elapsed'?m.metric==='耗时'&&!!durations[m.unit]:
-    inquiry==='statistics'?!m.kind&&/^(?:条|笔|单|行|个订单|项|个)$/u.test(m.unit):
-    inquiry==='diagnostic'?m.type==='status'&&m.topic==='复现'&&m.direction===-1:
+    inquiry==='statistics'?statistic(m):
+    inquiry==='diagnostic'?m.type==='cause'||m.type==='status'&&['复现','原因'].includes(m.topic)&&m.direction===-1:
     inquiry==='repair'?m.type==='status'&&m.topic==='修复'&&m.direction===-1:
     m.kind==='outcome'&&m.metric!=='缺失'&&m.state!=='已执行'&&m.state!=='弃权'
   const requested={suite:suite(request),env:environment(request),version:single(measureVersions(request)),subject:subject(request)}
@@ -356,6 +398,25 @@ export function inquiryAnswered(inquiry,results,request,body){
     (!requested.subject||!m.subject||m.subject===requested.subject))
   if(!reports.length||measurementMismatch(evidence,body,request))return false
   const claims=measures(body,request,single([...new Set(reports.map(m=>m.version))])).filter(relevant)
+  if(inquiry==='diagnostic'){
+    const proposed=claims.filter(m=>m.type==='cause')
+    if(!proposed.length)return claims.some(c=>reports.some(f=>sameRange(f,c)&&
+      (f.topic===c.topic||c.topic==='原因'&&f.direction===0)))
+    return proposed.every(c=>reports.some(f=>sameRange(f,c)&&f.topic===c.topic&&
+      (f.direction===c.direction||c.direction===0&&f.direction===1)))
+  }
+  if(inquiry==='statistics'){
+    const covered=new Set()
+    for(const c of claims){
+      const rows=reports.filter(f=>sameRange(f,c)&&f.env===c.env&&f.suite===c.suite&&
+        f.metric===c.metric&&unitOf(f)===unitOf(c))
+      let matched=namedRows(rows,c)
+      if(!matched.length&&rate(c))matched=rateRows(reports,c)
+      if(!matched.length||matched.some(f=>!sameNumber(f,c)))return false
+      for(const row of matched)for(const f of row.derivedFrom||[row])covered.add(f)
+    }
+    return reports.every(f=>covered.has(f))
+  }
   const matches=(f,c)=>sameRange(f,c)&&f.env===c.env&&f.suite===c.suite&&
     (f.kind?f.metric===c.metric||success(f)&&success(c):f.metric===c.metric&&f.group===c.group&&
       unitOf(f)===unitOf(c)&&sameNumber(f,c))
@@ -372,7 +433,7 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
   const claims=measures(body,title,target)
   const finding=findingMismatch(facts,claims,body,sameRange,trace)
   if(finding)return finding
-  const counts=count.test(title),consensus=unanimous(body)
+  const counts=count.test(title)||/统计/u.test(title),consensus=unanimous(body)
   const totals=facts.filter(f=>!f.kind)
   let numeric
   for(const m of claims){
@@ -380,12 +441,13 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
     if(m.independent&&!consensus){trace.independent=true;continue}
     const compatible=totals.filter(f=>(!m.metric||m.metric===f.metric)&&(!m.unit||unitOf(f)===unitOf(m)))
     const scoped=compatible.filter(f=>sameRange(f,m))
-    const matching=namedRows(scoped,m)
+    let matching=namedRows(scoped,m)
+    if(!matching.length&&rate(m))matching=rateRows(totals,m)
     const first=matching[0]
     if(!first){
       // A correct overall count cannot substantiate a new breakdown.
       // Keep unrelated, standalone observations outside this comparison.
-      if(counts&&m.detail&&totals.length)numeric??=unsupported(compatible.length?compatible:totals,m)
+      if(counts&&(m.detail||rate(m))&&totals.length)numeric??=unsupported(compatible.length?compatible:totals,m)
       else if(counts&&compatible.length&&(scoped.length||
         claims.some(c=>!c.kind&&c!==m&&c.metric===m.metric&&compatible.some(f=>sameRange(f,c)))))
         numeric??=unsupported(compatible,m)

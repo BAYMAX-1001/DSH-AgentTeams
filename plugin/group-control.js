@@ -120,6 +120,7 @@ export class GroupControl{
     this.room.group.review.beforeSend(task)
     const send=()=>{
       need(!this.isStopped(row.session,task.run)&&!this.isPaused(row.session,task.run),paused)
+      this.room.group.workflow.focus.stage.beforeSend(task.run,request)
       const claim=this.db.get('SELECT anchor,revision FROM group_work_claims WHERE run=?',task.run)
       if(claim)need(this.work.key(row.session,task.run)===claim.anchor&&
         (task.controlRevision??claim.revision)===this.work.revision(row.session,task.run),paused)
@@ -228,10 +229,11 @@ export class GroupControl{
     else if(status==='rejected')set('rejected','审批已拒绝')
     else if(ctrl?.stopped)set('stopped','已停止','已执行的工具操作不会撤销。')
     else if(status==='cancelled')set('stopped','已取消','请先检查上游成员的执行状态。')
-    else if(['recovering','interrupted'].includes(status)){
+    else if(status==='recovering')set('recovering','正在恢复','正在核对原会话回执，请勿重复派发。')
+    else if(status==='interrupted'){
       const cause=last?.error==='上游调用已取消'?'上游调用已取消':
         ['用户停止','收到停止请求'].includes(last?.error)?'收到停止请求':
-        status==='recovering'||last?.error?.startsWith('上次执行中断')?'服务恢复时发现未完成的任务':'执行中断'
+        last?.error?.startsWith('上次执行中断')?'服务恢复时发现未完成的任务':'执行中断'
       set('interrupted',cause,'未自动重发。','核对原会话的操作及文件后再决定是否继续。')
     }
     else if(status==='blocked'){
@@ -416,8 +418,13 @@ export class GroupControl{
     if(mainTarget){
       const snap=db.snapshot(p.team),root=room.workspace.route(p.session)
       const received=await room.sessions.postLeader(p.session,root,snap,member,
-        {requestId:request},text,parts,null,send=>db.tx(()=>{
+        {requestId:request},text,parts,null,(send,message)=>db.tx(()=>{
           this.replacement(p,fresh.session)
+          // The native inbox creates a fresh user-message ID. Carry the
+          // original ceiling across the handoff before the leader sees it.
+          const instructions=room.group.instructions
+          const scope=instructions.forRun(p.session,p.run,p.bindingId).find(r=>r.operations)?.operations
+          if(scope)instructions.record(p.session,p.bindingId,p.team,'u:'+message.id,'u:'+message.id,scope.actions)
           db.sql('INSERT INTO group_main_handoffs VALUES(?,?)',p.run,Date.now())
           audit(db,p.thread,'用户','交给主会话',member.name)
           send()
@@ -430,6 +437,10 @@ export class GroupControl{
         // The original version is checked again inside Store.begin's immediate
         // transaction. A racing retry, reassignment or control cannot also win.
         this.validate(p,fresh.session)
+        if(p.op!=='verify'){
+          const rules=room.group.instructions.forRun(p.session,p.run,p.bindingId)
+          room.group.instructions.assert(rules,member.id,{task:[input.text,p.text,...notes.map(n=>n.body)].filter(Boolean).join('\n')})
+        }
         if(remaining)copyRemaining(db,task,verifyRemaining(this,row,member,remaining.stamp,events))
         run=task.run
         const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',p.run)

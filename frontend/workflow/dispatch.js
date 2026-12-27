@@ -53,6 +53,7 @@ function SessionProgress97({sid,data,policy=data.dispatchPolicy,applied}){
     try{
       const next=await api('groupWorkflow',{op:'progressMode',session:sid,bindingId:data.bindingId,team:data.team,
         progress,confirmed:true,version:policy.version})
+      measured?.received?.()
       // The write already returns the confirmed policy. Do not block the
       // switch on serializing a second copy of the entire conversation.
       if(applied&&next?.progress===progress&&next.version!=null)applied(next)

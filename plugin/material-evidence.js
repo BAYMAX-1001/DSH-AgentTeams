@@ -55,9 +55,7 @@ function namesFile(line,name){
   }
   return false
 }
-function correlate({fields,ids,duplicates},id,outputs,ops,message,multiple){
-  const lines=[...replyLines(message.text)].filter(line=>line.includes(citation(id))&&!noResult.test(line)&&
-    line.match(/【资料#/gu)?.length===1)
+function correlate({fields,ids,duplicates},lines,outputs,ops,message,multiple){
   const result=[]
   const named=lines=>outputs.filter(f=>lines.some(line=>namesFile(line,f.name)))
   const unique=kind=>{
@@ -96,12 +94,23 @@ export function materialEvidence(flow,r,assignment,items,group){
     const {id,entry,at}=proof,completeAt=entry.completeAt||at
     item.reference=id
     const requirements=points(entry)
-    if(!requirements.fields.length&&!requirements.ids.length)return item
     const message=publishedReply({...assignment,entry},group,null,db)
     if(!message||message.time<completeAt||db.get('SELECT 1 FROM group_workflow_runs WHERE run=? AND current=0',run))return item
+    // A comparison may cite two versions in one sentence. Link the reply
+    // to both, but only attribute a specific output on an unambiguous line.
+    const cited=[...replyLines(message.text)].filter(line=>line.includes(citation(id))&&!noResult.test(line))
+    if(cited.length)Object.assign(item,{cited:true,source:message.key})
+    const lines=cited.filter(line=>line.match(/【资料#/gu)?.length===1)
+    const checks=requirements.fields.length||requirements.ids.length
+    if(!checks&&(!lines.length||!message.media?.length))return item
     outputs??=publications(db,r.session,run,message)
+    if(!checks){
+      const files=outputs.filter(f=>lines.some(line=>namesFile(line,f.name)))
+      if(files.length)item.files=files.map(({name,ordinal})=>({name,ordinal}))
+      return item
+    }
     operations??=receipts(db,r.team,assignment,message.time)
-    const links=correlate(requirements,id,outputs,operations.filter(x=>x.started>=completeAt),message,items.length>1)
+    const links=correlate(requirements,lines,outputs,operations.filter(x=>x.started>=completeAt),message,items.length>1)
     if(links.length)Object.assign(item,{source:message.key,points:links})
     return item
   })

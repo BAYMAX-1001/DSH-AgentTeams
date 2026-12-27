@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import {writeFile} from 'node:fs/promises'
 import {setTimeout as wait} from 'node:timers/promises'
 
-export async function checkProgress97({api,send,click,read,until,session,child,target,button}){
+export async function checkProgress97({api,send,click,read,until,session,child,target,lead,button}){
   const pane="document.querySelector('.at10-space')"
   const pick=s=>pane+'.querySelector('+JSON.stringify(s)+')'
-  const press=k=>click(pick('[data-action="'+k+'"]'))
+  const press=async k=>{
+    await click(pick('[data-action="'+k+'"]'))
+    await until(pick('.at9-scroll')+'?.dataset.at97View==='+JSON.stringify(k))
+  }
   const shot=async name=>{
     if(!process.argv.includes('--screenshots'))return
     await wait(200)
@@ -71,6 +74,46 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await click(pick('.at19-history'))
   await set('plan')
   assert.equal((await data()).dispatchPolicy.stepwise,false)
+  if(process.argv.includes('--change135')){
+    const {finishParallel65}=await import('./mock.mjs')
+    const draft=await act('draft',{goal:'实现订单导出',tasks:[
+      {id:'A',phase:'A',phaseTitle:'核对字段',member:target,task:'核对订单号和订单导出字段 CHECK135',after:[]},
+      {id:'B',phase:'B',phaseTitle:'开发',member:target,task:'实现订单导出功能',after:['A']}
+    ]})
+    const plan=async()=>(await data()).workflows.find(w=>w.id===draft.id)
+    await act('confirm',{id:draft.id,version:draft.version,confirmed:true})
+    try{
+      await api('sessionPost',{...scope,target:lead,text:'订单号改叫交易号，同时新增一列支付渠道。可以本地修，但不要发布。',requestId:'change135'})
+      const receipt="document.querySelector('.at135-receipt')"
+      const guard="document.querySelector('[data-operation-scope]')"
+      await until(receipt+"?.innerText.includes('2 项要求')")
+      await until(guard+"?.innerText.includes('发布')")
+      assert.equal(await read("document.querySelectorAll('[data-operation-scope]').length"),1)
+      const state=await plan()
+      assert.equal(state.requirements.changes[0].items.length,2)
+      assert.equal(await read("document.querySelectorAll('.at135-receipt').length"),1)
+      await read(receipt+".scrollIntoView({block:'center'})")
+      await wait(220)
+      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/change135.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      await click(receipt+".querySelector('button')")
+      await until(pick('.at19-chain')+'?.clientWidth>0')
+      console.log('Main conversation shows one two-item change receipt and a separate scoped operation notice')
+    }finally{finishParallel65()}
+    for(let i=0;i<80&&(await plan()).state!=='done';i++)await wait(150)
+    const done=await plan()
+    assert.equal(done.state,'done',JSON.stringify(done.tasks.map(t=>[t.status,t.reason])))
+    assert.equal(done.requirements.changeImpact.find(t=>t.id==='B')?.state,'included')
+    const checks="document.querySelector('.at101-standalone [data-stage-result=B] .at138-checks')"
+    await until(checks+"?.innerText.includes('通过 · 订单号改叫交易号')")
+    assert.ok(await read(checks+".innerText.includes('未验证 · 同时新增一列支付渠道')"))
+    assert.equal(await read(checks+".parentElement.querySelector(':scope > span')?.textContent==='…'"),false)
+    await read(checks+".scrollIntoView({block:'center'})")
+    await click(checks+".querySelector('summary')")
+    await until(checks+".innerText.includes('已核对交易号表头')")
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/clauses138.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    console.log('Two signed-for requirements, separate reported outcomes, expanded member evidence')
+    return
+  }
   if(process.argv.includes('--auto101')){
     const draft=await act('draft',{goal:'主会话自动推进测试',tasks:['需求确认','功能开发','测试验收'].map((title,i)=>({
       id:'Step'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Step'+(i-1)]:[]

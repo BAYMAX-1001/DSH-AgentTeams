@@ -1,5 +1,6 @@
 import {measurementMismatch,measureVersions,noticeMeasures,receiptMeasures,supportsPoint} from './summary-measures.js'
 import {reportedLines} from './summary-tables.js'
+import {causeQuestion,fileFailure,observations,unconfirmed} from './summary-findings.js'
 import {needsMeasure,numbered,ordinal,pointRef,pointTitles,requirementPoints,singlePoint} from './summary-requirements.js'
 export {pointRef,pointTitles,requirementPoints}
 
@@ -33,11 +34,13 @@ const file=/附件|文件|补丁|清单|下载|报告|[\w\p{Script=Han}-]\.[a-z0
 
 // Remove the heading before comparing statements. A heading and its
 // punctuation are not evidence. Keep distinct labels on short numbers.
-function claim(ref,line){
+function claim(ref,line,facts){
   const body=compact(line),title=compact(ref.title)
   if(!body||body===title||/[:：]$/u.test(body))return
   const label=/^([\p{Script=Han}a-zA-Z][^:：]{0,47})[:：](?![\\/])(.+)$/u.exec(body)
   const value=label?.[2]||body
+  if(causeQuestion.test(ref.title)&&/(?:原因|根因)/u.test(value)&&unconfirmed.test(value)&&
+    facts.some(f=>f.type==='cause'&&f.direction===0||f.type==='status'&&f.topic==='原因'))return value
   if(value===title||value.split(/[，,；;]/u).every(s=>heading.test(s)||empty.test(s)||pending.test(s)))return
   const status=/^已(?:查明|确认|核对|给出|提供|交付|说明|检查|处理)(.+)$/u.exec(value)
   if(status&&heading.test(status[1]))return
@@ -83,12 +86,12 @@ export function checkedPoints(refs,text,facts=[],unlisted=false){
     const lines=groups[i],body=lines.join('\n')
     const trace={sources:new Set()}
     const mismatch=body&&measurementMismatch(facts,body,row.title,trace)
-    const claims=lines.map(line=>claim(row,line)).filter(Boolean)
+    const claims=lines.map(line=>claim(row,line,facts)).filter(Boolean)
     const unique=claims.filter(s=>!claimed.has(s))
     const found=!mismatch&&unique.length>0&&supportsPoint(facts,body,row)&&
       (ref.evidence!=='count'||unique.some(hasQuantity))&&
       (ref.evidence!=='version'||measureVersions(body).length>0)&&
-      (ref.evidence!=='test'||unique.some(s=>outcome.test(s)))&&
+      (ref.evidence!=='test'||unique.some(s=>outcome.test(s)||observations(s).some(fileFailure)))&&
       (ref.evidence!=='file'||unique.some(s=>file.test(s)))
     if(found)for(const key of unique)claimed.add(key)
     checked[i]={...ref,found,...mismatch?{mismatch}:{

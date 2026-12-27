@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {need,field} from './store.js'
 import {audit} from './policy.js'
 import {command,human,prepare,heldNode,writeTask} from './work-intent.js'
+import {operationScope} from './operation-scope.js'
 
 const changed='本次分工已变化，请刷新后核对成员和进度'
 const ops={hold:'暂停本次分工',release:'继续本次分工',wake:'单独继续',halt:'停止本次分工'}
@@ -69,15 +70,27 @@ export class GroupWork{
     const row=this.state(session,anchor)
     if(row?.mode==='halt')return row
     const claim=this.pending.get(session)
-    const temporary=claim&&claim.op!=='release'&&claim.choices.some(c=>c.anchor===anchor)
+    const temporary=claim&&!['release','scope'].includes(claim.op)&&claim.choices.some(c=>c.anchor===anchor)
     const ambiguous=this.db.get(`SELECT 1 FROM group_work_events e JOIN json_each(e.choices) c
-      WHERE e.session=? AND e.state='choose' AND e.op<>'release' AND json_extract(c.value,'$.anchor')=?`,session,anchor)
+      WHERE e.session=? AND e.state='choose' AND e.op NOT IN ('release','scope') AND json_extract(c.value,'$.anchor')=?`,session,anchor)
     if(!temporary&&!ambiguous)return row
     const known=temporary&&!claim.choose&&claim.choices.length===1
     if(known&&claim.scope==='step'&&!ambiguous&&row?.mode!=='hold')
       return {mode:'hold',scope:'step',stepIds:claim.choices[0].stepIds,revision:row?.revision||0,released:'[]',pending:true}
     const whole=row?.mode==='hold'&&row.scope!=='writes'||known&&claim.scope!=='writes'
     return {mode:'hold',scope:whole?'all':'writes',revision:row?.revision||0,released:'[]',pending:true}
+  }
+  // A queued or ambiguous scope change can narrow an action immediately.
+  // Permission never takes effect before a single target has been committed.
+  pendingScope(sid,anchor){
+    const claim=this.pending.get(sid)
+    const changes=this.db.all("SELECT choices FROM group_work_events WHERE session=? AND op='scope' AND state='choose'",sid)
+      .flatMap(r=>JSON.parse(r.choices))
+    if(claim)changes.push(...claim.choices)
+    const limits={}
+    for(const target of changes)if(target.anchor===anchor)
+      for(const [key,state] of Object.entries(target.actions||{}))if(state!=='allow')limits[key]='pending'
+    return limits
   }
   reserved(sid,anchor){
     return this.pending.get(sid)?.source===anchor||this.errors.get(sid)?.source===anchor||
@@ -208,8 +221,9 @@ export class GroupWork{
     const mode=op==='wake'?'hold':op
     const rule=decision(row)
     const result={source,anchor,revision,mode,scope,message:label(mode,scope,rule)+(rule?.issued?issuedWarning:'')}
+    if(op==='scope'&&rule)result.message=operationScope([rule.actions])?.message+(rule.issued?issuedWarning:'')
     if(state==='choose'){
-      result.message=op==='release'?'请选择要继续的工作，原暂停仍然有效。':'请选择控制范围，已暂缓候选工作的新写入。'
+      result.message=op==='release'?'请选择要继续的工作，原暂停仍然有效。':op==='scope'?'请选择要调整操作范围的工作。':'请选择控制范围，已暂缓候选工作的新写入。'
       result.version=fingerprint([sid,binding,team,source,op,scope,row.choices])
       result.choices=JSON.parse(row.choices).map(({anchor})=>{
         const plan=this.db.get('SELECT goal title FROM group_workflows WHERE session=? AND binding=? AND anchor=?',sid,binding,anchor)
@@ -226,7 +240,7 @@ export class GroupWork{
     if(!binding)return []
     const rows=this.db.all(`SELECT e.* FROM group_work_events e LEFT JOIN group_holds h
       ON h.session=e.session AND h.anchor=e.anchor WHERE e.session=? AND e.team=? AND e.binding=?
-      AND e.source LIKE 'u:%' AND (e.state='choose' OR e.state='applied' AND h.revision=e.revision)
+      AND e.source LIKE 'u:%' AND (e.state='choose' OR e.state='applied' AND (h.revision=e.revision OR e.op='scope'))
       ORDER BY e.rowid`,sid,team,binding)
     const notices=rows.map(r=>this.notice(r))
     const error=this.errors.get(sid)
@@ -312,7 +326,24 @@ export class GroupWork{
     }else need(info.version===p.version,changed)
     let released=[]
     const mode=op==='wake'?'hold':op
-    if(op==='wake'){
+    if(op==='scope'){
+      need(chat&&info.mode!=='halt'&&target.actions,changed)
+      const instructions=room.group.instructions
+      instructions.record(sid,binding,team,source,key,target.actions)
+      const rules=instructions.list(sid,key,binding)
+      for(const row of rows){
+        if(!info.runs.includes(row.run)||!instructions.block(rules,this.task(row.run)))continue
+        const job=room.flow.active.get(row.thread)
+        if(this.inFlight(row.run)){
+          target.issued=true
+          if(job)abort.push(job.controller)
+        }
+        audit(db,row.thread,'用户','更新操作范围',row.run)
+      }
+      this.record(p,'applied',key)
+      if(w)db.sql('UPDATE group_workflows SET version=version+1,updated=? WHERE id=?',Date.now(),w.id)
+      return this.notice(this.event(sid,binding,source))
+    }else if(op==='wake'){
       need(!previous?.confirmation&&info.mode==='hold'&&info.runs.includes(p.run)&&!info.released.includes(p.run),changed)
       p.scope=info.scope
       if(info.scope==='step')Object.assign(target,{step:previous.step,stepIds:previous.stepIds})
@@ -321,7 +352,6 @@ export class GroupWork{
       need(info.mode!=='release'&&!info.inFlight,changed)
       if(chat){
         need(info.mode==='hold'&&p.seq>(previous?.seq??-1),changed)
-        if(target.noPublish)room.group.instructions.forbidPublication(sid,binding,team,source,key)
         if((previous?.withdrawn||previous?.confirmation)&&!target.repair){
           p.needsApproval=!!previous?.confirmation
           p.needsRepair=true
@@ -348,6 +378,10 @@ export class GroupWork{
       sid,key,mode,JSON.stringify(released))
     const revision=info.revision+1
     this.record(p,'applied',key,revision)
+    const actions={...target.actions,...target.noPublish&&{publish:'deny'}}
+    if(mode==='release'&&(target.repair||previous?.scope==='writes'||previous?.confirmation))actions.repair='allow'
+    if(op==='hold'&&(p.scope==='writes'||target.confirmation))actions.repair=target.confirmation?'pending':'deny'
+    room.group.instructions.record(sid,binding,team,source,key,actions)
     if(w){
       if(mode==='release'&&info.mode!=='halt')room.group.workflow.beforeResume(w.id)
       // Invalidate stale plan and phase buttons without synthesizing a

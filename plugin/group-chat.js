@@ -313,7 +313,8 @@ export class GroupChat{
     this.current(sid,r.bindingId)
     const {session}=await this.room.sessions.check(sid,r.team)
     need(this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
-    return this.db.tx(()=>{
+    let changed=false
+    const result=this.db.tx(()=>{
       const entry=this.timeline(sid,this.db.snapshot(r.team),events).find(m=>m.key===p.key)
       need(entry&&entry.version===p.version&&!entry.deleted,missing)
       const old=this.db.get('SELECT data FROM group_marks WHERE session=? AND item=?',sid,p.key)
@@ -332,8 +333,12 @@ export class GroupChat{
         value.deleted=true
       }else need(false,'无效的消息操作')
       this.db.sql('INSERT OR REPLACE INTO group_marks VALUES(?,?,?,?)',sid,p.key,p.version+1,JSON.stringify(value))
+      if(value.deleted||value.edited)changed=!!this.db.sql('DELETE FROM group_requirement_choices WHERE session=? AND binding=? AND team=? AND source=?',
+        sid,r.bindingId,r.team,p.key).changes
       return {version:p.version+1}
     })
+    if(changed)await this.workflow.wake(sid)
+    return result
   }
   format(items){
     return items.filter(m=>!m.deleted).map(m=>JSON.stringify({from:m.mine?'用户':m.name,to:m.to,text:m.text,
@@ -464,6 +469,10 @@ export class GroupChat{
     const g=this.db.get('SELECT sender FROM group_jobs WHERE run=? AND session=?',task.run,task.parentSession)
     const rules=this.instructions.forRun(task.parentSession,task.run,r.bindingId)
     this.instructions.assert(rules,actor.id)
+    if(rules.length) {
+      const block=this.instructions.block(rules,this.control.work.task(task.run))
+      need(!block,block?.message)
+    }
     this.workflow.validate(task.run,actor)
     this.baseline.validate(task.run)
     if(!g)return rules

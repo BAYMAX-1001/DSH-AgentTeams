@@ -137,7 +137,9 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='è
     const state=workflowState(t,project,plan.draft.includes(t))
     const live=state[0]==='running'
     const monitor=project?.execution?.monitor
-    const activity=t.activity||live&&project?.execution?.task!==null&&
+    const report=state[0]==='wait'&&project?.execution?.waiting&&project.execution.task!==null&&project.progress?.at(-1)
+    const waitingFocus=report&&(report.steps?.length||report.blocker)&&progressFocus101(report)
+    const activity=t.activity||waitingFocus||live&&project?.execution?.task!==null&&
       (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
     return {t,project,state,activity:activity||t.reason||''}
   })

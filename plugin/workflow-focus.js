@@ -1,6 +1,8 @@
 import {WorkflowStage,affectedPhases} from './workflow-stage.js'
 import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
-import {fieldEdit,stepSubject} from './workflow-subject.js'
+import {fieldEdit,stepSubject,constrainsOutput} from './workflow-subject.js'
+import {operationClause} from './operation-scope.js'
+import {WorkflowRequirements} from './workflow-requirements.js'
 import {userInput,textOf,requestOf} from './group-followups.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
@@ -42,7 +44,7 @@ const stepRef=/(?:这一步|这步|本步|当前步骤|这个步骤|该步骤|�
 const proposalGuide='当前计划保持原范围。只回答可行性，用户可点「纳入本步」登记变更。本轮不派单或推进。'
 const discussionGuide='本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。'
 const query=/(?:[?？]|吗|么$|呢$|几号|几点|几天|几个|多久|几时|何时|何处|何种|哪|请问|想问|问一?下|为什么|为何|如何|怎么|怎样|什么|多少|有没有|是否|行不行|好不好|看起来|解释|说明一下)/u
-const possibility=/(?:能否|能不能|可否|可不可以|可以|(?<![不功性])能(?=换|把|再|加|也|增加|导出|支持|将|改|处理|显示|提供|带|在|补|删|给|看)|要不要|建议|考虑|如果|假如|希望|可行|支持.*[?？吗])/u
+const possibility=/(?:能否|能不能|可否|可不可以|可以|(?<![不功性只])能(?=换|把|再|加|也|增加|导出|支持|将|改|处理|显示|提供|带|在|补|删|给|看)|要不要|建议|考虑|如果|假如|希望|可行|支持.*[?？吗])/u
 const change=/(?:改为|修改|改成|改动|调整|改一下|添加|改下|改掉|更新|补充|必须|务必|新增|增加|删除|删掉|删去|去掉|拿掉|移除|去除|只要|改需求|需求改|(?:替|更)?换(?:成|为)|替换|改名为|重命名为|改用|补上|加上|改[下成到为]|再[加做写补]|加一|多加|还要(?:导出|显示|保留|包含|加|补)|只(?:导出|显示|保留|包含|要|允许|核对)|\b(?:add|update|change|delete)\b)/iu
 const includeField=/(?:也|一并|同时|还要)(?:带出来|带上|导出|显示|展示|列出|包含)/u
 const reviseFromFile=/(?:按(?:照)?|根据|照着|参照).{0,18}(?:图|附件|文件).{0,6}(?:改|调|重做|重画|重排)/u
@@ -64,9 +66,11 @@ const past=/(?:已经|曾经|并未|尚未|没有|没改|有无|无需|不必|�
 const discussOnly=/(?:[只仅]是?想?(?:问|讨论|咨询|了解)|就问|问问|先讨论|先不做改动)/u
 const feasibility=/^(?:可(?:以|行)吗|行吗|好吗|怎么样|能做到吗|有没有影响|会影响什么|会有影响吗|有什么影响|会怎样|行不行|好不好)[?？]?$/u
 const asksImpact=part=>query.test(part)&&/(?:工作量|成本|工时|风险|耗时|需要多久)|(?:会|有|造成|带来).{0,4}(?:影响|风险|后果)|(?:影响|波及)(?:哪|什么)/u.test(part)
+const explicitAddition=/^(?:请|在|给|为|对|本步骤?|这一步|当前步骤|这个步骤|这次|本次)*(?:补充|追加)(?:本次|这次|当前)?(?:要求|需求|条件)[：:]?/u
+const referential=/^(?:另外|同时|并且|还有)?(?:请|先|把|将|这一步)*(?:它|这一?列|那一?列|这项|那项|这个(?:字段)?|那个(?:字段)?|该字段|该列|此列|此字段)/u
 function turnIntent(text,w,focus,media,evidence){
   if(independent.test(text)||/^[@/#]|【追加/u.test(text))return {kind:'independent'}
-  const {speech,clauses:all,split}=stepClauses(text)
+  const {clauses:all,split}=stepClauses(text)
   const clauses=split<0?all:all.slice(0,split)
   const plain=clauses.map(c=>c.plain).join('，')
   if(split===0||excluded.test(plain))return {kind:'independent'}
@@ -75,46 +79,52 @@ function turnIntent(text,w,focus,media,evidence){
   const current=stepRef.test(plain)||/(?:本次|这次|上面|刚才|这份|刚刚|这里|上述|上一步|上一轮|本轮|第.{1,4}步)/u.test(plain)
   const subject=stepSubject(w,focus.phase,evidence)
   const related=current||subject.named(plain)||media
-  if(discussOnly.test(plain))return {kind:related||query.test(plain)||progress.test(plain)?'discussion':'independent'}
+  if(discussOnly.test(clauses[0].plain))return {kind:related||query.test(plain)||progress.test(plain)?'discussion':'independent'}
   let kind=media?'discussion':'independent'
-  const changed=[],proposed=[],kept=[]
+  const changed=[],proposed=[],kept=[],decisions=[]
   const discussing=related||query.test(plain)||progress.test(plain)
-  let quoted=false,aside=false,decision=false
+  let quoted=false,aside=false,consulting=false
   for(const [i,{plain:part,raw,continuation}] of clauses.entries()){
     if(/^(?:另外|再说个|还有件事)/u.test(part))aside=true
     quoted=reported.test(part)||quoted&&continuation&&!/^(?:我的要求|我要求|我现在|实际要求)/u.test(part)
-    if(quoted||progressOnly.test(part)||recalled.test(part)||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
+    consulting=discussOnly.test(part)||/^(?:如果|假如|假设)/u.test(part)||consulting&&continuation
+    if(operationClause(part))continue
+    if(quoted||consulting||progressOnly.test(part)||recalled.test(part)||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
       if(discussing||progressOnly.test(part))kind='discussion'
       continue
     }
-    const next=clauses[i+1]?.plain||''
+    const next=clauses[i+1]?.continuation?clauses[i+1].plain:''
     const tentative=feasibility.test(next)
     const impactQuery=asksImpact(part)||asksImpact(next)
     const ask=impactQuery||tentative||query.test(part)||possibility.test(part)
     const removal=removeField.test(part)||omitField.test(part)
-    const ambiguous=uncertain.test(part)
-    const action=removal||ambiguous||change.test(part)||/(?:统一(?:改)?叫|另加一?列|改叫|改名成|更名为|重命名成|隐藏)/u.test(part)||includeField.test(part)||reviseFromFile.test(part)||
+    const ambiguous=uncertain.test(part.replace(/^(?:另外|同时|并且|还有)/u,''))||referential.test(part)&&constrainsOutput(part)
+    const header=explicitAddition.exec(part)
+    if(header?.[0]===part&&next)continue
+    const action=removal||ambiguous||change.test(part)||constrainsOutput(part)||!!header||/(?:统一(?:改)?叫|另加一?列|改叫|改名成|更名为|重命名成|隐藏)/u.test(part)||includeField.test(part)||reviseFromFile.test(part)||
       /^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
     // A negative edit protects its object. It must not erase an independent
     // positive instruction in a different clause, or become one by itself.
     if(readOnly.test(part)||deny.test(part)||!removal&&(control.test(part)||/(?:必须|务必)?(?:等我|我先|先让我|先由我)(?:确认|同意|点头|批准)/u.test(part))){
-      if(!ask&&!aside&&keep.test(part))kept.push(i)
+      if(!ask&&!aside&&(keep.test(part)||/^不要\s*(?:csv|xlsx?|excel|pdf|json)$/iu.test(part)))kept.push(i)
       if(related||query.test(part))kind='discussion'
       continue
     }
     if(action&&!ask&&!past.test(part)&&(ambiguous||removal||!/(?:^之前|不需要|不用|了$)/u.test(part))){
       const object=fieldEdit(part)?.before||part
-      const explicit=stepRef.test(part)||subject.named(object)||i>0&&/^(?:这一步|本步|当前步骤|这个阶段)$/u.test(clauses[i-1].plain)
-      if(!ambiguous&&(explicit||subject.owns(raw,media&&reviseFromFile.test(part))))changed.push(i)
+      const explicit=stepRef.test(part)||subject.named(object)||!!header||
+        i>0&&continuation&&(/^(?:这一步|本步|当前步骤|这个阶段)$/u.test(clauses[i-1].plain)||explicitAddition.test(clauses[i-1].plain))
+      const continuationEdit=subject.table&&changed.length&&/^(?:同时|并且|另外)(?:加上|新增|增加|添加).{1,32}$/u.test(part)
+      if(!ambiguous&&(explicit||continuationEdit||subject.owns(raw,media&&reviseFromFile.test(part))))changed.push(i)
       else if(!aside){
         proposed.push(i)
         // Only an imperative that points back to this step needs a choice.
         // An unknown named item, an impact question or a quote stays optional.
-        if(ambiguous&&(explicit||/(?:列|字段)/u.test(part)&&subject.tableEvidence()))decision=true
+        if(ambiguous&&(explicit||/(?:列|字段)/u.test(part)&&subject.tableEvidence()))decisions.push(i)
       }
       continue
     }
-    if(!ask&&!aside&&keep.test(part)&&!past.test(part))kept.push(i)
+    if(!ask&&!aside&&(keep.test(part)||/^(?:上一条|刚才那条)作废$/u.test(part))&&!past.test(part))kept.push(i)
     if(aside&&!stepRef.test(part)&&!subject.named(part))continue
     if(!ask&&!media&&supplemental.test(part)){
       if(related||/^(?:请|帮我|麻烦)?(?:补查|再|还需要|继续)/u.test(part)||subject.known(part.replace(supplemental,'')))kind='input'
@@ -126,9 +136,12 @@ function turnIntent(text,w,focus,media,evidence){
     else if(progress.test(part)||related||advancing.test(part)||action&&ask||/^(?:怎么了|还有什么问题|怎么样了|什么时候完成|还要多久|做得如何|是否完成|结束了吗|完成了吗|好了没|还有多久|目前状态|现在状态|状态如何|有新消息|有结果|情况如何|只看结果)/u.test(part))kind='discussion'
   }
   if(!changed.length&&!proposed.length)return {kind:split>=0||aside&&!current?'independent':kind}
-  const selected=new Set([...kept,...(changed.length?changed:proposed)])
-  const parts=selected.size===all.length&&!speech.includes('\n')?[speech]:clauses.filter((_,i)=>selected.has(i)).map(c=>c.raw)
-  return {kind:changed.length?'change':'proposal',parts,decision:decision&&!changed.length}
+  // Keep a separate reference for each unresolved clause. A concrete edit
+  // never promotes a neighbouring suggestion, question or unrelated topic.
+  const selected=new Set([...kept,...(changed.length?changed:decisions.length?decisions:proposed)])
+  const parts=clauses.filter((_,i)=>selected.has(i))
+  return {kind:changed.length?'change':'proposal',parts,decision:decisions.length>0,
+    pending:decisions.map(i=>clauses[i]),localTable:subject.localTable}
 }
 // Exactly one conversational focus per binding. Suspending collection never
 // releases a gate or cancels work. The scheduler still checks each dependency.
@@ -136,6 +149,7 @@ export class WorkflowFocus{
   constructor(flow){
     this.flow=flow
     this.stage=new WorkflowStage(flow)
+    this.requirements=new WorkflowRequirements(flow)
     this.db=flow.db
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_workflow_focus(
       workflow TEXT PRIMARY KEY,session TEXT,binding TEXT,team TEXT,phase TEXT,following INTEGER,
@@ -157,7 +171,8 @@ export class WorkflowFocus{
       const runs=this.flow.runs(w.id).filter(r=>r.current&&nodes.has(r.node)).map(r=>r.run)
       const group=this.flow.group.timeline(w.session,this.db.snapshot(w.team),events,runs)
       const replies=group.filter(m=>runs.includes(m.run)&&m.kind==='reply'&&!m.deleted&&!m.edited)
-      return [...replies.map(m=>m.text),...this.stage.changes(w,focus.phase,group).map(c=>c.note)].join('\n')
+      const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
+      return [original?.text,...replies.map(m=>m.text),...this.stage.changes(w,focus.phase,group).map(c=>c.note)].join('\n')
     })
   }
   proposal(w,id,m,revision){
@@ -200,7 +215,7 @@ export class WorkflowFocus{
   }
   targets(w,focus){
     const completed=new Set(w.tasks.filter(done).map(t=>t.id))
-    const actions=w.tasks.filter(t=>!t.run&&phase(t)!==focus.phase)
+    const actions=w.tasks.filter(t=>!t.run&&phase(t)!==focus.phase&&t.status!=='cancelled')
     return [...new Set(actions.map(phase))].filter(id=>actions.filter(t=>phase(t)===id).every(t=>t.after.every(dep=>
       completed.has(dep)||w.tasks.some(row=>row.id===dep&&phase(row)===id))))
   }
@@ -293,7 +308,7 @@ export class WorkflowFocus{
     const refs=group.filter(m=>m.mine&&m.key.startsWith('u:')&&view.keys.includes(m.key)&&!changes.has(m.key)).map(m=>[m.key,digest(stampOf(m))])
     const report=this.stage.report(w,focus,group)
     if(report.drift)view.accepted=false
-    view.pending=this.flow.turns.pending(w,focus,group).length
+    view.pending=this.flow.turns.pending(w,focus,group).length||this.requirements.pending(w,focus.phase,group)
     return {view,plan,refs,report}
   }
   // Both the main chat and the panel pass the same gate inside the caller's
@@ -309,7 +324,8 @@ export class WorkflowFocus{
       need(view.next.some(n=>n.id===id),'目标步骤暂不能推进，请核对依赖和当前进度。')
       const rows=this.flow.runs(w.id)
       const claimed=new Set(rows.filter(r=>r.current).map(r=>r.node))
-      for(const node of w.tasks.filter(t=>phase(t)===id&&!claimed.has(t.id))){
+      const excluded=this.flow.excluded(w,rows.filter(r=>r.current))
+      for(const node of w.tasks.filter(t=>phase(t)===id&&!claimed.has(t.id)&&!excluded.has(t.id))){
         need(snap.agents.some(a=>(!node.replay||node.replay.member===a.id)&&this.flow.canRunAs(snap,a,node)),
           '目标步骤的成员或权限已变化，请重新核对。')
         if(node.after.every(parent=>claimed.has(parent))){
@@ -345,7 +361,7 @@ export class WorkflowFocus{
         // and the leader's answer are never treated as user requirements.
         const {text,request,mediaDigest}=stepSource(msg)
         const intent=this.intent(request??text,w,focus,!!mediaDigest,session.snapshotEvents())
-        const selection=intent.kind==='proposal'&&excerpts(text,intent.parts)
+        const selection=intent.kind==='proposal'&&excerpts(text,intent.parts,request??text)
         need(selection,stale)
         if(p.decision!=null){
           need(q.needsReview&&intent.decision&&!plan.held&&!plan.draft.length&&['keep','new'].includes(p.decision),stale)
@@ -417,8 +433,12 @@ export class WorkflowFocus{
     return this.db.get('SELECT notice FROM group_step_commands WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)?.notice
   }
   notice(sid,binding,team,key){
+    if(this.requirements.has(sid,binding,team,key))return '变更还有待确认的部分，等待用户在原消息下选择。'
     const saved=this.db.get('SELECT proposal FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)
-    return this.commandNotice(sid,binding,team,key)||(saved?(saved.proposal?proposalGuide:discussionGuide):undefined)
+    const claimed=this.db.get('SELECT 1 FROM group_workflow_turns l LEFT JOIN group_workflow_focus f ON l.workflow=f.workflow '+
+      'WHERE l.session=? AND l.binding=? AND l.team=? AND l.source=? AND l.receipt IS NOT NULL AND f.workflow IS NULL',sid,binding,team,key)
+    return this.commandNotice(sid,binding,team,key)||(saved?(saved.proposal?proposalGuide:discussionGuide):
+      claimed?'此变更已登记到原计划，后续步骤按依赖执行。':undefined)
   }
   hint(sid,text,key){
     const entry=this.active(sid)
@@ -442,41 +462,44 @@ export class WorkflowFocus{
     if(!userInput(m)||session.header?.origin)return
     const work=this.flow.group.control.work
     if(!controlChecked)notice=work.observe(session,m)
-    if(notice&&notice.mode!=='hold'||
-      !this.db.get('SELECT 1 FROM group_workflow_focus WHERE session=? AND following=1',session.id))return
-    const entry=this.active(session.id)
-    if(!entry)return
-    const {w,focus}=entry,source='u:'+m.id
+    if(notice&&(notice.failed||!notice.anchor||!['hold','release','scope'].includes(notice.mode)))return
+    const manual=this.active(session.id)
+    const candidates=this.requirements.candidates(session,manual,notice)
+    if(!candidates.length)return
+    const source='u:'+m.id,owner=candidates[0].w
     const events=session.snapshotEvents(),sessions=this.flow.room.sessions
     const position=events.findLastIndex(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id)
     const event=events[position]
     if(event?.data.id!==m.id||event.data!==m&&digest(event.data)!==digest(m)||
       position<events.findLastIndex(e=>e.type==='turn/end'||e.type==='turn/start')||
       !sessions.current(sessions.binding(session.id),session)||!this.flow.replay.unchanged(session.id,source)||
-      this.db.get('SELECT 1 FROM group_step_cursor WHERE workflow=? AND source=?',w.id,source))return
+      this.db.get('SELECT 1 FROM group_step_cursor c JOIN group_workflows w ON c.workflow=w.id WHERE w.session=? AND w.binding=? AND w.team=? AND c.source=?',
+        ...scope(owner),source)||this.requirements.has(...scope(owner),source))return
     const body=textOf(m),text=requestOf(m)
     const media=m.content.some(b=>b.type!=='text')
-    // Only a committed hold on this exact plan may also contain a change.
-    // Resumes, ambiguous controls and a different assignment stay isolated.
+    // Only an already committed control on this exact plan can coexist
+    // with a change. No clause extracted here can grant a permission.
     if(notice){
-      const hold=work.state(w.session,w.anchor)
-      if(notice.anchor!==w.anchor||notice.source!==source||hold?.source!==source||
-         hold.mode!=='hold'||hold.revision!==notice.revision)return
-    }else if(this.otherTask(w,source))return
-    if(!text&&!media||source===w.anchor||independent.test(text))return
+      const saved=work.event(owner.session,owner.binding,source)
+      if(notice.anchor!==owner.anchor||notice.source!==source||saved?.state!=='applied'||
+         saved.op!==notice.mode||saved.anchor!==owner.anchor||saved.revision!==notice.revision)return
+    }else if(this.otherTask(owner,source))return
+    if(!text&&!media||candidates.some(c=>source===c.w.anchor)||independent.test(text))return
     const heldRequest=!!notice
-    const advance=!heldRequest&&command(text)
-    const {kind,parts,decision}=advance?{kind:'command'}:this.intent(text,w,focus,media,events)
+    const advance=manual&&!heldRequest&&command(text)
+    const msg=bindStepText({key:source,text:body},m)
+    const fields=scope(owner)
+    if(this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=?',...fields,source)||
+      this.commandNotice(...fields,source)||this.db.get('SELECT 1 FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...fields,source))return
+    const entry=advance?manual:this.db.tx(()=>this.requirements.route(candidates,text,media,events,msg,event.seq??position))
+    if(!entry)return
+    const {w,focus}=entry
+    const {kind,parts,decision,pending}=advance?{kind:'command'}:entry.intent
     if(kind==='independent'||notice&&kind!=='change')return
-    const selection=parts&&excerpts(body,parts)
-    const fields=scope(w)
-    const ambiguous=!notice&&(advance||!stepRef.test(parts?.join('，')||text))&&this.db.get("SELECT 1 FROM group_workflows WHERE session=? AND binding=? AND team=? AND state='active' AND id<>?",
-      ...fields,w.id)
-    if(ambiguous&&kind!=='command')return
+    const selection=parts&&excerpts(body,parts,text)
+    const ambiguous=advance&&candidates.length>1
     let wake=false
     this.db.tx(()=>{
-      if(this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=?',...fields,source)||
-        this.commandNotice(...fields,source)||this.db.get('SELECT 1 FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',...fields,source))return
       let id=focus.phase,notice=''
       if(advance){
         let checking=false,target
@@ -523,11 +546,11 @@ export class WorkflowFocus{
         // A control message does not also create an empty clarification round.
         return
       }
-      this.flow.turns.observe(w,focus,source,kind,bindStepText({key:source,text:body},m),event.seq??position,decision)
+      this.flow.turns.observe(w,focus,source,kind,msg,event.seq??position,decision)
       // A paused plan can still receive requirements. Registering them
       // neither releases the hold nor authorizes downstream execution.
       const heldChange=heldRequest||kind==='change'&&work.state(w.session,w.anchor)?.mode==='hold'
-      if(kind==='change'&&!w.draft.length&&(heldChange||!this.flow.hold(w))){
+      if(kind==='change'&&(heldChange||!this.flow.hold(w))){
         if(!selection||selection.note.length>600){
           // Never send a truncated edit downstream (the end may contain a
           // restriction). Keep the original turn and make the omission visible.
@@ -540,6 +563,10 @@ export class WorkflowFocus{
         }
         const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
         this.stage.record(w,focus,selection,plan,source,'request',heldChange)
+        if(pending?.length){
+          const review=excerpts(body,pending,text)
+          if(review)this.requirements.ask([entry],review,msg,event.seq??position,selection.items.length)
+        }
       }else if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
     })
     if(wake)this.flow.wake(session.id).catch(()=>this.flow.group.ctx?.logger?.warn?.('步骤已切换，请重新检查待办'))

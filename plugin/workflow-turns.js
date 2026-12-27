@@ -41,7 +41,7 @@ export class WorkflowTurns{
     const receipt=['proposal','change'].includes(kind)?this.flow.focus.proposal(w,focus.phase,message,focus.revision):null
     if(kind==='proposal'||kind==='discussion')
       this.db.sql('INSERT INTO group_step_questions(session,binding,team,source,workflow,phase,proposal,executionRound,position,needsReview) '+
-        'VALUES(?,?,?,?,?,?,?,?,?,?)',...at,receipt,round,position,kind==='proposal'&&decision&&focus.accepted?1:0)
+        'VALUES(?,?,?,?,?,?,?,?,?,?)',...at,receipt,round,position,kind==='proposal'&&decision?1:0)
     else this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?,?,?,?)',...at,round,position,receipt)
   }
   // Keep the acceptance digest stable for questions. Only a still-visible,
@@ -99,6 +99,7 @@ export class WorkflowTurns{
     const remove=p.op==='unlinkTurn'
     if(remove){
       need(old?.workflow===w.id&&old.phase===id,stale)
+      this.db.sql('DELETE FROM group_requirement_choices WHERE workflow=? AND source=?',w.id,source)
       // A live requirement also affects dependent steps. Unlink it only
       // from the matching review, with the exact evidence the user saw.
       // Never mutate past sign-offs, dispatch records, or work controls.
@@ -109,6 +110,7 @@ export class WorkflowTurns{
       }
     }else{
       need(!old,'这条会话已归入其他步骤，请先从原步骤移出。')
+      need(!this.flow.focus.requirements.has(w.session,w.binding,w.team,source),'请在原消息下确认变更。')
       need(!this.flow.focus.commandNotice(w.session,w.binding,w.team,source)&&!this.flow.focus.otherTask(w,source),stale)
       const owners=new Map(plans.map(row=>[row.id,row.anchor])),seen=new Set([source])
       for(let cursor=w.anchor;cursor;cursor=owners.get(links.get(cursor)?.workflow)){

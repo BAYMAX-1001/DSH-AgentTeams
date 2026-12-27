@@ -290,7 +290,7 @@ export class SessionBridge {
     const submit=()=>agent.status==='running'&&!this.room.workspace.switching.has(agent)?agent.steer(input):agent.followup(input)
     const media=this.room.group?.media
     const send=()=>media?.sendLeader?media.sendLeader(sid,route.bindingId,actor.id,input,parts,submit):submit()
-    if(admit)admit(send)
+    if(admit)admit(send,input)
     else send()
     return receipt
   }

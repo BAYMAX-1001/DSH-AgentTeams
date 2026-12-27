@@ -17,18 +17,23 @@ function sampleUi115(data,kind,ms,result){
   // outlive the numerator. Store no reason, key, error or browser data.
   const paged=kind==='jump'&&result?.paged===true
   const loadMs=paged&&Number.isFinite(result?.loadMs)&&result.loadMs>=0&&result.loadMs<=ms?Math.round(result.loadMs):null
-  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs})
+  const requestMs=kind!=='jump'&&Number.isFinite(result?.requestMs)&&result.requestMs>=0&&result.requestMs<=ms?Math.round(result.requestMs):null
+  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs,requestMs})
   if(list.length>128)list.shift()
 }
 function timer115(data,kind){
   const begin=globalThis.performance?.now?.()
   if(begin==null||globalThis.document?.hidden)return
-  let settled=false
-  return result=>{
+  let settled=false,requestMs
+  const finish=result=>{
     if(settled||globalThis.document?.hidden)return
     settled=true
-    sampleUi115(data,kind,globalThis.performance.now()-begin,result)
+    sampleUi115(data,kind,globalThis.performance.now()-begin,requestMs==null?result:{requestMs})
   }
+  // End the request interval on receipt of the policy, not after applying
+  // it. The rest includes reconciliation, any refresh and the next frame.
+  if(kind!=='jump')finish.received=()=>{requestMs??=globalThis.performance.now()-begin}
+  return finish
 }
 function timings115(data){
   const out={}
@@ -40,6 +45,13 @@ function timings115(data){
         ...name==='jump'&&{attempts:values.length,fallbacks:values.length-n}}
     }
     out[name]=summary(items)
+    if(name!=='jump'){
+      const measured=items.filter(v=>v.requestMs!=null)
+      if(measured.length){
+        out[name].request=summary(measured.map(v=>({ms:v.requestMs})))
+        out[name].after=summary(measured.map(v=>({ms:v.ms-v.requestMs})))
+      }
+    }
     if(name==='jump'&&items.some(v=>v.paged)){
       const pages=items.filter(v=>v.paged)
       const history=out[name].history=summary(pages)
