@@ -1,6 +1,7 @@
 import {gate,veto} from './policy.js'
 import {sensitive} from './group-review.js'
 import {resumeReadOnly} from './resume-runtime.js'
+import {readTask} from './work-intent.js'
 
 // A new RPC may only continue an acknowledged worker in the same DSH
 // branch. Never use a failure string (or model output) as replay authority.
@@ -18,7 +19,7 @@ export function retryLimit(team,member){
 
 // Only null means all checks passed. The diagnostic codes never authorize
 // a follow-up. Recheck the live state after waiting and at admission.
-function blocker(control,task,member,stage,source,inspect){
+function blocker(control,task,member,stage,source,inspect,saved=false){
   const {db,room}=control,{run,id,snap,parentSession:sid}=task
   const row=control.row(sid,run)
   if(!row||row.thread!==id||row.team!==snap.id||row.member!==member.id||
@@ -31,6 +32,16 @@ function blocker(control,task,member,stage,source,inspect){
     if(row.sender!==snap.leader||!row.command.startsWith('["group",')||
       !db.get("SELECT 1 FROM group_dispatches WHERE run=? AND session=? AND binding=? AND anchor=? AND state='pending'",
         run,sid,root.bindingId,row.anchor))return 'scope'
+  }else if(row.kind==='mention'&&row.command.startsWith('["workflow",')){
+    // The original, still-current read-only node can continue in its own
+    // branch. Reruns, repairs and unconfirmed revisions are separate work.
+    const node=group.workflow.step(run)
+    if(!node?.current||!readTask(node)||node.repairOf||node.supersededBy||
+      row.command!==JSON.stringify(['workflow',node.workflow,node.node]))return 'scope'
+    const plan=group.workflow.read(node.workflow)
+    if(plan.binding!==root.bindingId||plan.draft.length||plan.state!=='active'||
+      !group.workflow.replay.unchanged(sid,plan.anchor)||node.acceptance.some(x=>sensitive.test(x)))return 'input'
+    group.workflow.materials.check(plan,node,group.workflow.runs(plan.id))
   }else if(row.kind!=='mention'||!row.command.startsWith('["user",'))return 'scope'
 
   group.validateExecution(task,member)
@@ -52,8 +63,9 @@ function blocker(control,task,member,stage,source,inspect){
     UNION ALL SELECT 1 FROM group_mail WHERE srcRun=? OR dstRun=?
     UNION ALL SELECT 1 FROM group_main_handoffs WHERE run=?
     UNION ALL SELECT 1 FROM group_replacements WHERE previousRun=?
-    UNION ALL SELECT 1 FROM messages WHERE thread=? AND json_extract(data,'$.kind') IN ('reply','intervention')`,
-    run,run,run,run,run,run,id))return 'handoff'
+    UNION ALL SELECT 1 FROM messages WHERE thread=? AND (json_extract(data,'$.kind')='intervention'
+      OR (?=0 AND json_extract(data,'$.kind')='reply'))`,
+    run,run,run,run,run,run,id,+saved))return 'handoff'
   const evidence=db.all('SELECT e.state,e.name,e.request,e.agent,e.started,e.ended,d.accepted,d.branch,p.stamp '+
     'FROM workspace_tool_events e LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request '+
     'LEFT JOIN workspace_read_proofs p ON p.event=e.id WHERE e.run=?',run)
@@ -80,7 +92,7 @@ function blocker(control,task,member,stage,source,inspect){
       return 'evidence'
   }
   const [active,other]=db.all('SELECT agent,request,state FROM stages WHERE run=?',run)
-  return !other&&active?.agent===member.id&&active.state==='running'&&active.request===stage.request&&
+  return !other&&active?.agent===member.id&&active.state===(saved?'done':'running')&&active.request===stage.request&&
     !!db.get(`SELECT 1 FROM group_deliveries d JOIN links l ON l.session=d.branch
       WHERE d.run=? AND d.request=? AND d.accepted IS NOT NULL AND d.branch=? AND l.thread=? AND l.agent=?`,
       run,source.requestId,source.sessionId,id,member.id)?null:'receipt'
@@ -100,19 +112,34 @@ export function collectionBlocker(control,task,member,stage,branch){
 // A crash may separate persistence of the DSH turn and the team receipt.
 // Reopen for inspection only. Runtime must find the recorded request; it
 // cannot post a new turn without a separately verified continuation.
-export function inspectionBlocker(control,id,run){
+export function inspectionBlocker(control,id,run,canInspect=true){
   const {db}=control
-  const record=db.get(`SELECT t.snapshot,j.payload,s.agent,s.request,s.attempt,d.branch
+  const record=db.get(`SELECT t.snapshot,j.payload,s.agent,s.request,s.attempt,d.branch,s.state,s.result,s.slot
     FROM threads t JOIN jobs j ON j.thread=t.id AND j.run=t.run
-    JOIN stages s ON s.run=t.run AND s.state='running'
-    JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.agent=s.agent AND w.request=s.request AND w.ended IS NULL
+    JOIN stages s ON s.run=t.run
+    JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.agent=s.agent AND w.request=s.request
     JOIN group_deliveries d ON d.run=t.run AND d.request=s.request
-    WHERE t.id=? AND t.run=? AND t.status='recovering' AND d.accepted IS NOT NULL`,id,run)
+    WHERE t.id=? AND t.run=? AND t.status='recovering' AND d.accepted IS NOT NULL
+      AND ((s.state='running' AND w.ended IS NULL) OR (s.state='done' AND w.ended>=w.started AND w.error IS NULL))`,id,run)
   if(!record)return 'receipt'
   try{
     const snap=JSON.parse(record.snapshot),input=JSON.parse(record.payload)
     const member=snap.agents.find(a=>a.id===record.agent)
     if(!member||input.target!==member.id||input.mode!=='work')return 'scope'
+    if(record.state==='done'){
+      // A crash between committing the only stage and sealing its thread.
+      // Flow.ask will reuse this exact slot and still apply final approval.
+      const replies=db.all(`SELECT seq,data FROM messages WHERE thread=? AND json_extract(data,'$.run')=?
+        AND json_extract(data,'$.kind')='reply'`,id,run)
+      if(record.slot!==member.id+'-直接对话-1'||replies.length!==1||!record.result?.trim()||
+        !control.room.group.workflow.replay.unchanged(input.parentSession,'m:'+replies[0].seq))return 'receipt'
+      const reply=JSON.parse(replies[0].data)
+      if(reply.agentId!==member.id||reply.sessionId!==record.branch||reply.text!==record.result||
+        reply.provider!==member.provider||reply.model!==member.model)return 'receipt'
+      return blocker(control,{id,run,snap,parentSession:input.parentSession},member,record,
+        {requestId:record.request,sessionId:record.branch},true,true)
+    }
+    if(!canInspect)return 'receipt'
     return collectionBlocker(control,{id,run,snap,parentSession:input.parentSession},member,record,record.branch)
   }catch{return 'identity'}
 }

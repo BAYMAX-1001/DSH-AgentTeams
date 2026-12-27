@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {need,field} from './store.js'
 import {audit} from './policy.js'
-import {command,human,prepare,readTask,writeTask} from './work-intent.js'
+import {command,human,prepare,heldNode,writeTask} from './work-intent.js'
 
 const changed='本次分工已变化，请刷新后核对成员和进度'
 const ops={hold:'暂停本次分工',release:'继续本次分工',wake:'单独继续',halt:'停止本次分工'}
@@ -9,6 +9,7 @@ const active=new Set(['running','approval','queued'])
 const fingerprint=data=>createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const failure='操作未生效，请核对当前分工，在团队面板重试。'
 const label=(mode,scope,rule)=>mode==='halt'?'已停止本次分工':mode!=='hold'?'已恢复本次分工':
+  scope==='step'&&rule?.step?'已暂停第 '+rule.step+' 步，其他步骤仍按依赖推进':
   scope!=='writes'?'已暂停本次分工，已拦住新派工':
   rule?.withdrawn?'已撤销自动修复，保留只读调查。请明确恢复修复后再写入':
   rule?.confirmation?'只读排查可继续，已暂停后续修改，等待你确认':'已拦住后续写入，允许只读调查回报'
@@ -59,7 +60,8 @@ export class GroupWork{
     const rule=decision(row)
     delete row.choices
     delete row.anchor
-    return {...row,...rule?.withdrawn&&{withdrawn:true},...rule?.confirmation&&{confirmation:true},...rule?.issued&&{issued:true}}
+    return {...row,...row.scope==='step'&&{step:rule.step,stepIds:rule.stepIds},
+      ...rule?.withdrawn&&{withdrawn:true},...rule?.confirmation&&{confirmation:true},...rule?.issued&&{issued:true}}
   }
   // A pre-commit claim may only restrict. Removal never changes a durable
   // decision. An unresolved target holds new writes on its candidates only.
@@ -71,12 +73,15 @@ export class GroupWork{
     const ambiguous=this.db.get(`SELECT 1 FROM group_work_events e JOIN json_each(e.choices) c
       WHERE e.session=? AND e.state='choose' AND e.op<>'release' AND json_extract(c.value,'$.anchor')=?`,session,anchor)
     if(!temporary&&!ambiguous)return row
-    const whole=row?.mode==='hold'&&row.scope==='all'||temporary&&!claim.choose&&claim.choices.length===1&&claim.scope==='all'
+    const known=temporary&&!claim.choose&&claim.choices.length===1
+    if(known&&claim.scope==='step'&&!ambiguous&&row?.mode!=='hold')
+      return {mode:'hold',scope:'step',stepIds:claim.choices[0].stepIds,revision:row?.revision||0,released:'[]',pending:true}
+    const whole=row?.mode==='hold'&&row.scope!=='writes'||known&&claim.scope!=='writes'
     return {mode:'hold',scope:whole?'all':'writes',revision:row?.revision||0,released:'[]',pending:true}
   }
   reserved(sid,anchor){
     return this.pending.get(sid)?.source===anchor||this.errors.get(sid)?.source===anchor||
-      !!this.db.get("SELECT 1 FROM group_work_events WHERE session=? AND source=?",sid,anchor)||
+      !!this.db.get("SELECT 1 FROM group_work_events WHERE session=? AND source=? AND anchor IS NOT source",sid,anchor)||
       !!this.db.get("SELECT 1 FROM group_addenda WHERE session=? AND source=? AND kind IN ('hold','cancel')",sid,anchor)
   }
   revision(sid,run){
@@ -98,14 +103,15 @@ export class GroupWork{
   restricted(sid,run){
     const anchor=this.key(sid,run)
     const state=anchor&&this.effective(sid,anchor)
-    return !!(state&&state.mode!=='release'&&!JSON.parse(state.released).includes(run)||
+    return !!(state&&state.mode!=='release'&&!JSON.parse(state.released).includes(run)&&
+      (state.scope!=='step'||heldNode(state,this.task(run)))||
       anchor&&this.room.group.followups?.restricted?.(sid,anchor))
   }
   flags(session,run){
     const anchor=this.key(session,run)
     const row=anchor&&this.effective(session,anchor)
     if(!row||row.mode==='release')return null
-    const paused=row.mode==='hold'&&!JSON.parse(row.released).includes(run)&&(row.scope!=='writes'||!readTask(this.task(run)))
+    const paused=row.mode==='hold'&&!JSON.parse(row.released).includes(run)&&heldNode(row,this.task(run))
     return {stopped:row.mode==='halt',paused,revision:row.revision}
   }
   rows(session,team){
@@ -308,6 +314,7 @@ export class GroupWork{
     if(op==='wake'){
       need(info.mode==='hold'&&info.runs.includes(p.run)&&!info.released.includes(p.run),changed)
       p.scope=info.scope
+      if(info.scope==='step')Object.assign(target,{step:previous.step,stepIds:previous.stepIds})
       released=[...info.released,p.run]
     }else if(op==='release'){
       need(info.mode!=='release'&&!info.inFlight,changed)
@@ -322,7 +329,8 @@ export class GroupWork{
       const ordinary=chat&&db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state IN ('pending','sent')",sid,binding,key)
       need((info.count>0||info.workflow||ordinary)&&info.mode!=='halt',changed)
       // Repeating a narrower restriction cannot relax an existing hold.
-      if(info.mode==='hold'&&info.scope==='all')p.scope='all'
+      if(info.mode==='hold'&&(info.scope==='all'||(info.scope==='step'||p.scope==='step')&&
+        (p.scope!==info.scope||target.step!==previous.step)))p.scope='all'
       need(chat||mode==='halt'||info.mode==='release'||info.released.length||info.scope==='writes',changed)
     }
     // Store only the reason and whether a write request had left the outbox.
@@ -350,7 +358,8 @@ export class GroupWork{
       const row=control.row(sid,run)
       need(row?.team===team&&row.thread===thread,changed)
       const job=room.flow.active.get(thread)
-      if(status==='running'&&job&&(mode==='halt'||op==='hold'&&this.inFlight(run)&&writeTask(this.task(run))))
+      if(status==='running'&&job&&(mode==='halt'||op==='hold'&&this.inFlight(run)&&writeTask(this.task(run))&&
+        heldNode({mode,scope:p.scope,stepIds:target.stepIds},this.task(run))))
         abort.push(job.controller)
       if(mode==='halt'){
         if(status==='approval'){

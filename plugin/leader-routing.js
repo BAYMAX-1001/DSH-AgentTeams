@@ -1,19 +1,4 @@
-import {userSpeech} from './user-instruction.js'
-
-// Drop material before looking for either an assignment or a restriction.
-// Apostrophes inside English contractions are not opening quotes.
-function instruction(text){
-  const input=String(text||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /u,1)[0]
-    .replace(/^[ \t]*\[(?:图片|文件|附件|image|file|attachment)\s[^\n]*\][ \t]*$/gimu,'')
-    .replace(/^[ \t]*(?:attachment|quote|example|logs?)\s*[:：]/gimu,'引用：')
-  return userSpeech(input)
-    .replace(/\x60[^\x60\n]*(?:\x60|$)|“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"\n]*(?:"|$)|(?<!\w)'[^'\n]*(?:'|$)|https?:\/\/\S+/gmu,' ')
-    .trim()
-}
-
-const noDispatch=/(?:不要|不用|不需要|无需|不必|(?<!分)别|禁止|不许|不准|请勿|不得|不能|不再|不)\s*(?:再|继续|向他人)?\s*(?:分工|分给|交给|派给|转给|分配|分派|委派|委托|派发|派单|派活|派人|调度|转派|转交|调用(?:其他|子|成员|团队)|找人|让(?:别人|其他人|(?:其他)?成员))/u
-const personal=/(?:你|负责人)(?:自己|亲自|独自|单独)|(?:只|仅)(?:想|要|需要|让|由|请)?你(?:来)?(?:回答|解释|处理|完成|做|查)|(?:仅|只)(?:需|要|需你)?(?:回答|解释)/u
-const soloEnglish=/\b(?:(?:do not|don['’]t|no|never|without)\s+(?:delegat\w*|assign\w*|involv\w*|other agents?)|(?:just|only)\s+answer|(?:answer|handle it|do it)\s+yourself)\b/iu
+import {delegation,instruction} from './delegation-scope.js'
 const denied=/不要|不用|不必|无需|不许|不能|不得|禁止|先别|暂不|请勿|(?<!分)别(?:让|修|改|动)|不让|不允许|不需要|不准|\b(?:do not|don['’]t|never|without)\b/iu
 const read=/排查|核查|调查|核实|查明|查一下|查查|查找|查阅|查看|查询|核对|检索|定位|复核|检查|审查|阅读|诊断|比对|查(?:资料|日志|数据|原因)|\b(?:investigate|checks?|inspect|verify|reviews?|look up|search|find|research|audit|diagnose|read)\b/iu
 const change=/(?:更改|编写|修复|更新|实现|写入|执行|发布|提交|修改|开发|创建|部署|删除|修正|修好)(?!的)|\b(?:write|fix|implement|modify|change|edit|update|create|deploy|release|delete|commit|build)\b/iu
@@ -62,9 +47,13 @@ function depends(source){
 export function leaderRoute(text,{policy={},canSend=true,hasWork=false,names=[]}={}){
   const input=instruction(text)
   if(!input)return
-  const solo=!canSend||noDispatch.test(input)||personal.test(input)||soloEnglish.test(input)
+  const limit=delegation(input,names.map(name=>({id:name,name})))
+  const solo=!canSend||limit?.scope==='solo'
   if(hasWork)return {mode:'follow',hint:'已有分工。核对原分工和回执，只处理本次追加或追问，已有结果不要重复派发。'+(solo?'本次由负责人回答，不转派。':'')}
   if(solo)return {mode:'answer',hint:'由负责人本人回答，不转派。'}
+  if(limit?.scope==='choose'||limit?.excludeOnly)return {mode:'answer',hint:limit.message}
+  if(limit?.members?.length)return {mode:limit.scope==='read'?'lookup':limit.members.length>1?'collaborate':
+    policy.progress==='plan'?'plan':'collaborate',hint:limit.message+'。严格按限定成员和动作派发。'}
   // A prohibition on one step or actor is not an instruction to assign it.
   const source=input.split(/[，,。；;\n]|但是?|\bbut\b/iu).map(s=>s.trim()).filter(s=>s&&!denied.test(s)).join('，')
   if(!source)return {mode:'answer',hint:'遵守本次限制，不新增分工。'}

@@ -277,7 +277,8 @@ export class WorkflowStage{
     need(r.team===w.team,'团队已切换')
     const {assignments,tasks}=this.dependencies(w)
     const report=stageReferences(this.flow.group,r,[...assignments.keys()],[],group,assignments)
-    return materialVersions(tasks,report)
+    const required=this.flow.materials.requiredEvidence(r,assignments,group)
+    return {...materialVersions(tasks,report),...required.length&&{required}}
   }
   report(w,focus,group){
     const r=this.flow.group.current(w.session,w.binding)

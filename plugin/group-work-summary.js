@@ -65,9 +65,23 @@ export function workSummary(p,messages,projects){
     return next(names,'提交上游结果','等待关联分工')
   }
   const report=p.progress?.at(-1)
+  // Only the latest public snapshot for this assignment can describe work
+  // accomplished. A successful tool call is evidence of the call alone.
+  const steps=report?.steps||[]
+  if(steps.length&&p.status==='running'&&r.accepted){
+    const completed=steps.filter(s=>s.state==='done')
+    const active=steps.filter(s=>s.state==='active')
+    summary.milestone={at:report.time,completed:completed.length,total:steps.length,
+      last:completed.at(-1)?.title,active:active[0]?.title,activeCount:active.length,
+      upcoming:steps.find(s=>s.state==='next')?.title}
+  }
   if(report?.blocker)return next('负责人','核对成员需要的条件','成员汇报 · '+report.blocker)
   const a=x.monitor?.activity
   if(a?.failureStreak>=2)return next('负责人','核对未成功的操作',a.notice)
   if(p.status==='queued'||!r.accepted)return next(owner,'等待接单')
+  const step=summary.milestone
+  if(step?.active&&step.upcoming)return next(owner,step.upcoming)
+  if(step&&step.completed===step.total)return next(owner,'提交交付与核对依据')
+  if(step?.active||step?.upcoming)return summary
   return next(owner,'继续本次分工并提交结果')
 }

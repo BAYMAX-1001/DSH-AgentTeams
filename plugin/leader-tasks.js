@@ -222,13 +222,19 @@ export function attachLeaderTasks(data,checks=new Map()){
     }
     if(settled&&points.length){
       for(const {n,source,title,found,mismatch} of required)items.push({id:key+':point:'+n,source,owner:members.get(data.leader),
+        ...mismatch?{summaryReview:true}:{},
         title:short(n+'. '+title),...found?status('done','已定位对应说明'):mismatch?
           mismatch.kind==='disagreement'?blocked('第 '+n+' 项的「'+mismatch.metric+'」存在分歧','请对照原交付并列说明差异，仅更正汇总。'):
+          mismatch.kind==='unsupported'?blocked('第 '+n+' 项的「'+mismatch.metric+'」缺少数字依据','核对分组原文，删除未核实的数字或单独说明新依据。'):
           ['outcome','finding'].includes(mismatch.kind)?blocked('第 '+n+' 项未如实保留成员的「'+mismatch.metric+'」结论','请核对原交付，仅更正汇总。'):
           blocked('第 '+n+' 项的'+mismatch.metric+'数字与成员交付不符','请按原始交付核对统计范围和单位，只需修正汇总。'):blocked('未找到第 '+n+' 项的汇总说明','请对照原交付补齐结论或说明缺口，无需重派。')})
       const gaps=required.filter(p=>!p.found)
       const conflict=gaps.find(p=>p.mismatch)
+      // A disagreement in the leader's wording still blocks acceptance.
+      // It calls for tracking, not a new decision from the user.
+      if(conflict&&!last.summaryGap&&gaps.every(p=>p.mismatch))last.summaryReview=true
       if(conflict?.mismatch.kind==='disagreement')last.summaryGap='第 '+conflict.n+' 项的成员交付存在分歧 · '+conflict.mismatch.metric
+      else if(conflict?.mismatch.kind==='unsupported')last.summaryGap='第 '+conflict.n+' 项的分组数字缺少依据 · '+conflict.mismatch.metric
       else if(['outcome','finding'].includes(conflict?.mismatch.kind))last.summaryGap='第 '+conflict.n+' 项结论与成员交付不符 · '+conflict.mismatch.metric
       else if(conflict)last.summaryGap='第 '+conflict.n+' 项的'+conflict.mismatch.metric+'数字与成员交付不符，请核对原始依据。'
       else if(gaps.length)last.summaryGap='汇总中未定位到第 '+gaps.map(p=>p.n).join('、')+' 项 · '+short(gaps[0].title)

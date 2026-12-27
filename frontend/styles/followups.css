@@ -18,3 +18,7 @@
 .at1201-notice>.at78-control[data-confirm=false]{display:inline-flex;vertical-align:middle;margin-inline-start:8px}
 .at1201-notice>.at78-control[data-confirm=false] button.at9-link{display:inline-flex;align-items:center;gap:4px;min-inline-size:max-content;white-space:nowrap}
 .at1201-notice>.at78-control[data-confirm=true]{display:block;margin-top:6px}
+
+/* The native composer may overlap the lower half of the scrolling pane. */
+.at130-step-receipt,.at130-step-receipt button{scroll-margin-block-end:min(38vh,320px)}
+.at130-step-receipt .at9-links{flex-wrap:wrap;min-width:0}

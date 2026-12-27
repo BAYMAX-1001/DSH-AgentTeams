@@ -104,6 +104,7 @@ export class GroupMail{
     const hits=snap.agents.filter(a=>a.name===name||a.name===name.replace(/^[@＠]/,''))
     const dst=hits[0]
     need(hits.length===1&&dst.enabled&&dst.id!==actor.id&&!veto(dst,'group_inbox',{}),denied)
+    this.group.instructions.assert(this.group.instructions.list(sid,anchor,from.binding),dst.id,{task:args.text})
     if(ctx){
       const before=ctx.task.snap.agents.find(a=>a.id===dst.id)
       need(before?.enabled&&keyOf(ctx.task.snap,before)===keyOf(snap,dst),denied)

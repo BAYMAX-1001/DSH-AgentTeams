@@ -5,7 +5,7 @@ function clockKey115(data){
   const sid=data?.sessionId||data?.session
   if(sid&&data.team&&data.bindingId)return JSON.stringify([data.team,data.bindingId,sid])
 }
-function sampleUi115(data,kind,ms){
+function sampleUi115(data,kind,ms,result){
   const key=clockKey115(data)
   if(!key||!['plan','qa','jump'].includes(kind)||!Number.isFinite(ms)||ms<0)return
   if(!clocks115.has(key)){
@@ -13,25 +13,32 @@ function sampleUi115(data,kind,ms){
     clocks115.set(key,{plan:[],qa:[],jump:[]})
   }
   const list=clocks115.get(key)[kind]
-  list.push(Math.round(ms))
+  // One bounded window for success + fallback, so the denominator cannot
+  // outlive the numerator. Store no reason, key, error or browser data.
+  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged:kind==='jump'&&result?.paged===true})
   if(list.length>128)list.shift()
 }
 function timer115(data,kind){
   const begin=globalThis.performance?.now?.()
   if(begin==null||globalThis.document?.hidden)return
   let settled=false
-  return ()=>{
+  return result=>{
     if(settled||globalThis.document?.hidden)return
     settled=true
-    sampleUi115(data,kind,globalThis.performance.now()-begin)
+    sampleUi115(data,kind,globalThis.performance.now()-begin,result)
   }
 }
 function timings115(data){
   const out={}
   for(const [name,items] of Object.entries(clocks115.get(clockKey115(data))||{})){
     if(!items.length)continue
-    const times=[...items].sort((a,b)=>a-b),n=times.length
-    out[name]={n,median:(times[n>>1]+times[(n-1)>>1])/2,p95:times[Math.ceil(.95*n)-1]}
+    const summary=values=>{
+      const times=values.map(v=>v.ms).filter(Number.isFinite).sort((a,b)=>a-b),n=times.length
+      return {n,median:n?(times[n>>1]+times[(n-1)>>1])/2:null,p95:n?times[Math.ceil(.95*n)-1]:null,
+        ...name==='jump'&&{attempts:values.length,fallbacks:values.length-n}}
+    }
+    out[name]=summary(items)
+    if(name==='jump'&&items.some(v=>v.paged))out[name].history=summary(items.filter(v=>v.paged))
   }
   return out
 }

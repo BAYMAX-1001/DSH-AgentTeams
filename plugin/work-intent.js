@@ -19,13 +19,18 @@ export function command(session,m){
 // Treat an unknown action as potentially mutating. The tool guard applies
 // independently to every branch, even when a read-only result may return.
 export function writeTask(node){
-  const task=node.duty||node.task||''
+  const task=node.duty||node.task||node.text||''
   return node.writeScopes?.length>0||['develop','fix'].includes(node.kind)||node.tools?.some(t=>/^(?:write|edit|bash|exec|apply_patch)$/i.test(t))||
-    /修复|修正|修补|修改|改动|更改|改写|替换|删除|新增|添加|写入|开发|实现|提交|发布|部署|发出|上传|更新|生成文件|运行命令|\b(?:edit|write|fix|deploy|commit)\b/iu.test(task)
+    /修复|修正|修补|修改|改动|更改|改写|替换|删除|新增|添加|写入|落盘|开发|实现|提交|发布|部署|发出|上传|更新|生成文件|运行命令|\b(?:edit|write|fix|deploy|commit)\b/iu.test(task)
 }
 export function readTask(node){
   return !writeTask(node)&&(['review','verify'].includes(node.kind)||
-    /只读|排查|调查|核查|核实|核对|检查|查看|审查|复核|分析|诊断|查明|查找|定位|阅读|评估|评审|比对|确认原因|\b(?:read|inspect|review|investigate)\b/iu.test(node.duty||node.task||''))
+    /只读|排查|调查|核查|核实|核对|检查|查看|查询|^查|审查|复核|分析|诊断|查明|查找|定位|阅读|评估|评审|比对|确认原因|\b(?:read|inspect|review|investigate)\b/iu.test(node.duty||node.task||node.text||''))
+}
+export function heldNode(hold,node){
+  if(hold?.mode!=='hold')return false
+  if(hold.scope==='step')return !node?.id||hold.stepIds.includes(node.id)
+  return hold.scope!=='writes'||!readTask(node)
 }
 
 // Build candidates by immutable session, binding and anchor. The title is
@@ -38,9 +43,9 @@ export function prepare(work,session,cmd){
   const live=room.ctx.agents?.get(sid)?.session||room.ctx.sessions?.get(sid)
   if(live!==session||!room.sessions.current(room.sessions.binding(sid),session))return
   const op=intent.kind==='resume'?'release':intent.kind==='cancel'&&!intent.repairOnly&&!intent.regressionOnly?'halt':'hold'
-  const scope=op==='hold'&&intent.repairOnly&&!intent.whole&&!intent.continuation?'writes':'all'
+  const scope=op==='hold'&&intent.step?'step':op==='hold'&&intent.repairOnly&&!intent.whole&&!intent.continuation?'writes':'all'
   const originals=new Map(session.snapshotEvents().filter(human).map(e=>['u:'+e.data.id,e.data]))
-  const plans=new Map(db.all("SELECT anchor,id,version FROM group_workflows WHERE session=? AND team=? AND binding=? AND state IN ('active','draft')",
+  const plans=new Map(db.all("SELECT anchor,id,version,goal FROM group_workflows WHERE session=? AND team=? AND binding=? AND state IN ('active','draft')",
     sid,team,binding).map(w=>[w.anchor,w]))
   const groups=work.rows(sid,team)
   const matches=[],uncertain=[]
@@ -49,7 +54,7 @@ export function prepare(work,session,cmd){
     if(intent.planOnly&&!plan||intent.pin&&code(anchor)!==intent.pin||source===anchor)continue
     if(anchor.startsWith('u:')&&(!originals.has(anchor)||!group.workflow.replay.unchanged(sid,anchor)))continue
     const topic=intent.stopTopic
-    const original=topic&&userSpeech(textOf(originals.get(anchor))).replace(/\s/g,'')
+    const original=topic&&userSpeech(textOf(originals.get(anchor))||plan?.goal||'').replace(/\s/g,'')
     const named=!topic||original.includes(topic)
     if(!named){
       // A generic reference to a module can require disambiguation. A
@@ -77,7 +82,18 @@ export function prepare(work,session,cmd){
         continue
       }
     }
-    if(op==='release'?hold?.mode!=='hold'||intent.repairOnly&&hold.scope!=='writes':hold?.mode==='halt')continue
+    if(op==='release'?hold?.mode!=='hold'||intent.repairOnly&&hold.scope!=='writes'&&hold.scope!=='step':hold?.mode==='halt')continue
+    if(scope==='step'){
+      const w=group.workflow.read(plan.id)
+      const nodes=[...w.tasks,...w.draft]
+      const phase=n=>n.phase||n.stageId||n.id
+      const target=[...new Set(nodes.map(phase))][intent.step-1]
+      const stepIds=nodes.filter(n=>phase(n)===target).map(n=>n.id)
+      const item={anchor,revision:hold?.revision||0,planVersion:plan.version}
+      if(stepIds.length)candidates.push({...item,step:intent.step,stepIds})
+      else uncertain.push(item)
+      continue
+    }
     candidates.push({anchor,revision:hold?.revision||0,planVersion:plan?.version||0,
       ...op==='hold'&&intent.kind==='cancel'&&{withdrawn:true},
       ...op==='hold'&&intent.confirmation&&{confirmation:true},
@@ -85,7 +101,7 @@ export function prepare(work,session,cmd){
   }
   // An unmatched restriction cannot be silently dropped or applied to
   // another subject. Even a sole candidate must be explicitly selected.
-  if(!matches.length&&uncertain.length)return {sid,binding,team,source,digest,op,scope,choices:uncertain,choose:true}
+  if(!matches.length&&uncertain.length)return {sid,binding,team,source,digest,op,scope:'writes',choices:uncertain,choose:true}
   if(!matches.length||matches.every(x=>x.follow))return
   return {sid,binding,team,source,digest,op,scope,choices:matches}
 }

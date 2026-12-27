@@ -4,6 +4,7 @@ import {command} from './work-intent.js'
 export function observeTeamInput(group,session,message,logger){
   const cmd=command(session,message)
   const notice=group.control.work.observe(session,message,cmd)
+  group.instructions?.capture(session,message,notice,cmd)
   if(notice&&(!notice.anchor||notice.failed||notice.mode!=='hold'))return notice
   if(!notice&&group.followups.controlClaim(session,message,cmd))return group.followups.observe(session,message,cmd)
   try{group.workflow.focus.observe(session,message,true,notice)}

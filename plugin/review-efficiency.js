@@ -1,0 +1,113 @@
+import {qualifiedDelivery,qualityStats} from './review-quality.js'
+import {latency} from './review-stats.js'
+
+const count=n=>Number.isSafeInteger(n)&&n>=0
+const terminal=new Set(['done','failed','blocked','interrupted','cancelled','rejected','stopped'])
+const receiptOnly=/^(?:(?:已经?|正在)?(?:收到|明白|了解|知悉|确认|完成|交付|记录|提交|安排|转交|委派|派发|派单|接单|开始处理|处理中|好的?|稍等|请稍等|ok|done)[了。！!，,\s]*)+$/iu
+
+export function resultText(m){
+  return m&&!m.edited&&!m.deleted&&!m.formerLeader&&
+    (m.media?.length||m.text?.trim()&&!receiptOnly.test(m.text.trim()))
+}
+
+// The receipt spans the whole run, including interruptions. Pair each
+// actual attempt with its own acceptance instead of bridging idle periods.
+export function workIntervals(db,data){
+  const byRun=new Map()
+  if(data.projects.length<2)return byRun
+  for(const row of db.all('SELECT s.run,s.member,w.started,w.ended,d.accepted AS acceptedAt FROM team_session_runs s '+
+    'JOIN work_times w ON w.run=s.run AND w.agent=s.member '+
+    'JOIN group_deliveries d ON d.run=s.run AND d.request=w.request '+
+    'WHERE s.session=? AND s.team=? AND d.accepted IS NOT NULL AND w.ended IS NOT NULL',data.sessionId,data.team)){
+    if(!byRun.has(row.run))byRun.set(row.run,[])
+    byRun.get(row.run).push(row)
+  }
+  return byRun
+}
+function parallel(workers,intervals){
+  const windows=[]
+  for(const {run,member,receipt:r} of workers){
+    if(!member)continue
+    const times=intervals?intervals.get(run)||[]:r?.accepted&&!r.resumes&&!(r.attempt>1)?[r]:[]
+    for(const w of times){
+      if(w.member&&w.member!==member||![w.started,w.acceptedAt,w.ended].every(count))continue
+      const start=Math.max(w.started,w.acceptedAt)
+      if(start<w.ended)windows.push({member,start,end:w.ended})
+    }
+  }
+  let longest
+  for(const w of windows.sort((a,b)=>a.start-b.start)){
+    if(longest&&longest.end>w.start&&longest.member!==w.member)return true
+    if(!longest||longest.end<w.end)longest=w
+  }
+  return false
+}
+
+export function executionMetrics(row,latest){
+  const {workers,start,replies,intervals}=row
+  let first=workers.length||row.plan?null:row.firstAnswer
+  for(const p of latest){
+    const r=p.receipt,m=replies.get('m:'+r?.replySeq)
+    if(!r?.accepted||!count(r.replySeq)||r.state!=='done'||p.status!=='done'||p.summaryGap||p.execution?.task===null||
+      p.execution?.run&&p.execution.run!==p.run||m?.anchor&&m.anchor!==row.key||
+      p.quality&&p.quality.status!=='passed'||['ask','rework'].includes(p.execution?.leaderReview?.action)||
+      !resultText(m)||!p.thread||!p.member||m.thread!==p.thread||m.agent!==p.member||m.run!==p.run||
+      !count(m.time)||m.time<start)continue
+    if(first==null||first>m.time)first=m.time
+  }
+  const ended=workers.filter(p=>(p.dispatchState||p.workflow)&&terminal.has(p.status)&&typeof p.receipt?.accepted==='boolean')
+  return {firstResultMs:count(first)&&count(start)&&first>=start?first-start:null,
+    concurrent:parallel(workers,intervals),endedAssignments:ended.length,
+    unreceived:ended.filter(p=>p.status!=='done'&&!p.receipt.accepted).length}
+}
+
+// Route suggestions and headcount do not establish concurrency. Keep the
+// unclassified remainder visible, including serial multi-member requests.
+export function efficiencyMode(r){
+  if(r.kind==='plan')return 'plan'
+  if(r.concurrent===true&&count(r.workers)&&r.workers>=2)return 'parallel'
+  if(r.category==='investigate'&&['single','answer'].includes(r.actual))return 'investigate'
+  if(r.category==='question'&&r.size==='single'&&r.actual==='answer'&&!r.workers)return 'answer'
+  return 'other'
+}
+
+export function safeEfficiency(r){
+  const usage=r.usage
+  const complete=r.partial===false&&count(usage?.input)&&count(usage.output)&&usage.input+usage.output===r.tokens
+  const cache=complete&&count(usage.cacheRead)&&count(usage.cacheWrite)&&usage.cacheRead+usage.cacheWrite<=usage.input
+  return {mode:efficiencyMode(r),firstResultMs:count(r.firstResultMs)?r.firstResultMs:null,
+    userCorrections:count(r.userCorrections)?r.userCorrections:null,
+    summaryCorrections:count(r.summaryCorrections)?r.summaryCorrections:null,
+    ...count(r.unreceived)&&count(r.endedAssignments)&&r.unreceived<=r.endedAssignments&&
+      {unreceived:r.unreceived,endedAssignments:r.endedAssignments},
+    cacheRead:cache?usage.cacheRead:null,cacheWrite:cache?usage.cacheWrite:null}
+}
+
+const sum=(rows,key)=>rows.reduce((n,r)=>n+r[key],0)
+function frequency(rows,key){
+  const samples=rows.filter(r=>count(r[key]))
+  return {n:samples.length,count:samples.filter(r=>r[key]>0).length,total:samples.length?sum(samples,key):null}
+}
+export function reviewEfficiency(rows,unassigned){
+  const tracked=rows.filter(r=>r.observed&&r.release)
+  const byMode=Map.groupBy(tracked,r=>r.release+'/'+r.mode)
+  const groups=Array.from(byMode.values(),items=>{
+    const {release,mode}=items[0]
+    const q=qualityStats(items,unassigned,latency)
+    const passed=items.filter(qualifiedDelivery)
+    const metered=passed.filter(r=>count(r.tokens)&&!r.partial)
+    const cached=metered.filter(r=>count(r.cacheRead)&&count(r.cacheWrite))
+    const meanCache=key=>!unassigned&&cached.length&&cached.length===q.passed?sum(cached,key)/q.passed:null
+    const assignments=items.filter(r=>count(r.endedAssignments))
+    return {release,mode,total:items.length,done:items.filter(r=>r.state==='done').length,
+      firstResult:latency(items,'firstResultMs'),actions:frequency(items,'actions'),
+      corrections:frequency(items,'userCorrections'),rewrites:frequency(items,'summaryCorrections'),
+      rework:q.rework,stops:q.stops,misdispatches:q.misdispatches,
+      unreceived:sum(assignments,'unreceived'),endedAssignments:sum(assignments,'endedAssignments'),
+      repeatDispatches:sum(items,'repeatDispatches'),passed:q.passed,metered:metered.length,
+      meanPassedTokens:q.routing.meanPassedTokens,cached:cached.length,
+      meanCacheRead:meanCache('cacheRead'),meanCacheWrite:meanCache('cacheWrite'),
+      priced:q.priced,estimated:q.estimated,meanPassedFee:q.meanFee,unpriced:q.unpriced}
+  })
+  return {tracked:tracked.length,excluded:rows.length-tracked.length,groups}
+}

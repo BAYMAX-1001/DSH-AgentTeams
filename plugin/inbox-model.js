@@ -8,7 +8,7 @@ function inboxRun81(p,currentRun){
   const entry=(label,reason,action='查看分工',attention=true)=>({p,label,reason,action,attention,alert})
   if(p.status==='approval')return entry('等待你的审批',p.waiting?.title||e?.approval||r?.label,'处理审批')
   if(review?.action==='ask')return entry('等待你补充',review.reason||'负责人有待确认的问题','查看追问')
-  if(p.summaryGap)return entry('汇总待核对',p.summaryGap,'查看交付')
+  if(p.summaryGap&&!p.summaryReview)return entry('汇总待核对',p.summaryGap,'查看交付')
   if(p.dispatchState==='failed')return entry('负责人汇总失败','请核对成员交付和负责人回复。','查看交付')
   if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
     quality.status==='failed'?'验收未通过':'等待你核验',quality.issues?.[0]||quality.issue||quality.label,'查看验收')
@@ -20,6 +20,7 @@ function inboxRun81(p,currentRun){
   if(p.status==='queued'||currentRun(p.status))
     return entry(e?.label||r?.label,null,'查看进度',false)
   if(['pending','sent'].includes(p.dispatchState))return entry('等待负责人汇总',null,'查看交付',false)
+  if(p.summaryReview&&p.summaryGap)return entry('结论待核对',p.summaryGap,'查看交付',false)
 }
 function inboxPlan81(plan){
   const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy)

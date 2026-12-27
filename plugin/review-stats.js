@@ -7,7 +7,7 @@ import {qualityStats,reviewSignals,safeSignals} from './review-quality.js'
 const sizes=['single','multiple','complex']
 const categories=['question','document','investigate','change','other']
 const tracked=new Set(['groupControl','groupWork','groupFollowup','groupExtendDeadline','groupQuality','confirmDelivery','groupWorkflow'])
-const stageOps=new Set(['acceptStep','advanceStep','backStep','finishStep','stageChange','stageCheck','includeStepQuestion','keepMaterial','rerun','confirm','pauseStep','followStep'])
+const stageOps=new Set(['acceptStep','advanceStep','backStep','finishStep','stageChange','stageCheck','includeStepQuestion','linkTurn','unlinkTurn','keepMaterial','rerun','confirm','pauseStep','followStep'])
 const version=v=>typeof v==='string'&&/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(v)?v:null
 
 export function installReviewStats(db){
@@ -57,7 +57,7 @@ function requestShape(text){
   const items=text.split(/[\n；;]|[，,](?=再|并且|然后|最后|同时)/u).filter(s=>s.trim()).length
   const size=text.length>600||items>=4?'complex':text.length>120||items>=2?'multiple':'single'
   const category=/编写|撰写|文档|报告|手册|清单|草稿|写一|写个|总结|(?:生成|输出|交付|导出).{0,30}\b(?:excel|pdf|word|markdown|xlsx|csv)\b/iu.test(text)?'document':
-    /排查|调研|分析|诊断|定位|调查|核查|对比/u.test(text)?'investigate':
+    /排查|调研|分析|诊断|定位|调查|核查|对比|查一?下|查询|查找|检索|搜集/u.test(text)?'investigate':
     /修复|实现|开发|重构|修改|新增|更新|测试|部署/u.test(text)?'change':
     /为什么|是什么|如何|哪些|介绍|解释|[吗呢？?]/u.test(text)?'question':'other'
   return {category,size}
@@ -80,7 +80,7 @@ export function safeSample(r){
     category:categories.includes(r.category)?r.category:'other',size:sizes.includes(r.size)?r.size:'unknown',
     ...version(r.release)&&safeSignals(r)}
 }
-function latency(rows,key){
+export function latency(rows,key){
   const times=rows.map(r=>r[key]).filter(n=>Number.isSafeInteger(n)&&n>=0).sort((a,b)=>a-b)
   const n=times.length
   return {n,median:n?(times[(n-1)>>1]+times[n>>1])/2:null,p95:n?times[Math.ceil(n*.95)-1]:null}

@@ -196,7 +196,7 @@ export class Flow {
       const control=this.team?.group?.control
       if(control?.owns(run)){
         // Never issue a normal request to a runtime without read-only recovery.
-        let blocked=typeof this.runtime.inspectRequest==='function'?inspectionBlocker(control,id,run):'receipt'
+        let blocked=inspectionBlocker(control,id,run,typeof this.runtime.inspectRequest==='function')
         if(blocked===null){
           try{this.resume(id,true,run);continue}catch{blocked='evidence'}
         }
@@ -437,6 +437,12 @@ export class Flow {
           db.tx(()=>{
             if(groupControl)this.team.group.workflow.materials.finish(run)
             if(groupControl)this.team.group.baseline.validate(run)
+            if(inspect||resume){
+              denied='identity'
+              need(reply.provider===a.provider&&reply.model===a.model,'恢复时原交付的模型已变化，请核对原会话')
+              if(resume)this.team.group.validateExecution(task,a)
+              denied=null
+            }
             if(inspect&&!resume){
               denied=collectionBlocker(groupControl,task,a,{request,attempt},reply.sessionId)
               need(denied===null,'恢复期间任务或授权已变化，请核对原会话')
@@ -478,8 +484,9 @@ export class Flow {
               continue
             }
           }
-          if(!db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND slot=? AND request=? AND state='running'",
-            Date.now(),run,slot,request).changes)throw e
+          if(!db.sql("UPDATE stages SET state='failed',ts=?,info=CASE WHEN ? THEN json_set(info,'$.calledTools',1) ELSE info END "+
+            "WHERE run=? AND slot=? AND request=? AND state='running'",
+            Date.now(),e?.calledTools===true?1:0,run,slot,request).changes)throw e
           const timeoutMessage=deadline.timeoutMessage
           this.live.failed(run,slot,signal.aborted?new Notice(signal.reason==='parent'?'上游调用已取消':'收到停止请求'):
             timer.aborted?new Notice(timeoutMessage):e)
@@ -487,7 +494,7 @@ export class Flow {
           if(groupControl){
             const tools=db.all('SELECT DISTINCT state,name FROM workspace_tool_events WHERE run=?',run)
             deadline.emit('failed',{blocked,interruption:e?.resume?.reason||e?.interruption,writes:e?.writes,
-              unconfirmed:tools.some(x=>x.state!=='done'),
+              unconfirmed:tools.some(x=>x.state!=='done')||!!e?.unconfirmedTools||!!e?.calledTools&&!tools.length,
               sideEffects:tools.some(x=>x.name!=='group_progress'&&!resumeReadOnly(x.name))})
           }
           if(timer.aborted)throw new Notice(a.name+' '+timeoutMessage+'，已暂停，请确认原会话后按需恢复。')

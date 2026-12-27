@@ -42,9 +42,40 @@ function questionAction(sid,data,item,origin){
   if(!f||!data.canPost||!data.bindingId||data.sessionId!==sid)return null
   const source=origin.key
   const included=f.changes?.find(c=>c.from===f.phase&&c.sourceKey===source)
-  if(included)return box('at9 at62-follow','已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'))
+  const feedback=f.feedback?.source===source?f.feedback:null
+  const active=!w.held&&!w.draft?.length
+  if(included||feedback){
+    const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
+    const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
+    return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
+      included?.before&&included?.after&&span('',included.before+' → '+included.after),
+      !!impact?.length&&span('','影响后续步骤 · '+impact.join('、')),
+      (target||included&&w.canLinkTurns&&!w.archived)&&h(StepReceiptAction,{sid,data,w,source,target,
+        key:JSON.stringify([sid,data.bindingId,w.id,f.phase,source,w.version,f.stamp,target?.id])}))
+  }
   if(w.held||w.draft?.length||!w.turns?.some(q=>q.proposal&&q.phase===f.phase&&q.source===source))return null
   return h(IncludeStepQuestion,{sid,data,w,source,key:JSON.stringify([sid,data.bindingId,w.id,f.phase,source])})
+}
+function StepReceiptAction({sid,data,w,source,target}){
+  const [confirm,ask]=useState(false),[busy,wait]=useState(false),[error,report]=useState('')
+  const lock=useRef(false)
+  const {phase,revision,stamp}=w.focus
+  const submit=async()=>{
+    if(lock.current)return
+    lock.current=true;wait(true);report('')
+    try{
+      await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,
+        phase,revision,stamp,confirmed:true,...(target?{op:'advanceStep',target:target.id,source}:{op:'unlinkTurn',source})})
+      await refresh(sid,true)
+    }catch(e){report(e.message||'步骤已变化，请刷新后核对。');refresh(sid,true)}
+    finally{lock.current=false;wait(false);ask(false)}
+  }
+  return box('at9-links',
+    target?btn('进入'+target.name,submit,'at9-link',busy):
+      confirm?box('at9-links',span('','保留原消息与已执行的操作，重新核对变更影响。'),
+        btn('取消',()=>ask(false),'at9-link',busy),btn('确认移出',submit,'at9-action',busy)):
+        btn('移出本步',()=>ask(true),'at9-link',busy),
+    error&&span('at9-error',error))
 }
 function IncludeStepQuestion({sid,data,w,source}){
   const [busy,wait]=useState(false),[error,report]=useState('')

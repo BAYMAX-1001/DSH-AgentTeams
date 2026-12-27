@@ -40,6 +40,17 @@ export class WorkflowMaterials extends RequiredMaterials{
     need(r.team===w.team,stale)
     return stageReferences(this.flow.group,r,[...assignments.keys()],[],group,assignments,w.anchor).items
   }
+  // Review only the active attempts. A replacement needs its own receipt
+  // even if the predecessor read a source with the exact same title.
+  requiredEvidence(r,assignments,group){
+    const required=[]
+    for(const [run,row] of assignments){
+      const assignment=this.assignment(r,run)
+      if(assignment?.actor!==row.member)continue
+      for(const item of this.reviewAssignment(r,assignment,group))required.push({node:row.node,...item})
+    }
+    return required
+  }
   // A request to revise sends no document content and grants no read.
   // Recheck the selected versions at launch, including delayed approvals.
   refresh(w,node,rows){

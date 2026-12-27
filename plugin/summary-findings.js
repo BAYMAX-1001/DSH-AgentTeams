@@ -18,10 +18,33 @@ const keep=/保留|沿用|维持|保持|继续使用/u
 const change=/修改|调整|改动|更改|更换|重写|替换/u
 const uncertain=/(?:未能?|不能|无法|没有|无须|不可)排除|不能确定|未必|不能认定|不一定|或许|尚未确认|不代表|待确认|可能|假如|例如|示例|猜测|暂不判断|怀疑|尝试|如果|假设|是否|不排除|不能说|无法判断/u
 
+export const independentMarker=/(?:负责人|我的?|本人)(?:的)?(?:独立|另行|另有|个人)?(?:判断|推断|推测|结论|认为|建议)|独立(?:判断|推断|结论|建议)/u
 export function independentJudgment(s){
-  return /(?:负责人|我的?|本人)(?:的)?(?:独立|另行|另有|个人)?(?:判断|推断|推测|结论|认为|建议)|独立(?:判断|推断|结论|建议)/u.test(s)&&
+  return independentMarker.test(s)&&
     /(?:依据|根据|新增证据|新证据|复核发现|另查|复查|实测|因为|理由|基于|日志显示|记录显示)\s*[:为]?\s*[^,;。!]{3,}/u.test(s)&&
     !/一致|均认为|均建议|全体|公认|没有分歧|无分歧|没有依据|无依据|缺少依据|依据不足|依据不明|尚无|暂无/u.test(s)
+}
+
+// Keep the actual object of the verb for project-specific rules. Treat
+// a report and its negation alike only after isolating the same predicate.
+function namedConclusion(s,verbs){
+  if(verbs.length===1&&!s.includes('被')){
+    const verb=verbs[0]
+    const target=s.slice(verb.index+verb[0].length).replace(/^(?:现有|原有|原来|已有)的?/u,'').replace(/(?:即可|不变|为宜|吧)$/u,'')
+    if(/^[\p{L}\p{N}._-]{2,32}$/u.test(target)&&
+      (recommendation.test(s)||!verb.index||/(?:应|要|请|主张|认为|提议|决定|:)$/.test(s.slice(0,verb.index))))
+      return {topic:target,type:'advice'}
+    return
+  }
+  if(recommendation.test(s))return
+  const marker=/(?:根因|主因|原因)(?:在于|来自|是|为|:|(?=不(?:是|在于)|并非))|归因于|源于/u.exec(s)
+  let target=marker?s.slice(marker.index+marker[0].length):s
+  const negative=/^(?:并非|不是|不在于)/u.test(target)
+  target=target.replace(/^(?:并非|不是|不在于|而是|是)/u,'').replace(/(?:引起|造成|导致)的$/u,'')
+  const passive=/^([\p{L}\p{N}._-]{2,18}?)(?:并|其实|尚)?(未|没有|没|不曾)?被(?:错误地?|误|意外|异常地?)?([\p{L}\p{N}._-]{2,12}?)了?$/u.exec(target)
+  if(passive)return {type:'cause',topic:passive[1]+'被'+passive[3],direction:negative||passive[2]?-1:1}
+  if((marker||negative||/(?:引起|造成|导致)的$/u.test(s))&&/^[\p{L}\p{N}._-]{2,32}$/u.test(target))
+    return {type:'cause',topic:target,direction:negative?-1:1}
 }
 
 export function findings(clause){
@@ -33,13 +56,17 @@ export function findings(clause){
   })
   // Multiple objects in one phrase need an explicit boundary. Do not
   // apply a negation, action, or exclusion to every noun in the sentence.
-  if(matches.length!==1)return []
-  const [{topic,start,end}]=matches
+  if(matches.length>1)return []
+  const verbs=[...s.matchAll(actions)]
+  const named=namedConclusion(s,verbs)
+  const match=matches[0]||named
+  if(!match)return []
+  const {topic,start,end}=match
   const left=s.slice(0,start),right=s.slice(end)
   const result=[]
   const add=(type,direction,metric)=>result.push({kind:'finding',type,topic,direction,metric,unit:''})
-  const verbs=[...s.matchAll(actions)]
-  if(verbs.length||recommendation.test(s)){
+  if(match.type==='cause')add('cause',named.direction,(named.direction<0?'已排除':'根因是')+topic)
+  else if(verbs.length||recommendation.test(s)){
     if(verbs.length===1){
       const [,neg,verb]=verbs[0]
       const direction=change.test(verb)?neg?'keep':'change':(keep.test(verb)!==!!neg)?'keep':'remove'
@@ -50,6 +77,7 @@ export function findings(clause){
   else if(topic==='分页'&&pagination.test(s)||defect.test(right)||diagnosis.test(left)||
     /(?:发现|存在|确认)$/u.test(left)&&/^问题/u.test(right)||/导致|造成|引起|引发/u.test(right))
     add('cause',1,topic+'问题')
+  else if(named?.type==='cause')add('cause',named.direction,(named.direction<0?'已排除':'根因是')+topic)
   return result
 }
 

@@ -16,6 +16,13 @@ export const stepSource=item=>originals.get(item)||item
 // Keep quoted column names in the original sentence, but never look inside
 // a quote for an action, a question or a clause separator.
 const quoted=/`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/gu
+const switchTopic=/(?:另(?:外)?一?(?:个|件|项)|^(?:其他|别的)|(?<!更)新的?)(?:项目|任务|需求|问题|话题)|换(?:个|一个)话题/u
+// A separate request can be answered alongside a pause. Never use the
+// extracted text to authorize work, resume, or approve a phase transition.
+export function separateStepRequest(text){
+  const {clauses,split}=stepClauses(text)
+  return split<0?'':clauses.slice(split).map(c=>c.raw).join('，')
+}
 export function stepClauses(text){
   const speech=userSpeech(text)
   const masked=speech.replace(quoted,s=>'□'.repeat(s.length))
@@ -25,7 +32,7 @@ export function stepClauses(text){
     const raw=speech.slice(match.index,match.index+match[0].length).trim()
     if(plain)clauses.push({plain,raw,continuation:/[，,]/u.test(masked[match.index-1])})
   }
-  return {speech,clauses}
+  return {speech,clauses,split:clauses.findIndex(c=>switchTopic.test(c.plain))}
 }
 
 // Keep only offsets into the digest-bound public message. This fixes the

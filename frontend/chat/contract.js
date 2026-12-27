@@ -19,8 +19,10 @@ function remaining97(list,index,round,jobs){
     items.push({...task,job,owner:task.owner||job?.name})
   }
   if(!items.length)return
-  const first=items.find(t=>t.state===list.state)||items[0]
-  return {items,first,linked,attention:['waiting','blocked','paused'].includes(first.state),
+  const first=items.find(t=>!t.summaryReview&&['waiting','blocked','paused'].includes(t.state)&&t.state===list.state)||
+    items.find(t=>!t.summaryReview&&['waiting','blocked','paused'].includes(t.state))||
+    items.find(t=>t.state===list.state)||items[0]
+  return {items,first,linked,attention:!first.summaryReview&&['waiting','blocked','paused'].includes(first.state),
     summary:['剩余 '+items.length+' 项',done&&'已完成 '+done+' 项',stopped&&'已停止 '+stopped+' 项'].filter(Boolean).join(' · ')}
 }
 
@@ -69,7 +71,7 @@ function remainingRows97({tasks,index,round},locate,inspect){
   const row=t=>{
     const {job}=t,reply=job&&delivery93(index,round,job)
     return h('li',{className:'at97-task',key:t.id,'data-state':t.state,'data-run':job?.run},
-      h('strong',null,taskStates97[t.state]),
+      h('strong',null,t.summaryReview?'结论待核对':taskStates97[t.state]),
       box('at9-fill',
         t.owner&&h('b',null,t.owner+' · '),t.title||'核对分工',
         t.reason&&t.reason!==taskStates97[t.state]&&t.reason!==t.title&&box('at9-subtle',t.reason),
@@ -129,7 +131,7 @@ function evidenceList122({evidence,view,locate}){
     ...requirements.map(p=>h('div',{key:p.id,className:'at122-point'},
       box('at9-row',h('strong',null,p.id),span('at9-fill',p.title),
         span(p.mismatch||p.required&&p.found===false?'at122-issue':'at9-subtle',
-          p.mismatch?[p.mismatch.metric,p.mismatch.kind==='disagreement'?'存在分歧':'与交付不符'].filter(Boolean).join(' · '):
+          p.mismatch?[p.mismatch.metric,p.mismatch.kind==='disagreement'?'存在分歧':p.mismatch.kind==='unsupported'?'缺少依据':'与交付不符'].filter(Boolean).join(' · '):
             p.found?(p.independent?'负责人独立判断':'已回答'):!p.required?'可选':p.found===false?'未答全':'待核对')),
       p.condition&&box('at9-subtle',p.condition),
       !!p.links.length&&box('at9-row',...p.links.map(r=>link(r))))),
@@ -187,7 +189,7 @@ function TaskContract93({sid,data,item}){
   const heading=i||plan||item.scheduler?'任务约定':tasks?'任务进度':'任务记录'
   const first=tasks?.first
   const unassigned=i&&first?.state==='pending'&&['pending','recorded'].includes(state)
-  const phase=first&&!unassigned&&!item.delivery80&&!['confirm','expired','cancelled'].includes(state)?taskStates97[first.state]:label
+  const phase=first?.summaryReview&&!clarify&&!attention?'结论待核对':first&&!unassigned&&!item.delivery80&&!['confirm','expired','cancelled'].includes(state)?taskStates97[first.state]:label
   const active=first?.job?.required
   const remaining=active?.reason&&first?.state==='running'?active.reason:''
   const hint=first?['剩余 '+tasks.items.length+' 项',first.owner,clarify&&reason||remaining||

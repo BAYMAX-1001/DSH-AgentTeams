@@ -66,13 +66,25 @@ export function latestDelivery(session,events,requestId,{writeReview=false}={}){
 // call. DSH repairs unstarted or orphaned calls with synthetic error results.
 // An assistant/attempt is a failed stream and has no model-visible output.
 export function resumeReceipt(session,events,requestId,a,options){
+  return checkedTurn(session,events,requestId,a,options,false)
+}
+
+// A stored final reply is evidence for collection only. Require the whole
+// tool sequence and every model route, just as for a checkpoint. Never pass
+// a completed turn back as a reason to send a continuation.
+export function completedReceipt(session,events,requestId,a,options){
+  const proof=checkedTurn(session,events,requestId,a,options,true)
+  if(proof)return {tools:proof.tools,reports:proof.reports||0}
+}
+function checkedTurn(session,events,requestId,a,options,collect){
   const delivery=latestDelivery(session,events,requestId)
   if(!delivery)return
   const {input,turn,begin,end}=delivery
   const reason=interruption(events[end].data.reason,requestId,options)
-  if(!reason)return
+  if(collect?events[end].data.reason?.kind!=='completed':!reason)return
   let step=0,open=false,answered=false,steps=0,tools=0
-  const calls=new Map(),reports=new Set()
+  let final=false
+  const calls=new Map(),reports=new Set(),seen=new Set()
   for(let i=begin+1;i<end;i++){
     const event=events[i],{type,data}=event
     if(bookkeeping.has(type))continue
@@ -82,7 +94,7 @@ export function resumeReceipt(session,events,requestId,a,options){
       continue
     }
     if(type==='step/start'){
-      if(open||data.turn!==turn||data.step!==step+1||step&&steps!==step)return
+      if(final||open||data.turn!==turn||data.step!==step+1||step&&steps!==step)return
       step=data.step
       open=true
       answered=false
@@ -126,14 +138,21 @@ export function resumeReceipt(session,events,requestId,a,options){
         answered=true
         for(const block of m.content){
           if(block.type==='text'||block.type==='reasoning')continue
-          if(block.type!=='tool-call'||data.interrupted||!block.id||calls.has(block.id)||
+          if(block.type!=='tool-call'||data.interrupted||!block.id||seen.has(block.id)||
             typeof block.arguments!=='string'||!reads.has(block.name)&&
               !(block.name==='group_progress'&&typeof options?.progress==='function'))return
+          seen.add(block.id)
           calls.set(block.id,{block})
         }
         // A completed text response with an uncertain turn ending must
         // never start another task. DSH marks a cancelled prefix explicitly.
-        if(!calls.size&&data.interrupted!==true)return
+        if(!calls.size){
+          if(!collect&&data.interrupted!==true)return
+          if(collect){
+            if(data.interrupted||!m.content.some(b=>b.type==='text'&&typeof b.text==='string'&&b.text.trim()))return
+            final=true
+          }
+        }
         break
       }
       case 'tool/call':{
@@ -160,6 +179,6 @@ export function resumeReceipt(session,events,requestId,a,options){
       default:return
     }
   }
-  if(open||!step||calls.size)return
+  if(open||!step||calls.size||collect&&!final)return
   return {sessionId:session.id,requestId,turn,endSeq:events[end].seq,reason,steps,tools,...reports.size&&{reports:reports.size}}
 }

@@ -81,7 +81,7 @@ test('the exact native reply promotes its source once, then only dependent work 
   const ui=readFileSync(new URL('../frontend/chat/requirements.js',import.meta.url),'utf8')
   const action=runInNewContext(ui+'\nquestionAction',{
     teamRounds37,h:(tag,props,...children)=>typeof tag==='function'?tag(props):children,box:(_cls,label)=>label,span:(_cls,text)=>text,
-    useState:value=>[value,()=>{}],btn:(text,click)=>({text,click}),refresh:async()=>{},
+    useState:value=>[value,()=>{}],useRef:current=>({current}),btn:(text,click)=>({text,click}),refresh:async()=>{},
     api:async(name,body)=>{calls.push([name,body]);return act(body.op,body)}
   })
   const reply=(snapshot,key,source=key)=>action('main',snapshot,snapshot.group.find(m=>m.originKey==='u:'+key),

@@ -76,8 +76,11 @@ function ReviewSegments115({data}){
   return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
     h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
     open&&box('at-stack',
-      hint('耗时按中位数 / P95 展示。首次结果取直答或成员首份交付。界面耗时仅统计本标签页最近 128 次成功操作。'),
-      ...ui.map(([k,s])=>hint(({plan:'切到整体计划',qa:'切到问答轮次',jump:'定位主会话消息'})[k]+' · '+latency(s))),
+      hint('耗时按中位数 / P95 展示。首次结果取直答或成员首份交付。界面耗时取本标签页各类最近 128 次操作中的成功样本。仅展示备用记录计为未定位，取消不计入。'),
+      ...ui.map(([k,s])=>hint(({plan:'切到整体计划',qa:'切到问答轮次',jump:'定位主会话消息'})[k]+
+        (s.attempts?' · 成功 '+s.n+'/'+s.attempts:'')+' · '+latency(s))),
+      data.interfaceMs?.jump?.history&&hint('其中需加载历史消息 · 成功 '+data.interfaceMs.jump.history.n+'/'+
+        data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
       !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
       ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
         h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
@@ -90,6 +93,31 @@ function ReviewSegments115({data}){
       hint('比率按已完成、需核对或汇总失败的可核对样本计算，括号内为命中项和样本数。误派按同一修复指令暂停或撤销后、恢复前新增的分工计数。'),
       hint('分工建议与实际方式分开统计。按不同执行成员计人数，重试不增加人数。单次调查可由负责人独立完成。误暂停只计你在需求明细中主动标记的操作。'),
       hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
+}
+const efficiencyModes130={answer:'简单问答',investigate:'单人调查',parallel:'并行协作',plan:'整体计划',other:'其他或执行记录不足'}
+function reviewEfficiency130(data){
+  if(!data)return null
+  const tokens=n=>Number.isFinite(n)?Math.round(n).toLocaleString()+' Token':'未知'
+  const freq=v=>v.n?v.total+' 次（'+v.count+'/'+v.n+' 项）':'暂无记录'
+  const ratio=v=>v.n?v.count+'/'+v.n+' 项':'暂无样本'
+  const first=v=>v.n?v.median+' / '+v.p95+' 毫秒（'+v.n+' 项）':'暂无样本'
+  return h('details',{className:'at-item at130-efficiency'},
+    h('summary',null,'按实际执行方式复盘 · '+data.tracked+' 项原始需求'),
+    box('at-stack',
+      hint('按版本分别统计。另有 '+data.excluded+' 条记录未纳入，含追加、控制消息和缺少采样依据的历史记录。'),
+      ...data.groups.map(g=>h('div',{className:'at-item',key:g.release+'/'+g.mode},
+        h('strong',null,efficiencyModes130[g.mode]+' · v'+g.release+' · 完成 '+g.done+'/'+g.total+' 项'),
+        hint('首个有效结果（中位数 / P95） '+first(g.firstResult)),
+        hint('人工操作 '+freq(g.actions)+' · 用户纠错 '+freq(g.corrections)+' · 汇总补写 '+freq(g.rewrites)),
+        hint('返工 '+ratio(g.rework)+' · 暂停或撤销后误派 '+(g.stops?g.misdispatches+' 次（'+g.stops+' 次暂停或撤销）':'暂无样本')),
+        hint('终止前未接单 '+(g.endedAssignments?g.unreceived+'/'+g.endedAssignments+' 项分工':'暂无样本')+' · 同文重复委派 '+g.repeatDispatches+' 次'),
+        hint('合格交付 '+g.passed+' 项 · 平均用量 '+tokens(g.meanPassedTokens)+'（完整计量 '+g.metered+'/'+g.passed+' 项）'),
+        hint('其中缓存平均读取 '+tokens(g.meanCacheRead)+' · 写入 '+tokens(g.meanCacheWrite)+'（记录 '+g.cached+'/'+g.passed+' 项）'),
+        hint('合格交付平均费用 '+(g.estimated?'含补估 ':'')+reviewFee(g.meanPassedFee)+'（可计价 '+g.priced+'/'+g.passed+' 项） · 原账单未计价 '+ratio(g.unpriced)))),
+      hint('整体计划单列。并行要求不同成员同一时段已接单并在执行。简单问答取简短问题的负责人直答，单人调查取负责人独查或单成员调查。串行多人归入其他。'),
+      hint('首次计时取有效直答或已核对来源的成员交付，剔除纯回执、已替换或核验未通过的结果。自动收尾不计为合格交付。'),
+      hint('操作、纠错、补写的括号内为涉及需求数和可统计需求数。纠错只计明确关联的用户纠错消息，补写只计实际发出的只读修正。同文委派和未接单终止仅供排查。'),
+      hint('缓存已计入输入。合格样本中相应数据缺失或存在未归属调用时，该项平均值显示未知。')))
 }
 function ProjectReview59({profiles}){
   const [estimate,estimateAtCurrent]=useState(false)
@@ -147,6 +175,7 @@ function ProjectReview59({profiles}){
         result.rows.some(r=>r.estimated)&&hint('本次复盘及导出费用含现价补估，共 '+result.rows.filter(r=>r.estimated).length+' 项需求。'),
         line(h('strong',null,result.rows.length+' 项需求'),hint('未归属 · '+result.preview.orphanCalls+' 次模型请求，'+result.preview.orphanRuns+' 项分工')),
         reviewCompare105(result.preview.comparison),
+        reviewEfficiency130(result.preview.efficiency),
         h(ReviewSegments115,{data:result.preview}),
         ...result.preview.groups.map(g=>h('div',{className:'at-item',key:g.kind},
           line(h('strong',null,reviewKinds[g.kind]+' · '+g.count+' 项'),tag(reviewTokens(g.tokens)+(g.incomplete?' · 不完整':''))),
@@ -162,6 +191,8 @@ function ProjectReview59({profiles}){
         ...result.rows.slice(page*size,(page+1)*size).map(r=>h('details',{key:r.key,className:'at-item'},
           h('summary',null,(closure110[r.closure]||reviewStates[r.state])+(r.reworked?' · 有返工':'')+' · '+r.title),
           hint([reviewKinds[r.kind],format(r.start),reviewTokens(r.tokens)+(r.partial?'（不完整）':'')].join(' · ')),
+          r.mode&&hint(efficiencyModes130[r.mode]+' · 首个有效结果 '+reviewTime(r.firstResultMs)+
+            ' · 用户纠错 '+r.userCorrections+' 次 · 汇总补写 '+r.summaryCorrections+' 次'),
           r.suggested&&hint('建议'+route127[r.suggested]+' · 实际'+(route127[r.actual]||'待确认')),
           r.afterFollowup!=null&&hint('追加后补写汇总 '+r.afterFollowup+' 次'),
           ...(r.holds||[]).map(hold=>h(HoldFeedback127,{key:hold.source,current,hold,anchor:r.key,onSaved:()=>update(n=>n+1)})),

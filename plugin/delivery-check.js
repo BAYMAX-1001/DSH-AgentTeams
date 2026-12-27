@@ -57,7 +57,7 @@ function output(text){
 
 // Apply a column list only to a table. A mention of a number, a data
 // value or a paragraph describing the sheet does not define a header.
-function requestedColumns(text){
+export function requestedColumns(text){
   text=text.replace(/[,，]\s*(?=(?:按|并|再|然后|要|需|无[需须]|不|请|其中|分别|每|只|仅|且|同时|另|其他|共|最后|排序|将|保留|至少|最少|提供|数据(?:行|至少|最少|不)|包含\s*\d|≥|>=|[0-9０-９一二两三四五六七八九十]+\s*[行条笔]))/gu,'。')
     .replaceAll('，',',').replace(/[“”「」]/gu,'"')
   const list=/(?:表头|列名|字段名?|(?:以下|这些)[\d一二两三四五六七八九十]*列|列(?=必须|需要|应|需|为|是|包括|包含|[:：]))\s*(?:必须|至少|需要|需|要|应|请)?\s*(?:包含|包括|含有|含|为|是|有)?\s*[:：]?\s*([^。；;，\n]{1,240})/u.exec(text)||

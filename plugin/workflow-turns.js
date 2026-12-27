@@ -75,8 +75,17 @@ export class WorkflowTurns{
       w.session,w.binding,w.team).map(row=>({...row,tasks:JSON.parse(row.tasks)}))
     const links=this.resolve(w.session,w.binding,w.team,plans,messages),old=links.get(source)
     const remove=p.op==='unlinkTurn'
-    if(remove)need(old?.workflow===w.id&&old.phase===id,stale)
-    else{
+    if(remove){
+      need(old?.workflow===w.id&&old.phase===id,stale)
+      // A live requirement also affects dependent steps. Unlink it only
+      // from the matching review, with the exact evidence the user saw.
+      // Never mutate past sign-offs, dispatch records, or work controls.
+      if(!old.discussion&&this.db.get('SELECT 1 FROM group_workflow_turns WHERE workflow=? AND phase=? AND source=? AND receipt IS NOT NULL',w.id,id,source)){
+        need(focus?.following&&focus.phase===id&&p.revision===focus.revision,'请先回到原步骤核对最新变更。')
+        const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+        need(plan&&p.stamp===this.flow.focus.snapshot(plan,focus,messages).stamp,stale)
+      }
+    }else{
       need(!old,'这条会话已归入其他步骤，请先从原步骤移出。')
       need(!this.flow.focus.commandNotice(w.session,w.binding,w.team,source)&&!this.flow.focus.otherTask(w,source),stale)
       const owners=new Map(plans.map(row=>[row.id,row.anchor])),seen=new Set([source])
@@ -86,7 +95,7 @@ export class WorkflowTurns{
       }
     }
     this.db.sql('DELETE FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',w.session,w.binding,w.team,source)
-    if(!old?.discussion)this.db.sql("UPDATE group_workflow_focus SET accepted=NULL,revision=revision+1 WHERE workflow=? AND phase=?",w.id,id)
+    if(!old?.discussion&&focus?.phase===id)this.flow.focus.stage.invalidate(w)
     this.db.sql('INSERT INTO group_workflow_turns(session,binding,team,source,workflow,phase) VALUES(?,?,?,?,?,?) '+
       'ON CONFLICT(session,binding,team,source) DO UPDATE SET workflow=excluded.workflow,phase=excluded.phase,'+
       'receipt=NULL,executionRound=NULL,position=NULL',w.session,w.binding,w.team,source,remove?null:w.id,remove?null:id)

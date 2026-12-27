@@ -165,6 +165,8 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     await click(q('.at59-preview'))
     const {interfaceMs}=JSON.parse(await read(q('.at59-json')+'.textContent'))
     console.log('UI timestamps with paged history',JSON.stringify(interfaceMs))
+    assert.equal(interfaceMs.jump.attempts,interfaceMs.jump.n+interfaceMs.jump.fallbacks)
+    assert.ok(interfaceMs.jump.history?.n>=1,'expected a successful paged jump')
     for(const k of ['qa','plan','jump']){
       assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:4),k)
       assert.ok(interfaceMs[k].median>=0&&interfaceMs[k].p95>=interfaceMs[k].median,k)

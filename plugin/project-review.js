@@ -6,6 +6,7 @@ import {efficiencyHints} from './workspace-efficiency.js'
 import {reviewComparison} from './review-comparison.js'
 import {readRepeats} from './read-proof.js'
 import {reviewSamples,safeSample,segments} from './review-stats.js'
+import {efficiencyMode,executionMetrics,resultText,reviewEfficiency,safeEfficiency,workIntervals} from './review-efficiency.js'
 import manifest from './package.json' with {type:'json'}
 
 // Read-only projections. No second ledger, model request or task mutation.
@@ -102,7 +103,11 @@ function mainSpans(events,rows,receipts,meter){
       const m=row.answers.get('a:'+d.message.id)
       if(m?.originKey===row.key||m?.replyTo===row.key){
         if(summary)row.summaryEnd=e.time
-        else{row.answer=e.time;row.answerKey=m.key}
+        else{
+          row.answer=e.time
+          row.answerKey=m.key
+          if(resultText(m)&&count(e.time)&&e.time>=row.start)row.firstAnswer??=e.time
+        }
       }
     }
   }
@@ -168,6 +173,7 @@ function finish(r){
   const actual=r.plan?'plan':!workers.length?r.answer?'answer':null:
     members.has(undefined)||members.has(null)?null:members.size>1?'collaborate':'single'
   return {key,kind,state,start,verdict,...actual&&{actual},firstVerdict,reworked,answer:workers.length?undefined:r.answerKey,workers:workers.length,resumes,retries,recovered,alerts,
+    ...executionMetrics(r,latest),
     elapsedMs:done?duration(start,end):null,firstMs:duration(start,first),
     workerMs:duration(start,workerEnd),summaryMs:duration(workerEnd,r.summaryEnd),
     mainTokens:total(main.filter(s=>!s.summary)),summaryTokens:total(main.filter(s=>s.summary)),
@@ -176,12 +182,12 @@ function finish(r){
     costGap:partial?'usage':costs.fee!=null?null:costs.unpriced?'price':'unmatched'}
 }
 
-export function deriveReview(data,events,bills=[],links=[]){
+export function deriveReview(data,events,bills=[],links=[],intervals){
   const cut=events.findLastIndex(e=>e.type==='session/end-seed'&&e.data?.inherited===true)
   const own=events.slice(cut+1)
   const userKeys=new Set(own.filter(e=>e.type==='user/message'&&e.data?.source?.kind==='user').map(e=>'u:'+e.data.id))
   const rows=new Map(),answers=new Map(),delivered=new Map(),threads=new Map(),receipts=new Map()
-  const mainBills=new Map(),workerBills=new Map()
+  const mainBills=new Map(),workerBills=new Map(),replies=new Map()
   for(const b of bills){
     if(b.session===data.sessionId)mainBills.set(b.seq,b)
     else{
@@ -193,9 +199,12 @@ export function deriveReview(data,events,bills=[],links=[]){
   for(const m of data.group){
     if(m.deleted)continue
     if(m.key.startsWith('a:'))answers.set(m.key,m)
-    if(m.kind==='reply'&&m.run)delivered.set(m.run,m.time)
+    if(m.kind==='reply'&&m.run){
+      delivered.set(m.run,m.time)
+      replies.set(m.key,replies.has(m.key)?null:m)
+    }
     const key=m.mine&&userKeys.has(m.key)?m.key:m.mine&&m.kind==='user'&&m.anchor==='r:'+m.run?m.anchor:null
-    if(key&&!rows.has(key))rows.set(key,{key,start:m.time,delivery:m.delivery80,main:[],workers:[],member:[],retries:0,answers,delivered})
+    if(key&&!rows.has(key))rows.set(key,{key,start:m.time,delivery:m.delivery80,main:[],workers:[],member:[],retries:0,answers,delivered,replies,intervals})
   }
   for(const w of data.workflows||[])if(rows.has(w.anchor))rows.get(w.anchor).plan=w
   for(const p of data.projects)threads.set(p.thread,(threads.get(p.thread)||0)+1)
@@ -229,10 +238,11 @@ export function readReview(db,data,events,estimate=false){
   const links=db.all('SELECT message,anchor FROM group_dispatches WHERE session=? AND binding=? '+
     'UNION ALL SELECT r.message,d.anchor FROM group_receipt_rechecks r JOIN group_dispatches d ON d.run=r.run WHERE d.session=? AND d.binding=?',
     sid,data.bindingId,sid,data.bindingId)
-  const result=deriveReview(data,events,bills,links)
+  const result=deriveReview(data,events,bills,links,workIntervals(db,data))
   reviewSamples(db,data,result.rows,events.slice(events.findLastIndex(e=>e.type==='session/end-seed'&&e.data?.inherited===true)+1))
   const hints=efficiencyHints(data,readRepeats(db,data))
   for(const row of result.rows){
+    if(row.observed)row.mode=efficiencyMode(row)
     const h=hints.get(row.key)
     if(h?.reads||h?.dispatches)row.hints=h
   }
@@ -244,6 +254,7 @@ export function readReview(db,data,events,estimate=false){
 export function anonymousReview(report,details=false){
   const rows=report.rows.map(r=>({
     ...safeSample(r),
+    ...r.observed===true&&safeEfficiency(r),
     kind:kinds.includes(r.kind)?r.kind:'unknown',state:states.includes(r.state)?r.state:'unknown',
     closure:closures.includes(r.closure)?r.closure:null,estimated:r.estimated===true&&amount(r.fee),
     verdict:['passed','failed'].includes(r.verdict)?r.verdict:'unknown',
@@ -274,9 +285,10 @@ export function anonymousReview(report,details=false){
       repeatReads:sum(items.map(r=>r.repeatReads)),repeatDispatches:sum(items.map(r=>r.repeatDispatches)),
       costPerPass:passed&&fees!=null&&!report.orphanCalls&&!report.orphanRuns?fees/passed:null})
   }
-  const comparison=reviewComparison(rows,report.orphanCalls!==0||report.orphanRuns!==0)
+  const unassigned=report.orphanCalls!==0||report.orphanRuns!==0
+  const comparison=reviewComparison(rows,unassigned)
   return {schema:1,comparison,pricing:report.estimate===true?'fillMissingAtCurrentRates':'recorded',plugin:manifest.version,dsh:hostVersion(),orphanCalls:count(report.orphanCalls)?report.orphanCalls:null,
-    orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,segments:segments(rows,report.orphanCalls!==0||report.orphanRuns!==0),
+    orphanRuns:count(report.orphanRuns)?report.orphanRuns:null,groups,segments:segments(rows,unassigned),efficiency:reviewEfficiency(rows,unassigned),
     ...(details?{items:rows.map(r=>({alias:randomUUID(),...r}))}:{})}
 }
 

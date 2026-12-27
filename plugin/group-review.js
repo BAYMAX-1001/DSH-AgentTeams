@@ -152,9 +152,9 @@ export class GroupReview{
       UNION ALL SELECT 1 FROM group_progress WHERE run=?
       UNION ALL SELECT 1 FROM messages WHERE thread=? AND json_extract(data,'$.kind') IN ('reply','intervention')`,
       run,run,run,run,run,thread))return false
-    const stages=this.db.all(`SELECT s.state,s.attempt,w.ended FROM stages s JOIN work_times w ON s.run=w.run
+    const stages=this.db.all(`SELECT s.state,s.attempt,w.ended,json_extract(s.info,'$.calledTools') calledTools FROM stages s JOIN work_times w ON s.run=w.run
       AND s.slot=w.slot AND s.request=w.request WHERE s.run=? AND s.agent=?`,run,member)
-    if(stages.length!==1||stages[0].state!=='failed'||stages[0].attempt!==1||!stages[0].ended)return false
+    if(stages.length!==1||stages[0].calledTools||stages[0].state!=='failed'||stages[0].attempt!==1||!stages[0].ended)return false
     const branch=this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',thread,member)
     const agent=branch&&this.group.ctx.agents?.get?.(branch.session)
     return !agent||agent.status==='idle'&&!agent.inbox?.nextTurn?.length&&!agent.inbox?.nextStep?.length
@@ -398,6 +398,7 @@ export class GroupReview{
       const target=revision?subject:row
       if(spec.reviewOf)need(dispatch.result(subject,snap,0).status==='done',stale)
       const member=name?snap.agents.find(a=>a.name===name):snap.agents.find(a=>a.id===(repair?.testing?repair.tester:target.member))
+      if(name)need(snap.agents.filter(a=>a.name===name).length===1,'未能唯一确定执行成员，请核对成员名称。')
       if(repair?.testing)need(member?.enabled&&member.policy!=='none'&&member.id!==row.member,blocked)
       if(spec.cycle&&repair&&!repair.testing&&!repair.impact)need(member&&(!veto(member,'write',{})||!veto(member,'edit',{})),blocked)
       need(member?.enabled&&member.id!==snap.leader&&(!name||member.id!==row.member&&member.id!==subject.member),

@@ -14,10 +14,13 @@ function cardSteps78(data,projects,workflow,finals){
   const approval=projects.some(p=>p.status==='approval')
   const failed=projects.some(p=>['failed','blocked','rejected','cancelled','interrupted'].includes(p.status)||p.quality?.status==='failed')
   const summaryFailed=projects.some(p=>p.dispatchState==='failed')
-  const complete=delivered&&finals.length>0&&!summaryFailed&&!failed&&
+  const check=delivered&&!summaryFailed&&!failed&&projects.some(p=>p.summaryReview)&&
+    !projects.some(p=>['pending','sent'].includes(p.dispatchState))
+  const complete=delivered&&finals.length>0&&!check&&!summaryFailed&&!failed&&
     !projects.some(p=>['pending','sent'].includes(p.dispatchState))
   const pos=complete?4:failed?2:!ready?1:!delivered?2:3
   return ['已委派','成员接单','执行与交付','负责人汇总'].map((title,i)=>{
+    if(i===3&&check)return {key:i,title:'结论待核对',current:true,tone:'hold',label:'待负责人核对'}
     const tone=i<pos?'done':i>pos?'wait':failed||summaryFailed?'error':stopped||approval?'hold':'running'
     return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:approval?'待审批':'暂停',running:'进行中'})[tone]}
   })
@@ -80,9 +83,11 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const activity=visible&&monitor?.activity
     const live=activity?.action&&working
     const focusText=working&&structured&&progressFocus101(structured)
+    const step=working&&structured&&work?.milestone?.at===snapshot.time&&work?.milestone
+    const achieved=step?.last&&'已完成 '+step.completed+'/'+step.total+' · '+step.last
     const last=live&&activity.recent?.at(-1)
     const now=Date.now(),since=live&&activity.since&&now-activity.since
-    const silent=live&&!activity.operations&&activity.lastSignalAt&&now-activity.lastSignalAt
+    const silent=live&&!activity.notice&&activity.lastSignalAt&&now-activity.lastSignalAt
     const receipts=activity?.operations&&workerReceipts107(activity)
     const advice=live&&activity.notice?workerAdvice107(activity,now):
       visible&&['blocked','interrupted'].includes(p.status)&&p.receipt?.state!=='replaced'&&
@@ -92,7 +97,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const progress=live?activity.headline||activity.action:
       visible&&p.status==='queued'&&p.execution?.upstream?.length&&!p.receipt?.paused?'等待依赖 · '+(p.execution.reason||'等待上游交付'):
       visible&&!activity&&(report?.text||monitor?.detail)
-    const update=live&&(report?.text?'上次汇报 '+when(report.time)+' · '+roundExcerpt37(report.text):
+    const update=live&&(!step||!achieved||report?.blocker)&&(report?.text?'上次汇报 '+when(report.time)+' · '+roundExcerpt37(report.text):
       !receipts&&last?.label?({done:'已完成',failed:'未成功',denied:'未获授权'}[last.state]||'最近操作')+' · '+last.label+(last.count>1?' × '+last.count:''):'')
     const label=p.receipt?.label||p.execution?.label||statusName(p.status)
     const time=p.execution?.elapsedMs??p.receipt?.elapsedMs
@@ -121,13 +126,15 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
     return h('div',{key:id,className:'at78-member'},
       h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-        'aria-expanded':open,'aria-label':[name,hint,focusText,progress||state,evidence,blocker,next,issue,
+        'aria-expanded':open,'aria-label':[name,hint,achieved,focusText,progress||state,evidence,blocker,next,issue,
           recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
         onClick:toggle},
         face(actor||{name},23),h('strong',null,name),
         span('at78-label',hint&&span('at78-task',hint),
           live&&activity.stage&&span('at78-task',activity.stage),
-          focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},'成员汇报 · '+focusText),
+          achieved&&h('span',{className:'at129-achieved',title:achieved},'成员汇报 · '+achieved,
+            step.at>0&&h('time',null,' · '+when(step.at))),
+          focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},(achieved?'':'成员汇报 · ')+focusText),
           live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
           evidence&&span('at78-update',evidence),
           blocker&&span('at78-quiet',blocker),
@@ -148,6 +155,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
         p.required&&box('at9-subtle','必读资料 · '+p.required.read+'/'+p.required.total+' 已读'+
           (p.required.reason?' · '+p.required.reason:'')),
         p.baseline?.length>0&&box('at9-subtle','仓库基线 · '+p.baseline.map(b=>b.commit+(b.files?' · '+b.files+' 个路径':'')).join('、')),
+        step&&achieved&&snapshot.text&&box('at9-subtle',snapshot.text),
         structured&&workerSteps101(structured,working),
         ...mail.map(m=>h('div',{key:m.mailId,className:'at9-plain','data-support-mail':m.mailId},
           m.from+' → '+m.to+' · '+(m.intent==='support'?'求助':'告知')+' · '+roundExcerpt37(m.text),

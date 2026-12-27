@@ -76,7 +76,7 @@ function fixture(){
   const current={...task,groupControl:{sending:(_t,_a,id)=>sent.push(id),received:()=>{}}}
   const request=(rpc='first',meta={},signal=new AbortController().signal)=>
     runtime.request(current,worker,'private-input',{type:'image',data:'private-image'},signal,rpc,meta)
-  return Object.assign(f,{agent,ctx,request,session})
+  return Object.assign(f,{agent,ctx,request,session,control:current.groupControl})
 }
 async function failure(promise){
   let error
@@ -169,6 +169,80 @@ test('a recovered attempt cannot hide prior refusal, nor deliver an interrupted 
   f.events.find(e=>e.type==='assistant/message').data.interrupted=true
   assert.equal((await failure(f.request('first',{recover:true}))).resume,undefined)
   assert.deepEqual(f.sent,[])
+})
+
+test('130 collection checks all model and tool receipts, not just a trailing success',async()=>{
+  for(const change of [
+    events=>{events.find(e=>e.type==='request/header').data.header.config.model='other'},
+    events=>{events.find(e=>e.type==='assistant/message').data.message.source.provider='other'},
+    events=>{events.find(e=>e.type==='tool/result').data.message.isError=true},
+    events=>{events.find(e=>e.type==='tool/result').sourceEventSeqs=[0]},
+    events=>{events.find(e=>e.type==='tool/call').data.name='pwsh'},
+    events=>{events.find(e=>e.type==='tool/result').type='tool/outcome-unknown'}
+  ]){
+    const f=fixture()
+    record(f.events,{reason:completed,tools:['grep']})
+    change(f.events)
+    await failure(f.request('first',{recover:true}))
+    assert.deepEqual([...f.sent,...f.followups,...f.prompts],[])
+  }
+  const f=fixture()
+  record(f.events,{reason:completed,tools:['grep','glob']})
+  assert.equal((await f.request('first',{recover:true})).text,'final answer')
+  assert.deepEqual(f.sent,[])
+})
+
+test('130 model switches at the admission and collection boundaries cannot change the owner of a reply',async()=>{
+  const f=fixture()
+  const change=()=>{f.agent.model.current=()=>({...worker,model:'other'})}
+  const error=await failure(f.request())
+  await failure(f.request('next',{resume:error.resume,checkResume:change}))
+  assert.equal(f.followups.length,0)
+  const g=fixture()
+  record(g.events,{reason:completed})
+  g.ctx.sessions.flush=async()=>{g.agent.model.current=()=>({...worker,provider:'other'})}
+  await failure(g.request('first',{recover:true}))
+  assert.equal(g.sent.length,0)
+})
+
+test('130 host command events survive a missing local receipt as an unsafe retry marker',async()=>{
+  for(const when of ['turn','prompt','flush']){
+    const f=fixture()
+    f.control.db={all:()=>[{name:'grep'}]}
+    f.ctx.sessionController.prompt=async()=>{
+      record(f.events,{tools:['grep','pwsh']})
+      if(when==='prompt'){
+        f.events.length=f.events.findIndex(e=>e.type==='tool/result')
+        throw new Notice('NETWORK')
+      }
+    }
+    if(when==='flush')f.ctx.sessions.flush=async()=>{throw new Notice('TIMEOUT')}
+    const error=await failure(f.request())
+    assert.equal(error.resume,undefined)
+    assert.equal(error.calledTools,true)
+    assert.equal(error.unconfirmedTools,true)
+    assert.doesNotMatch(JSON.stringify(error),/private-argument|private-output/)
+  }
+})
+
+test('130 equal tool counts cannot hide a different ledger at collection or follow-up',async()=>{
+  for(const when of ['collect','send','unchanged']){
+    const f=fixture()
+    let ledger=['grep','glob']
+    f.control.db={all:()=>ledger.map(name=>({name}))}
+    if(when==='collect'){
+      record(f.events,{tools:['grep','grep'],reason:completed})
+      await failure(f.request('first',{recover:true}))
+    }else{
+      f.ctx.sessionController.prompt=async()=>{record(f.events,{tools:['glob','grep']})}
+      const {resume}=await failure(f.request())
+      assert.equal(resume.tools,2)
+      const job=f.request('next',{resume,checkResume(){if(when==='send')ledger=['glob','glob']}})
+      if(when==='send')await failure(job)
+      else assert.equal((await job).text,'final answer')
+    }
+    assert.equal(f.followups.length,when==='unchanged'?1:0)
+  }
 })
 
 test('temporary failures use structured DSH facts only',()=>{

@@ -159,11 +159,13 @@ export function traceSources(group,r,actor,{run='',anchor='',automatic=false,reu
     const range=read&&fingerprint([offset,partial,text])
     // Before proof fields existed, the old read bit covered both an
     // automatic excerpt and a tool result. Never promote it to a tool read.
+    const covered=read&&coverage(before,{offset,total,partial},text.length)
     const value=JSON.stringify({...before,...entry,reason:reason||before?.reason,
       excerpt:before?.readAt&&!read?before.excerpt:excerpt,
       ...bodyId&&{bodyId},...window&&{window},...read&&{readAt:before?.readAt||now,
         range,repeats:(before?.repeats||0)+Number(before?.range===range),
-        offset,chars:text.length,partial:!!partial,...coverage(before,{offset,total,partial},text.length)}})
+        offset,chars:text.length,partial:!!partial,...covered,
+        ...covered.complete&&!before?.complete&&{completeAt:now}}})
     group.db.sql(`INSERT INTO project_references VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET read=excluded.read,entry=excluded.entry,at=excluded.at`,
       id,home,run,anchor,actor.id,now,Number(read||!!before?.readAt),value)
@@ -208,22 +210,32 @@ function evidence({entry,read}){
 
 // Look only at the final public reply from this actor and task. A cited
 // passage is not a verification of the conclusion, or proof of a full read.
-function citedIn(row,feed,finals,db){
+export function publishedReply(row,feed,finals,db){
   const message=feed.findLast(m=>m.agent===row.actor&&!m.mine&&
     (row.run?m.run===row.run&&m.kind==='reply':m.originKey===row.anchor&&finals.has(m.key)))
   if(!message||message.deleted||message.edited||!Number.isFinite(message.time)||message.time<row.entry.readAt)return false
   if(row.run&&!db.get(`SELECT 1 FROM threads t WHERE t.run=? AND t.id=? AND t.status='done'
     AND EXISTS(SELECT 1 FROM group_deliveries d WHERE d.run=t.run AND d.accepted IS NOT NULL)
     AND NOT EXISTS(SELECT 1 FROM group_replacements x WHERE x.previousRun=t.run)`,row.run,message.thread))return false
-  const tag=citation(row.id)
+  return message
+}
+
+export function* replyLines(text){
   let fence=''
-  for(const line of message.text.split(/\r?\n/)){
+  for(const line of text.split(/\r?\n/)){
     const marker=/^\s*(\x60{3,}|~{3,})/u.exec(line)?.[1]
     if(marker){
       if(!fence)fence=marker
       else if(marker.startsWith(fence)&&line.trim()===marker)fence=''
-    }else if(!fence&&!/^(?: {4}|\t|\s*>)/.test(line)&&line.includes(tag))return true
+    }else if(!fence&&!/^(?: {4}|\t|\s*>)/.test(line))yield line
   }
+}
+
+function citedIn(row,feed,finals,db){
+  const message=publishedReply(row,feed,finals,db)
+  if(!message)return false
+  const tag=citation(row.id)
+  for(const line of replyLines(message.text))if(line.includes(tag))return true
   return false
 }
 
@@ -287,13 +299,14 @@ export async function projectReferences(room,p){
   const rows=room.db.all(`SELECT id,actor,anchor,run,entry,read,at FROM project_references WHERE scope=? AND run=?
     AND (?='' OR anchor=?) AND (?='' OR id=?) ORDER BY read DESC,at DESC,rowid LIMIT 100`,scope(before),run,anchor,anchor,id,id)
     .map(row=>({...row,entry:JSON.parse(row.entry)}))
+  const assignment=!id&&run&&group.workflow.materials.assignment(before,run,anchor)
   const deliveries=rows.some(row=>row.entry.kind==='delivery')
   const explicit=rows.some(row=>row.entry.readAt)
   const events=deliveries||explicit?await group.events(sid):[]
   const r=check()
   need(scope(before)===scope(r),stale)
   const selection=resourcesFor(room,r),repos=sourceRepos(room,r,selection),snap=room.db.snapshot(r.team)
-  const attachments=deliveries||explicit?group.timeline(sid,snap,events,deliveries?undefined:run?[run]:[]):[]
+  const attachments=deliveries||explicit?group.timeline(sid,snap,events,deliveries||assignment?undefined:run?[run]:[]):[]
   const finals=new Set()
   let last
   for(const e of events){
@@ -342,7 +355,8 @@ export async function projectReferences(room,p){
     const edges=room.db.all('SELECT src AS "from",dst AS "to",kind,evidence,confidence FROM project_reference_edges WHERE src IN (SELECT value FROM json_each(?)) AND dst IN (SELECT value FROM json_each(?))',ids,ids)
     graph=graphResult(nodes,edges,true)
   }
-  return {items,...detail&&{detail},...optimization&&{optimization},...graph&&{graph}}
+  const required=assignment&&group.workflow.materials.reviewAssignment(r,assignment,attachments)
+  return {items,...required?.length&&{required},...detail&&{detail},...optimization&&{optimization},...graph&&{graph}}
 }
 
 // Revalidate on explicit review and dependency transitions, never on UI polls.

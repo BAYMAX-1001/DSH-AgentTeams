@@ -9,7 +9,7 @@ import {WorkflowFocus} from './workflow-focus.js'
 import {WorkflowMaterials} from './workflow-materials.js'
 import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
-import {readTask} from './work-intent.js'
+import {heldNode} from './work-intent.js'
 import {scopeSchema,writerWait} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
@@ -259,6 +259,7 @@ export class GroupWorkflow{
       need(new Set(after).size===after.length,'请勿重复填写依赖')
       const who=field(t.member??'',50,true)
       const actor=who&&snap.agents.find(a=>byName?a.name===who.replace(/^[@＠]/,''):a.id===who)
+      if(who&&byName&&actor)need(snap.agents.filter(a=>a.name===actor.name).length===1,'成员同名，请用唯一名称指定执行成员。')
       need(!who||actor?.enabled,'请从本群已启用的固定成员中选择')
       const node={id,task,kind,acceptance,member:actor?.id||'',after,model:field(t.model??'',240,true),tools:fields(t.tools??[],16,100),...meta}
       if(t.writeScopes!==undefined)node.writeScopes=normalizeScopes(t.writeScopes)
@@ -452,6 +453,12 @@ export class GroupWorkflow{
           w.draft=this.prepare(snap,tasks,w.tasks,catalog,!!source&&!use)
           this.group.baseline.plan(w)
         }
+        const rules=this.group.instructions.list(sid,anchor,binding)
+        const current=source&&source.anchor!==anchor?this.group.instructions.list(sid,source.anchor,binding):[]
+        for(const node of p.op==='confirm'?w.tasks:w.draft){
+          this.group.instructions.assert([...rules,...current],node.member,node)
+          if(current.length)need(node.member,'请按用户限定的成员明确指定每一步。')
+        }
         this.limit(w)
       }
       // Only a new proposal from the current user turn is eligible. Never
@@ -468,6 +475,10 @@ export class GroupWorkflow{
       }
       if(fresh||p.op==='edit'||p.op==='append')this.materials.draft(r,w)
       this.save(w)
+      if(automatic||firstConfirmation){
+        const limits=this.group.instructions.list(sid,anchor,binding)
+        this.group.instructions.start(sid,binding,team,anchor,limits)
+      }
       // Only the user can opt into per-phase sign-off. A tool proposal can
       // neither enable it based on phase labels nor override a user's choice.
       const manual=firstConfirmation?p.stepwise??policy.stepwise:policy.stepwise
@@ -541,19 +552,22 @@ export class GroupWorkflow{
   }
   beforeResume(id){
     const w=this.read(id),snap=this.verify(w)
+    const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
     const rows=this.runs(id).filter(r=>r.current)
     for(const node of w.tasks){
       const row=rows.find(r=>r.node===node.id)
       if(node.supersededBy||row&&['done','cancelled','interrupted','blocked','rejected'].includes(row.status))continue
-      need(snap.agents.some(a=>(!row||a.id===row.member)&&this.canRunAs(snap,a,node)),unavailable)
+      this.group.instructions.assert(rules,row?.member||node.member,node)
+      need(snap.agents.some(a=>(!row||a.id===row.member)&&this.group.instructions.allowed(rules,a.id)&&this.canRunAs(snap,a,node)),unavailable)
       if(node.after.every(id=>rows.some(r=>r.node===id&&r.status==='done')))this.materials.check(w,node,rows)
     }
   }
   hold(w,node){
     const c=this.group.control
-    if(node&&c?.work?.effective(w.session,w.anchor)?.scope==='writes'&&readTask(node))return ''
-    return c?.isWorkStopped?.(w.session,w.anchor)?'本次工作已停止':
-      c?.isWorkPaused?.(w.session,w.anchor)?'本次工作已暂停':''
+    if(c?.isWorkStopped?.(w.session,w.anchor))return '本次工作已停止'
+    if(!c?.isWorkPaused?.(w.session,w.anchor))return ''
+    const hold=node&&c?.work?.effective(w.session,w.anchor)
+    return hold&&!heldNode(hold,node)?'':'本次工作已暂停'
   }
   busy(sid,except){
     const list=this.db.all("SELECT s.member,s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run "+
@@ -721,7 +735,10 @@ export class GroupWorkflow{
     this.group.baseline.claim(w,node,this.replay.parents(node,rows))
     const busy=this.busy(w.session)
     need(!busy.full,'等待并行名额')
-    const candidates=snap.agents.filter(a=>(!node.replay||a.id===node.replay.member)&&this.canRunAs(snap,a,node,catalog))
+    const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
+    this.group.instructions.assert(rules,node.replay?.member||node.member,node)
+    const candidates=snap.agents.filter(a=>(!node.replay||a.id===node.replay.member)&&
+      this.group.instructions.allowed(rules,a.id)&&this.canRunAs(snap,a,node,catalog))
     need(candidates.length,unavailable)
     // Only rank already eligible pool members. A named assignment or replay
     // still waits for the exact original route.

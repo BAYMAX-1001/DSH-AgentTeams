@@ -130,7 +130,9 @@ export const mock=http.createServer(async(req,res)=>{
     if(process.argv.includes('--points99')&&last41.includes('RESULT41-A')&&last41.includes('points'))
       reply41='1. 支持分页。'+(last41.includes('missingPoints')?'\n2. 导出时需要等待。':'')
     if(process.argv.includes('--measures117')&&last41.includes('RESULT41-A'))
-      reply41=process.argv.includes('--regional125')?
+      reply41=process.argv.includes('--stores130')?
+        '1. 导出只取第一页。\n2. '+(last41.includes('mismatchedMeasures')?'一店漏了 42 笔，二店漏了 7 笔。':'一店漏了 7 笔，二店漏了 42 笔。')+'\n3. 应遍历所有分页。':
+        process.argv.includes('--regional125')?
         '1. 导出只取第一页。\n2. '+(last41.includes('mismatchedMeasures')?'华北漏了 42 笔，华南漏了 7 笔。':'华北漏了 7 笔，华南漏了 42 笔。')+'\n3. 应遍历所有分页。':
         '1. 导出只取第一页。\n2. 漏了 '+(last41.includes('mismatchedMeasures')?'42':'420')+' 笔订单。\n3. 应遍历所有分页。'
   }else if(task41&&model==='vision'){
@@ -140,14 +142,15 @@ export const mock=http.createServer(async(req,res)=>{
       dispatch41.waiting=false
     }else dispatch41.overlap=dispatch41.waiting
     reply41='RESULT41-'+task41[1]+(process.argv.includes('--points99')?' 支持分页，导出时需要等待。':'')
-    if(process.argv.includes('--measures117'))reply41+=process.argv.includes('--regional125')?' 导出只取第一页。华北漏了 42 笔，华南漏了 7 笔。':' 导出只取第一页，漏了 42 笔订单。'
+    if(process.argv.includes('--measures117'))reply41+=process.argv.includes('--stores130')?' 导出只取第一页。一店漏了 42 笔，二店漏了 7 笔。':
+      process.argv.includes('--regional125')?' 导出只取第一页。华北漏了 42 笔，华南漏了 7 笔。':' 导出只取第一页，漏了 42 笔订单。'
   }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
   // Use the actual receipt rather than a synthetic run id. Validate that
   // the reviewer receives the report and both return to the same leader.
   const read=m=>typeof m.content==='string'?m.content:(m.content||[]).map(part=>part.text||'').join('\n')
   const hold116=process.argv.includes('--hold116')
   const pause1201=process.argv.includes('--pause1201')
-  const ix62=input.messages.findLastIndex(m=>m.role==='user'&&(pause1201&&/暂停整个任务|继续执行/.test(read(m))||hold116&&/别直接改|直接修复|我点头了再修/.test(read(m))||/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m))))
+  const ix62=input.messages.findLastIndex(m=>m.role==='user'&&(pause1201&&/暂停整个任务|继续执行/.test(read(m))||hold116&&/别直接改|直接修复|我点头了再修|修复必须经我批准/.test(read(m))||/ASK62|LOOKUP62|历史订单也受影响吗|针对原排查问题执行修复/.test(read(m))))
   let invoke62
   if(process.argv.includes('--proof124')){
     const last=model==='vision'?input.messages.findLastIndex(m=>m.role==='user'&&/WORK41-A|只读补证/.test(read(m))):relevant
@@ -178,7 +181,7 @@ export const mock=http.createServer(async(req,res)=>{
         reply41=hold116?'HOLD116 订单只读取了第一页，未修改。':'FOUND62 历史订单也受影响，已提交修复。'
       }else reply41=pause1201?'RETURN1201 订单只读取了第一页。':'MISSING62'
     }else if(pause1201&&/暂停整个任务|继续执行/.test(text))reply41=text.includes('暂停整个任务')?'PAUSED1201':'CONTINUE1201'
-    else if(hold116&&/别直接改|我点头了再修/.test(text))reply41='WAIT116 等你确认。'
+    else if(hold116&&/别直接改|我点头了再修|修复必须经我批准/.test(text))reply41='WAIT116 等你确认。'
     else if(hold116&&text.includes('直接修复')||text.includes('历史订单也受影响吗'))reply41='ADDED62 已登记，等待排查。'
     else{
       if(!called)invoke62=['group_mention',{tasks:[{member:'报告作者',task:'LOOKUP62 查明漏导原因'}]}]

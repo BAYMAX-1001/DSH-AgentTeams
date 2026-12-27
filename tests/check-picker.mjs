@@ -30,7 +30,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -176,8 +176,9 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           if(measures117){
             const answers=live.group.filter(m=>m.replyTo===user.key)
             assert.equal(answers.length,2)
-            assert.match(answers[0].text,regional?/华北漏了 7 笔，华南漏了 42 笔/:/420 笔/)
-            assert.match(answers[1].text,regional?/华北漏了 42 笔，华南漏了 7 笔/:/42 笔/)
+            const stores=process.argv.includes('--stores130')
+            assert.match(answers[0].text,stores?/一店漏了 7 笔，二店漏了 42 笔/:regional?/华北漏了 7 笔，华南漏了 42 笔/:/420 笔/)
+            assert.match(answers[1].text,stores?/一店漏了 42 笔，二店漏了 7 笔/:regional?/华北漏了 42 笔，华南漏了 7 笔/:/42 笔/)
             assert.equal(answers[0].summaryCheck.length,3,user.text)
             assert.equal(answers[0].summaryCheck[1].mismatch.source,answers[1].replySources[0])
             assert.equal(user.leaderTasks.state,'done')
@@ -224,7 +225,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await until("document.querySelector('[data-at43c-focus]')?.innerText.includes('42 笔')")
           await wait(450)
           if(process.argv.includes('--screenshots'))await writeFile('.sandbox/measures117.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-          console.log(regional?'125 regions corrected without a second assignment, original source linked OK':'One DSH assignment, 420 corrected to 42 with a read-only summary and matching receipt OK')
+          console.log(process.argv.includes('--stores130')?'Store attribution corrected without re-dispatch':regional?'125 regions corrected without a second assignment, original source linked OK':'One DSH assignment, 420 corrected to 42 with a read-only summary and matching receipt OK')
           return
         }
         if(points){
@@ -310,6 +311,22 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--worker-live')||process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      if(process.argv.includes('--exclusive130')){
+        const {finishLookup62}=await import('./mock.mjs')
+        try{
+          await api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,
+            text:'本轮只允许报告作者查询订单漏导原因，不能交给其他人。ASK62',requestId:'exclusive130'})
+          const notice="document.querySelector('.at130-effective')"
+          await until(notice+"?.innerText.includes('报告作者')")
+          await until("document.body.innerText.includes('ACK62')")
+          const info=await api('sessionInfo',{session:to})
+          assert.deepEqual(info.projects.map(p=>p.member),[a])
+          await read(notice+".scrollIntoView({block:'center'})")
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/exclusive130.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          console.log('Exclusive assignment receipt shows the same member that was dispatched')
+        }finally{finishLookup62()}
+        return
+      }
       if(process.argv.includes('--pause1201')){
         const {finishLookup62}=await import('./mock.mjs')
         const say=async(text,requestId,ack)=>{
@@ -362,7 +379,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await say('ASK62 排查订单漏导','look116','ACK62')
           await say('定位到问题后直接修复，然后跑一遍测试','fix116','ADDED62')
           await until("document.body.innerText.includes('撤销自动修复')")
-          await say(process.argv.includes('--hold127')?'定位完发我看一眼，我点头了再修':'查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
+          await say(process.argv.includes('--hold130')?'继续排查，修复必须经我批准':process.argv.includes('--hold127')?'定位完发我看一眼，我点头了再修':'查完后先发我看，别直接改','stop116','已暂停修改，等你确认')
           await until("document.body.innerText.includes('当前要求 · 先汇报，等你确认后再改')")
           await until("document.querySelector('.at62-follow') && !document.querySelector('.at1201-notice')")
           const holdRoom=await api('sessionInfo',{session:to})
@@ -457,6 +474,26 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await check(w=>w.focus.accepted)
         }
         await accept()
+        if(process.argv.includes('--scope130')){
+          await say('另外，帮我修改一下登录页面的标题，和订单没关系')
+          const isolated=await status()
+          assert.equal(isolated.focus.accepted,true)
+          assert.equal(isolated.focus.changes.length,2)
+          await say('这个步骤把订单号改成交易号')
+          const modified=await check(w=>w.focus.changes.length===3&&!w.focus.accepted)
+          const row="[...document.querySelectorAll('.at62-follow')].find(r=>r.textContent.includes('交易号')&&r.textContent.includes('已纳入本步'))"
+          await until(row+'!=null')
+          await read(row+".scrollIntoView({block:'center',behavior:'instant'})")
+          await wait(300)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/scope130.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await click(row+".querySelector('button')")
+          await click("[..."+row+".querySelectorAll('button')].find(b=>b.innerText==='确认移出')")
+          const after=await check(w=>w.focus.changes.length===2)
+          assert.ok(!after.turns.some(t=>t.source===modified.focus.changes.at(-1).sourceKey))
+          assert.ok(!after.tasks[1].run)
+          console.log('Separate request leaves signoff untouched, field change can be removed from chat with no dispatch')
+          return
+        }
         if(process.argv.includes('--include116')){
           for(const q of ['这一步做到哪了','这一步做到哪了？','这一步能把退款金额也导出来吗？']){
             await say(q)
@@ -535,7 +572,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             const clip=await read("(()=>{const b="+el+".getBoundingClientRect();return {x:b.x-8,y:b.y,width:b.width+16,height:b.height,scale:1.3}})()")
             await writeFile((estimate110?'.sandbox/v110-':'.sandbox/worker-live-')+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
           }
-          await until(member+"?.innerText.includes('已核对知识库')")
+          await until(member+"?.querySelector('.at129-achieved')?.innerText.includes('已完成 1/3 · 核对知识库')")
+          await until(member+"?.querySelector('.at119-next')?.innerText.includes('回归验证')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('等待模型响应')")
           await until(member+"?.querySelector('.at78-current')?.innerText.includes('秒')")
           await until(member+"?.querySelector('.at101-focus')?.innerText.includes('比对订单导出规则')")
@@ -598,6 +636,15 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
             await click(comp+".querySelector('summary')")
             await until(comp+"?.innerText.includes('执行完成率')")
             await snapshot('compare',comp)
+            if(process.argv.includes('--review130')){
+              const metrics="document.querySelector('.at130-efficiency')"
+              await click(metrics+".querySelector('summary')")
+              await until(metrics+"?.innerText.includes('首个有效结果')")
+              const info=await read(metrics+'.innerText')
+              for(const key of ['简单问答','单人调查','合格交付','人工操作','用户纠错','返工'])assert.ok(info.includes(key),key+' missing from efficiency report')
+              await snapshot('efficiency130',metrics)
+              await click(metrics+".querySelector('summary')")
+            }
             if(process.argv.includes('--review115')){
               const insights="document.querySelector('.at115-insights')"
               await click(insights+".querySelector('summary')")
@@ -624,6 +671,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
                 console.log('Member business evidence and quality samples verified in Chrome')
               }
               console.log('Versioned comparison and anonymized coverage of both task routes OK')
+            }
+            if(process.argv.includes('--review130')){
+              const modes=report.efficiency.groups.map(g=>g.mode)
+              assert.ok(modes.includes('answer')&&modes.includes('investigate'))
+              assert.equal(report.efficiency.tracked,2)
+              console.log('130 efficiency: observed answer and single investigator, original requests only')
             }
             assert.equal(report.comparison.team.done,1)
             assert.equal(report.comparison.single.done,1)

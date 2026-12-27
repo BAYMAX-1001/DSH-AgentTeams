@@ -374,6 +374,8 @@ export class GroupControl{
       row.session,row.run,row.session),busy)
     const input=d.messages.find(m=>m.kind==='user'&&m.run===row.run&&!m.mailId)
     need(input&&input.toId===row.member&&input.text,stale)
+    const rules=room.group.instructions.forRun(p.session,row.run,p.bindingId)
+    room.group.instructions.assert(rules,member.id,p.op==='verify'?null:{task:[input.text,p.text].filter(Boolean).join('\n')})
     const job=db.get('SELECT payload FROM jobs WHERE run=?',row.run)
     const approval=!!(original.approval||JSON.parse(job.payload).approval||db.get('SELECT 1 FROM decisions WHERE run=?',row.run))
     return {member,row,input,approval,d,mainTarget}
@@ -554,6 +556,8 @@ export class GroupControl{
           db.sql("UPDATE threads SET status='cancelled',pid=NULL WHERE id=? AND run=?",thread,run)
         }
       }else if(op==='supplement'){
+        const rules=room.group.instructions.forRun(p.session,run,p.bindingId)
+        room.group.instructions.assert(rules,row.member,{task:text,kind:'review'})
         need(db.get('SELECT count(*) n FROM group_notes WHERE run=?',run).n<10,'本次补充已达上限，请另行点名')
         const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',run)
         reserveWriter(room,p.session,run,{text,replace:run,supplement:true,plan:stage?.root,stage:stage?.stage})

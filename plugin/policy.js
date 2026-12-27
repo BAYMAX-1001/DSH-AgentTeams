@@ -1,4 +1,6 @@
 import {toolEvents} from './task-evidence.js'
+import {delegation,userInstruction} from './delegation-scope.js'
+import {resumeReadOnly} from './resume-runtime.js'
 import {readStamp} from './read-proof.js'
 import {automationAllowed,automationJob,automationTool} from './automation-scope.js'
 import {dshMode,resultTurn} from './group-dispatch.js'
@@ -134,8 +136,7 @@ const isLeader=link=>link?.scope==='ws-team'&&link.workspace?.kind==='team'&&lin
 export function soloRequest(session,anchor){
   const latest=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&
     (!anchor||'u:'+e.data.id===anchor))
-  const text=latest?.data?.content?.filter(p=>p.type==='text').map(p=>p.text).join('\n')||''
-  return /(?:不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不要再|别再)\s*(?:再|继续|向他人|让别人)?\s*(?:分工|分给|交给|派给|转给|分配|分派|委派|委托|派发|派单|派活|调度|转派|转交|调用(?:其他|子|成员|团队)|找人|让(?:其他)?成员)|(?:由你|你自己|你来|你)\s*(?:独自|单独|亲自)|你自己\s*(?:来|处理|执行|完成)|(?:do not|don't|no|never)\s+delegat/i.test(text.split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
+  return delegation(userInstruction(latest?.data))?.scope==='solo'
 }
 export function fileVeto(root,cwd,args={}){
   const denied='仅可访问当前任务工作目录中的本地文件'
@@ -361,6 +362,10 @@ function toolDenial(ctx,db,link,exec,switching){
     reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
   if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)
   if(!reason&&link.project?.kind==='team')reason=reviewVeto(ctx,db,link,exec)||effortGuard(db,link,exec)
+  if(!reason&&link.project?.kind==='team'&&(exec.host||exec.parent?.host||
+    !resumeReadOnly(exec.name)&&exec.name!=='group_progress')&&db.get(
+    "SELECT 1 FROM stages s JOIN group_workflow_runs w ON w.run=s.run WHERE s.run=? AND s.state='running' AND json_extract(s.info,'$.resume') IS NOT NULL",link.run))
+    reason='本次计划步骤从已核实的只读检查点继续，仅可查阅原资料并回报进度。'
   if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"self-check\",%'",link.run))
     reason='自测仅允许直接回复'
   if(link.project?.kind==='team'&&db.get("SELECT 1 FROM team_session_runs WHERE run=? AND request LIKE '[\"verify-only\",%'",link.run)){
@@ -436,7 +441,7 @@ function toolDenial(ctx,db,link,exec,switching){
 
 // Dry run only: reuse the actual guard, without writing audit or usage records.
 // DSH and other guards retain the final decision, including interactive approval.
-export function permissionView(ctx,db,agent,args={}){
+export function permissionView(ctx,db,agent,args={},control){
   const link=access(ctx,db,agent.session)
   if(!link||link.denied||!link.who)throw Error(link?.denied||'团队会话身份已失效')
   let registered
@@ -446,9 +451,10 @@ export function permissionView(ctx,db,agent,args={}){
   const common=['read','read_image','write','edit','apply_patch','pwsh','bash','web_search','web_fetch','group_mention','group_review','group_read_attachment']
   const names=args.tool?[args.tool]:[...new Set([...common,...(registered||[])])].slice(0,90)
   const checks=names.map(name=>{
-    const file=args.file??(scope?.outputs[0]||'deliverables/')+'summary.md'
+    const file=args.file??(scope?.outputs?.[0]||'deliverables/')+'summary.md'
     const parameters={name:args.skill,file_path:file,path:args.file}
-    const reason=toolDenial(ctx,db,link,{name,agent,arguments:parameters})
+    const exec={name,agent,arguments:parameters}
+    const reason=toolDenial(ctx,db,link,exec)||workToolDenial(control,link,exec)
     return {name,registered:registered?registered.includes(name):null,permitted:!reason,reason:reason||undefined}
   })
   return {member:link.who.name,policy:link.who.policy,dshMode:dshMode(ctx,agent.session),
@@ -480,8 +486,14 @@ const safeDuringHold=new Set(['read','read_image','glob','grep','group_history',
 export function workToolDenial(control,link,exec){
   if(!control?.work||(!exec.host&&!exec.parent?.host&&safeDuringHold.has(exec.name)))return
   const session=exec.agent?.session
+  const instructions=control.room?.group?.instructions
   if(link.project?.kind==='team'&&link.run){
     const sid=session?.header?.parentSession
+    if(sid&&instructions){
+      const rules=instructions.forRun(sid,link.run)
+      if(!instructions.allowed(rules,link.agent)||rules.some(rule=>rule.scope==='read'))
+        return '用户已限制执行成员或指定只读排查，不能写入、运行命令、转派或对外操作。'
+    }
     if(sid&&(control.work.restricted(sid,link.run)||control.isPaused(sid,link.run)||control.isStopped(sid,link.run)))
       return '本次分工已受限，不能进行新的写入或派工。可返回已有证据。'
   }else if(isLeader(link)&&session){
@@ -493,6 +505,14 @@ export function workToolDenial(control,link,exec){
     const held=control.work.effective(session.id,key)
     if(control.work.reserved(session.id,key)||held&&held.mode!=='release')
       return '这是控制消息或受限工作，只可查阅进度和已有资料。'
+    // Dispatch tools validate the recipient and action again at reservation.
+    // A leader must not perform a restricted member's work via a direct tool.
+    if(instructions&&!['group_plan','group_review','group_mention','group_self_check','group_send','group_intent'].includes(exec.name)){
+      const rules=instructions.list(session.id,key)
+      if(rules.some(rule=>rule.scope!=='solo'&&(rule.scope!=='approval'&&!rule.members.some(a=>a.id===link.agent)||
+        rule.scope==='read'||rule.approval&&held?.mode!=='release')))
+        return '用户已限定执行成员或要求先批准修改，本轮只能查阅资料并按限制协调分工。'
+    }
   }
 }
 export function installPolicy(ctx,db,health) {

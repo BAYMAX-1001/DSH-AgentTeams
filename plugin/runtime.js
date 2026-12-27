@@ -9,7 +9,7 @@ import {join} from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
 import { need, Notice, routeKey } from './store.js'
-import {continuation,deadlineMarker,latestDelivery,resumeReceipt} from './resume-runtime.js'
+import {completedReceipt,continuation,deadlineMarker,latestDelivery,resumeReceipt} from './resume-runtime.js'
 
 const stale='无法确认原成员会话及中断回执，请核对原会话'
 const idle=agent=>agent.status==='idle'&&agent.inbox?.nextTurn?.length===0&&agent.inbox?.nextStep?.length===0
@@ -18,6 +18,17 @@ function verifyReads(db,task,events){
   const root=db.base&&join(db.base,'workspaces','teams',task.snap.id,task.id)
   if(!unchangedReads(db,task.run,root,events,fileVeto))
     throw Object.assign(new Notice('已读文件发生变化或无法核实版本，暂停续跑。请核对原会话和当前文件。'),{readChanged:true})
+}
+
+// Counts alone cannot establish which tools actually ran. Compare the
+// branch transcript to the durable ledger without retaining arguments.
+function matchingTools(task,events,request,turn){
+  const db=task.groupControl?.db
+  if(!db)return true
+  const actual=events.filter(e=>e.type==='tool/call'&&(turn===undefined||e.data.turn===turn)).map(e=>e.data.name).sort()
+  const recorded=db.all('SELECT name FROM workspace_tool_events WHERE run=? AND request=?',task.run,request)
+    .map(row=>row.name).sort()
+  return actual.length===recorded.length&&actual.every((name,i)=>name===recorded[i])
 }
 
 // A failed write is never eligible for replay. Recheck only for owner
@@ -213,14 +224,17 @@ export class DshRuntime {
         if(resume){
           // Rebuild the proof immediately before synchronous admission. Never
           // reopen an old checkpoint after another turn or a changed link.
-          const proof=resumeReceipt(agent.session,agent.session.snapshotEvents(),resume.requestId,a,{recover:true,progress:progress(resume.requestId)})
+          const checkpoint=agent.session.snapshotEvents()
+          const proof=resumeReceipt(agent.session,checkpoint,resume.requestId,a,{recover:true,progress:progress(resume.requestId)})
           need(proof&&proof.reports===resume.reports&&Object.keys(proof).every(k=>proof[k]===resume[k])&&
             typeof agent.followup==='function'&&typeof meta.checkResume==='function',stale)
           const why=gate(this.db,task.snap,a)
           need(!why,why)
-          verifyReads(this.db,task,agent.session.snapshotEvents())
+          verifyReads(this.db,task,checkpoint)
           const check=meta.checkResume()
           need((check===undefined||check===true)&&idle(agent)&&agent.session.seq===start&&
+            matchingTools(task,checkpoint,resume.requestId,proof.turn)&&
+            routeKey(agent.model.current())===routeKey(a)&&
             this.ctx.agents?.get?.(sessionId)===agent&&
             this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',task.id,a.id)?.session===sessionId,stale)
           signal.throwIfAborted()
@@ -256,7 +270,8 @@ export class DshRuntime {
       await sessions.flush(agent.session)
       if(!timedOut)signal.throwIfAborted()
       const events = agent.session.snapshotEvents(start)
-      if(restoring)need(idle(agent)&&latestDelivery(agent.session,events,requestId)&&
+      if(restoring)need(idle(agent)&&agent.session.id===sessionId&&routeKey(agent.model.current())===routeKey(a)&&
+        latestDelivery(agent.session,events,requestId)&&
         this.db.get('SELECT session FROM links WHERE thread=? AND agent=?',task.id,a.id)?.session===sessionId,stale)
       const input = events.find(e => e.type === 'user/message' && e.data.source?.rpcId === requestId)
       need(input, 'DSH 未确认这条消息，请在原会话中检查')
@@ -283,7 +298,7 @@ export class DshRuntime {
         if(!reasonText&&idle(agent)&&sessionId===agent.session.id){
           err.writes=interruptedWrites(this.db,task,a,agent,requestId,this.ctx)
           const proof=resumeReceipt(agent.session,events,requestId,a,{recover:recover&&earlier,timeout:timedOut,progress:progress(requestId)})
-          if(proof&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT')){
+          if(proof&&matchingTools(task,accounted,requestId)&&(!timedOut||proof.reason==='STEP_TIMEOUT'||proof.reason==='IDLE_TIMEOUT')){
             if(task.groupControl){
               // Accounting above is per RPC. Read proofs cover the entire
               // assignment, including earlier turns before this follow-up.
@@ -300,6 +315,11 @@ export class DshRuntime {
       }
       signal.throwIfAborted()
       const relevant = accounted
+      if(inspecting){
+        need(completedReceipt(agent.session,events,requestId,a,{progress:progress(requestId)})&&
+          matchingTools(task,relevant,requestId),stale)
+        if(task.groupControl)verifyReads(this.db,task,events)
+      }
       const applied=this.live?.verify(task.run,requestId,sessionId,relevant)
       if(!this.live)need(!relevant.some(e=>e.type==='user/message'&&e.data.source?.kind==='user'),'会话已收到外部消息，请检查原会话')
       const messages = relevant.filter(e => e.type === 'assistant/message')
@@ -311,6 +331,21 @@ export class DshRuntime {
       const tokens = messages.map(e => e.data.usage).filter(Boolean)
       return {text:result,provider:last.source.provider,model:last.source.model,sessionId,applied,
         tokens:tokens.reduce((n,u) => n + (u.totalTokens ?? (u.inputTokens + u.outputTokens + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0))),0)}
+    } catch(error) {
+      // A disconnected prompt or flush can fail before we see turn/end.
+      // A host call without a local receipt still rules out a leader retry.
+      if(task.groupControl){
+        const events=agent.session.snapshotEvents(start)
+        const input=events.find(e=>e.type==='user/message'&&e.data.source?.rpcId===requestId)
+        const end=input&&events.find(e=>e.seq>input.seq&&e.type==='turn/end')
+        const tools=input&&events.filter(e=>e.seq>input.seq&&(!end||e.seq<end.seq)&&(e.type==='tool/call'||e.type==='tool/result'))
+        if(tools?.length){
+          if(!Object.isExtensible(error))throw Object.assign(new Notice('成员工具执行结果待核对，请检查原会话。'),{calledTools:true,unconfirmedTools:true})
+          error.calledTools=true
+          if(!matchingTools(task,tools,requestId))error.unconfirmedTools=true
+        }
+      }
+      throw error
     } finally {
       signal.removeEventListener('abort',stop)
       unwatch?.()

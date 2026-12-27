@@ -46,7 +46,7 @@ export function routingRecords(db,data,original,links,events){
     if(!holds.has(h.anchor))holds.set(h.anchor,[])
     holds.get(h.anchor).push({source:h.source,revision:h.revision,marked:modes.get('hold:'+h.revision+':'+h.source)==='misheld'})
   }
-  const additions=new Map(),corrections=new Map()
+  const additions=new Map(),corrections=new Map(),rewrites=new Map()
   // Ordered host events avoid wall-clock ties. Only count a distinct
   // summary-only receipt after an explicitly linked human follow-up.
   for(const e of events||[]){
@@ -54,7 +54,7 @@ export function routingRecords(db,data,original,links,events){
     const source='u:'+e.data.id,anchor=links.get(source)
     if(anchor&&!controls.has(source)&&!additions.has(anchor))additions.set(anchor,e)
   }
-  if(additions.size){
+  if(events?.length){
     // c.message is the original receipt retained for replay. d.message
     // references the correction, which must itself be summary-only.
     const targets=new Map(db.all('SELECT d.message,d.anchor FROM group_receipt_rechecks c JOIN group_dispatches d ON d.run=c.run '+
@@ -68,13 +68,14 @@ export function routingRecords(db,data,original,links,events){
       if(m?.source?.kind!=='agentteams-group-result'||m.source.summaryOnly!==true||!m.id||seen.has(m.id))continue
       const anchor=targets.get(m.id)
       seen.add(m.id)
+      if(anchor)rewrites.set(anchor,(rewrites.get(anchor)||0)+1)
       if(corrections.has(anchor))corrections.set(anchor,corrections.get(anchor)+1)
     }
   }
   return r=>{
     const suggested=modes.get(r.key),list=holds.get(r.key)||[]
     if(controls.has(r.key))return null
-    return {...suggestions.includes(suggested)&&{suggested},
+    return {summaryCorrections:rewrites.get(r.key)||0,...suggestions.includes(suggested)&&{suggested},
       ...corrections.has(r.key)&&{afterFollowup:corrections.get(r.key)},
       ...list.length&&{holds:list,holdCount:list.length,markedHolds:list.filter(h=>h.marked).length}}
   }

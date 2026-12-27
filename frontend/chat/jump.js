@@ -129,6 +129,7 @@ function locateTask97(sid,data,ref){
   const target=rows.find(t=>t.label==='定位原始需求')||rows.find(t=>t.label==='定位委派消息')||
     rows.find(t=>t.label==='定位交付结果')
   if(!target){
+    if(typeof timer115==='function')timer115(live,'jump')?.({fallback:true})
     change43(sid,live,{jump:null,flowPreview:{key:null},flowBack:null,flowNote:null})
     return true
   }
@@ -173,7 +174,7 @@ function jump43(host,sid,data,jump){
   const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
   // A host event sequence is never a member's message sequence. Old
   // @commands may have no hostSeq. Read older pages only while advancing.
-  let firstSeen,waiting=0,filtered=false
+  let firstSeen,waiting=0,filtered=false,paged=false
   const deadline=Date.now()+20000
   const loadPage=(live,item)=>{
     const binding=ctx.sessions.binding(sid),session=binding?.session
@@ -184,6 +185,7 @@ function jump43(host,sid,data,jump){
     const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
     const known=Number.isSafeInteger(seq)&&seq>=0
     if(known&&first!=null&&seq>=first)return false
+    paged=true
     if(state.loadingOlder&&waiting++<100){
       change43(sid,live,{flowPreview:{key,loading:true}})
       timer=setTimeout(find,120)
@@ -208,6 +210,7 @@ function jump43(host,sid,data,jump){
     return true
   }
   const fail=(live,flowPreview)=>{
+    jump.measured?.({fallback:true,paged})
     const back=display43(sid,live).flowBack
     if(back)restoreFold97(display43(sid,live),back)
     change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
@@ -249,7 +252,7 @@ function jump43(host,sid,data,jump){
     focus.setAttribute('data-at43c-focus','')
     const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
     focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
-    jump.measured?.()
+    jump.measured?.({paged})
     timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
   }
   frame=requestAnimationFrame(find)

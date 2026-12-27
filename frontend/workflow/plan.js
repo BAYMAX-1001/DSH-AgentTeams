@@ -661,7 +661,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           ...eligible.map(m=>h('option',{key:m.key,value:m.key},format(m.time)+' · '+m.text.slice(0,90)))),
           claim('归入本步骤',()=>act({...action('linkTurn'),phase:pinned,source:linkKey}),false,!linkKey)):
           box('at9-subtle','没有其他可归入的提问。')),
-        frame.source&&claim('移出本步骤（保留原消息）',()=>act({...action('unlinkTurn'),phase:pinned,source:frame.source}),true)))
+        frame.source&&claim('移出本步骤（保留原消息）',()=>act({...action('unlinkTurn'),phase:pinned,source:frame.source,
+          ...(w.focus?.phase===pinned?{revision:w.focus.revision,stamp:w.focus.stamp}:{})}),true)))
   }
   const turnDetail=(frame,past)=>{
     const projectOf=(t,run)=>t.hidden?undefined:projectRows(run)?.[0]
@@ -855,6 +856,7 @@ function PlanMaterialVersions({sid,data,w,who}){
     span('at9-fill',report?.affected.length?'建议核对分工 · '+report.affected.join('、'):'仅核对当前分工，不改变进度或验收结果。'),
     btn('重新核对',inspect,'at9-link')),
   report&&box('at26-fields',
+    report.required?.length>0&&requiredEvidence129(sid,data,report.required),
     ...(report.reviews||[]).map(review=>h(MaterialReview,{key:review.run+review.stamp,sid,data,w,review,inspect})),
     report.partial&&box('at9-error','仅列出最近 200 条使用记录，其他资料请在分工中核对。'),
     !report.sources.length?box('at9-subtle','当前分工还没有资料使用记录。'):

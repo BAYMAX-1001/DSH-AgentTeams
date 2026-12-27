@@ -1,5 +1,5 @@
 import {measuredPoints,optionalPoint,prose} from './summary-requirements.js'
-import {disagreement,findingMismatch,findings,independentJudgment,unanimous} from './summary-findings.js'
+import {disagreement,findingMismatch,findings,independentJudgment,independentMarker,unanimous} from './summary-findings.js'
 
 // Derive facts from confirmed delivery text on each replay. A summary
 // mismatch references the original source, never a copy of the report.
@@ -63,8 +63,10 @@ export function measureVersions(text){
 function* clauses(text){
   for(const plain of statements(text)){
     for(const sentence of plain.split(/[。;!]/u)){
-      const independent=independentJudgment(sentence)
-      for(const clause of sentence.split(/[、]|,(?!\d{3}(?!\d))|(?=而是|而非|并非|并(?:保留|删除|去掉|移除|修改|调整))/u)){
+      const hasEvidence=independentJudgment(sentence)
+      let independent=false
+      for(const clause of sentence.split(/[、]|,(?!\d{3}(?!\d))|(?=其中|而是|而非|并非|并(?:保留|删除|去掉|移除|修改|调整))/u)){
+        if(hasEvidence&&independentMarker.test(clause))independent=true
         if(!clause.trim()||/约|至少|不超过|不到|预计|预期|估计|可能|例如|假设|应为|如果|是否|待核|未核|示例|[?~≈]|(?:\d|\d\s*笔)\s*[-到至]|(?:尚?未能?|没有|无法|不能|待)(?:查到|查明|确定|确认|核实|核对|获取)|不确定|未知/u.test(clause))continue
         yield {clause:clause.trim(),independent}
       }
@@ -88,6 +90,21 @@ function needsExecution(s){
     /(?:^|请|并|再|然后|实际|必须|需要|独立|分别|各自)\s*(?:验证|测试|回归|验收)(?!结果|情况|报告|记录|通过了吗)/.test(s.trim())
 }
 
+// A name is local to a receipt. Strip the measurement and its qualifiers
+// instead of guessing from a dictionary which stores or cohorts exist.
+const breakdown=/^(?:其中|另有|包括|包含|含有|含)/u
+function groupOf(left,metric){
+  let name=left.replace(versionPattern,'').replace(scope,'').replace(region,'').replace(/\s+/gu,'')
+    .replace(/^(?:[-*#]+|\d+[.)、]|(?:成员)?[甲乙丙丁](?:说|称|指出|报告|表示|确认)|本次|本轮)[:：]?/u,'')
+    .replace(/^(?:(?:已经?|经|成员|我们?)?(?:核对|核实|检查|复核|统计|确认|排查)(?:结果|后)?(?:发现|显示|确认)?|实际|数据显示|结果显示)[:：]?/u,'')
+    .replace(breakdown,'')
+  const pattern=categories.find(([key])=>key===metric)?.[1]
+  if(pattern)name=(name+'0').replace(pattern,'').slice(0,-1)
+  if(name.length>80)return ''
+  name=name.replace(/(?:导出时?|订单|数量|笔数|条数|总共|合计|总计|共|为|是|有|占|了|的|计|[:：()])+$/u,'')
+  return /^[\p{L}\p{N}._·-]{1,32}$/u.test(name)&&name!==subject(name)?name:''
+}
+
 // Keep the total separate from the outcome in “80 项测试中 4 项失败”.
 // An unlabelled count can inherit its unit only from one unambiguous fact.
 function quantities(clause,title,inTests){
@@ -103,13 +120,16 @@ function quantities(clause,title,inTests){
     const first=i===0,only=values.length===1
     const left=first?clause.slice(0,m.index):clause.slice(values[i-1].index+values[i-1][0].length,m.index)
     const right=clause.slice(m.index+m[0].length,values[i+1]?.index)
+    // A proposed batch size or limit isn't another observed count.
+    if(!inTests&&/建议|推荐|计划|每批|每次|每页|上限|下限/u.test(left))continue
     const total=first&&!only&&inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)&&!classify(left)
     const neutral=only&&!/处理|检查|核对|查阅|读取|样本|日志|预计|上限|下限|例如|假设/u.test(left+right)
     const metric=total?'总计':classify(left+right)||
       (inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)?'总计':undefined)||
       (neutral?classify(title)||(count.test(title)?'总计':undefined):undefined)
-    if(!only&&(!metric||!inTests))continue
-    rows.push({value,metric,unit})
+    if(!metric||!only&&!inTests)continue
+    const group=only&&!inTests&&groupOf(left,metric)
+    rows.push({value,metric,unit,...group?{group}:{},...breakdown.test(left)?{detail:true}:{}})
   }
   return rows
 }
@@ -166,7 +186,7 @@ function measures(text,title='',target='',recordVersion=false){
     const numbers=score?.numbers||quantities(clause,title,inTests)
     for(const m of numbers){
       const topic=common.subject||(/^(笔|单|个订单)$/.test(m.unit)?'订单':'')
-      facts.push({...common,...m,subject:topic})
+      facts.push({...common,...m,subject:topic,...independent?{independent}:{}})
     }
     const state=score?.state||conclusion(clause,numbers,inTests)
     if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
@@ -240,8 +260,24 @@ const value=m=>m.value*(durations[m.unit]||1)
 const sameRange=(a,b)=>a.range===b.range&&a.version===b.version&&a.area===b.area&&
   (!a.subject||!b.subject||a.subject===b.subject)
 const sameNumber=(a,b)=>Math.abs(value(a)-value(b))<=Number.EPSILON*Math.max(value(a),value(b))
-const discrepancy=({source,metric,unit,kind})=>({source,metric,unit,...kind?{kind}:{}})
+const discrepancy=({source,metric,unit,kind,group})=>({source,metric:group?group+' · '+metric:metric,unit,...kind?{kind}:{}})
 const success=m=>['无失败','通过','全部通过'].includes(m.state)
+
+// Exact names take precedence even if another group happens to have the
+// same value. A lone measurement may be repeated without its heading.
+function namedRows(rows,claim){
+  const exact=rows.filter(r=>r.group===claim.group)
+  if(exact.length)return exact
+  if(claim.detail||claim.group||new Set(rows.map(r=>r.group)).size>1)return []
+  return rows
+}
+
+function unsupported(rows,claim){
+  const sources=[...new Set(rows.map(r=>r.source))]
+  const label=claim.group||claim.subject||'分项'
+  return {kind:'unsupported',metric:label+' · '+(claim.metric||'数量'),unit:claim.unit,
+    ...sources.length===1?{source:sources[0]}:{sources}}
+}
 
 // A lack of contradictions is not evidence. Only an observation of the
 // requested metric (including an explicit zero) can support the answer.
@@ -267,9 +303,9 @@ export function supportsPoint(facts,body,point){
   if(!evidence.length)return true
   const target=single([...new Set(evidence.map(m=>m.version))])
   const claims=pointMeasures(measures(body,point.title,target,point.evidence==='version'),point)
-  return claims.length>0&&claims.every(c=>evidence.some(m=>{
+    .filter(c=>!c.independent||unanimous(body))
+  return claims.length>0&&claims.every(c=>namedRows(evidence.filter(m=>sameRange(m,c)),c).some(m=>{
     if(c.kind==='version')return c.version===m.version
-    if(!sameRange(m,c))return false
     if(m.kind||c.kind)return c.state===m.state||m.value===0||c.value===0
     return (!m.unit||!c.unit||unitOf(m)===unitOf(c))&&sameNumber(m,c)
   }))
@@ -284,19 +320,32 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
   const claims=measures(body,title,target)
   const finding=findingMismatch(facts,claims,body,sameRange,trace)
   if(finding)return finding
+  const counts=count.test(title),consensus=unanimous(body)
+  const totals=facts.filter(f=>!f.kind)
   let numeric
   for(const m of claims){
-    if(m.kind||!m.metric&&!count.test(title))continue
-    const matching=facts.filter(f=>!f.kind&&sameRange(f,m)&&(!m.metric||m.metric===f.metric)&&
-      (!m.unit||unitOf(f)===unitOf(m)))
+    if(m.kind||!m.metric&&!counts)continue
+    if(m.independent&&!consensus){trace.independent=true;continue}
+    const compatible=totals.filter(f=>(!m.metric||m.metric===f.metric)&&(!m.unit||unitOf(f)===unitOf(m)))
+    const scoped=compatible.filter(f=>sameRange(f,m))
+    const matching=namedRows(scoped,m)
     const first=matching[0]
+    if(!first){
+      // A correct overall count cannot substantiate a new breakdown.
+      // Keep unrelated, standalone observations outside this comparison.
+      if(counts&&m.detail&&totals.length)numeric??=unsupported(compatible.length?compatible:totals,m)
+      else if(counts&&compatible.length&&(scoped.length||
+        claims.some(c=>!c.kind&&c!==m&&c.metric===m.metric&&compatible.some(f=>sameRange(f,c)))))
+        numeric??=unsupported(compatible,m)
+      continue
+    }
     // Conflicting numeric reports are not votes. A bare number is comparable
     // only when a unique metric, subject and actual unit are known.
-    if(!first||matching.some(f=>f.metric!==first.metric||f.subject!==first.subject||
+    if(matching.some(f=>f.metric!==first.metric||f.subject!==first.subject||
       (m.unit?unitOf(f)!==unitOf(first):f.unit!==first.unit)))continue
     if(matching.some(f=>!sameNumber(first,f))){
-      if(new Set(matching.map(f=>f.source)).size>1&&
-        (unanimous(body)||!matching.every(f=>claims.some(c=>!c.kind&&c.metric===f.metric&&sameRange(c,f)&&
+      if((counts||new Set(matching.map(f=>f.source)).size>1)&&
+        (consensus||!matching.every(f=>claims.some(c=>!c.kind&&c.metric===f.metric&&sameRange(c,f)&&c.group===f.group&&
           unitOf(c)===unitOf(f)&&sameNumber(c,f)))))return disagreement(matching)
       for(const f of matching)trace.sources.add(f.source)
       continue
