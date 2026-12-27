@@ -88,8 +88,12 @@ export class GroupWork{
       .flatMap(r=>JSON.parse(r.choices))
     if(claim)changes.push(...claim.choices)
     const limits={}
-    for(const target of changes)if(target.anchor===anchor)
-      for(const [key,state] of Object.entries(target.actions||{}))if(state!=='allow')limits[key]='pending'
+    for(const target of changes)if(target.anchor===anchor){
+      // Even an apparent grant can replace an older target or add a test gate.
+      for(const [key,state] of Object.entries(target.actions||{}))
+        if(key==='publication')limits.publish='pending'
+        else if(state!=='allow')limits[key]='pending'
+    }
     return limits
   }
   reserved(sid,anchor){
@@ -105,7 +109,8 @@ export class GroupWork{
   }
   pin(sid,run){
     const anchor=this.key(sid,run)
-    if(anchor)this.db.sql('INSERT OR IGNORE INTO group_work_claims VALUES(?,?,?)',run,anchor,this.revision(sid,run))
+    if(anchor&&this.db.sql('INSERT OR IGNORE INTO group_work_claims VALUES(?,?,?)',run,anchor,this.revision(sid,run)).changes)
+      this.room.group.instructions?.pin(sid,run)
   }
   task(run){
     const node=this.room.group.workflow?.step(run)||

@@ -1298,8 +1298,10 @@ window.__ModuleLoader__.load({
       // outlive the numerator. Store no reason, key, error or browser data.
       const paged=kind==='jump'&&result?.paged===true
       const loadMs=paged&&Number.isFinite(result?.loadMs)&&result.loadMs>=0&&result.loadMs<=ms?Math.round(result.loadMs):null
+      const restoreMs=kind==='jump'&&Number.isFinite(result?.restoreMs)&&result.restoreMs>=0&&
+        result.restoreMs+(paged?result.loadMs:0)<=ms?Math.min(Math.round(result.restoreMs),Math.round(ms)-(loadMs||0)):null
       const requestMs=kind!=='jump'&&Number.isFinite(result?.requestMs)&&result.requestMs>=0&&result.requestMs<=ms?Math.round(result.requestMs):null
-      list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs,requestMs})
+      list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs,restoreMs,requestMs})
       if(list.length>128)list.shift()
     }
     function timer115(data,kind){
@@ -1333,18 +1335,26 @@ window.__ModuleLoader__.load({
             out[name].after=summary(measured.map(v=>({ms:v.ms-v.requestMs})))
           }
         }
-        if(name==='jump'&&items.some(v=>v.paged)){
-          const pages=items.filter(v=>v.paged)
-          const history=out[name].history=summary(pages)
-          // Only successful jumps with measured page waits have an attributable split.
-          const measured=pages.filter(v=>v.loadMs!=null&&v.ms!=null)
-          if(measured.length){
-            const split=values=>{
-              const {n,median,p95}=summary(values)
-              return {n,median,p95}
+        if(name==='jump'){
+          const split=values=>{
+            const {n,median,p95}=summary(values.map(ms=>({ms})))
+            return {n,median,p95}
+          }
+          for(const paged of [true,false]){
+            const group=items.filter(v=>v.paged===paged)
+            if(!group.length||!paged&&!group.some(v=>v.restoreMs!=null))continue
+            const result=out[name][paged?'history':'warm']=summary(group)
+            const measured=group.filter(v=>v.ms!=null&&(!paged||v.loadMs!=null))
+            if(paged&&measured.length){
+              result.loading=split(measured.map(v=>v.loadMs))
+              result.other=split(measured.map(v=>v.ms-v.loadMs))
             }
-            history.loading=split(measured.map(v=>({ms:v.loadMs})))
-            history.other=split(measured.map(v=>({ms:v.ms-v.loadMs})))
+            // Compute each component per successful jump before taking quantiles.
+            const phased=measured.filter(v=>v.restoreMs!=null)
+            if(phased.length){
+              result.lookup=split(phased.map(v=>v.ms-(v.loadMs||0)-v.restoreMs))
+              result.restore=split(phased.map(v=>v.restoreMs))
+            }
           }
         }
       }
@@ -1424,6 +1434,8 @@ window.__ModuleLoader__.load({
           (q.stops==null?'未知':q.stops?q.misdispatches+' 次（'+q.stops+' 次暂停或撤销）':'暂无样本')),
         hint('合格交付 '+q.passed+' 项 · 耗时 '+latency(q.elapsed)+' · 平均费用 '+(q.estimated?'含补估 ':'')+
           reviewFee(q.meanFee)+'（可计价 '+q.priced+'/'+q.passed+' 项）'),
+        q.clauses&&hint('变更分项（'+q.clauses.n+' 项需求） · 当前有效 '+q.clauses.current+' 条 · 合并重复 '+q.clauses.duplicate+
+          ' 条 · 已替换 '+q.clauses.replaced+' 条 · 已撤销 '+q.clauses.revoked+' 条'),
         reviewRoutes127(q.routing),hint('原账单未计价率 '+rate(q.unpriced)))
       return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
         h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
@@ -1436,6 +1448,11 @@ window.__ModuleLoader__.load({
             data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
           data.interfaceMs?.jump?.history?.loading&&hint('成功定位中的历史加载等待 '+latency(data.interfaceMs.jump.history.loading)+
             ' · 其余定位耗时 '+latency(data.interfaceMs.jump.history.other)),
+          ...['history','warm'].map(key=>{
+            const jump=data.interfaceMs?.jump?.[key]
+            return jump?.lookup&&jump.restore&&hint((key==='history'?'需加载历史':'已加载消息')+' · '+jump.lookup.n+
+              ' 次 · 查找和等待渲染 '+latency(jump.lookup)+' · 筛选和滚动 '+latency(jump.restore))
+          }),
           !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
           ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
             h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
@@ -1460,6 +1477,7 @@ window.__ModuleLoader__.load({
         ['first','首个有效结果（毫秒）',time],['elapsed','完成耗时（毫秒）',time],
         ['repeats','重复派发',v=>share(v)+' · '+v.total+' 次'],['rework','返工',share],['intervention','用户介入',share]
       ]
+      if(comparable.followups)metrics.push(['followups','关联补充与追问',v=>share(v)+' · '+v.total+' 次'])
       const cell=(r,key,format)=>{
         const v=r[key]
         const value=v.n?format(v):v.missing?'未知':'暂无样本'
@@ -2360,6 +2378,14 @@ window.__ModuleLoader__.load({
 
       .at138-checks{display:grid;min-width:0;gap:4px;overflow-wrap:anywhere;margin-block:6px}
       .at138-checks summary{cursor:pointer}
+      .at139-current,.at140-progress{min-inline-size:0;border-inline-start:3px solid var(--at9-sea);padding:9px 12px;border-radius:6px;background:var(--at9-pale);overflow-wrap:anywhere}
+      .at139-item{display:grid;align-items:start;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;line-height:1.55;margin-top:7px}
+      .at139-code,.at139-tag{color:var(--at9-sea);font-weight:600;font-size:.93em}
+      .at139-tag{display:inline-block;margin-inline-start:8px}
+      .at139-follow{overflow-wrap:anywhere}
+      .at140-progress{background:rgba(193,122,54,.09);border-inline-start-color:var(--at-warn,#b45814)}
+      .at140-progress summary{cursor:pointer;margin-top:4px}
+      .at140-progress .at139-code,.at138-checks [data-check-result]:not([data-check-result=通过])>b{color:var(--at-warn,#b45814)}
       .at9.at93-contract{align-self:stretch;min-width:0;max-width:100%;margin-block:5px;text-align:start;
         --at93-tone:var(--at9-sea);border-inline-start:2px solid color-mix(in srgb,var(--at93-tone) 45%,transparent)}
       .at93-contract[data-attention=true]{--at93-tone:light-dark(#904605,#ffbf84);background:color-mix(in srgb,var(--at93-tone) 6%,transparent)}
@@ -6515,8 +6541,18 @@ window.__ModuleLoader__.load({
             box('at9-plain',delivery.text),h(DeliveryFiles,{sid,data,item:delivery})),
           monitor&&h(WorkerLog,{sid,data,p,locate:()=>locate43(sid,data,p.anchor||'r:'+p.run)}))
       }
+      const reviewKeys142=new WeakMap()
+      function summaryByKey142(rows,key){
+        if(!rows)return
+        if(!reviewKeys142.has(rows)){
+          const idx=new Map()
+          for(const row of rows)if(!idx.has(row.key))idx.set(row.key,row)
+          reviewKeys142.set(rows,idx)
+        }
+        return reviewKeys142.get(rows).get(key)
+      }
       function ExecutionSummary59({sid,data,anchor,projects=[],answer}){
-        const record=data.reviewRows?.find(r=>r.key===anchor)
+        const record=summaryByKey142(data.reviewRows,anchor)
         const [expanded,expand]=useState(false)
         const [,pulse]=useState(0)
         const live=['running','summary'].includes(record?.state)
@@ -6672,9 +6708,10 @@ window.__ModuleLoader__.load({
             .filter(other=>other!==list&&other.some(t=>list.some(parent=>t.after?.includes(parent.id))))
             .map(other=>title(other))
           const archived=w.focus?.notice==='已归档'
-          const status=archived?'已归档':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
+          const issue=w.progress?.blocked&&w.progress.issues?.some(x=>list.some(t=>t.run&&t.run===x.run))
+          const status=archived?'已归档':issue?'交付待核对':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
           const work=w.held&&w.holdMessage
-          const follow=archived?'':work||w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+          const follow=archived?'':work||w.held||(issue&&w.progress.message)||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
             next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
             focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
           result.push({w,phase,title:title(list),items,status,follow,number,
@@ -6687,7 +6724,12 @@ window.__ModuleLoader__.load({
       // quote, a previous run or an unacknowledged change to this reply.
       function clauseReport138(w,item){
         if(!item?.run||item.edited||item.deleted)return []
-        const changes=w.requirements?.changes?.filter(c=>c.receivedBy?.includes(item.run)&&c.items?.length)
+        // New snapshots pin each report to the exact public reply. Keep the text
+        // reader below only for snapshots without a server-side assessment.
+        if(Array.isArray(w.progress?.reports)&&item.key){
+          return w.progress.reports.filter(r=>r.run===item.run&&r.replySeq!=null&&item.key==='m:'+r.replySeq)
+        }
+        const changes=(w.requirements?.current||w.requirements?.changes)?.filter(c=>c.receivedBy?.includes(item.run)&&c.items?.length)
         if(!changes?.length)return []
         let fence=false
         const verdicts=new Map()
@@ -6700,10 +6742,12 @@ window.__ModuleLoader__.load({
           if(verdicts.has(id))verdicts.set(id,{state:'需核对',proof:'同一项有多条回报'})
           else if(state==='通过'&&/^(?:无|略|未知|无依据|没有|暂无|未验证|待核实|待确认|无证据|[-—…]+)[。.]?$/.test(proof))
             verdicts.set(id,{state:'未验证',proof:'缺少具体依据'})
+          else if(state==='通过'&&/未做任何测试|无法核实|尚未验证|没有测试|未执行|未通过/.test(proof))
+            verdicts.set(id,{state:'需核对',proof})
           else verdicts.set(id,{state,proof})
         }
-        return changes.flatMap(c=>c.items.map(({text},i)=>{
-          const id=c.seq+'.'+(i+1)
+        return changes.flatMap(c=>c.items.map(({text,index},i)=>{
+          const id=c.seq+'.'+(index||i+1)
           return {id,text,...(verdicts.get(id)||{state:'未逐项说明'})}
         }))
       }
@@ -6731,7 +6775,7 @@ window.__ModuleLoader__.load({
             excerpt&&h('span',null,excerpt),
             !!clauses.length&&h('div',{className:'at138-checks'},
               h('strong',null,'成员自报 · 变更核对'),
-              ...clauses.map(c=>h('div',{key:c.id},h('b',null,c.state+' · '),c.text,
+              ...clauses.map(c=>h('div',{key:c.id,'data-check-result':c.state},h('b',null,c.state+' · '),c.text,
                 c.proof&&h('details',null,h('summary',null,'依据'),box('at9-plain',c.proof))))),
             clipped&&h('details',null,h('summary',null,'展开完整回复'),box('at9-plain',raw)),
             !!item.media?.length&&h(DeliveryFiles,{sid,data,item}))
@@ -6969,6 +7013,7 @@ window.__ModuleLoader__.load({
         const status=projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
           w.focus?.following&&w.turns?.some(t=>t.decision&&t.phase===w.focus.phase)?'变更待确认':
           w.focus?.notice==='已归档'?'已归档':
+          w.progress?.blocked?(w.progress.owner==='member'?'成员核对中':'负责人待核对'):
           w.focus?.ready&&!w.focus.accepted?'待验收':
           w.focus?.following&&w.focus.ready?(w.state==='done'&&!w.focus.returning&&!w.focus.next?.length?'待归档':'待推进'):
           w.state==='done'?'已完成':active.every(p=>p.status==='queued'||p.execution?.waiting)?'等待中':
@@ -7512,6 +7557,32 @@ window.__ModuleLoader__.load({
         requirementCache135.set(data,byMessage)
         return byMessage
       }
+      // The original message owns the receipt even after a later edit supersedes
+      // some of its clauses. A signed dispatch is distinct from verified work.
+      function changeReceipt139(c,w){
+        const count=c.items?.length||1
+        const states=c.items?.map(x=>x.state)||[]
+        const changed=states.filter(s=>s==='replaced'||s==='revoked').length
+        const duplicate=states.filter(s=>s==='duplicate').length
+        const cancelled=states.filter(s=>s==='revoke').length
+        const labels=[]
+        if(changed===count)labels.push(states.every(s=>s==='revoked')?'要求已撤销':'原要求已更新')
+        else if(duplicate===count)labels.push('要求未变 · 已合并')
+        else if(cancelled===count)labels.push('已撤销 '+count+' 项要求')
+        else{
+          const active=count-changed-duplicate-cancelled
+          if(active)labels.push('已纳入计划 · '+active+' 项要求')
+          if(changed)labels.push(changed+' 项已更新')
+          if(cancelled)labels.push('撤销 '+cancelled+' 项')
+          if(duplicate)labels.push('合并 '+duplicate+' 项重复要求')
+        }
+        const affected=w.progress?.issues?.filter(x=>x.seq===c.seq)
+        const actions=w.requirements?.changeImpact?.filter(x=>x.seq===c.seq)||[]
+        const follow=affected?.length?w.progress.message:
+          actions.some(x=>x.state==='notify')?'等待成员签收':
+          c.receivedBy?.length?'成员已签收':actions.some(x=>x.state==='pending')?'待派发':''
+        return {label:labels.join(' · '),follow:changed+duplicate===count?'':follow}
+      }
       function requirementNotices(sid,data,item){
         const scope=scope43(sid,data)
         if(!scope||!item.mine||item.edited||item.deleted)return null
@@ -7525,14 +7596,15 @@ window.__ModuleLoader__.load({
           !!notices.length&&h('div',{className:'at9 at62-follow at130-effective',role:'status',
             'data-operation-scope':!repeated&&operation?'':undefined,'data-attention':item.instruction?.scope==='choose'},
             h('strong',null,[...new Set(notices)].join(' · '))),
-          ...info?.choices.map(q=>h(ResolveRequirement135,{key:JSON.stringify([scope,source,q.excerpt,q.targets.map(t=>t.stamp)]),sid,data,q}))||[],
+          ...info?.choices.map(q=>h(ResolveRequirement135,{key:JSON.stringify([scope,source,q.excerpt,q.targets.map(t=>[t.stamp,t.itemId,t.expired])]),sid,data,q}))||[],
           ...info?.updates.filter(()=>!info.choices.length).map(({w,c})=>{
+            const {label,follow}=changeReceipt139(c,w)
             const steps=(c.impact||[]).map(id=>w.tasks.find(t=>phaseOf(t)===id)?.phaseTitle||id)
             const open=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:c.phase,
               team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
             return h('div',{className:'at9 at62-follow at135-receipt',role:'status',key:JSON.stringify([w.id,c.seq])},
-              h('strong',null,'已纳入计划 · '+(c.items?.length||1)+' 项要求'),
-              !!steps.length&&span('at9-ell','影响 '+steps.join('、')),
+              h('strong',null,label),
+              follow?span('at139-follow',follow):!!steps.length&&span('at9-ell','影响 '+steps.join('、')),
               btn('查看计划',open,'at9-link'))
           })||[])
       }
@@ -7540,12 +7612,12 @@ window.__ModuleLoader__.load({
         const [busy,wait]=useState(false),[error,report]=useState('')
         const lock=useRef(false)
         const resolve=async(target,decision)=>{
-          if(lock.current||!scope43(sid,data)||!q.targets.includes(target))return
+          if(lock.current||!scope43(sid,data)||!q.targets.includes(target)||decision==='new'&&target.expired)return
           lock.current=true;wait(true);report('')
           const {id,version,phase,stamp}=target
           try{
             await api('groupWorkflow',{op:'resolveRequirement',session:sid,team:data.team,bindingId:data.bindingId,
-              confirmed:true,source:q.source,id,version,phase,stamp,decision})
+              confirmed:true,source:q.source,id,version,phase,stamp,decision,...target.itemId&&{itemId:target.itemId}})
             await refresh(sid,true)
           }catch(e){report(e.message||'计划已变化，请刷新后核对。');refresh(sid,true)}
           finally{lock.current=false;wait(false)}
@@ -7553,8 +7625,9 @@ window.__ModuleLoader__.load({
         return h('div',{role:'status',className:'at9 at62-follow at134-decision at135-choice','data-attention':true},
           h('strong',null,(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
           span('at9-plain',q.excerpt),
-          ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase]),
-            disabled:busy,onClick:()=>resolve(t,'new')},'纳入「'+t.goal+'」· '+t.stage)),
+          ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
+            disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
+            t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
           btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy),
           error&&span('at9-error',error))
       }
@@ -7567,6 +7640,9 @@ window.__ModuleLoader__.load({
         }),[row,setRow]=useState(null),slot=useRef(null)
         const {data}=useRoom(group===sid?sid:null)
         useEffect(()=>{
+          // Existing team slots already subscribe to the session stream. Avoid
+          // asking for the same identity once for each prepended history row.
+          if(group===sid&&scope43(sid,streams.get(sid)?.view.data))return
           let live=true
           read(sid).then(identity=>{if(live&&identity?.kind==='team'&&identity.canPost)enable(sid)}).catch(()=>{})
           return ()=>{live=false}
@@ -7579,6 +7655,10 @@ window.__ModuleLoader__.load({
           setRow(container)
           // An action slot may mount before the host has committed the turn.
           const st=streamFor(sid)
+          // A historical slot isn't a new send. Keep normal polling, but don't
+          // re-fetch the complete session just because loadThrough mounted it.
+          const snapshot=st.view.data
+          if(snapshot===data&&item&&scope43(sid,snapshot)&&st.display43?.jump?.pending)return
           if(mine)st.warm=Date.now()+30000
           else if(st.warm>Date.now())st.warm=Math.min(st.warm,Date.now()+5000)
           // At most one pending refresh per session even when a page inserts
@@ -8430,8 +8510,24 @@ window.__ModuleLoader__.load({
         const node=row?.querySelector(':scope > [data-slot="conversation.chat.node"]')
         return Array.from(node?.children||[]).find(el=>el.getBoundingClientRect().height>0)||row||slot
       }
+      // The timeline observer invalidates this index on mounts and recycled
+      // message IDs. Keep duplicate slots: a folded copy may precede a visible one.
+      const flowSlots142=new WeakMap()
+      function messageSlots142(host,key){
+        const cache=flowSlots142.get(host)
+        if(!cache||cache.sid!==host.dataset.conversationSession)return host.querySelectorAll('[data-group-message]')
+        if(!cache.slots){
+          cache.slots=new Map()
+          for(const slot of host.querySelectorAll('[data-group-message]')){
+            const id=slot.dataset.groupMessage
+            if(!cache.slots.has(id))cache.slots.set(id,[])
+            cache.slots.get(id).push(slot)
+          }
+        }
+        return cache.slots.get(key)||[]
+      }
       function findMessage75(host,key,original=false){
-        for(const slot of host.querySelectorAll('[data-group-message]')){
+        for(const slot of messageSlots142(host,key)){
           if(original&&!slot.classList.contains('at18-native'))continue
           if(slot.dataset.groupMessage!==key||slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
           const el=messageBox75(slot)
@@ -8470,8 +8566,24 @@ window.__ModuleLoader__.load({
         if(!host?.isConnected)return
         const port=flowPort75(host),viewport=port.getBoundingClientRect()
         const back={scroll:port.scrollTop,anchor,fold:view.folds.get(anchor),only:view.only,reveal:view.reveal}
-        // Preserve a visual anchor across a fold or a change of chat filter.
-        for(const slot of host.querySelectorAll('[data-group-message]')){
+        // Hit-test visible rows instead of measuring thousands of off-screen
+        // slots. A native assistant's action slot often lives in the next row.
+        const doc=host.ownerDocument
+        function* visible(){
+          if(!doc?.elementsFromPoint){yield* host.querySelectorAll('[data-group-message]');return}
+          const seen=new Set()
+          for(const y of [.2,.5,.85]){
+            for(const el of doc.elementsFromPoint(viewport.left+viewport.width/2,viewport.top+viewport.height*y)){
+              const row=el.closest('[data-chat-flow-kind]')
+              if(!row||seen.has(row)||row.closest('[data-conversation-content]')!==host)continue
+              seen.add(row)
+              yield* row.querySelectorAll('[data-group-message]')
+              if(row.dataset.chatFlowKind==='assistant-step'&&row.dataset.chatTurn&&row.nextElementSibling?.dataset.chatTurn===row.dataset.chatTurn)
+                yield* row.nextElementSibling.querySelectorAll('[data-group-message]')
+            }
+          }
+        }
+        for(const slot of visible()){
           if(slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
           const rect=messageBox75(slot).getBoundingClientRect()
           if(rect.height&&rect.bottom>viewport.top&&rect.top<viewport.bottom){
@@ -8479,6 +8591,7 @@ window.__ModuleLoader__.load({
             break
           }
         }
+        if(!back.key)back.bottom=port.scrollHeight-port.scrollTop-port.clientHeight
         return back
       }
       // Resolve the original run in the destination room, including old detached
@@ -8511,73 +8624,105 @@ window.__ModuleLoader__.load({
         restoreFold97(view,back)
         change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
       }
+      const jumpNow142=()=>globalThis.performance?.now?.()??Date.now()
       function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
+        const start=jumpNow142()
+        const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
         const view=display43(sid,data),index=teamRounds37(data)
         const item=index.messages.get(key)||index.rounds.get(key)?.prompt
-        if(!view||!item||item.deleted)return
+        if(!view||!item||item.deleted||index.messages.get(item.key)!==item)return
         key=item.key
         const round=index.owners.get(key)
         if(view.flowHost){
           hoverFlowMessage(sid,data,view.hoverRun,false)
-          const previous=view.flowPreview?.loading&&view.flowBack
+          const previous=view.jump?.pending&&view.flowBack
           if(previous)restoreFold97(view,previous)
-          const back=rememberFlow75(view,round?.anchor)
-          view.flowBack=previous&&back?{...previous,anchor:back.anchor,fold:back.fold}:back
+          view.flowBack=previous?{...previous,anchor:round?.anchor,fold:view.folds.get(round?.anchor)}:rememberFlow75(view,round?.anchor)
         }
         if(round&&(filter||key!==round.prompt.key&&!item.replyTo))view.folds.set(round.anchor,false)
         // Do not narrow the chat to an unloaded question. Apply the filter once
         // its own prompt has a real, measurable row.
-        const only=filter&&!view.flowHost?filter:round?.anchor===view.only?view.only:null
-        const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
-        change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump:{key,fromFlow,filter,note,original,measured}})
+        const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
+        const only=mounted?filter:round?.anchor===view.only?view.only:null
+        const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
+        change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})
       }
+      // DSH prepends history to one session. A newer request can await an
+      // in-flight read even if it needs a deeper page. Only the current jump
+      // decides whether the resulting page is sufficient.
+      const historyReads142=new WeakMap()
       function jump43(host,sid,data,jump){
         const {key}=jump
+        const view=display43(sid,data),session=ctx.sessions.binding(sid)?.session
         let frame,timer,focus,attempt=0,requested=false,stopped=false
-        const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
+        const current=()=>{
+          const binding=ctx.sessions.binding(sid)
+          return !stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump&&
+            binding?.sessionId===sid&&binding.session===session&&activeFlow75(sid,data)
+        }
         // A host event sequence is never a member's message sequence. Old
         // @commands may have no hostSeq. Read older pages only while advancing.
-        let firstSeen,waiting=0,filtered=false,paged=false,started,loadMs=0
-        const now=()=>globalThis.performance?.now?.()??Date.now()
-        const sample=fallback=>jump.measured?.({fallback,paged,...(loadMs>0||started!=null)&&{loadMs:loadMs+(started==null?0:now()-started)}})
+        let firstSeen,waiting=0,filtered=!!jump.filter&&jump.filter===view?.only,paged=false,started,loadMs=0,restoring=jump.restoring
+        const now=jumpNow142
+        const sample=fallback=>{
+          jump.pending=false
+          jump.measured?.({fallback,paged,loadMs:loadMs+(started==null?0:now()-started),restoreMs:restoring==null?0:now()-restoring})
+        }
+        const loading=live=>{
+          if(!view.flowPreview?.loading)change43(sid,live,{flowPreview:{key,loading:true}})
+        }
         const deadline=Date.now()+20000
         const loadPage=(live,item,immediate)=>{
-          const binding=ctx.sessions.binding(sid),session=binding?.session
+          const binding=ctx.sessions.binding(sid)
           if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
           const state=session.getSnapshot()
-          if(state.openState!=='open'||!state.hasMore||state.removed)return false
+          if(state.openState!=='open'||state.removed)return false
           const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
           const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
           const known=Number.isSafeInteger(seq)&&seq>=0
-          if(known&&first!=null&&seq>=first)return false
+          let read=historyReads142.get(view)
+          if(read?.session!==session||read.deadline<=Date.now())read=null
+          if(!read&&(!state.hasMore||known&&first!=null&&seq>=first))return false
           // Fetch on the first frame only when the host confirms the target
           // predates the visible page. Other targets may still be mounting.
-          if(immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
-          paged=true
-          started??=now()
-          if(state.loadingOlder&&waiting++<100){
-            change43(sid,live,{flowPreview:{key,loading:true}})
+          if(!read&&immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
+          if(!read&&state.loadingOlder&&waiting++<100){
+            paged=true
+            started??=now()
+            loading(live)
             timer=setTimeout(find,120)
             return true
           }
-          if(state.loadingOlder)return false
-          const through=known&&typeof session.loadThrough==='function'
-          if(!through&&(typeof session.loadOlder!=='function'||!Number.isSafeInteger(first)||firstSeen!=null&&first>=firstSeen))return false
-          firstSeen=first
+          if(!read){
+            if(state.loadingOlder)return false
+            const through=known&&typeof session.loadThrough==='function'
+            if(!through&&(typeof session.loadOlder!=='function'||!Number.isSafeInteger(first)||firstSeen!=null&&first>=firstSeen))return false
+            loading(live)
+            paged=true
+            started??=now()
+            const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
+            read={session,pending,first,through:through?seq:null,deadline}
+            historyReads142.set(view,read)
+            const clear=()=>{if(historyReads142.get(view)===read)historyReads142.delete(view)}
+            pending.then(clear,clear)
+          }else{
+            paged=true
+            started??=now()
+            loading(live)
+          }
+          firstSeen=read.first
           requested=true
-          const pending=through?session.loadThrough(seq):session.loadOlder()
-          change43(sid,live,{flowPreview:{key,loading:true}})
           let resumed=false
           const resume=success=>{
-            if(resumed||!current()||ctx.sessions.binding(sid)?.session!==session||!activeFlow75(sid,data))return
+            if(resumed||!current())return
             resumed=true;clearTimeout(timer);attempt=0
             loadMs+=now()-started
             started=undefined
-            if(success&&!through)requested=false
+            if(success&&(!known||read.through==null||seq<read.through))requested=false
             frame=requestAnimationFrame(find)
           }
           timer=setTimeout(()=>resume(false),Math.max(1,deadline-Date.now()))
-          Promise.resolve(pending).then(()=>resume(true),()=>resume(false))
+          read.pending.then(()=>resume(true),()=>resume(false))
           return true
         }
         const fail=(live,flowPreview)=>{
@@ -8587,14 +8732,14 @@ window.__ModuleLoader__.load({
           change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
         }
         const find=()=>{
-          if(!current())return
+          const live=current()
+          if(!live)return
           if(jump.back){
             const back=jump.back,port=flowPort75(host),el=back.key&&findMessage75(host,back.key)
-            port.scrollTop=el?port.scrollTop+el.getBoundingClientRect().top-port.getBoundingClientRect().top-back.top:back.scroll
+            port.scrollTop=el?port.scrollTop+el.getBoundingClientRect().top-port.getBoundingClientRect().top-back.top:
+              back.bottom!=null?port.scrollHeight-port.clientHeight-back.bottom:back.scroll
             return
           }
-          const live=activeFlow75(sid,data)
-          if(!live)return
           const item=teamRounds37(live).messages.get(key)
           if(!item||item.deleted){
             fail(live,{key:null})
@@ -8613,34 +8758,39 @@ window.__ModuleLoader__.load({
             fail(live,{key})
             return
           }
+          restoring??=now()
           if(jump.filter&&!filtered){
             filtered=true
             change43(sid,live,{only:jump.filter})
             frame=requestAnimationFrame(find)
             return
           }
-          if(display43(sid,live).flowPreview)change43(sid,live,{flowPreview:null})
           focus.setAttribute('data-at43c-focus','')
           const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
           focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
           sample(false)
+          change43(sid,live,{flowPreview:null})
           timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
         }
         frame=requestAnimationFrame(find)
-        return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);focus?.removeAttribute('data-at43c-focus')}
+        const progress=jump.pending&&setTimeout(()=>{
+          const live=current()
+          if(live&&jump.pending)loading(live)
+        },Math.max(0,300-(now()-jump.start)))
+        return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
       }
       // Host rows have no one-to-one correspondence to questions. In
       // particular, steering can share a turn, and a notice can open a new
       // turn. A durable assistant tail is required before filtering a body.
-      function excluded43(rows,index,only){
-        const hidden=new Set(),turns=new Map()
-        if(!index.rounds.has(only))return hidden
+      function filterOwners142(rows,index){
+        const ownersByRow=new Map(),turns=new Map()
+        const own=(row,anchor)=>ownersByRow.set(row,ownersByRow.has(row)&&ownersByRow.get(row)!==anchor?null:anchor)
         for(const row of rows){
           const {chatFlowKind:kind,chatTurn:turn}=row.dataset
           const native=row.querySelector('.at18-native[data-group-message]')?.dataset.groupMessage
           const anchor=row.querySelector('[data-at43c-anchor]')?.dataset.at43cAnchor
           const owner=native?index.owners.get(native):index.rounds.get(anchor)
-          if(owner&&owner.anchor!==only)hidden.add(row)
+          if(owner)own(row,owner.anchor)
           if(!turn||kind==='command')continue
           if(!turns.has(turn))turns.set(turn,{rows:[],owners:new Set()})
           const entry=turns.get(turn)
@@ -8654,19 +8804,24 @@ window.__ModuleLoader__.load({
           if(kind==='turn-tail'&&!owner&&entry.receipt&&entry.owners.size===1&&!entry.unknown){
             entry.tail=entry.receipt
             entry.end=entry.rows.length
-            if(entry.tail.anchor!==only)hidden.add(row)
+            own(row,entry.tail.anchor)
           }
           entry.rows.push(row)
         }
         for(const {rows,owners,tail,end,unknown} of turns.values()){
-          if(!tail||tail.anchor===only)continue
+          if(!tail)continue
           const whole=!unknown&&owners.size===1
           for(let i=end-1;i>=0;i--){
             const row=rows[i],kind=row.dataset.chatFlowKind
             if(!whole&&['user','steering','turn-trigger'].includes(kind))break
-            if(kind==='assistant-step'||whole&&['turn-process','tool-call','context'].includes(kind))hidden.add(row)
+            if(kind==='assistant-step'||whole&&['turn-process','tool-call','context'].includes(kind))own(row,tail.anchor)
           }
         }
+        return ownersByRow
+      }
+      function excluded43(rows,index,only,owners){
+        const hidden=new Set()
+        if(index.rounds.has(only))for(const [row,anchor] of owners||filterOwners142(rows,index))if(anchor!==only)hidden.add(row)
         return hidden
       }
       // A split reasoning row and the public response can have the very
@@ -8722,19 +8877,29 @@ window.__ModuleLoader__.load({
         return hidden
       }
       function watchFilter43(host,sid,data,only,original,chat){
-        const selector='[data-chat-flow-kind]',index=teamRounds37(data)
-        let marked=new Set(),process=new Set(),merged=new Set()
+        const selector='[data-chat-flow-kind]',cache={sid}
+        flowSlots142.set(host,cache)
+        let rows,index,owners,marked=new Set(),process=new Set(),merged=new Set()
         const mark=(prev,next,attr)=>{
           for(const el of prev)if(!next.has(el))el.removeAttribute(attr)
           for(const el of next)if(!prev.has(el))el.setAttribute(attr,'')
           return next
         }
-        const sync=()=>{try{
-          const rows=host.dataset.conversationSession!==sid?[]:Array.from(host.querySelectorAll(selector))
-            .filter(row=>row.closest('[data-conversation-content]')===host)
-          if(only)marked=mark(marked,excluded43(rows,index,only),'data-at43c-skip')
-          merged=mark(merged,mergedRows58(rows,index,original),'data-at58-merged')
-          process=mark(process,process43(rows,index,chat?.getSnapshot()?.nodes),'data-at43c-process')
+        const sync=(scan,nextData,nextOnly,nextOriginal)=>{try{
+          const nextIndex=teamRounds37(nextData),dirty=scan||index!==nextIndex
+          if(scan){
+            cache.slots=null
+            rows=host.dataset.conversationSession!==sid?[]:Array.from(host.querySelectorAll(selector))
+              .filter(row=>row.closest('[data-conversation-content]')===host)
+          }
+          if(dirty)owners=null
+          if(dirty||nextOnly!==only){
+            if(nextOnly)owners??=filterOwners142(rows,nextIndex)
+            marked=mark(marked,excluded43(rows,nextIndex,nextOnly,owners),'data-at43c-skip')
+          }
+          if(dirty||nextOriginal!==original)merged=mark(merged,mergedRows58(rows,nextIndex,nextOriginal),'data-at58-merged')
+          if(dirty)process=mark(process,process43(rows,nextIndex,chat?.getSnapshot()?.nodes),'data-at43c-process')
+          data=nextData;only=nextOnly;original=nextOriginal;index=nextIndex
         }catch{
           // On a host DOM change prefer a duplicate over a hidden message.
           parts.timeline=false
@@ -8743,17 +8908,21 @@ window.__ModuleLoader__.load({
         const relevant=el=>el.nodeType===1&&(el.matches(selector+', [data-group-message], [data-at43c-anchor]')||
           el.querySelector(selector+', [data-group-message], [data-at43c-anchor]'))
         const observer=new MutationObserver(events=>{
-          if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync()
+          if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync(true,data,only,original)
         })
         function reset(){
           observer.disconnect()
+          if(flowSlots142.get(host)===cache)flowSlots142.delete(host)
           mark(marked,new Set(),'data-at43c-skip')
           mark(process,new Set(),'data-at43c-process')
           mark(merged,new Set(),'data-at58-merged')
         }
         observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
           'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-group-message','data-conversation-session']})
-        sync()
+        reset.update=(nextData,nextOnly,nextOriginal)=>{
+          if(flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
+        }
+        sync(true,data,only,original)
         return reset
       }
       function AnswerMode55({sid,data}){
@@ -9422,11 +9591,13 @@ window.__ModuleLoader__.load({
           if(!w.id||index.messages.get(w.anchor)?.deleted||w.focus?.notice==='已归档')continue
           const issue=w.tasks.find(t=>!t.supersededBy&&t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
             (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
-          const stage=!issue&&!w.basis?.error&&!w.draft.length&&w.anchor?.startsWith('u:')&&completedStages101(index,w)[0]
+          const blocked=w.progress?.blocked&&!w.held&&!w.draft.length
+          const stage=!issue&&!blocked&&!w.basis?.error&&!w.draft.length&&w.anchor?.startsWith('u:')&&completedStages101(index,w)[0]
           const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
-            w.draft.length?'计划待确认':stage?'第 '+stage.number+' 步已交付':w.state==='done'&&!w.focus?'计划已完成':''
-          if(label)signals.set('plan:'+w.id,{id:stage?.key||[w.id,w.version,issue?.run,label].join('|'),plan:w,label,issue,
-            stage,attention:!stage&&(w.state!=='done'||!!w.draft.length||!!issue)})
+            w.draft.length?'计划待确认':blocked?'交付待核对':stage?'第 '+stage.number+' 步已交付':w.state==='done'&&!w.focus?'计划已完成':''
+          if(label)signals.set('plan:'+w.id,{id:stage?.key||[w.id,w.version,issue?.run,label,
+            ...(blocked?[w.progress.issues.length,w.progress.issues[0]?.id,w.progress.issues[0]?.run,w.progress.issues[0]?.state]:[])].join('|'),plan:w,label,issue,
+            stage,attention:!blocked&&!stage&&(w.state!=='done'||!!w.draft.length||!!issue)})
         }
         return signals
       }
@@ -9541,6 +9712,9 @@ window.__ModuleLoader__.load({
           if(included&&!feedback&&data.requirementChoices?.some(q=>q.source===source))return null
           const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
           const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
+          const record=included&&w.requirements?.changes?.find(c=>c.seq===included.seq&&c.sourceKey===source)
+          const revised=record?.items?.some(x=>x.state&&x.state!=='current')&&typeof changeReceipt139==='function'&&changeReceipt139(record,w)
+          if(revised)return box('at9 at62-follow at130-step-receipt',revised.label+' · '+f.stage,revised.follow&&span('',revised.follow))
           return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
             included?.items?.length>1&&span('',included.items.length+' 项要求'),
             included?.before&&included?.after&&span('',included.before+' → '+included.after),
@@ -9622,6 +9796,14 @@ window.__ModuleLoader__.load({
               (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
           btn(f.ready&&!f.accepted?'查看验收':'查看步骤',view,'at9-link'))
       }
+      function QuestionFilter142({sid,data,index,round,only}){
+        const options=React.useMemo(()=>[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
+          h('option',{key:r.anchor,value:r.anchor},roundTitle86(r)+' · '+tick(r.prompt.time))),[index])
+        return h('div',{className:'at9 at43c-tools notranslate'},
+          h('select',{'aria-label':'筛选问题',title:only?roundTitle86(round):'筛选问题',
+            value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
+            h('option',{value:''},'全部问题'),options))
+      }
       function GroupRows({sid,root,data}){
         const [targets,render]=useState([])
         const {header}=useSeats(sid),view=useDisplay43(sid,data)
@@ -9629,11 +9811,12 @@ window.__ModuleLoader__.load({
         const only=round&&!round.prompt.deleted?round.anchor:null
         const original=view?.jump?.original?view.jump.key:null
         const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
-        const navigation=(view?.flowBack||preview)&&h(React.Fragment,null,
+        const loading=preview?.loading
+        const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
           record&&!record.deleted&&!preview.loading&&!preview.sidebar&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
-          view?.flowBack&&btn(preview?.loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
+          view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
           h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
-            onClick:()=>change43(sid,data,{flowBack:null,flowNote:null,flowPreview:null,jump:null})},'×'))
+            onClick:()=>loading&&view.flowBack?returnFlow75(sid,data):change43(sid,data,{flowBack:null,flowNote:null,flowPreview:null,jump:null})},'×'))
         onLayout(()=>{
           const host=root.current?.closest('[data-conversation-content]')
           if(!view||host?.dataset.conversationSession!==sid)return
@@ -9647,10 +9830,15 @@ window.__ModuleLoader__.load({
         onLayout(()=>{
           const host=root.current?.closest('[data-conversation-content]')
           if(view&&parts.user&&parts.assistant&&parts.timeline!==false&&host?.dataset.conversationSession===sid){
-            try{return watchFilter43(host,sid,data,only,original,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))}
+            try{
+              const stop=watchFilter43(host,sid,data,only,original,ctx.uiConversation?.binding?.(sid)?.target?.('chat'))
+              view.filterWatch=stop
+              return ()=>{stop();if(view.filterWatch===stop)view.filterWatch=null}
+            }
             catch{parts.timeline=false}
           }
-        },[sid,root,data,only,original])
+        },[sid,root,view])
+        onLayout(()=>{view?.filterWatch?.update(data,only,original)},[view,data,only,original])
         onLayout(()=>{
           const host=root.current?.closest('[data-conversation-content]')
           if(view?.jump&&host?.dataset.conversationSession===sid)return jump43(host,sid,data,view.jump)
@@ -9665,18 +9853,16 @@ window.__ModuleLoader__.load({
           if(chat)return watchGroupRows(host,sid,chat,render)
         },[sid,root])
         // A new conversation has no header. Never fall back to a separate row above the composer.
-        const controls=header&&index?.rounds.size>0&&h('div',{className:'at9 at43c-tools notranslate'},
-          h('select',{'aria-label':'筛选问题',title:only?roundTitle86(round):'筛选问题',
-            value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
-            h('option',{value:''},'全部问题'),...[...index.rounds.values()].reverse().filter(r=>!r.prompt.deleted&&!r.parent62).map(r=>
-              h('option',{key:r.anchor,value:r.anchor},roundTitle86(r)+' · '+tick(r.prompt.time)))))
+        const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round,only})
         return h(React.Fragment,null,
           controls&&createPortal(controls,header),
           view&&stepReminder(sid,data),
           view&&!only&&standaloneStages101(sid,data,index),
           navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
             record&&!record.deleted&&!preview.loading?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
-              h(React.Fragment,null,span('at9-ell',preview?.loading?'正在查找历史消息…':preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),
+              h(React.Fragment,null,span('at9-ell',loading?'正在查找历史消息…'+
+                (record&&!record.deleted&&record.text?'「'+roundExcerpt37(record.text)+'」':''):
+                preview?'原消息已移除或不可用':view.flowNote||'已定位主会话消息'),navigation)),
           view&&h(LateResults58,{key:'late:'+view.scope,sid,data,index}),
           view&&parallel86(sid,data,index,only),
           view&&h(LeaderRows55,{key:view.scope,sid,root,data,only}),
@@ -11739,12 +11925,17 @@ window.__ModuleLoader__.load({
       function phaseStatus(states){
         return ['error','running','hold','draft','wait'].find(key=>states.some(s=>s[0]===key))||'done'
       }
+      function executionState140(plan,t,p){
+        const state=workflowState(t,p,plan.draft.includes(t))
+        if(state[0]!=='done'||!t.run||!plan.progress?.blocked)return state
+        return plan.progress.issues.some(x=>x.run===t.run)?['wait','交付待核对']:state
+      }
       // A folded row needs only state totals. Skip graph layout, receipt aggregation
       // and the per-phase scan of all previous iterations.
       function progressStates(plan,projects){
         const states=[]
         for(const list of groupPhases(plan.tasks).values()){
-          const values=list.map(t=>workflowState(t,projects.get(t.run),plan.draft.includes(t)))
+          const values=list.map(t=>executionState140(plan,t,projects.get(t.run)))
           states.push(list.length===1?values[0][0]:phaseStatus(values))
         }
         return states
@@ -11753,7 +11944,7 @@ window.__ModuleLoader__.load({
         const stages=groupPhases(tasks),ids=new Map(tasks.map(t=>[t.id,t]))
         const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
         const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
-        const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+        const state=t=>executionState140(plan,t,projectOf(t,t.run))
         const linkedCounts=new Map()
         for(const {phase} of plan?.turns||[])linkedCounts.set(phase,(linkedCounts.get(phase)||0)+1)
         const totals=Array.from(stages,([id,list])=>{
@@ -12179,7 +12370,7 @@ window.__ModuleLoader__.load({
         }
         const step=(t,draft=false)=>{
           const project=projectOf(t,t.run),r=relations.get(t.id)
-          const status=draft?'待确认':t.supersededBy?'已转复审':t.reason||project?.receipt?.label||statusName(t.status)
+          const status=draft?t.reason||'待确认':t.supersededBy?'已转复审':t.reason||project?.receipt?.label||statusName(t.status)
           const q=t.quality
           const passed=t.acceptance.filter(item=>q?.status!=='stale'&&q?.criteria?.some(c=>c.item===item&&c.passed)).length
           const versions=t.versions?.slice().reverse()||[]
@@ -12345,7 +12536,7 @@ window.__ModuleLoader__.load({
             const v=t.run&&group.find(s=>s.id===t.id)?.versions?.find(x=>x.run===t.run)
             return v?.available&&v.excerpt?[v.excerpt]:[]
           }).join(' · ')
-          const states=work.map(t=>workflowState(t,projectOf(t,t.run),t.pending||w.draft.includes(t)))
+          const states=work.map(t=>t.pending?['draft','待确认']:executionState140(w,t,projectOf(t,t.run)))
           const state=['error','running','hold','draft','wait','done','review'].map(key=>states.find(a=>a[0]===key)).find(Boolean)
           const label=f.round?'第 '+f.number+' 轮':w.archived?'未执行':'预览分工'
           return h('button',{key:f.round,type:'button',className:'at9-taskTitle at76-round',title:[about,result].filter(Boolean).join('\n'),
@@ -12391,10 +12582,20 @@ window.__ModuleLoader__.load({
           const phaseLabel=id=>stages.get(id)?.find(t=>t.phaseTitle)?.phaseTitle||id
           const history=w.requirements
           if(!history)return null
+          const current=(history.current||[]).flatMap(c=>(c.items||[]).map(x=>({part:x,c})))
+          const labels={replaced:'已更新',revoked:'已撤销',revoke:'撤销记录',duplicate:'已合并'}
+          const priorItem=(x,i)=>h('li',{key:i},x.text,labels[x.state]&&span('at139-tag',labels[x.state]))
           const source=history.original&&data.group.find(m=>m.key===history.original&&m.mine&&!m.deleted&&!m.edited)
           return h('details',{className:'at63-graph','data-requirement-history':''},
             h('summary',null,'需求记录 · 用户变更 '+history.changes.length+' · 负责人建议 '+history.advice.length),
             box('at26-fields',
+              Array.isArray(history.current)&&history.changes.length>0&&h('section',{className:'at139-current','data-current-conditions':current.length},
+                h('strong',null,current.length?'当前有效的补充要求 · '+current.length:'当前没有生效的补充要求'),
+                ...current.map(({part,c})=>h('div',{className:'at139-item',key:part.id||c.seq+'.'+part.index},
+                  h('span',{className:'at139-code'},part.id||'#'+c.seq),
+                  h('div',null,box('at9-plain',part.text),
+                    box('at9-subtle',[phaseLabel(c.from||c.phase),'变更 #'+c.seq,c.receivedBy?.length?'已签收 '+c.receivedBy.length+' 项分工':''].filter(Boolean).join(' · '))),
+                  c.sourceKey&&btn('原话',()=>locate43(sid,data,c.sourceKey),'at9-link')))),
               h('strong',null,'原要求 · 计划版本 '+history.version),
               source?box('at9-plain',source.text):box('at9-plain',w.goal),
               ...history.tasks.map(t=>h('div',{className:'at9-subtle',key:t.id},t.id+' · '+t.task,
@@ -12411,7 +12612,7 @@ window.__ModuleLoader__.load({
                 c.baseRevision&&box('at9-subtle','基于验收 #'+c.baseRevision+' 修改，保留原验收记录'),
                 c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
                 box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
-                c.items?.length>1?h('ol',{className:'at135-clauses'},...c.items.map((part,i)=>h('li',{key:i},part.text))):box('at9-plain',c.note),
+                c.items?.length&&(c.items.length>1||c.items.some(x=>labels[x.state]))?h('ol',{className:'at135-clauses'},...c.items.map(priorItem)):box('at9-plain',c.note),
                 c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
                 c.condition&&box('at9-plain','补充验收条件 '+c.condition),
                 h(ChangeRecipients,{sid,data,w,seq:c.seq,key:JSON.stringify([sid,w.id,w.version,c.seq])}))),
@@ -12423,7 +12624,7 @@ window.__ModuleLoader__.load({
         }
         const impactView=f=>{
           if(!f.changeImpact?.length)return null
-          const labels={recheck:'已交付，需重新核对',notify:'执行中，可提醒成员',kept:'核对后沿用',adjust:'需要调整',
+          const labels={recheck:'已交付，需重新核对',notify:'执行中，等待签收',kept:'核对后沿用',adjust:'需要调整',
             pending:'未派发，按新要求核对',included:'变更后已派发',unaffected:'不受影响',blocked:'请先核对分工状态'}
           const notice={queued:'提醒已排队',sent:'提醒已提交',delivered:'提醒已送达',done:'补充已处理',cancelled:'提醒已取消'}
           const row=it=>{
@@ -12695,6 +12896,14 @@ window.__ModuleLoader__.load({
           box('at9-subtle',tasks.length?'未执行的历史草案，仅供查阅。':'未执行的历史草案，旧记录没有保存步骤快照。'),execution())
         const selectedPlan=w&&box('at26-fields at42-flow',
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+          !w.held&&w.progress?.blocked&&h('section',{className:'at140-progress','data-progress-owner':w.progress.owner,role:'status'},
+            h('strong',null,w.progress.message||'交付待核对'),
+            !!w.progress.issues?.length&&h('details',null,
+              h('summary',null,'查看未满足的要求 · '+w.progress.issues.length),
+              ...w.progress.issues.map((it,i)=>h('div',{className:'at139-item',key:i},
+                h('span',{className:'at139-code'},it.state),
+                h('div',null,box('at9-plain',it.text),it.proof&&box('at9-subtle',it.proof)),
+                it.run&&projectRows(it.run)?.[0]&&btn('分工',()=>openRun(sid,projectRows(it.run)[0]),'at9-link'))))),
           requirements(),
           !previewing&&!inactive&&w.tasks.some(t=>t.run&&!t.supersededBy)&&h(PlanMaterialVersions,{
             key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
@@ -12709,6 +12918,7 @@ window.__ModuleLoader__.load({
             h('details',{className:'at63-graph'},h('summary',null,'核对完整要求和验收条件'),
               ...w.draft.map(t=>h('div',{key:t.id,className:'at63-prior'},
                 h('strong',null,(t.stageId||t.id)+' · '+who(t.member)),box('at9-plain',t.task),
+                t.reason&&box('at9-subtle',t.reason),
                 t.duty&&box('at9-plain',t.duty),t.acceptance.length>0&&box('at9-subtle','验收 · '+t.acceptance.join('、'))))),
             data.canPost&&!proposal&&!w.tasks.length&&box('',
               tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),
@@ -13115,6 +13325,21 @@ window.__ModuleLoader__.load({
         cache.views.set(mode,result)
         return result
       }
+      // The policy version consists of team.session.workspace revisions. A
+      // poll may be between two quick writes and resolve after the newest ack.
+      // Only the local revision of the same binding is comparable.
+      function progressPolicy142(confirmed,base,data){
+        if(!confirmed||!base||confirmed.sessionId!==data.sessionId||confirmed.team!==data.team||
+          confirmed.bindingId!==data.bindingId)return base
+        const {policy,before}=confirmed
+        if(base.version===policy.version)return base
+        const parse=v=>/^(\d+)\.(\d+)\.(\d+)$/.exec(v)
+        const previous=parse(base.version),next=parse(policy.version)
+        if(previous&&next)return previous[1]===next[1]&&previous[3]===next[3]&&
+          Number(previous[2])<Number(next[2])?policy:base
+        return before.has(base.version)?policy:base
+      }
+
       function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFlow,overviewOnly=false}){
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
         const [saved,onSaved]=useState(null)
@@ -13136,15 +13361,16 @@ window.__ModuleLoader__.load({
         const target=useRef(null)
         const [confirmed,applyPolicy]=useState(null)
         const base=data.dispatchPolicy
-        const policy=confirmed?.before.has(base?.version)?confirmed.policy:base
-        const applied=next=>applyPolicy({before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next})
+        const policy=progressPolicy142(confirmed,base,data)
+        const applied=next=>applyPolicy({sessionId:sid,bindingId:data.bindingId,team:data.team,
+          before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next})
         useEffect(()=>{
-          if(!confirmed)return
-          if(policy===base){applyPolicy(null);return}
-          // Coalesce rapid changes and reconcile other panels with the room stream.
+          if(!confirmed||policy===base)return
+          // Coalesce rapid changes. Never clear a newer confirmation from an
+          // effect scheduled for an older snapshot of this same conversation.
           const timer=setTimeout(()=>refresh(sid,true),450)
           return ()=>clearTimeout(timer)
-        },[confirmed,sid,base?.version])
+        },[confirmed,sid,base?.version,policy===base])
         const byQuestion=policy?.progress==='qa'
         const byPlan=policy?.progress==='plan'
         const {projects,people,messages,requests,chains,active,past,outcome}=progressIndex(data,overviewOnly?'overview':policy?.progress)
@@ -13274,6 +13500,8 @@ window.__ModuleLoader__.load({
           const stepsDone=passed+' / '+states.length
           const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
             plan.focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===plan.focus.phase)?['变更待确认','approval']:
+            plan.progress?.blocked&&!plan.tasks.some(t=>t.status==='approval')&&!plan.draft.length?
+              [plan.progress.owner==='member'?'成员核对中':'负责人待核对','waiting']:
             plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
             plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
             plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:
@@ -13522,15 +13750,16 @@ window.__ModuleLoader__.load({
         const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy)
         // Ordinary dependency and capacity waits have no user action. Keep
         // them visible without claiming the plan needs confirmation.
-        const waiting=tasks.find(t=>!t.run&&t.reason)?.reason
+        const waiting=plan.progress?.blocked&&plan.progress.message||tasks.find(t=>!t.run&&t.reason)?.reason
         const issue=tasks.find(t=>t.reason&&(t.status==='done'||!t.run&&!t.reason.startsWith('等待')))
         const focus=plan.focus
         const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
           focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===focus.phase)?'等待你确认本步变更':
           focus?.following&&focus.ready?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
-          issue?.reason)
+          plan.progress?.blocked&&!tasks.some(t=>['failed','rejected','interrupted'].includes(t.status))?undefined:issue?.reason)
         if(!reason&&plan.state!=='active')return
-        return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')).length,
+        return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')&&
+          !(plan.progress?.blocked&&plan.progress.issues.some(x=>x.run===t.run))).length,
           count:tasks.length}
       }
       function leaderInbox80(data,index,currentRun){
@@ -14882,7 +15111,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.138.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

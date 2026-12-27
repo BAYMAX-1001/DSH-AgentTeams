@@ -29,15 +29,16 @@ function inboxPlan81(plan){
   const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy)
   // Ordinary dependency and capacity waits have no user action. Keep
   // them visible without claiming the plan needs confirmation.
-  const waiting=tasks.find(t=>!t.run&&t.reason)?.reason
+  const waiting=plan.progress?.blocked&&plan.progress.message||tasks.find(t=>!t.run&&t.reason)?.reason
   const issue=tasks.find(t=>t.reason&&(t.status==='done'||!t.run&&!t.reason.startsWith('等待')))
   const focus=plan.focus
   const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
     focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===focus.phase)?'等待你确认本步变更':
     focus?.following&&focus.ready?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
-    issue?.reason)
+    plan.progress?.blocked&&!tasks.some(t=>['failed','rejected','interrupted'].includes(t.status))?undefined:issue?.reason)
   if(!reason&&plan.state!=='active')return
-  return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')).length,
+  return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')&&
+    !(plan.progress?.blocked&&plan.progress.issues.some(x=>x.run===t.run))).length,
     count:tasks.length}
 }
 function leaderInbox80(data,index,currentRun){

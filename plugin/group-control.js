@@ -424,7 +424,8 @@ export class GroupControl{
           // original ceiling across the handoff before the leader sees it.
           const instructions=room.group.instructions
           const scope=instructions.forRun(p.session,p.run,p.bindingId).find(r=>r.operations)?.operations
-          if(scope)instructions.record(p.session,p.bindingId,p.team,'u:'+message.id,'u:'+message.id,scope.actions)
+          if(scope)instructions.record(p.session,p.bindingId,p.team,'u:'+message.id,'u:'+message.id,
+            {...scope.actions,publication:scope.publication})
           db.sql('INSERT INTO group_main_handoffs VALUES(?,?)',p.run,Date.now())
           audit(db,p.thread,'用户','交给主会话',member.name)
           send()

@@ -67,8 +67,24 @@ function messageBox75(slot){
   const node=row?.querySelector(':scope > [data-slot="conversation.chat.node"]')
   return Array.from(node?.children||[]).find(el=>el.getBoundingClientRect().height>0)||row||slot
 }
+// The timeline observer invalidates this index on mounts and recycled
+// message IDs. Keep duplicate slots: a folded copy may precede a visible one.
+const flowSlots142=new WeakMap()
+function messageSlots142(host,key){
+  const cache=flowSlots142.get(host)
+  if(!cache||cache.sid!==host.dataset.conversationSession)return host.querySelectorAll('[data-group-message]')
+  if(!cache.slots){
+    cache.slots=new Map()
+    for(const slot of host.querySelectorAll('[data-group-message]')){
+      const id=slot.dataset.groupMessage
+      if(!cache.slots.has(id))cache.slots.set(id,[])
+      cache.slots.get(id).push(slot)
+    }
+  }
+  return cache.slots.get(key)||[]
+}
 function findMessage75(host,key,original=false){
-  for(const slot of host.querySelectorAll('[data-group-message]')){
+  for(const slot of messageSlots142(host,key)){
     if(original&&!slot.classList.contains('at18-native'))continue
     if(slot.dataset.groupMessage!==key||slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
     const el=messageBox75(slot)
@@ -107,8 +123,24 @@ function rememberFlow75(view,anchor){
   if(!host?.isConnected)return
   const port=flowPort75(host),viewport=port.getBoundingClientRect()
   const back={scroll:port.scrollTop,anchor,fold:view.folds.get(anchor),only:view.only,reveal:view.reveal}
-  // Preserve a visual anchor across a fold or a change of chat filter.
-  for(const slot of host.querySelectorAll('[data-group-message]')){
+  // Hit-test visible rows instead of measuring thousands of off-screen
+  // slots. A native assistant's action slot often lives in the next row.
+  const doc=host.ownerDocument
+  function* visible(){
+    if(!doc?.elementsFromPoint){yield* host.querySelectorAll('[data-group-message]');return}
+    const seen=new Set()
+    for(const y of [.2,.5,.85]){
+      for(const el of doc.elementsFromPoint(viewport.left+viewport.width/2,viewport.top+viewport.height*y)){
+        const row=el.closest('[data-chat-flow-kind]')
+        if(!row||seen.has(row)||row.closest('[data-conversation-content]')!==host)continue
+        seen.add(row)
+        yield* row.querySelectorAll('[data-group-message]')
+        if(row.dataset.chatFlowKind==='assistant-step'&&row.dataset.chatTurn&&row.nextElementSibling?.dataset.chatTurn===row.dataset.chatTurn)
+          yield* row.nextElementSibling.querySelectorAll('[data-group-message]')
+      }
+    }
+  }
+  for(const slot of visible()){
     if(slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
     const rect=messageBox75(slot).getBoundingClientRect()
     if(rect.height&&rect.bottom>viewport.top&&rect.top<viewport.bottom){
@@ -116,6 +148,7 @@ function rememberFlow75(view,anchor){
       break
     }
   }
+  if(!back.key)back.bottom=port.scrollHeight-port.scrollTop-port.clientHeight
   return back
 }
 // Resolve the original run in the destination room, including old detached
@@ -148,73 +181,105 @@ function returnFlow75(sid,data){
   restoreFold97(view,back)
   change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
 }
+const jumpNow142=()=>globalThis.performance?.now?.()??Date.now()
 function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
+  const start=jumpNow142()
+  const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
   const view=display43(sid,data),index=teamRounds37(data)
   const item=index.messages.get(key)||index.rounds.get(key)?.prompt
-  if(!view||!item||item.deleted)return
+  if(!view||!item||item.deleted||index.messages.get(item.key)!==item)return
   key=item.key
   const round=index.owners.get(key)
   if(view.flowHost){
     hoverFlowMessage(sid,data,view.hoverRun,false)
-    const previous=view.flowPreview?.loading&&view.flowBack
+    const previous=view.jump?.pending&&view.flowBack
     if(previous)restoreFold97(view,previous)
-    const back=rememberFlow75(view,round?.anchor)
-    view.flowBack=previous&&back?{...previous,anchor:back.anchor,fold:back.fold}:back
+    view.flowBack=previous?{...previous,anchor:round?.anchor,fold:view.folds.get(round?.anchor)}:rememberFlow75(view,round?.anchor)
   }
   if(round&&(filter||key!==round.prompt.key&&!item.replyTo))view.folds.set(round.anchor,false)
   // Do not narrow the chat to an unloaded question. Apply the filter once
   // its own prompt has a real, measurable row.
-  const only=filter&&!view.flowHost?filter:round?.anchor===view.only?view.only:null
-  const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
-  change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump:{key,fromFlow,filter,note,original,measured}})
+  const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
+  const only=mounted?filter:round?.anchor===view.only?view.only:null
+  const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
+  change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})
 }
+// DSH prepends history to one session. A newer request can await an
+// in-flight read even if it needs a deeper page. Only the current jump
+// decides whether the resulting page is sufficient.
+const historyReads142=new WeakMap()
 function jump43(host,sid,data,jump){
   const {key}=jump
+  const view=display43(sid,data),session=ctx.sessions.binding(sid)?.session
   let frame,timer,focus,attempt=0,requested=false,stopped=false
-  const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
+  const current=()=>{
+    const binding=ctx.sessions.binding(sid)
+    return !stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump&&
+      binding?.sessionId===sid&&binding.session===session&&activeFlow75(sid,data)
+  }
   // A host event sequence is never a member's message sequence. Old
   // @commands may have no hostSeq. Read older pages only while advancing.
-  let firstSeen,waiting=0,filtered=false,paged=false,started,loadMs=0
-  const now=()=>globalThis.performance?.now?.()??Date.now()
-  const sample=fallback=>jump.measured?.({fallback,paged,...(loadMs>0||started!=null)&&{loadMs:loadMs+(started==null?0:now()-started)}})
+  let firstSeen,waiting=0,filtered=!!jump.filter&&jump.filter===view?.only,paged=false,started,loadMs=0,restoring=jump.restoring
+  const now=jumpNow142
+  const sample=fallback=>{
+    jump.pending=false
+    jump.measured?.({fallback,paged,loadMs:loadMs+(started==null?0:now()-started),restoreMs:restoring==null?0:now()-restoring})
+  }
+  const loading=live=>{
+    if(!view.flowPreview?.loading)change43(sid,live,{flowPreview:{key,loading:true}})
+  }
   const deadline=Date.now()+20000
   const loadPage=(live,item,immediate)=>{
-    const binding=ctx.sessions.binding(sid),session=binding?.session
+    const binding=ctx.sessions.binding(sid)
     if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
     const state=session.getSnapshot()
-    if(state.openState!=='open'||!state.hasMore||state.removed)return false
+    if(state.openState!=='open'||state.removed)return false
     const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
     const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
     const known=Number.isSafeInteger(seq)&&seq>=0
-    if(known&&first!=null&&seq>=first)return false
+    let read=historyReads142.get(view)
+    if(read?.session!==session||read.deadline<=Date.now())read=null
+    if(!read&&(!state.hasMore||known&&first!=null&&seq>=first))return false
     // Fetch on the first frame only when the host confirms the target
     // predates the visible page. Other targets may still be mounting.
-    if(immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
-    paged=true
-    started??=now()
-    if(state.loadingOlder&&waiting++<100){
-      change43(sid,live,{flowPreview:{key,loading:true}})
+    if(!read&&immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
+    if(!read&&state.loadingOlder&&waiting++<100){
+      paged=true
+      started??=now()
+      loading(live)
       timer=setTimeout(find,120)
       return true
     }
-    if(state.loadingOlder)return false
-    const through=known&&typeof session.loadThrough==='function'
-    if(!through&&(typeof session.loadOlder!=='function'||!Number.isSafeInteger(first)||firstSeen!=null&&first>=firstSeen))return false
-    firstSeen=first
+    if(!read){
+      if(state.loadingOlder)return false
+      const through=known&&typeof session.loadThrough==='function'
+      if(!through&&(typeof session.loadOlder!=='function'||!Number.isSafeInteger(first)||firstSeen!=null&&first>=firstSeen))return false
+      loading(live)
+      paged=true
+      started??=now()
+      const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
+      read={session,pending,first,through:through?seq:null,deadline}
+      historyReads142.set(view,read)
+      const clear=()=>{if(historyReads142.get(view)===read)historyReads142.delete(view)}
+      pending.then(clear,clear)
+    }else{
+      paged=true
+      started??=now()
+      loading(live)
+    }
+    firstSeen=read.first
     requested=true
-    const pending=through?session.loadThrough(seq):session.loadOlder()
-    change43(sid,live,{flowPreview:{key,loading:true}})
     let resumed=false
     const resume=success=>{
-      if(resumed||!current()||ctx.sessions.binding(sid)?.session!==session||!activeFlow75(sid,data))return
+      if(resumed||!current())return
       resumed=true;clearTimeout(timer);attempt=0
       loadMs+=now()-started
       started=undefined
-      if(success&&!through)requested=false
+      if(success&&(!known||read.through==null||seq<read.through))requested=false
       frame=requestAnimationFrame(find)
     }
     timer=setTimeout(()=>resume(false),Math.max(1,deadline-Date.now()))
-    Promise.resolve(pending).then(()=>resume(true),()=>resume(false))
+    read.pending.then(()=>resume(true),()=>resume(false))
     return true
   }
   const fail=(live,flowPreview)=>{
@@ -224,14 +289,14 @@ function jump43(host,sid,data,jump){
     change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
   }
   const find=()=>{
-    if(!current())return
+    const live=current()
+    if(!live)return
     if(jump.back){
       const back=jump.back,port=flowPort75(host),el=back.key&&findMessage75(host,back.key)
-      port.scrollTop=el?port.scrollTop+el.getBoundingClientRect().top-port.getBoundingClientRect().top-back.top:back.scroll
+      port.scrollTop=el?port.scrollTop+el.getBoundingClientRect().top-port.getBoundingClientRect().top-back.top:
+        back.bottom!=null?port.scrollHeight-port.clientHeight-back.bottom:back.scroll
       return
     }
-    const live=activeFlow75(sid,data)
-    if(!live)return
     const item=teamRounds37(live).messages.get(key)
     if(!item||item.deleted){
       fail(live,{key:null})
@@ -250,21 +315,26 @@ function jump43(host,sid,data,jump){
       fail(live,{key})
       return
     }
+    restoring??=now()
     if(jump.filter&&!filtered){
       filtered=true
       change43(sid,live,{only:jump.filter})
       frame=requestAnimationFrame(find)
       return
     }
-    if(display43(sid,live).flowPreview)change43(sid,live,{flowPreview:null})
     focus.setAttribute('data-at43c-focus','')
     const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
     focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
     sample(false)
+    change43(sid,live,{flowPreview:null})
     timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
   }
   frame=requestAnimationFrame(find)
-  return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);focus?.removeAttribute('data-at43c-focus')}
+  const progress=jump.pending&&setTimeout(()=>{
+    const live=current()
+    if(live&&jump.pending)loading(live)
+  },Math.max(0,300-(now()-jump.start)))
+  return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
 }
 // Host rows have no one-to-one correspondence to questions. In
 // particular, steering can share a turn, and a notice can open a new

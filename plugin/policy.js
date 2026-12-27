@@ -1,6 +1,7 @@
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
-import {taskOperations} from './operation-scope.js'
+import {taskOperations,publicationTargets} from './operation-scope.js'
+import {toolEnvironment,publicationRule} from './publication.js'
 import {readTask} from './work-intent.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {readStamp} from './read-proof.js'
@@ -486,9 +487,11 @@ const safeDuringHold=new Set(['read','read_image','glob','grep','group_history',
 // A restricted repair can use local file tools under the existing DSH
 // permission checks. An opaque shell, host tool or remote action cannot be
 // verified as local and must not be used to publish on its behalf.
-function operationDenial(rules,exec,node){
+function operationDenial(instructions,rules,exec,node,onPublish){
   const scope=rules.find(r=>r.operations)?.operations
-  if(!scope&&!rules.some(rule=>rule.noPublish))return
+  const publishTool=/^(?:deploy|publish|release)$/iu.test(exec.name)||
+    /^(?:deploy|publish|release|npm publish)(?:\s|$)/u.test(exec.arguments?.command||'')
+  if(!scope&&!rules.some(rule=>rule.noPublish))return publishTool?'发布尚未获准，等待明确授权和目标环境':undefined
   if(node&&readTask(node))return '本步只读排查，不能执行写入、提交或对外操作。'
   const remote=exec.host||exec.parent?.host
   if(!remote&&localFiles.has(exec.name))return
@@ -501,13 +504,28 @@ function operationDenial(rules,exec,node){
     const name=exact?exact[1]||exact[2]||exact[3]:exec.name
     const action=/^(?:git[_-])?commit$/iu.test(name)?'commit':/^(?:git[_-])?push$/iu.test(name)?'push':
       /^(?:deploy|publish|release)$/iu.test(name)?'publish':/^(?:upload|send_email|share)$/iu.test(name)?'share':null
-    if(action&&scope.actions[action]==='allow'&&(!node||taskOperations(node).includes(action)))return
+    if(action&&scope.actions[action]==='allow'&&(!node||taskOperations(node).includes(action))){
+      if(action!=='publish')return
+      const targets=node&&publicationTargets(node)
+      const target=toolEnvironment(exec.arguments,exact&&command,targets?.length===1&&targets[0])
+      const rule=target&&publicationRule(scope.publication,target)
+      if(rule?.state!=='allow'||node&&(targets.length!==1||targets[0]!==target))
+        return '发布目标环境不明确或与授权、分工不符。'
+      const context=instructions.context.get(rules)
+      if(!context)return '无法核对本次发布授权。'
+      if(!node){
+        const result=instructions.publications.check(context,rule)
+        if(result.reason)return result.reason
+      }
+      onPublish?.(()=>instructions.publications.issue(context,rule))
+      return
+    }
   }
   return (!scope||scope.actions.publish==='deny'?'用户已禁止发布。':'')+'不能执行未获准的对外操作、提交或无法核实的命令。'
 }
 // Each tool call crosses this guard, including a worker that was already
 // running when the user froze writes. This never grants new permissions.
-export function workToolDenial(control,link,exec){
+export function workToolDenial(control,link,exec,onPublish){
   if(!control?.work||(!exec.host&&!exec.parent?.host&&safeDuringHold.has(exec.name)))return
   const session=exec.agent?.session
   const instructions=control.room?.group?.instructions
@@ -518,7 +536,7 @@ export function workToolDenial(control,link,exec){
       const node=rules.length&&control.work.task(link.run)
       const block=instructions.block(rules,node)
       if(block)return block.message
-      const restricted=operationDenial(rules,exec,node)
+      const restricted=operationDenial(instructions,rules,exec,node,onPublish)
       if(restricted)return restricted
       if(!instructions.allowed(rules,link.agent)||rules.some(rule=>rule.readOnly||rule.scope==='read'))
         return '用户已限制执行成员或指定只读排查，不能写入、运行命令、转派或对外操作。'
@@ -540,7 +558,7 @@ export function workToolDenial(control,link,exec){
     // A leader must not perform a restricted member's work via a direct tool.
     if(instructions&&!['group_plan','group_review','group_mention','group_self_check','group_send','group_intent'].includes(exec.name)){
       const rules=instructions.list(session.id,key)
-      const restricted=operationDenial(rules,exec)
+      const restricted=operationDenial(instructions,rules,exec,undefined,onPublish)
       if(restricted)return restricted
       if(rules.some(rule=>rule.scope!=='solo'&&(rule.scope!=='approval'&&!rule.members.some(a=>a.id===link.agent)||
         rule.readOnly||rule.scope==='read'||rule.approval&&held?.mode!=='release')))
@@ -558,7 +576,9 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     if(!link)return
     const who=link.who
-    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||workToolDenial(health?.team?.group?.control,link,exec)||writers.begin(link,exec)
+    let issue
+    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||
+      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||writers.begin(link,exec)||issue?.()
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path

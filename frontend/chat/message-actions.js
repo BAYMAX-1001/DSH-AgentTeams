@@ -7,6 +7,9 @@ function NativeGroupActions({sid,messageId,mine}){
   }),[row,setRow]=useState(null),slot=useRef(null)
   const {data}=useRoom(group===sid?sid:null)
   useEffect(()=>{
+    // Existing team slots already subscribe to the session stream. Avoid
+    // asking for the same identity once for each prepended history row.
+    if(group===sid&&scope43(sid,streams.get(sid)?.view.data))return
     let live=true
     read(sid).then(identity=>{if(live&&identity?.kind==='team'&&identity.canPost)enable(sid)}).catch(()=>{})
     return ()=>{live=false}
@@ -19,6 +22,10 @@ function NativeGroupActions({sid,messageId,mine}){
     setRow(container)
     // An action slot may mount before the host has committed the turn.
     const st=streamFor(sid)
+    // A historical slot isn't a new send. Keep normal polling, but don't
+    // re-fetch the complete session just because loadThrough mounted it.
+    const snapshot=st.view.data
+    if(snapshot===data&&item&&scope43(sid,snapshot)&&st.display43?.jump?.pending)return
     if(mine)st.warm=Date.now()+30000
     else if(st.warm>Date.now())st.warm=Math.min(st.warm,Date.now()+5000)
     // At most one pending refresh per session even when a page inserts

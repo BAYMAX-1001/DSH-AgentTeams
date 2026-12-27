@@ -81,6 +81,21 @@ function progressIndex(data,mode){
   cache.views.set(mode,result)
   return result
 }
+// The policy version consists of team.session.workspace revisions. A
+// poll may be between two quick writes and resolve after the newest ack.
+// Only the local revision of the same binding is comparable.
+function progressPolicy142(confirmed,base,data){
+  if(!confirmed||!base||confirmed.sessionId!==data.sessionId||confirmed.team!==data.team||
+    confirmed.bindingId!==data.bindingId)return base
+  const {policy,before}=confirmed
+  if(base.version===policy.version)return base
+  const parse=v=>/^(\d+)\.(\d+)\.(\d+)$/.exec(v)
+  const previous=parse(base.version),next=parse(policy.version)
+  if(previous&&next)return previous[1]===next[1]&&previous[3]===next[3]&&
+    Number(previous[2])<Number(next[2])?policy:base
+  return before.has(base.version)?policy:base
+}
+
 function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFlow,overviewOnly=false}){
   const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
   const [saved,onSaved]=useState(null)
@@ -102,15 +117,16 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
   const target=useRef(null)
   const [confirmed,applyPolicy]=useState(null)
   const base=data.dispatchPolicy
-  const policy=confirmed?.before.has(base?.version)?confirmed.policy:base
-  const applied=next=>applyPolicy({before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next})
+  const policy=progressPolicy142(confirmed,base,data)
+  const applied=next=>applyPolicy({sessionId:sid,bindingId:data.bindingId,team:data.team,
+    before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next})
   useEffect(()=>{
-    if(!confirmed)return
-    if(policy===base){applyPolicy(null);return}
-    // Coalesce rapid changes and reconcile other panels with the room stream.
+    if(!confirmed||policy===base)return
+    // Coalesce rapid changes. Never clear a newer confirmation from an
+    // effect scheduled for an older snapshot of this same conversation.
     const timer=setTimeout(()=>refresh(sid,true),450)
     return ()=>clearTimeout(timer)
-  },[confirmed,sid,base?.version])
+  },[confirmed,sid,base?.version,policy===base])
   const byQuestion=policy?.progress==='qa'
   const byPlan=policy?.progress==='plan'
   const {projects,people,messages,requests,chains,active,past,outcome}=progressIndex(data,overviewOnly?'overview':policy?.progress)
@@ -240,6 +256,8 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     const stepsDone=passed+' / '+states.length
     const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
       plan.focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===plan.focus.phase)?['变更待确认','approval']:
+      plan.progress?.blocked&&!plan.tasks.some(t=>t.status==='approval')&&!plan.draft.length?
+        [plan.progress.owner==='member'?'成员核对中':'负责人待核对','waiting']:
       plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
       plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
       plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:

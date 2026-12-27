@@ -49,7 +49,10 @@ export function pendingActivity(data){
     }
     if(card.follow.length)kinds.add('attention')
   }
+  const checks=data.workflows?.filter(w=>w.progress?.blocked&&!w.held&&w.focus?.notice!=='已归档'&&
+    !w.focus?.ready).map(w=>w.id)
   return {pending:pending.length+additional,...decision&&{decision:true},...choices.length&&{requirements:choices.length},
+    ...checks?.length&&{checks},
     kind:kinds.size===1?[...kinds][0]:'attention'}
 }
 
@@ -61,7 +64,9 @@ const revisionSQL=`SELECT
      LEFT JOIN group_controls c ON c.run=s.run LEFT JOIN group_dispatches d ON d.run=s.run
      LEFT JOIN group_leader_reviews v ON v.run=s.run
      WHERE s.session=?1 AND s.team=?2) runs,
-  (SELECT json_group_array(json_array(w.id,w.state,w.version,f.revision))
+  (SELECT json_group_array(json_array(w.id,w.state,w.version,f.revision,
+     (SELECT max(seq) FROM group_stage_changes WHERE workflow=w.id),
+     (SELECT count(*) FROM group_change_reviews WHERE workflow=w.id AND state='kept')))
      FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
      WHERE w.session=?1 AND w.binding=?3 AND w.team=?2) plans,
   (SELECT json_group_array(q.rowid) FROM group_step_questions q
@@ -134,7 +139,7 @@ ORDER BY a.seq DESC`
 
 // Read phase IDs and execution flags only. In particular, a finished run
 // is not a finished plan while the user still owns a phase gate.
-const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
+const plans=`SELECT w.id,w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
   json_array_length(w.tasks)-(SELECT count(*) FROM group_workflow_runs wr WHERE wr.workflow=w.id AND wr.current=1) remaining,
   f.phase,f.following,f.accepted IS NOT NULL accepted,f.notice='已归档' archived,
   EXISTS(SELECT 1 FROM group_step_returns r WHERE r.workflow=w.id) returningStep,
@@ -193,6 +198,10 @@ export function summarizeActivity(rows,workflows,leader,inbox){
   for(const w of workflows){
     if(w.draft)add('多步计划','approval',w.draft+' 步待确认')
     if(w.mode==='halt'){add('多步计划','stopped','已停止');continue}
+    if(inbox?.checks?.includes(w.id)&&w.mode!=='hold'&&(!w.phase||w.following)){
+      add('负责人','waiting','等待核对变更交付')
+      if(w.phase)continue
+    }
     if(w.phase&&!w.archived&&!w.draft){
       const nodes=JSON.parse(w.stages),ids=[...new Set(nodes.map(n=>n[0]))]
       const stage=nodes.filter(n=>n[0]===w.phase)
@@ -223,7 +232,10 @@ export function summarizeActivity(rows,workflows,leader,inbox){
     if(w.mode==='hold')add('多步计划','paused','已暂停后续步骤')
     else if(w.remaining>0&&!rows.some(r=>r.anchor===w.anchor&&!r.live&&r.status!=='done'))
       add('多步计划','waiting',w.remaining+' 步等待执行')
+    else if(w.remaining===0&&!active.has(w.anchor)&&!inbox?.checks?.includes(w.id)&&
+      !rows.some(r=>r.anchor===w.anchor&&r.status!=='done'))add('多步计划','waiting','等待核对交付')
   }
+  if(inbox?.checks?.some(id=>!workflows.some(w=>w.id===id)))add('负责人','waiting','等待核对变更交付')
   if(!items.length&&!inbox?.pending)return
   items.sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state))
   const first=items[0]

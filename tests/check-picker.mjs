@@ -740,7 +740,8 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
                 await until(baseline+"?.innerText.includes('同文重复委派')")
                 const table=baseline+".querySelector('[aria-label=同类任务按实际参与成员对比]')"
                 await until(table+"?.clientWidth>0")
-                assert.equal(await read(table+".querySelectorAll('tbody tr').length"),7)
+                assert.equal(await read(table+".querySelectorAll('tbody tr').length"),8)
+                assert.ok(await read(table+".innerText.includes('关联补充与追问')"))
                 assert.ok(await read(baseline+".innerText.includes('可比样本不足')"))
                 assert.ok(!await read(baseline+".innerText.includes('可比路径中最高')"))
                 await snapshot('baseline134',baseline)

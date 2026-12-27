@@ -74,6 +74,8 @@ function planned(workflow,members){
   }
   if(focus?.ready&&focus.notice!=='已归档')items.push({id:workflow.id+':confirm',title:short(focus.stage)+'验收',
     ...waiting(focus.accepted?'已确认本阶段，等待明确推进':'请核对并确认本阶段交付')})
+  if(workflow.progress?.blocked)items.push({id:workflow.id+':change',title:'复核最新变更',owner:'负责人',
+    ...review(workflow.progress.message)})
   return checklist(items)
 }
 

@@ -1,4 +1,5 @@
 import {reportedLines} from './summary-tables.js'
+import {identifierFacts,identifierMismatch} from './summary-identifiers.js'
 import {measuredPoints,optionalPoint} from './summary-requirements.js'
 import {causeQuestion,disagreement,fileFailure,findingMismatch,findings,observations,tentative,unconfirmed,independentJudgment,independentMarker,unanimous} from './summary-findings.js'
 
@@ -30,7 +31,8 @@ const qualifier=s=>(s.replace(versionPattern,'').replace(number,'').match(scope)
 const area=s=>single([...new Set(s.match(region)||[])])
 // Keep the target of a result distinct from the work item itself.
 // A finding on the API cannot prove browser coverage or a production run.
-const environment=s=>single([...new Set(s.match(/生产环境|测试环境|预发(?:布)?环境|开发环境|本地|线上/gu)||[])])
+const environment=s=>single([...new Set((s.match(/预生产环境|生产环境|正式环境|测试环境|预发(?:布)?环境|开发环境|本地|线上(?:环境)?|生产(?=验证|测试|未|已|尚未|暂未|通过)/gu)||[])
+  .map(v=>/^(?:线上|正式|生产)/u.test(v)?'生产环境':v.startsWith('预')?'预发环境':v))])
 const suite=s=>single([...new Set(s.match(/Chrome|Edge|Firefox|Safari|普通账号|管理员|浏览器|接口|单元|集成|端到端|单测/gu)||[])])
 const subject=s=>{
   const labels=[...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单|发票|退货|售后|物流|采购|合同|包裹|工单|产品[A-Z甲乙丙丁]|渠道[A-Z甲乙丙丁]|[A-Z甲乙丙丁](?:组|店|渠道|产品|仓库|仓)/gu)||[])]
@@ -97,7 +99,7 @@ const noLoss=/(?:没有|不存在|未发现|无|零)(?:任何|订单)?(?:漏单|
 const allPassed=/(?:全(?:部)?|均|都|一致|所有).{0,10}(?:通过|成功|正常)|(?:通过率|成功率)\s*[:为]?\s*100%/
 const passed=/(?:通过|成功)(?:$|[了:|\s\d一二三四五六七八九十])|结果正常|全绿|\bpassed\b/i
 const discussion=/(?:只|仅|单纯)?(?:需|要|用)?(?:收集|整理|汇总|列出|呈现).{0,16}(?:观点|意见|看法|分歧)/
-const outcomeRequest=s=>tests.test(s)&&!/原因|根因|建议|方案|原理|怎么|如何|为何|为什么|方法|耗时|数量|总数|覆盖率/.test(s)
+const outcomeRequest=s=>tests.test(s)&&!/原因|根因|建议|方案|原理|怎么|如何|为何|为什么|方法|耗时|数量|总数|覆盖率/.test(s.replace(/(?:结果|情况|进度)(?:如何|怎么样)/gu,''))
 function needsExecution(s){
   if(/不要|无需|不必|不用|不要求|先别|仅需|如何|怎么|为什么|能否|是否需要|例如|假设|如果|建议|方案|原因|原理|方法|[?吗]/.test(s))return false
   if(/分析|整理|说明|解释|概述|统计|列出|总结|汇总|介绍|写一篇/.test(s)&&!/必须|确保|务必|执行|实际运行/.test(s))return false
@@ -179,7 +181,7 @@ function scoreOf(clause){
 }
 
 function measures(text,title='',target='',recordVersion=false){
-  const facts=[]
+  const facts=identifierFacts(text,s=>({version:single(versions(s))||target,range:qualifier(s),area:area(s),env:environment(s),suite:suite(s)}))
   const diagnostic=causeQuestion.test(title)
   const parts=[...clauses(text,diagnostic)]
   const joined=parts.map(p=>p.clause).join('。')
@@ -201,6 +203,8 @@ function measures(text,title='',target='',recordVersion=false){
     const range=qualifier(score?.prefix??clause)||(follow&&context?.range)||qualifier(title)
     const common={range,version,area:area(clause)||(follow&&context?.area)||area(title),
       subject:subject(clause)||(follow&&context?.subject)||subject(title)}
+    if(allPassed.test(clause)&&!subject(clause)&&/均|都|全部|所有/u.test(clause)&&
+      /(?:环境|账号|管理员|Chrome|Edge|Firefox|Safari)/u.test(clause))common.subject=''
     const env=environment(clause)||(follow&&context?.env)||environment(title)
     const suiteName=inTests&&(suite(clause)||(follow&&context?.suite)||suite(title))
     if(env)common.env=env
@@ -233,6 +237,10 @@ function measures(text,title='',target='',recordVersion=false){
     }
   }
   return facts
+}
+
+export function diagnosisClaim(text){
+  return measures(text,'原因').some(f=>f.type==='cause'||f.type==='status'&&['复现','原因'].includes(f.topic))
 }
 
 export function receiptMeasures(results,request=''){
@@ -389,20 +397,29 @@ export function inquiryAnswered(inquiry,results,request,body){
   const evidence=receiptMeasures(results,request)
   const relevant=m=>inquiry==='elapsed'?m.metric==='耗时'&&!!durations[m.unit]:
     inquiry==='statistics'?statistic(m):
-    inquiry==='diagnostic'?m.type==='cause'||m.type==='status'&&['复现','原因'].includes(m.topic)&&m.direction===-1:
+    inquiry==='identifier'?m.kind==='identifier'&&m.role!=='预期值':
+    inquiry==='diagnostic'?m.type==='cause'||m.type==='status'&&['复现','原因'].includes(m.topic):
     inquiry==='repair'?m.type==='status'&&m.topic==='修复'&&m.direction===-1:
     m.kind==='outcome'&&m.metric!=='缺失'&&m.state!=='已执行'&&m.state!=='弃权'
-  const requested={suite:suite(request),env:environment(request),version:single(measureVersions(request)),subject:subject(request)}
+  // The cause can legitimately name a different component from the
+  // symptom. Still match that component between the reply and its source.
+  const requested={suite:suite(request),env:environment(request),version:single(measureVersions(request)),
+    subject:inquiry==='diagnostic'?'':subject(request)}
   const reports=evidence.filter(m=>relevant(m)&&(!requested.suite||m.suite===requested.suite)&&
     (!requested.env||m.env===requested.env)&&(!requested.version||m.version===requested.version)&&
     (!requested.subject||!m.subject||m.subject===requested.subject))
   if(!reports.length||measurementMismatch(evidence,body,request))return false
-  const claims=measures(body,request,single([...new Set(reports.map(m=>m.version))])).filter(relevant)
+  const summary=measures(body,request,single([...new Set(reports.map(m=>m.version))]))
+  if(summary.some(m=>m.kind==='identifier')&&!evidence.some(m=>m.kind==='identifier'))return false
+  const claims=summary.filter(relevant)
+  if(inquiry==='identifier')return claims.length>0&&!identifierMismatch(reports,claims,{sources:new Set()})
   if(inquiry==='diagnostic'){
+    const scoped=(f,c)=>sameRange(f,c)&&f.env===c.env&&f.suite===c.suite
+    if(claims.some(c=>c.topic==='复现'&&c.direction===1&&!reports.some(f=>f.topic==='复现'&&f.direction===1&&scoped(f,c))))return false
     const proposed=claims.filter(m=>m.type==='cause')
-    if(!proposed.length)return claims.some(c=>reports.some(f=>sameRange(f,c)&&
-      (f.topic===c.topic||c.topic==='原因'&&f.direction===0)))
-    return proposed.every(c=>reports.some(f=>sameRange(f,c)&&f.topic===c.topic&&
+    if(!proposed.length)return claims.some(c=>c.direction===-1&&reports.some(f=>scoped(f,c)&&
+      (f.topic===c.topic&&f.direction===c.direction||c.topic==='原因'&&f.direction===0)))
+    return proposed.every(c=>reports.some(f=>scoped(f,c)&&f.topic===c.topic&&
       (f.direction===c.direction||c.direction===0&&f.direction===1)))
   }
   if(inquiry==='statistics'){
@@ -431,6 +448,8 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
     return discrepancy(file[0])
   const target=single(measureVersions(title))||facts[0].target||single([...new Set(facts.map(m=>m.version))])
   const claims=measures(body,title,target)
+  const identifier=identifierMismatch(facts,claims,trace)
+  if(identifier)return identifier
   const finding=findingMismatch(facts,claims,body,sameRange,trace)
   if(finding)return finding
   const counts=count.test(title)||/统计/u.test(title),consensus=unanimous(body)
@@ -472,6 +491,10 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
   const disclosed=f=>claims.some(c=>sameRange(c,f)&&(c.state===f.state||f.state==='未全部通过'&&blocker(c)))
   for(const m of claims.filter(c=>c.kind==='outcome')){
     const matching=outcomes.filter(f=>sameRange(f,m))
+    if(m.env&&matching.length&&!matching.some(f=>f.env===m.env)&&success(m))
+      return {...discrepancy(matching[0]),metric:m.env+'未核实'}
+    for(const f of matching)if(f.env===m.env&&f.suite===m.suite&&(m.state===f.state||success(f)&&success(m)))
+      trace.sources.add(f.source)
     if((m.env||m.suite)&&success(m)&&!matching.length){
       const other=outcomes.find(f=>sameRange({...f,suite:'',env:''},m)&&(f.env||f.suite))
       if(other)return discrepancy(other)
@@ -495,7 +518,7 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
   // Omission is local to the requested outcome. Explanations, other
   // numbered points and requests for independent opinions need no consensus.
   if(numeric||!outcomeRequest(title)||views)return numeric
-  const point={version:target,range:qualifier(title),subject:subject(title),area:area(title)}
+  const point={version:target,range:qualifier(title),subject:subject(title),area:area(title),env:environment(title),suite:suite(title)}
   const omitted=outcomes.find(f=>blocker(f)&&sameRange(f,point)&&!disclosed(f))
   if(omitted)return discrepancy(omitted)
 }

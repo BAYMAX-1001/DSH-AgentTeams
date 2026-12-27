@@ -191,3 +191,12 @@ for(const manual of [false,true])test((manual?'panel':'conversation')+' plans pr
   assert.doesNotMatch(text(after),/订单编号使用文本/)
   assert.ok(!all(after).some(n=>n.type==='files'&&n.props.owner===item.key))
 })
+test('140 signed delivery with unresolved conditions never says step complete, and evidence is reply-bound',()=>{
+  const {data,w}=fixture()
+  w.progress={blocked:true,owner:'leader',message:'等待负责人核对',issues:[{run:'run-1'}],
+    reports:[{run:'run-1',id:'4.1',replySeq:1,state:'未验证',text:'校验导出',proof:'缺少样本'},
+      {run:'run-1',id:'3.1',replySeq:3,state:'通过',text:'旧交付内容',proof:'以前的依据'}]}
+  const feed=render(data).feed()
+  assert.match(text(feed),/交付待核对.*校验导出.*等待负责人核对/)
+  assert.doesNotMatch(text(feed),/旧交付内容|以前的依据|计划已完成/)
+})

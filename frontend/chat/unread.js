@@ -30,11 +30,13 @@ function signals62(index,data){
     if(!w.id||index.messages.get(w.anchor)?.deleted||w.focus?.notice==='已归档')continue
     const issue=w.tasks.find(t=>!t.supersededBy&&t.status==='approval')||w.tasks.find(t=>!t.supersededBy&&
       (['failed','blocked','interrupted','rejected'].includes(t.status)||t.quality&&t.quality.status!=='passed'))
-    const stage=!issue&&!w.basis?.error&&!w.draft.length&&w.anchor?.startsWith('u:')&&completedStages101(index,w)[0]
+    const blocked=w.progress?.blocked&&!w.held&&!w.draft.length
+    const stage=!issue&&!blocked&&!w.basis?.error&&!w.draft.length&&w.anchor?.startsWith('u:')&&completedStages101(index,w)[0]
     const label=issue?.status==='approval'?'计划待审批':issue||w.basis?.error?'计划需处理':
-      w.draft.length?'计划待确认':stage?'第 '+stage.number+' 步已交付':w.state==='done'&&!w.focus?'计划已完成':''
-    if(label)signals.set('plan:'+w.id,{id:stage?.key||[w.id,w.version,issue?.run,label].join('|'),plan:w,label,issue,
-      stage,attention:!stage&&(w.state!=='done'||!!w.draft.length||!!issue)})
+      w.draft.length?'计划待确认':blocked?'交付待核对':stage?'第 '+stage.number+' 步已交付':w.state==='done'&&!w.focus?'计划已完成':''
+    if(label)signals.set('plan:'+w.id,{id:stage?.key||[w.id,w.version,issue?.run,label,
+      ...(blocked?[w.progress.issues.length,w.progress.issues[0]?.id,w.progress.issues[0]?.run,w.progress.issues[0]?.state]:[])].join('|'),plan:w,label,issue,
+      stage,attention:!blocked&&!stage&&(w.state!=='done'||!!w.draft.length||!!issue)})
   }
   return signals
 }

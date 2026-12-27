@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+import {teamRounds37,roundExcerpt37} from '../frontend/chat/round-index.mjs'
+import {sampleUi115,timings115} from '../frontend/manager/timings.mjs'
+
+const source=['chat/reading','workflow/message-links','chat/receipts','chat/jump','chat/message-visibility','chat/rows']
+  .map(name=>readFileSync(new URL('../frontend/'+name+'.js',import.meta.url),'utf8')).join('\n')
+const sid='room',noop=()=>{}
+const h=(type,props,...children)=>({type,props,children})
+const flat=el=>el?.type?[el,...el.children.flat(Infinity).flatMap(flat)]:[]
+
+// Advance the DSH cursor, the DOM commit and the next frame separately.
+function history(count=3){
+  const data={sessionId:sid,team:'team',bindingId:'binding',kind:'team',canPost:true,members:[],projects:[],
+    group:Array.from({length:count},(_,i)=>({key:'u:'+i,mine:true,hostSeq:i*10,text:'历史消息 '+i}))}
+  const stream={view:{data}},reads=[],scrolled=[],frames=[],timers=new Map(),rows=[],samples=[]
+  let start=10000,mutate,now=0,serial=0,scans=0,measured=0
+  const binding={sessionId:sid,eventSource:{getSnapshot:()=>({entries:[{event:{seq:start}}]})},session:{
+    getSnapshot:()=>({openState:'open',hasMore:true,loadingOlder:reads.some(r=>!r.done)}),
+    loadThrough:seq=>{
+      const read={...Promise.withResolvers(),seq}
+      reads.push(read)
+      return read.promise
+    }
+  }}
+  const host={isConnected:true,dataset:{conversationSession:sid},scrollTop:150,scrollHeight:650,clientHeight:400,
+    querySelector:()=>null,querySelectorAll:sel=>{scans++;return sel==='[data-group-message]'?rows.map(r=>r.slot):rows},
+    getBoundingClientRect:()=>({top:0,left:0,width:400,height:400,bottom:400}),
+    ownerDocument:{defaultView:{getComputedStyle:()=>({overflowY:'auto'})},elementsFromPoint:()=>rows.slice(-1)}}
+  function row(id,hidden=false){
+    const attrs=new Set()
+    const r={dataset:{chatFlowKind:'user',chatTurn:String(id)},closest:sel=>sel==='[data-chat-flow-kind]'?r:host,
+      setAttribute:k=>attrs.add(k),removeAttribute:k=>attrs.delete(k),attrs,
+      querySelector:sel=>sel.includes('.at18-native')?r.slot:null,querySelectorAll:()=>[r.slot]}
+    r.slot={dataset:{groupMessage:'u:'+id},classList:{contains:()=>false},closest:()=>host,
+      getBoundingClientRect:()=>{measured++;return {top:20,bottom:40,height:!hidden&&!attrs.has('data-at43c-skip')?20:0}},
+      scrollIntoView:()=>{now+=2;scrolled.push(r.slot.dataset.groupMessage)},setAttribute:noop,removeAttribute:noop}
+    rows.push(r)
+    return r
+  }
+  const ui=runInNewContext(source+';({display43,filter43,jump43,GroupRows,watchFilter43,findMessage75})',{
+    teamRounds37,roundExcerpt37,ctx:{sessions:{binding:()=>binding}},streams:new Map([[sid,stream]]),
+    latest:()=>stream.view.data,right:null,fire:noop,performance:{now:()=>now},
+    timer115:()=>sample=>samples.push(sample),requestAnimationFrame:fn=>frames.push(fn),cancelAnimationFrame:noop,
+    setTimeout:(fn,ms)=>{timers.set(++serial,{ms,fn});return serial},clearTimeout:id=>timers.delete(id),
+    MutationObserver:class{constructor(fn){mutate=()=>fn([{type:'attributes'}])}observe(){}disconnect(){mutate=null}},
+    parts:{},useEffect:noop,onLayout:noop,useSeats:()=>({}),useState:x=>[x,noop],h,React:{Fragment:'fragment'},
+    btn:(text,onClick,className)=>h('button',{onClick,className},text),span:(className,text)=>h('span',{className},text),
+    stepReminder:noop,standaloneStages101:noop,LateResults58:'late',LeaderRows55:'leader',runIssue86:noop
+  })
+  const view=()=>ui.display43(sid,stream.view.data)
+  const frame=()=>{now+=16;for(const fn of frames.splice(0))fn()}
+  const choose=id=>{
+    const d=stream.view.data
+    view().flowHost=host
+    ui.filter43(sid,d,'u:'+id)
+    const stop=ui.jump43(host,sid,d,view().jump)
+    frame()
+    return stop
+  }
+  const complete=async i=>{
+    const read=reads[i]
+    now+=650;start=read.seq;read.done=true;read.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
+    frame();frame()
+  }
+  return {ui,data,host,binding,stream,view,row,choose,complete,timers,scrolled,samples,
+    loads:()=>reads.map(r=>r.seq),counts:()=>({scans,measured}),commit:()=>mutate(),render:()=>flat(ui.GroupRows({sid,data,root:{}}))}
+}
+
+test('142 identical and covered requests share one host read and only the latest selection scrolls',async()=>{
+  const f=history()
+  f.view().folds.set('u:0',true)
+  f.choose(0)()
+  f.choose(0)()
+  f.choose(1)
+  assert.deepEqual(f.loads(),[0])
+  assert.equal(f.view().folds.get('u:0'),true)
+  assert.equal(f.view().only,null)
+  f.row(0);f.row(1)
+  await f.complete(0)
+  assert.deepEqual(f.scrolled,['u:1'])
+  assert.equal(f.view().only,'u:1')
+  assert.equal(f.samples.length,1)
+  assert.ok(f.samples[0].paged&&f.samples[0].loadMs===650&&f.samples[0].restoreMs===18)
+})
+
+test('142 a deeper superseding request waits for the shared page and asks only for the final cursor',async()=>{
+  const f=history()
+  f.choose(2);f.choose(0);f.choose(1)
+  assert.deepEqual(f.loads(),[20])
+  f.row(2)
+  await f.complete(0)
+  assert.deepEqual(f.loads(),[20,10])
+  assert.deepEqual(f.scrolled,[])
+  f.row(1)
+  await f.complete(1)
+  assert.deepEqual(f.scrolled,['u:1'])
+  assert.equal(f.samples.length,1)
+})
+
+test('142 replacing the binding isolates the new read from late results',async()=>{
+  const f=history()
+  f.choose(1)
+  f.stream.view.data={...f.data,bindingId:'other'}
+  // A new binding can report an idle host before the old promise settles.
+  f.binding.session.getSnapshot=()=>({openState:'open',hasMore:true})
+  f.choose(2)
+  assert.deepEqual(f.loads(),[10,20])
+  f.row(1);f.row(2)
+  await f.complete(0)
+  assert.deepEqual(f.scrolled,[])
+  await f.complete(1)
+  assert.deepEqual(f.scrolled,['u:2'])
+  assert.equal(f.samples.length,1)
+})
+
+test('142 a late load from a replaced DSH session handle cannot filter or focus',async()=>{
+  const f=history()
+  f.choose(1)
+  f.binding.session={...f.binding.session}
+  f.row(1)
+  await f.complete(0)
+  assert.equal(f.view().only,null)
+  assert.deepEqual(f.scrolled,[])
+  assert.deepEqual(f.samples,[])
+})
+
+test('142 slow mounts show saved excerpts after 300ms, cancellation restores the filter and fold',()=>{
+  const f=history()
+  f.binding.session.getSnapshot=()=>({openState:'open',hasMore:false})
+  f.view().only='u:1';f.view().folds.set('u:0',true)
+  f.choose(0)
+  assert.equal(f.view().flowPreview,null)
+  const status=[...f.timers.values()].find(t=>t.ms===300)
+  assert.ok(status)
+  status.fn()
+  const dom=f.render()
+  assert.ok(dom.some(el=>el.type==='span'&&el.children[0]?.includes('历史消息 0')))
+  dom.find(el=>el.type==='button'&&el.children[0]==='取消定位').props.onClick()
+  assert.equal(f.view().only,'u:1')
+  assert.equal(f.view().folds.get('u:0'),true)
+  f.row(0)
+  for(const {fn} of f.timers.values())fn()
+  assert.deepEqual(f.scrolled,[])
+  assert.deepEqual(f.samples,[])
+})
+
+test('142 key index and filter ownership survive 30 warm selections and refresh for recycled rows',()=>{
+  const f=history(1001)
+  f.row(0,true)
+  const first=f.row(0)
+  for(let i=1;i<1000;i++)f.row(i)
+  const stop=f.ui.watchFilter43(f.host,sid,f.data,null,null)
+  for(let i=0;i<30;i++){
+    stop.update(f.data,null,null)
+    f.choose(i)()
+    stop.update(f.data,'u:'+i,null)
+    assert.equal(first.attrs.has('data-at43c-skip'),i!==0)
+  }
+  assert.equal(f.scrolled.length,30)
+  assert.deepEqual(f.loads(),[])
+  assert.equal(f.counts().scans,2)
+  assert.ok(f.counts().measured<150)
+  first.slot.dataset.groupMessage='u:1000'
+  f.commit()
+  stop.update(f.data,'u:1000',null)
+  assert.equal(f.ui.findMessage75(f.host,'u:1000'),first.slot)
+  assert.equal(f.ui.findMessage75(f.host,'u:0'),undefined)
+  stop()
+})
+
+test('142 phases keep cold and warm quantiles separate and omit invalid or failed splits',()=>{
+  const scope={session:'one',team:'two',bindingId:'three'}
+  sampleUi115(scope,'jump',1260,{paged:true,loadMs:900,restoreMs:160,key:'private'})
+  sampleUi115(scope,'jump',100,{paged:true,loadMs:90,restoreMs:70})
+  sampleUi115(scope,'jump',500,{paged:true,loadMs:40,restoreMs:200,fallback:true})
+  sampleUi115(scope,'jump',60,{restoreMs:34})
+  const {jump}=timings115(scope)
+  assert.equal(jump.history.lookup.n,1)
+  assert.equal(jump.history.lookup.median,200)
+  assert.equal(jump.history.restore.p95,160)
+  assert.equal(jump.history.loading.n,2)
+  assert.equal(jump.history.fallbacks,1)
+  assert.equal(jump.warm.lookup.p95,26)
+  assert.equal(jump.warm.restore.p95,34)
+  assert.doesNotMatch(JSON.stringify(jump),/private/)
+})

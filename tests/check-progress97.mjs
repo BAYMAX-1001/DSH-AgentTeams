@@ -74,6 +74,40 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await click(pick('.at19-history'))
   await set('plan')
   assert.equal((await data()).dispatchPolicy.stepwise,false)
+  if(process.argv.includes('--change139')){
+    const {finishParallel65}=await import('./mock.mjs')
+    const draft=await act('draft',{goal:'实现订单导出',tasks:[
+      {id:'A',phase:'A',phaseTitle:'核对字段',member:target,task:'核对订单号和订单导出字段 CHECK135',after:[]},
+      {id:'B',phase:'B',phaseTitle:'开发',member:target,task:'实现订单导出功能',after:['A']}
+    ]})
+    await act('confirm',{id:draft.id,version:draft.version,confirmed:true})
+    try{
+      const updates=['本次导出只能导出最近90天的订单。','将订单导出时间范围从90天改成30天，同时加一列支付渠道，只有管理员能看，普通用户隐藏。','撤销刚才第二条。']
+      const receipt="document.querySelectorAll('.at135-receipt')"
+      for(const [i,text] of updates.entries()){
+        await api('sessionPost',{...scope,target:lead,text,requestId:'revision-'+i})
+        await until(receipt+'.length==='+String(i+1))
+      }
+      const plan=(await data()).workflows.find(w=>w.id===draft.id)
+      assert.deepEqual(plan.requirements.current.flatMap(c=>c.items.map(i=>i.id)),['R1'])
+      assert.match(await read(receipt+'[0].innerText'),/已更新/)
+      assert.match(await read(receipt+'[2].innerText'),/撤销/)
+      await click(receipt+"[2].querySelector('button')")
+      const history=pick('[data-requirement-history]')
+      await until(history+'?.clientWidth>0')
+      if(!await read(history+'.open'))await click(history+".querySelector('summary')")
+      const live=pick('[data-current-conditions="1"]')
+      await until(live+'?.clientHeight>0')
+      const value=await read(live+'.innerText')
+      assert.match(value,/30天/)
+      assert.doesNotMatch(value,/90天|支付渠道/)
+      assert.ok(await read(live+".textContent.includes('原话')"))
+      await read(live+".scrollIntoView({block:'center'})")
+      await shot('current139')
+      console.log('Three original receipts preserved. Current requirement retains 30 days only, permission column withdrawn.')
+    }finally{finishParallel65()}
+    return
+  }
   if(process.argv.includes('--change135')){
     const {finishParallel65}=await import('./mock.mjs')
     const draft=await act('draft',{goal:'实现订单导出',tasks:[
@@ -99,9 +133,16 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       await until(pick('.at19-chain')+'?.clientWidth>0')
       console.log('Main conversation shows one two-item change receipt and a separate scoped operation notice')
     }finally{finishParallel65()}
-    for(let i=0;i<80&&(await plan()).state!=='done';i++)await wait(150)
+    for(let i=0;i<100;i++){
+      const w=await plan()
+      if(w.progress?.blocked&&w.tasks.some(t=>t.id==='B'&&t.status==='done'))break
+      await wait(150)
+    }
     const done=await plan()
-    assert.equal(done.state,'done',JSON.stringify(done.tasks.map(t=>[t.status,t.reason])))
+    assert.equal(done.state,'active',JSON.stringify(done.tasks.map(t=>[t.status,t.reason])))
+    assert.equal(done.progress.blocked,true,JSON.stringify(done.progress))
+    assert.ok(done.progress.issues.some(i=>i.node==='B'&&i.state==='未验证'))
+    await until("!!document.querySelector('[data-progress-owner]')")
     assert.equal(done.requirements.changeImpact.find(t=>t.id==='B')?.state,'included')
     const checks="document.querySelector('.at101-standalone [data-stage-result=B] .at138-checks')"
     await until(checks+"?.innerText.includes('通过 · 订单号改叫交易号')")

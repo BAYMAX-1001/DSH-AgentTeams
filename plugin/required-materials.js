@@ -20,6 +20,32 @@ const identity=({kind,key,index})=>JSON.stringify([kind,key,index])
 const stemOf=title=>title.replace(/\.(?:md|txt|pdf|csv|xlsx?|docx?|pptx?|json|png|jpe?g)$/iu,'')
 const edition=/[-_]?v\d+(?:\.\d+)*$/iu
 
+// “只给甲” narrows this source, “甲只读” revises that reader's earlier
+// instructions. A removed source still needs to be reserved from recall.
+function assignReaders(pin,hits,revisions){
+  const exclusive=hits.filter(x=>x.exclusive)
+  const requested=exclusive.length?exclusive:hits.filter(x=>!x.suppress)
+  if(!requested.length){pin.suppress=true;return}
+  const limits=new Set(exclusive.map(x=>JSON.stringify(x.owners?.toSorted())))
+  if(hits.some(x=>x.unknown)||limits.size>1)pin.unknown=true
+  const excluded=new Set(hits.filter(x=>x.suppress).flatMap(x=>x.owners||[]))
+  const owners=new Set()
+  for(const row of requested)for(const id of row.owners||[])
+    if(!excluded.has(id)&&(revisions.get(id)??-1)<=row.index)owners.add(id)
+  if(owners.size)pin.owners=[...owners]
+  else if(!pin.unknown&&requested.every(x=>x.owners))pin.suppress=true
+  const counts=requested.filter(x=>x.count)
+  if(counts.length){
+    pin.count=counts[0].count
+    if(counts.some(x=>x.count!==pin.count))pin.unknown=true
+    // The actual members of a numeric audience are known only at dispatch.
+    for(const [id,index] of revisions)if(index>counts.at(-1).index&&!owners.has(id))excluded.add(id)
+  }
+  if(excluded.size&&(!pin.owners||pin.count))pin.excluded=[...excluded]
+  if(requested.some(x=>x.byDuty))pin.byDuty=true
+  pin.topics=topics(requested.map(x=>x.scope).join(' '))
+}
+
 // Select exact user-named originals, never search hits, similar titles or
 // a worker's own instructions. Persist IDs and fingerprints, not excerpts.
 function identify(group,r,text,message){
@@ -88,27 +114,29 @@ function identify(group,r,text,message){
   // A named document outside the tracked catalogue may be a workspace file.
   // Report the gap without claiming it was read or blocking unrelated work.
   for(const token of titles)if(!candidates.has(token)){
-    const hits=phrases.filter(x=>x.titles.has(token)&&!x.suppress&&/读|看|查阅|比对|比较|对照|对比/u.test(x.scope))
+    const hits=phrases.filter(x=>x.titles.has(token)&&!x.suppress&&(x.exclusive||/读|看|查阅|比对|比较|对照|对比|为准/u.test(x.scope)))
     if(hits.length)candidates.set(token,{hits,sources:[],pin:{kind:'unverified',title:fingerprint(token),length:token.length}})
   }
   const tokens=[...candidates.keys()]
-  const pins=[]
+  // Only a recognized title can supersede a requirement. A change of
+  // edition leaves unrelated supplements and other people's copies intact.
+  const changes=[]
   for(const token of tokens){
-    const {hits,pin,sources}=candidates.get(token)
-    const exact=hits.filter(({text,titles})=>titles.has(token)||!tokens.some(other=>other!==token&&other.includes(token)&&!text.replaceAll(other,'').includes(token)))
-    if(!exact.length)continue
-    const requested=exact.filter(x=>!x.suppress)
-    if(!requested.length)pin.suppress=true
-    const owners=[...new Set(requested.flatMap(x=>x.owners||[]))]
-    if(owners.length)pin.owners=owners
-    const counts=[...new Set(requested.map(x=>x.count).filter(Boolean))]
-    if(counts.length===1)pin.count=counts[0]
-    if(requested.some(x=>x.byDuty))pin.byDuty=true
-    if(requested.some(x=>x.unknown)||counts.length>1)pin.unknown=true
-    const stem=stemOf(token),related=edition.test(stem)&&editions.get(stem.replace(edition,''))
+    const candidate=candidates.get(token)
+    candidate.hits=candidate.hits.filter(({text,titles})=>titles.has(token)||!tokens.some(other=>other!==token&&other.includes(token)&&!text.replaceAll(other,'').includes(token)))
+    for(const row of candidate.hits)if(!row.unknown&&(row.only||row.revised))
+      changes.push({row,base:row.only?null:stemOf(token).replace(edition,'')})
+  }
+  const pins=[]
+  for(const [token,{hits,pin,sources}] of candidates){
+    if(!hits.length)continue
+    const stem=stemOf(token),family=stem.replace(edition,''),related=edition.test(stem)&&editions.get(family)
+    const revisions=new Map()
+    for(const {row,base} of changes)if(base===null||base===family)
+      for(const id of row.owners||[])revisions.set(id,Math.max(revisions.get(id)??-1,row.index))
+    assignReaders(pin,hits,revisions)
     if(related?.size)pin.sources=[...new Set([...sources,...related])]
     else if(sources.length>1)pin.sources=sources
-    pin.topics=topics(requested.map(x=>x.scope).join(' '))
     pins.push(pin)
   }
   return pins
@@ -238,7 +266,7 @@ export class RequiredMaterials{
   }
   verifyOwner(run,pins){
     const actor=this.db.get('SELECT member FROM team_session_runs WHERE run=?',run)?.member
-    need(pins.every(pin=>!pin.unknown&&(!pin.owners||pin.owners.includes(actor))),'请按用户点名的成员核对必读资料，勿自行改派。')
+    need(pins.every(pin=>!pin.unknown&&!pin.excluded?.includes(actor)&&(!pin.owners||pin.owners.includes(actor))),'请按用户点名的成员核对必读资料，勿自行改派。')
   }
   bindNode(w,node,run){
     const row=this.db.get('SELECT pins FROM group_required_nodes WHERE workflow=? AND node=?',w.id,node.id)
@@ -267,7 +295,7 @@ export class RequiredMaterials{
     // review/retry has no such grant, even if the new member has access.
     if(userConfirmed){
       const reader=this.db.get('SELECT member FROM team_session_runs WHERE run=?',run).member
-      for(const pin of pins)pin.owners=[reader]
+      for(const pin of pins){pin.owners=[reader];delete pin.excluded}
       const step=this.db.get('SELECT workflow,node FROM group_workflow_runs WHERE run=?',previous)
       if(step)this.db.sql('UPDATE group_required_nodes SET pins=? WHERE workflow=? AND node=?',JSON.stringify(pins),step.workflow,step.node)
     }

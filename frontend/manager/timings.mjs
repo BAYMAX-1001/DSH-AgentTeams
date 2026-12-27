@@ -17,8 +17,10 @@ function sampleUi115(data,kind,ms,result){
   // outlive the numerator. Store no reason, key, error or browser data.
   const paged=kind==='jump'&&result?.paged===true
   const loadMs=paged&&Number.isFinite(result?.loadMs)&&result.loadMs>=0&&result.loadMs<=ms?Math.round(result.loadMs):null
+  const restoreMs=kind==='jump'&&Number.isFinite(result?.restoreMs)&&result.restoreMs>=0&&
+    result.restoreMs+(paged?result.loadMs:0)<=ms?Math.min(Math.round(result.restoreMs),Math.round(ms)-(loadMs||0)):null
   const requestMs=kind!=='jump'&&Number.isFinite(result?.requestMs)&&result.requestMs>=0&&result.requestMs<=ms?Math.round(result.requestMs):null
-  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs,requestMs})
+  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs,restoreMs,requestMs})
   if(list.length>128)list.shift()
 }
 function timer115(data,kind){
@@ -52,18 +54,26 @@ function timings115(data){
         out[name].after=summary(measured.map(v=>({ms:v.ms-v.requestMs})))
       }
     }
-    if(name==='jump'&&items.some(v=>v.paged)){
-      const pages=items.filter(v=>v.paged)
-      const history=out[name].history=summary(pages)
-      // Only successful jumps with measured page waits have an attributable split.
-      const measured=pages.filter(v=>v.loadMs!=null&&v.ms!=null)
-      if(measured.length){
-        const split=values=>{
-          const {n,median,p95}=summary(values)
-          return {n,median,p95}
+    if(name==='jump'){
+      const split=values=>{
+        const {n,median,p95}=summary(values.map(ms=>({ms})))
+        return {n,median,p95}
+      }
+      for(const paged of [true,false]){
+        const group=items.filter(v=>v.paged===paged)
+        if(!group.length||!paged&&!group.some(v=>v.restoreMs!=null))continue
+        const result=out[name][paged?'history':'warm']=summary(group)
+        const measured=group.filter(v=>v.ms!=null&&(!paged||v.loadMs!=null))
+        if(paged&&measured.length){
+          result.loading=split(measured.map(v=>v.loadMs))
+          result.other=split(measured.map(v=>v.ms-v.loadMs))
         }
-        history.loading=split(measured.map(v=>({ms:v.loadMs})))
-        history.other=split(measured.map(v=>({ms:v.ms-v.loadMs})))
+        // Compute each component per successful jump before taking quantiles.
+        const phased=measured.filter(v=>v.restoreMs!=null)
+        if(phased.length){
+          result.lookup=split(phased.map(v=>v.ms-(v.loadMs||0)-v.restoreMs))
+          result.restore=split(phased.map(v=>v.restoreMs))
+        }
       }
     }
   }

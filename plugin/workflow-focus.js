@@ -3,6 +3,7 @@ import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
 import {fieldEdit,stepSubject,constrainsOutput} from './workflow-subject.js'
 import {operationClause} from './operation-scope.js'
 import {WorkflowRequirements} from './workflow-requirements.js'
+import {currentItems,itemTargets,requirementAction} from './workflow-current.js'
 import {userInput,textOf,requestOf} from './group-followups.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
@@ -68,7 +69,7 @@ const feasibility=/^(?:可(?:以|行)吗|行吗|好吗|怎么样|能做到吗|�
 const asksImpact=part=>query.test(part)&&/(?:工作量|成本|工时|风险|耗时|需要多久)|(?:会|有|造成|带来).{0,4}(?:影响|风险|后果)|(?:影响|波及)(?:哪|什么)/u.test(part)
 const explicitAddition=/^(?:请|在|给|为|对|本步骤?|这一步|当前步骤|这个步骤|这次|本次)*(?:补充|追加)(?:本次|这次|当前)?(?:要求|需求|条件)[：:]?/u
 const referential=/^(?:另外|同时|并且|还有)?(?:请|先|把|将|这一步)*(?:它|这一?列|那一?列|这项|那项|这个(?:字段)?|那个(?:字段)?|该字段|该列|此列|此字段)/u
-function turnIntent(text,w,focus,media,evidence){
+function turnIntent(text,w,focus,media,evidence,items){
   if(independent.test(text)||/^[@/#]|【追加/u.test(text))return {kind:'independent'}
   const {clauses:all,split}=stepClauses(text)
   const clauses=split<0?all:all.slice(0,split)
@@ -82,6 +83,12 @@ function turnIntent(text,w,focus,media,evidence){
   if(discussOnly.test(clauses[0].plain))return {kind:related||query.test(plain)||progress.test(plain)?'discussion':'independent'}
   let kind=media?'discussion':'independent'
   const changed=[],proposed=[],kept=[],decisions=[]
+  const choices=new Map()
+  const unresolved=(i,targets)=>{
+    decisions.push(i)
+    proposed.push(i)
+    for(const item of targets)choices.set(item.id,item.version)
+  }
   const discussing=related||query.test(plain)||progress.test(plain)
   let quoted=false,aside=false,consulting=false
   for(const [i,{plain:part,raw,continuation}] of clauses.entries()){
@@ -96,11 +103,44 @@ function turnIntent(text,w,focus,media,evidence){
     const next=clauses[i+1]?.continuation?clauses[i+1].plain:''
     const tentative=feasibility.test(next)
     const impactQuery=asksImpact(part)||asksImpact(next)
-    const ask=impactQuery||tentative||query.test(part)||possibility.test(part)
+    const amendment=requirementAction(raw)
+    const limit=amendment.kind==='limit'
+    const ask=impactQuery||tentative||query.test(part)||possibility.test(part)&&
+      !(limit&&amendment.role&&!/(?:能否|可否|如果|假如|是否|建议|希望|考虑|能不能|要不要)/u.test(part))
     const removal=removeField.test(part)||omitField.test(part)
     const ambiguous=uncertain.test(part.replace(/^(?:另外|同时|并且|还有)/u,''))||referential.test(part)&&constrainsOutput(part)
     const header=explicitAddition.exec(part)
     if(header?.[0]===part&&next)continue
+    // Only a direct amendment can refer to earlier items. Questions,
+    // quoted text, external operations and separate topics never bind.
+    if(!ask&&!past.test(part)&&!(aside&&/报表|项目|页面/u.test(part))){
+      const named=amendment.id||amendment.order!==undefined||amendment.pointer||amendment.rename
+      const previous=changed.at(-1)===i-1||decisions.at(-1)===i-1
+      if(limit&&previous&&!amendment.name&&!/(?:报表|另一个项目)/u.test(part)){
+        clauses[i].attached=true
+        ;(changed.at(-1)===i-1?changed:decisions).push(i)
+        continue
+      }
+      const targets=['range','cancel','rename','limit'].includes(amendment.kind)?itemTargets(amendment,items()):[]
+      if(targets.length>1||named&&!targets.length&&!amendment.pointer&&!amendment.rename&&amendment.kind!=='keep'){
+        unresolved(i,targets.length?targets:items())
+        continue
+      }
+      const field=subject.table&&amendment.kind==='add'&&
+        /^(?:(?:同时|另外|再|本次|顺手|请|导出(?:中|里)?)+)?(?:加一列|新增|增加|添加|加上|带上|另加|补上)/u.test(part)&&
+        /(?:列|字段|方式|渠道|编号|金额|名称|日期|号码|地址|时间|状态)/u.test(part)
+      if(targets.length===1||field||subject.table&&(
+        amendment.kind==='range'&&amendment.explicit||
+        amendment.kind==='format'&&subject.known(amendment.name)||
+        limit&&amendment.role&&amendment.name)){
+        changed.push(i)
+        continue
+      }
+      if(limit&&!amendment.name&&subject.table&&!aside){
+        unresolved(i,[])
+        continue
+      }
+    }
     const action=removal||ambiguous||change.test(part)||constrainsOutput(part)||!!header||/(?:统一(?:改)?叫|另加一?列|改叫|改名成|更名为|重命名成|隐藏)/u.test(part)||includeField.test(part)||reviseFromFile.test(part)||
       /^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
     // A negative edit protects its object. It must not erase an independent
@@ -140,7 +180,7 @@ function turnIntent(text,w,focus,media,evidence){
   // never promotes a neighbouring suggestion, question or unrelated topic.
   const selected=new Set([...kept,...(changed.length?changed:decisions.length?decisions:proposed)])
   const parts=clauses.filter((_,i)=>selected.has(i))
-  return {kind:changed.length?'change':'proposal',parts,decision:decisions.length>0,
+  return {kind:changed.length?'change':'proposal',parts,decision:decisions.length>0,choices:[...choices],
     pending:decisions.map(i=>clauses[i]),localTable:subject.localTable}
 }
 // Exactly one conversational focus per binding. Suspending collection never
@@ -166,14 +206,15 @@ export class WorkflowFocus{
   get(w){return this.db.get('SELECT * FROM group_workflow_focus WHERE workflow=? AND session=? AND binding=? AND team=?',w.id,...scope(w))}
   refersToStep(text){return stepRef.test(text)&&!independent.test(text)}
   intent(text,w,focus,media,events){
+    let items
     return turnIntent(text,w,focus,media,()=>{
       const nodes=new Set(w.tasks.filter(t=>phase(t)===focus.phase&&!t.supersededBy).map(t=>t.id))
       const runs=this.flow.runs(w.id).filter(r=>r.current&&nodes.has(r.node)).map(r=>r.run)
       const group=this.flow.group.timeline(w.session,this.db.snapshot(w.team),events,runs)
       const replies=group.filter(m=>runs.includes(m.run)&&m.kind==='reply'&&!m.deleted&&!m.edited)
       const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
-      return [original?.text,...replies.map(m=>m.text),...this.stage.changes(w,focus.phase,group).map(c=>c.note)].join('\n')
-    })
+      return [original?.text,...replies.map(m=>m.text),...this.stage.current(w,focus.phase,group).map(c=>c.note)].join('\n')
+    },()=>items??=currentItems(this.stage.current(w,focus.phase)))
   }
   proposal(w,id,m,revision){
     const {text,mediaDigest}=stepSource(m)
@@ -249,7 +290,8 @@ export class WorkflowFocus{
     const local=digest([plan.id,tasks.map(t=>[t.task,t.after,t.kind,t.member,t.acceptance,t.phaseTitle,t.duty]),...evidence])
     const legacy=focus.accepted&&focus.accepted!==local&&digest([plan.id,plan.version,...evidence])
     const stamp=legacy&&focus.accepted===legacy?legacy:local
-    const blocked=inflight||!tasks.length||!tasks.every(done)||changeImpact.some(t=>t.state==='adjust'||t.staleProof)
+    const blocked=inflight||!tasks.length||!tasks.every(done)||changeImpact.some(t=>t.state==='adjust'||t.staleProof)||
+      plan.progress?.issues?.some(row=>tasks.some(t=>t.id===row.node)&&['未通过','未验证','需核对'].includes(row.state))
     const stage=tasks[0]&&title(tasks[0])||focus.phase
     const label=id=>({id,name:title(plan.tasks.find(t=>phase(t)===id))})
     const ids=stages(plan)

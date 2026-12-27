@@ -35,9 +35,10 @@ function completedStages101(index,w){
       .filter(other=>other!==list&&other.some(t=>list.some(parent=>t.after?.includes(parent.id))))
       .map(other=>title(other))
     const archived=w.focus?.notice==='已归档'
-    const status=archived?'已归档':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
+    const issue=w.progress?.blocked&&w.progress.issues?.some(x=>list.some(t=>t.run&&t.run===x.run))
+    const status=archived?'已归档':issue?'交付待核对':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
     const work=w.held&&w.holdMessage
-    const follow=archived?'':work||w.held||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+    const follow=archived?'':work||w.held||(issue&&w.progress.message)||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
       next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
       focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
     result.push({w,phase,title:title(list),items,status,follow,number,
@@ -50,7 +51,12 @@ function completedStages101(index,w){
 // quote, a previous run or an unacknowledged change to this reply.
 function clauseReport138(w,item){
   if(!item?.run||item.edited||item.deleted)return []
-  const changes=w.requirements?.changes?.filter(c=>c.receivedBy?.includes(item.run)&&c.items?.length)
+  // New snapshots pin each report to the exact public reply. Keep the text
+  // reader below only for snapshots without a server-side assessment.
+  if(Array.isArray(w.progress?.reports)&&item.key){
+    return w.progress.reports.filter(r=>r.run===item.run&&r.replySeq!=null&&item.key==='m:'+r.replySeq)
+  }
+  const changes=(w.requirements?.current||w.requirements?.changes)?.filter(c=>c.receivedBy?.includes(item.run)&&c.items?.length)
   if(!changes?.length)return []
   let fence=false
   const verdicts=new Map()
@@ -63,10 +69,12 @@ function clauseReport138(w,item){
     if(verdicts.has(id))verdicts.set(id,{state:'需核对',proof:'同一项有多条回报'})
     else if(state==='通过'&&/^(?:无|略|未知|无依据|没有|暂无|未验证|待核实|待确认|无证据|[-—…]+)[。.]?$/.test(proof))
       verdicts.set(id,{state:'未验证',proof:'缺少具体依据'})
+    else if(state==='通过'&&/未做任何测试|无法核实|尚未验证|没有测试|未执行|未通过/.test(proof))
+      verdicts.set(id,{state:'需核对',proof})
     else verdicts.set(id,{state,proof})
   }
-  return changes.flatMap(c=>c.items.map(({text},i)=>{
-    const id=c.seq+'.'+(i+1)
+  return changes.flatMap(c=>c.items.map(({text,index},i)=>{
+    const id=c.seq+'.'+(index||i+1)
     return {id,text,...(verdicts.get(id)||{state:'未逐项说明'})}
   }))
 }
@@ -94,7 +102,7 @@ function StageResult101({sid,data,stage,standalone}){
       excerpt&&h('span',null,excerpt),
       !!clauses.length&&h('div',{className:'at138-checks'},
         h('strong',null,'成员自报 · 变更核对'),
-        ...clauses.map(c=>h('div',{key:c.id},h('b',null,c.state+' · '),c.text,
+        ...clauses.map(c=>h('div',{key:c.id,'data-check-result':c.state},h('b',null,c.state+' · '),c.text,
           c.proof&&h('details',null,h('summary',null,'依据'),box('at9-plain',c.proof))))),
       clipped&&h('details',null,h('summary',null,'展开完整回复'),box('at9-plain',raw)),
       !!item.media?.length&&h(DeliveryFiles,{sid,data,item}))

@@ -11,7 +11,7 @@ const excluded=/(?:不是(?:因为)?|并非|而非|未发现|没有|不存在|�
 const clear=/^(?:并非|不是|没有(?:问题|异常|错误|影响|导致)|并无|不存在|无(?:问题|异常|错误|关)|已(?:被)?排除|被排除|正常|没问题|未发现问题|不影响|并未导致)/u
 const diagnosis=/(?:(?:根因|原因|主因|问题|故障点)(?:在于|来自|是|为|在|出在|:)?|归因于|源于|由于|因为)$/u
 const assertion=/(?:确认|确定|证实|查明|查出|定位|认定|断定|确实|判断|认为|就是)(?:了)?(?:为|是|在于|在|:)?$/u
-const defect=/^(?:逻辑|查询|处理|机制|条件|设置|实现|功能)?(?:异常|错误|有误|出错|有问题|失败|未刷新|没(?:有)?刷新|失效|过期|导致|造成|引起|引发|是(?:根因|原因|主因))/u
+const defect=/^(?:参数|逻辑|查询|处理|机制|条件|设置|实现|功能)?(?:异常|错误|有误|写错|出错|有问题|失败|未刷新|没(?:有)?刷新|失效|过期|导致|造成|引起|引发|是(?:根因|原因|主因))/u
 const pagination=/(?:只|仅)(?:查询|读取|获取|读|查|取|加载|返回|导出|显示|处理|拉取)?[了到]{0,2}(?:第一页|第1页|首页)|(?:漏[掉查读取]?|未(?:读取?|查询?|获取)|遗漏(?:了)?)后续页|后续页.{0,4}(?:遗漏|漏掉)|未(?:做|处理|进行)?分页/u
 const recommendation=/建议|应当|需要|务必|不要|不动|不改/u
 const actions=/(不(?:要|用|应|再|必|需要|建议)?|无需|别|禁止|避免)?(保留|沿用|维持|保持|继续使用|删除|移除|去掉|去除|删掉|取消|废弃|修改|调整|改动|更改|更换|重写|替换)/gu
@@ -38,7 +38,7 @@ function namedConclusion(s,verbs){
     return
   }
   if(recommendation.test(s))return
-  const marker=/(?:根因|主因|原因)(?:在于|来自|是|为|:|(?=不(?:是|在于)|并非))|归因于|源于|(?:确认|确定|证实|查明|查出|定位|认定|断定|确实)(?:了)?(?:为|是|在于|在|:)/u.exec(s)
+  const marker=/(?:根因|主因|原因)(?:在于|来自|是|为|:|(?=不(?:是|在于)|并非))|问题出在|归因于|源于|(?:确认|确定|证实|查明|查出|定位|认定|断定|确实)(?:了)?(?:为|是|在于|在|到|:)/u.exec(s)
   let target=marker?s.slice(marker.index+marker[0].length):s
   const negative=/^(?:并非|不是|不在于)/u.test(target)
   target=target.replace(/^(?:并非|不是|不在于|而是|是)/u,'').replace(/(?:引起|造成|导致)的$/u,'')
@@ -50,10 +50,10 @@ function namedConclusion(s,verbs){
 
 // A tentative diagnosis can be quoted, but does not prove a root cause.
 // Preserve these observations separately from firm opinions or votes.
-export const tentative=/怀疑|疑似|推测|猜测|可能(?:是|为|由|与|因|导致)|初步(?:认为|判断|推断)|或许是|大概是|推断是/u
+export const tentative=/怀疑|疑似|推测|猜测|可能(?:是|为|由|与|因|导致)|初步(?:认为|判断|推断)|(?:看起来|看上去|目前看)?像是|看起来是|大概率|很可能|或许是|大概是|推断是/u
 const notReproduced=/(?:未能?|没(?:有)?|无法|不能)(?:稳定|成功|再次)?复现/u
 export const causeQuestion=/原因|根因|为何|为什么|怎么回事|什么导致/u
-export const unconfirmed=/(?:尚?未能?|还?没(?:有)?|无法|不能|难以)(?:确认|确定|证实|查明|找到|定位)(?:根因|原因)?|未获证实|(?:仍需|还需|尚需|有待|待)(?:验证|核实|确认|证实)|(?:证据|依据)不足/u
+export const unconfirmed=/(?:尚?未能?|还?没(?:有)?|无法|不能|难以)(?:确认|确定|证实|查明|找到|定位)(?:根因|原因)?|未获证实|(?:仍需|还需|尚需|有待|待)(?:验证|核实|核对|确认|证实)|(?:证据|依据)不足/u
 export const uncertainCause=s=>tentative.test(s)||unconfirmed.test(s)||notReproduced.test(s)
 export const fileFailure=f=>f.direction===-1&&['文件生成','文件内容'].includes(f.topic)
 const status=(topic,direction,metric)=>({kind:'finding',type:'status',topic,direction,metric,unit:''})
@@ -140,8 +140,17 @@ export function findingMismatch(facts,claims,body,sameRange,trace){
   const cited=f=>assertions.some(a=>!a.independent&&a.type===f.type&&a.topic===f.topic&&
     sameRange(f,a)&&a.direction===f.direction)
   for(const m of assertions){
-    const related=reports.filter(f=>f.type===m.type&&sameRange(f,m))
+    const related=reports.filter(f=>f.type===m.type&&sameRange(f,m)&&(!m.env||f.env===m.env))
     const sameTopic=related.filter(f=>f.topic===m.topic)
+    if(!sameTopic.length&&m.env&&m.type!=='advice'){
+      const other=reports.filter(f=>f.type===m.type&&f.topic===m.topic&&sameRange({...f,env:''},m))
+      if(other.length)return {kind:'finding',metric:m.env+' · '+m.topic+'未核实',unit:'',
+        ...other.length===1?{source:other[0].source}:{sources:[...new Set(other.map(f=>f.source))]}}
+    }
+    if(!sameTopic.length&&m.type==='status'&&m.topic==='复现'&&m.direction===1){
+      const missing=reports.find(f=>(f.type==='cause'||f.topic==='原因')&&sameRange(f,m))
+      if(missing)return {kind:'finding',source:missing.source,metric:'缺少复现依据',unit:''}
+    }
     if(m.direction===0){
       for(const f of sameTopic)trace.sources.add(f.source)
       continue

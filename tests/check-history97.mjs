@@ -130,6 +130,34 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   await shot('filtered')
   await click(close)
   await until(choice+".value===''")
+  if(volume&&process.argv.includes('--deep142')){
+    // Thirty distinct, early, already-loaded turns. This deliberately uses
+    // the native question selector and checks the actual focused row. Do
+    // not confuse cold loadThrough latency with a warm history lookup.
+    const list=(await room()).group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.text.includes('份验收资料，不需要再委派'))
+    const targets=list.slice(0,30)
+    assert.equal(targets.length,30)
+    const elapsed=[]
+    for(let n=0;n<30;n++){
+      const item=targets[(n*13)%30],id=JSON.stringify(item.key)
+      const focus=q('.at18-native[data-group-message="'+item.key+'"]')+"?.closest('[data-chat-flow-kind]')?.querySelector('[data-at43c-focus]')"
+      const measured=await read('(async()=>{const frame=()=>new Promise(ok=>requestAnimationFrame(ok));'+
+        'const el='+choice+';el.value='+id+';if(el.value!=='+id+')return "option";'+
+        'const start=performance.now();el.dispatchEvent(new Event("change",{bubbles:true}));'+
+        'while(performance.now()-start<12000){await frame();const f='+focus+';if(!f?.clientHeight)continue;'+
+        'const r=f.getBoundingClientRect(),p='+pos+'.getBoundingClientRect();'+
+        'if(r.top<p.bottom&&r.bottom>p.top&&'+choice+'.value==='+id+')return Math.round(performance.now()-start)}return "timeout"})()')
+      assert.equal(typeof measured,'number','history lookup '+(n+1)+' '+measured)
+      elapsed.push(measured)
+      assert.ok(await read(focus+'?.textContent.includes('+JSON.stringify(item.text.slice(-16))+')'))
+      await read(q('.at75-return')+'.click()')
+      await until(choice+".value===''")
+      await read('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
+    }
+    elapsed.sort((a,b)=>a-b)
+    console.log('Warm early-history focus in ms',JSON.stringify({turns:volume,n:elapsed.length,median:(elapsed[14]+elapsed[15])/2,p95:elapsed[28],max:elapsed[29]}))
+    assert.ok(await read(composer+'?.innerText.includes('+JSON.stringify(draft)+')'))
+  }
   console.log('Early question filter and restoration OK')
   await click(sessionRow(from))
   await until(sid+'==='+JSON.stringify(from))
@@ -188,7 +216,8 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
         try{
           await until(mode(k)+".getAttribute('aria-pressed')==='true'&&!"+mode(k)+".disabled")
         }catch(e){
-          console.log('Failed switch',i,k,'server policy',(await room()).dispatchPolicy.progress)
+          console.log('Failed switch',i,k,'confirmed server policy',(await room()).dispatchPolicy,
+            'switch state',await read(mode(k)+".closest('.at97-progress')?.innerText"))
           throw e
         }
       }
@@ -216,6 +245,13 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     console.log('UI timestamps with paged history',JSON.stringify(interfaceMs))
     assert.equal(interfaceMs.jump.attempts,interfaceMs.jump.n+interfaceMs.jump.fallbacks)
     assert.ok(interfaceMs.jump.history?.n>=1,'expected a successful paged jump')
+    if(process.argv.includes('--deep142')){
+      assert.equal(interfaceMs.jump.fallbacks,0)
+      assert.ok(interfaceMs.jump.warm?.n>=30)
+      for(const scope of [interfaceMs.jump.warm,interfaceMs.jump.history]){
+        for(const key of ['lookup','restore'])assert.ok(scope[key]?.n>0&&scope[key].median>=0,key)
+      }
+    }
     if(extra){
       assert.ok(interfaceMs.jump.history.loading?.n>=1)
       assert.ok(interfaceMs.jump.history.other.median>=0)

@@ -19,6 +19,30 @@ function correction(raw){
   return /^(?:(?:请)?(?:纠正|更正)(?:一下)?[，,:：\s]|(?:你们?的?)?(?:刚才的?|上次的?|这个|这里|这次的?)?(?:结论|数字|数据|统计|结果|回答|汇总|方向|对象|分组|理解|计算|版本|成员|数量|口径)?(?:算|写|看|说|弄|搞|理解|派|分)?(?:错了|反了|不对|有误|不正确)(?:$|[，,。！!：:\s]))/u.test(text)
 }
 
+// Count recognized clauses only, from the visible workflow snapshot.
+export function clauseCounts142(workflows){
+  const counts=new Map()
+  for(const w of workflows||[]){
+    if(w.archived||!w.anchor||!Array.isArray(w.requirements?.current))continue
+    for(const change of w.requirements.changes||[])for(const item of change.items||[]){
+      const state=item.state
+      if(!['duplicate','current','replaced','revoked'].includes(state))continue
+      if(!counts.has(w.anchor))counts.set(w.anchor,{current:0,duplicate:0,replaced:0,revoked:0})
+      counts.get(w.anchor)[state]++
+    }
+  }
+  return counts
+}
+const fields142=['current','duplicate','replaced','revoked']
+function safeCounts142(raw){
+  if(raw&&fields142.every(k=>Number.isSafeInteger(raw[k])&&raw[k]>=0&&raw[k]<=1e7))
+    return Object.fromEntries(fields142.map(k=>[k,raw[k]]))
+}
+function totalCounts142(items){
+  const seen=items.map(r=>safeCounts142(r.clauses)).filter(Boolean)
+  return seen.length?{n:seen.length,...Object.fromEntries(fields142.map(k=>[k,seen.reduce((a,v)=>a+v[k],0)]))}:null
+}
+
 export function reviewSignals(db,data,original,history){
   const links=new Map(),nudged=new Set(),corrected=new Map()
   function link(source,anchor){
@@ -51,6 +75,7 @@ export function reviewSignals(db,data,original,history){
     else if(state==='started'&&blocked&&run&&!seen.has(run))totals.get(anchor).misdispatches++
     if(run)seen.add(run)
   }
+  const counts=clauseCounts142(data.workflows)
   const routes=routingRecords(db,data,original,links,history)
   return r=>{
     if(links.has(r.key))return {}
@@ -58,7 +83,8 @@ export function reviewSignals(db,data,original,history){
     // Control messages are evidence for the original request, never
     // independent work that could dilute the quality measurements.
     if(!routing)return {}
-    return {observed:true,...routing,userCorrections:corrected.get(r.key)||0,...r.workers>0?{reminded:nudged.has(r.key)}:{},
+    const clauses=counts.get(r.key)
+    return {observed:true,...routing,...clauses&&{clauses},userCorrections:corrected.get(r.key)||0,...r.workers>0?{reminded:nudged.has(r.key)}:{},
       ...(totals.get(r.key)||{stops:0,misdispatches:0})}
   }
 }
@@ -66,7 +92,8 @@ export function reviewSignals(db,data,original,history){
 const number=n=>Number.isSafeInteger(n)&&n>=0
 export function safeSignals(r){
   if(r.observed!==true)return {}
-  return {observed:true,...safeRouting(r),reminded:typeof r.reminded==='boolean'?r.reminded:null,
+  const clauses=safeCounts142(r.clauses)
+  return {observed:true,...safeRouting(r),...clauses&&{clauses},reminded:typeof r.reminded==='boolean'?r.reminded:null,
     stops:number(r.stops)?r.stops:null,misdispatches:number(r.misdispatches)?r.misdispatches:null,
     firstVerdict:['passed','failed'].includes(r.firstVerdict)?r.firstVerdict:'unknown',
     unpriced:r.unpriced===true||r.estimated===true||r.costGap==='price'?true:
@@ -85,7 +112,8 @@ export function qualityStats(items,unassigned,latency){
   const priced=passed.filter(r=>Number.isFinite(r.fee)&&r.fee>=0&&!r.partial)
   const events=tracked.filter(r=>number(r.stops)&&number(r.misdispatches))
   const stops=events.reduce((n,r)=>n+r.stops,0)
-  return {tracked:tracked.length,routing:routeStats(tracked,passed,unassigned),
+  const clauses=totalCounts142(tracked)
+  return {tracked:tracked.length,...clauses&&{clauses},routing:routeStats(tracked,passed,unassigned),
     reminders:ratio(ended.filter(r=>typeof r.reminded==='boolean'),r=>r.reminded),
     stops:events.length?stops:null,misdispatches:stops?events.reduce((n,r)=>n+r.misdispatches,0):null,
     firstPass:ratio(ended.filter(r=>['passed','failed'].includes(r.firstVerdict)),r=>r.firstVerdict==='passed'),

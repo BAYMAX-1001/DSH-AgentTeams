@@ -51,6 +51,9 @@ function questionAction(sid,data,item,origin){
     if(included&&!feedback&&data.requirementChoices?.some(q=>q.source===source))return null
     const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
     const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
+    const record=included&&w.requirements?.changes?.find(c=>c.seq===included.seq&&c.sourceKey===source)
+    const revised=record?.items?.some(x=>x.state&&x.state!=='current')&&typeof changeReceipt139==='function'&&changeReceipt139(record,w)
+    if(revised)return box('at9 at62-follow at130-step-receipt',revised.label+' · '+f.stage,revised.follow&&span('',revised.follow))
     return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
       included?.items?.length>1&&span('',included.items.length+' 项要求'),
       included?.before&&included?.after&&span('',included.before+' → '+included.after),

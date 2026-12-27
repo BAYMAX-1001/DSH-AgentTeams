@@ -75,6 +75,11 @@ test('127 only real summary corrections after linked requests count, duplicates 
   const event=(id,kind='agentteams-group-result')=>({type:'user/message',data:{id,source:{kind,summaryOnly:true}}})
   const look=routingRecords(db,{sessionId:'s'},new Map(),new Map([['u:user','u:a']]),
     [event('b'),event('user','user'),event('b'),event('c'),event('c'),event('z')])
+  const count=routingRecords(db,{sessionId:'s'},new Map(),new Map([['u:user','u:a'],['u:other','u:a']]),
+    [event('a','user'),event('b','user'),event('user','user'),event('user','user'),event('other','user')])
+  assert.equal(count({key:'u:a'}).linkedFollowups,2)
+  assert.equal(count({key:'u:b'}).linkedFollowups,0)
+  assert.equal(count({key:'u:missing'}).linkedFollowups,undefined)
   assert.equal(look({key:'u:a'}).afterFollowup,1)
   assert.equal(look({key:'u:b'}).afterFollowup,undefined)
 })

@@ -120,7 +120,9 @@ test('only the accepted edits to actual delivered fields are handed to the depen
   await move('acceptStep')
   await post('go','开始开发')
   await f.pending(3)
-  assert.match(f.calls[2].prompt,/订单号改叫交易号.*隐藏掉.*流水号.*签收人/s)
+  assert.match(f.calls[2].prompt,/隐藏掉.*订单号改叫流水号.*签收人/s)
+  assert.doesNotMatch(f.calls[2].prompt,/交易号/)
+  assert.match((await read()).requirements.changes.at(-1).note,/订单号改叫交易号/)
   assert.doesNotMatch(f.calls[2].prompt,/登录页|首页标题|活动页|验证码|运单号|哪些地方/)
 })
 

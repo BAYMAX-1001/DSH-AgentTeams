@@ -28,12 +28,17 @@ function groupPhases(tasks){
 function phaseStatus(states){
   return ['error','running','hold','draft','wait'].find(key=>states.some(s=>s[0]===key))||'done'
 }
+function executionState140(plan,t,p){
+  const state=workflowState(t,p,plan.draft.includes(t))
+  if(state[0]!=='done'||!t.run||!plan.progress?.blocked)return state
+  return plan.progress.issues.some(x=>x.run===t.run)?['wait','交付待核对']:state
+}
 // A folded row needs only state totals. Skip graph layout, receipt aggregation
 // and the per-phase scan of all previous iterations.
 function progressStates(plan,projects){
   const states=[]
   for(const list of groupPhases(plan.tasks).values()){
-    const values=list.map(t=>workflowState(t,projects.get(t.run),plan.draft.includes(t)))
+    const values=list.map(t=>executionState140(plan,t,projects.get(t.run)))
     states.push(list.length===1?values[0][0]:phaseStatus(values))
   }
   return states
@@ -42,7 +47,7 @@ function planGraphs(tasks,plan,who,projectOf){
   const stages=groupPhases(tasks),ids=new Map(tasks.map(t=>[t.id,t]))
   const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
   const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
-  const state=t=>workflowState(t,projectOf(t,t.run),plan.draft.includes(t))
+  const state=t=>executionState140(plan,t,projectOf(t,t.run))
   const linkedCounts=new Map()
   for(const {phase} of plan?.turns||[])linkedCounts.set(phase,(linkedCounts.get(phase)||0)+1)
   const totals=Array.from(stages,([id,list])=>{

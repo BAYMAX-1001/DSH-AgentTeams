@@ -63,9 +63,13 @@ for(const manual of [false,true])test('138 two changes, local-only approval, unr
   const result=(await f.room.sessionInfo('main')).group.find(m=>m.run===w.tasks[1].run&&m.kind==='reply')
   assert.deepEqual(Array.from(report(current,result),x=>x.state),['通过','未验证'])
   for(const patch of [{run:first.run},{deleted:true},{edited:true}])assert.equal(report(current,{...result,...patch}).length,0)
-  assert.equal(report(current,{...result,text:reply+'\n'+reply})[0].state,'需核对')
-  assert.equal(report(current,{...result,text:'> '+reply})[0].state,'未逐项说明')
-  assert.equal(report(current,{...result,text:'变更#'+c.seq+'.1 | 通过 | 无'})[0].state,'未验证')
+  assert.ok(current.progress.reports.some(r=>r.run===result.run&&'m:'+r.replySeq===result.key))
+  assert.equal(report(current,{...result,key:'m:unknown'}).length,0)
+  // Legacy snapshots have no server-side receipt and must parse the visible text.
+  const legacy={...current,progress:undefined}
+  assert.equal(report(legacy,{...result,text:reply+'\n'+reply})[0].state,'需核对')
+  assert.equal(report(legacy,{...result,text:'> '+reply})[0].state,'未逐项说明')
+  assert.equal(report(legacy,{...result,text:'变更#'+c.seq+'.1 | 通过 | 无'})[0].state,'未验证')
 })
 
 test('138 visible choices are scoped to one original and double clicks are idempotent',async()=>{
@@ -103,4 +107,48 @@ test('138 switch phases omit missing or invalid splits and retain no content',()
   assert.deepEqual(t.qa.after,{n:4,median:7.5,p95:9})
   assert.deepEqual(timings115({...data,bindingId:'b'}),{})
   assert.doesNotMatch(JSON.stringify(t),/secret|room/)
+})
+test('142 the latest receipt shows the exact pending version, earlier and revoked messages keep their own status',()=>{
+  const summary=runInNewContext(read('change-receipt')+'\nchangeReceipt139')
+  const w={progress:{issues:[{seq:3}],message:'等待负责人核对'},requirements:{changeImpact:[{seq:4,state:'notify'}]}}
+  const note=(seq,...states)=>summary({seq,receivedBy:['r'],items:states.map(state=>({state}))},w)
+  assert.equal(note(1,'replaced').label,'原要求已更新')
+  assert.equal(note(1,'replaced').follow,'')
+  assert.equal(note(1,'revoked').label,'要求已撤销')
+  assert.match(note(2,'current','duplicate').label,/纳入计划.*1 项.*合并 1 项/)
+  assert.equal(note(3,'current').follow,'等待负责人核对')
+  assert.equal(note(4,'current').follow,'等待成员签收')
+  assert.equal(note(5,'current').follow,'成员已签收')
+  assert.match(note(6,'revoke').label,/撤销 1 项/)
+})
+
+test('142 disambiguation posts only the selected stable ID and never attaches to an expired target',async()=>{
+  const posts=[]
+  const ui={h,span:()=>null,btn:(label,onClick)=>({type:'ignore',onClick}),scope43:()=>true,useState:()=>[false,()=>{}],
+    useRef:()=>({current:false}),api:async(_,payload)=>posts.push(payload),refresh:()=>{}}
+  const resolve=runInNewContext(read('change-receipt')+'\nResolveRequirement135',ui)
+  const target={id:'w',phase:'B',stamp:'s',version:2,stage:'开发',goal:'导出',itemText:'敏感内容'}
+  const q={source:'u:q',targets:[{...target,itemId:'R1',expired:true},{...target,itemId:'R2'}]}
+  const entry=resolve({sid:'main',data:{team:'t',bindingId:'b'},q})
+  const buttons=entry.children.filter(c=>c?.type==='button')
+  assert.equal(buttons[0].props.disabled,true)
+  await buttons[0].props.onClick()
+  await buttons[1].props.onClick()
+  assert.equal(posts.length,1)
+  assert.equal(posts[0].itemId,'R2')
+  assert.doesNotMatch(JSON.stringify(posts),/敏感内容/)
+})
+test('142 a delayed intermediate poll cannot undo a newer server-confirmed mode or cross a binding',()=>{
+  const file=readFileSync(new URL('../frontend/workflow/call-tree.js',import.meta.url),'utf8')
+  const pick=runInNewContext(file.slice(file.indexOf('function progressPolicy142('),file.indexOf('function CallTree('))+'\nprogressPolicy142')
+  const data={sessionId:'sid',team:'t',bindingId:'b'}
+  const policy={version:'4.10.3',progress:'qa'}
+  const confirmed={...data,policy,before:new Set(['4.8.3'])}
+  const base={version:'4.9.3',progress:'plan'}
+  assert.equal(pick(confirmed,base,data),policy)
+  for(const version of ['4.10.3','4.11.3','5.9.3','4.9.4']){
+    const snapshot={version}
+    assert.equal(pick(confirmed,snapshot,data),snapshot)
+  }
+  for(const field of Object.keys(data))assert.equal(pick(confirmed,base,{...data,[field]:'other'}),base)
 })

@@ -72,6 +72,8 @@ function ReviewSegments115({data}){
       (q.stops==null?'未知':q.stops?q.misdispatches+' 次（'+q.stops+' 次暂停或撤销）':'暂无样本')),
     hint('合格交付 '+q.passed+' 项 · 耗时 '+latency(q.elapsed)+' · 平均费用 '+(q.estimated?'含补估 ':'')+
       reviewFee(q.meanFee)+'（可计价 '+q.priced+'/'+q.passed+' 项）'),
+    q.clauses&&hint('变更分项（'+q.clauses.n+' 项需求） · 当前有效 '+q.clauses.current+' 条 · 合并重复 '+q.clauses.duplicate+
+      ' 条 · 已替换 '+q.clauses.replaced+' 条 · 已撤销 '+q.clauses.revoked+' 条'),
     reviewRoutes127(q.routing),hint('原账单未计价率 '+rate(q.unpriced)))
   return h('details',{className:'at-item at115-insights',onToggle:e=>expand(e.currentTarget.open)},
     h('summary',null,'响应速度与人工操作 · 按版本和任务分组'),
@@ -84,6 +86,11 @@ function ReviewSegments115({data}){
         data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
       data.interfaceMs?.jump?.history?.loading&&hint('成功定位中的历史加载等待 '+latency(data.interfaceMs.jump.history.loading)+
         ' · 其余定位耗时 '+latency(data.interfaceMs.jump.history.other)),
+      ...['history','warm'].map(key=>{
+        const jump=data.interfaceMs?.jump?.[key]
+        return jump?.lookup&&jump.restore&&hint((key==='history'?'需加载历史':'已加载消息')+' · '+jump.lookup.n+
+          ' 次 · 查找和等待渲染 '+latency(jump.lookup)+' · 筛选和滚动 '+latency(jump.restore))
+      }),
       !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
       ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
         h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
@@ -108,6 +115,7 @@ function reviewRoutes138(data){
     ['first','首个有效结果（毫秒）',time],['elapsed','完成耗时（毫秒）',time],
     ['repeats','重复派发',v=>share(v)+' · '+v.total+' 次'],['rework','返工',share],['intervention','用户介入',share]
   ]
+  if(comparable.followups)metrics.push(['followups','关联补充与追问',v=>share(v)+' · '+v.total+' 次'])
   const cell=(r,key,format)=>{
     const v=r[key]
     const value=v.n?format(v):v.missing?'未知':'暂无样本'

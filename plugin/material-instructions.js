@@ -3,7 +3,7 @@ import {fingerprint} from './workspace-knowledge.js'
 import {need} from './notice.js'
 
 export const normalize=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/gu,'')
-export const instruction=/(?:必读|先看|查看|请看|要看|必看|看一下|负责看|应看|都看|也看|须看|看(?=《|#|[，,。；;]|$)|查阅|阅读|读完|读取|先读|请读|通读|看完|对照|比对|对比|比较|核对|根据|依据|基于|按照|按|参照|参考|用到|读|\b(?:read|consult|based on|compare)\b)/iu
+export const instruction=/(?:必读|先看|查看|请看|要看|必看|看一下|负责看|应看|都看|也看|须看|看(?=《|#|[，,。；;]|$)|查阅|阅读|读完|读取|先读|请读|通读|看完|对照|比对|对比|比较|核对|根据|依据|基于|按照|按|参照|参考|用到|读|(?:只|仅)(?:交给|发给|给|限|供(?!参考))|为准|\b(?:read|consult|based on|compare)\b)/iu
 const denied=/(?:不用|不要|无需|不必|禁止|不许|不能|请勿|(?<!分)别(?=先|读|看|查|改|用|动|修|按|让|参考|对比|对照)|不需要|仅供参考|可选|可参考|不读|不看|不参考|do not|don't)/iu
 const quoted=/《[^》]*》|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60/gu
 const unresolved='请负责人明确必读资料对应的成员和分工，按用户点名安排，勿改派。'
@@ -23,7 +23,7 @@ function subject(value,roster){
     if(!/^(?:和|与|及|、|以及|@)/u.test(rest))break
     rest=rest.replace(/^(?:和|与|及|、|以及)/u,'')
   }
-  if(ids.length&&/^(?:$|[:：]|负责|请|先|再|来|需|要|应|也|还|另|额外|补充|追加|只|仅|必须|都|均|一起|共同|两人|两位|分别|核|读|阅|看|查|按|对|参|基于|根据|依据|比对|比较|通读|必读|处理|检查|排查|整理|确认|验证|完成|read\b)/iu.test(rest))
+  if(ids.length&&/^(?:$|[:：]|负责|请|先|再|来|需|要|应|也|还|另|额外|补充|追加|只|仅|必须|都|均|一起|共同|两人|两位|分别|依次|各自|以|改|不|无需|别|核|读|阅|看|查|按|对|参|基于|根据|依据|比对|比较|通读|必读|处理|检查|排查|整理|确认|验证|完成|read\b)/iu.test(rest))
     return {owners:ids}
   return {}
 }
@@ -50,16 +50,20 @@ function parts(sentence){
   return pairs
 }
 
-const audience=/(两|二|三|四|五|六|七|八|九|十|[1-9]\d?)个?(?:人|位(?:成员)?|名成员)(?=都|共同|一起|均|分别)|(?:大家|所有人|全体成员|所有成员|每个成员|每个人|全员)(?=都|必须|要|先|一起|共同|均|阅读|必读|看|读)/u
-function readers(action,roster){
-  const text=normalize(action)
+const audience=/(两|二|三|四|五|六|七|八|九|十|[1-9]\d?)个?(?:人|位(?:成员)?|名成员)(?=都|共同|一起|均|分别|各自|再|对照|阅读|读|看)|(?:大家|所有人|全体成员|所有成员|每个成员|每个人|全员)(?=都|必须|要|先|一起|共同|均|阅读|必读|看|读)/u
+const thisDoc=/^(?:(?:这份|那份|该份|这篇)(?:资料|文档|文件)?|(?:这个|该)(?:资料|文档|文件))|这份(?:资料|文档|文件)?$/u
+const restricted=/^(?:(?:只|仅)(?:有|供(?!参考)|给|限|交给|发给|让)|仅(?!需|读|看|阅读|用|供参考))/u
+function readers(text,roster,prior){
   const after=text.slice(text.lastIndexOf('#')+1)
   const tail=after.replace(/^[，,:：]+/u,'')
-  const namedAfter=!text.includes('#')&&/^.{2,100}?((?:请|交给|交由|由|让|给)@?[\p{L}\p{N}@、_-]{1,48}(?:读|看|查阅|参考).*)$/u.exec(text)
+  const namedAfter=!text.includes('#')&&/^.{2,100}?((?:只|仅)(?:给|供|交给|发给).+|(?:请|交给|交由|由|让|给)@?[\p{L}\p{N}@、_-]{1,48}(?:读|看|查阅|参考).*)$/u.exec(text)
   // In “两人都要读《旧版》做对照” the trailing purpose has no reader.
   const suffix=tail!==text&&tail&&instruction.test(tail)&&!instruction.test(text.split('#',1)[0])||!!namedAfter
-  const focus=(namedAfter?.[1]||(suffix?tail:text)).replace(/^(?:分别|只(?:有|让|需要)|仅(?:限|让|需)?|指定|这份资料请|这个文档请)/u,'')
-  if(/^(?:请|由|交给|交由|让)?(?:前者|后者)/u.test(focus))return {unknown:true}
+  const target=(namedAfter?.[1]||(suffix?tail:text)).replace(/^(?:分别|依次|请(?=只|仅))/u,'')
+  const exclusive=restricted.test(target)
+  const focus=exclusive?target.replace(restricted,'').replace(/^([^#]*)#+$/u,'$1'):target.replace(/^(?:只需要|仅需?|指定)/u,'')
+  const relative=/^(?:请|由|交给|交由|让)?(前者|后者)/u.exec(focus)
+  if(relative)return prior.length===2?{owners:[prior[relative[1]==='后者'?1:0]],exclusive}:{unknown:true}
   const many=audience.exec(focus)
   const named=subject(focus,roster)
   if(named.unknown)return named
@@ -68,7 +72,8 @@ function readers(action,roster){
     if(named.owners)return count==='all'||new Set(named.owners).size===count?named:{unknown:true}
     return {count}
   }
-  if(named.owners)return named
+  if(named.owners)return {...named,exclusive}
+  if(exclusive)return {unknown:true,exclusive}
   if(/(?:的(?:人|成员|同事|智能体)|负责人)(?:都|必须|要|先|负责|需|请)/u.test(focus))return {byDuty:true}
   if(suffix){
     // A marker naming an unknown reader must not inherit the preceding one.
@@ -86,13 +91,27 @@ export function directives(text,agents){
   const roster=agents.map(a=>({id:a.id,name:normalize(a.name)})).filter(m=>m.name).sort((a,b)=>b.name.length-a.name.length)
   const body=userSpeech(text.split(/\n\n(?:接力|交给负责人|回复|转发) · /u)[0])
   const result=[]
+  let previous=[],previousStart=0,document
   for(const sentence of body.split(/[。！？；;\n]/u)){
     let who={},last
     const mentioned=new Set()
+    const start=result.length
     for(const {part,action} of parts(sentence)){
       // Quoted file names remain searchable, but quoted actions and
       // prohibitions are data. Mask them before looking for an instruction.
-      const assigned=last&&/^(?:这件事|这项工作|这项任务|此事|本项)(?:请)?(?:交给|由|安排)(.+)$/u.exec(normalize(action))
+      const clause=normalize(action).replace(/^(?:但是|但|不过)/u,'')
+      const refer=document&&!clause.includes('#')&&thisDoc.test(clause)?document:undefined
+      document=undefined
+      if(/(?:说过|有人说|(?:转述|示例|引用|日志)[:：])/u.test(action)){
+        last=undefined
+        continue
+      }
+      if(/^(?:然后|接着|再|之后)?(?:两人|双方)?(?:再)?交换(?:阅读|读|看)$/u.test(clause)){
+        result.push({exchange:true,start:result.length===start?previousStart:start})
+        last=undefined
+        continue
+      }
+      const assigned=last&&/^(?:这件事|这项工作|这项任务|此事|本项)(?:请)?(?:交给|由|安排)(.+)$/u.exec(clause)
       if(assigned){
         const target=subject(assigned[1],roster)
         if(!target.owners||last.owners&&last.owners.join()!==target.owners.join())last.unknown=true
@@ -100,25 +119,34 @@ export function directives(text,agents){
         last=undefined
         continue
       }
-      const next=readers(action,roster)
+      const prior=mentioned.size?[...mentioned]:previous
+      const next=readers(clause.replace(thisDoc,''),roster,prior)
       if(!next.owners&&!next.unknown&&!next.count&&/^(?:并|再|然后)?(?:一起|共同)/u.test(action.trim())&&mentioned.size>1)
         next.owners=[...mentioned]
       if(next.owners)for(const id of next.owners)mentioned.add(id)
       if(next.owners||next.unknown||next.count||next.byDuty){
         // “甲和乙负责…，两人都要读” refers to those exact people.
-        if(next.count&&next.count!=='all'&&mentioned.size>1){
-          if(next.count!==mentioned.size)next.unknown=true
-          else {next.owners=[...mentioned];delete next.count}
+        if(next.count&&next.count!=='all'&&prior.length>1){
+          if(next.count!==prior.length)next.unknown=true
+          else {next.owners=prior;delete next.count}
         }
-        who=next;last=undefined
+        // A restriction belongs to this title only, not to later clauses.
+        who={...next}
+        delete who.exclusive
+        last=undefined
       }
       const verb=action.search(instruction),neg=action.search(denied)
-      if(/(?:说过|有人说|(?:转述|示例|引用|日志)[:：])/u.test(action)){
-        last=undefined
-        continue
+      let title=''
+      if(refer&&verb>=0){
+        const names=refer.text.match(quoted)
+        if(names?.length===1)title=names[0]
+        else refer.unknown=true
       }
       if(neg>=0&&(verb<0||neg<verb)){
-        if(verb>=0)result.push({suppress:true,text:normalize(part),scope:''})
+        if(verb>=0){
+          document={...who,suppress:true,text:title+normalize(part),scope:''}
+          result.push(document)
+        }
         last=undefined
         continue
       }
@@ -126,24 +154,48 @@ export function directives(text,agents){
       const positive=neg<0?part:part.slice(0,neg)
       if(verb>=0){
         if(last&&/^(?:再|然后|并)?核对/u.test(action.trim()))last.scope+=normalize(positive)
-        last={...who,text:'',scope:'',separate:action.slice(0,verb).includes('分别')}
+        const separate=action.slice(0,verb).match(/分别|依次/u)?.[0]
+        const only=/(?:只|仅)(?:需(?:要)?|用)?(?:阅读|读|看|查阅)/u.test(clause)
+        const revised=/改(?:为|成)?(?:阅读|读|看)/u.test(clause)
+        last={...who,text:title,scope:'',separate,only,revised,exclusive:next.exclusive}
         result.push(last)
       }
       last.text+=normalize(positive)
       last.scope+=normalize(positive.replace(quoted,' '))
+      document=last
       if(neg>=0)last=undefined
     }
+    previous=[...mentioned]
+    previousStart=start
   }
+  return ordered(result)
+}
+
+function ordered(result){
   // Keep each explicit title intact, even when it contains separators. Zip
   // by the user's wording alone, before any catalogue or dispatch ordering.
-  return result.flatMap(row=>{
-    if(!row.separate)return row
-    const names=Array.from(row.text.matchAll(quoted),m=>m[0])
-    const docs=names.length?names:row.text.slice(row.text.indexOf('分别')+2).split(/(?:和|与|以及|及|、)/u)
-    if(!row.owners||row.owners.length<2||new Set(row.owners).size!==docs.length||row.owners.length!==docs.length)
-      return {...row,unknown:true}
-    return docs.map((text,i)=>({...row,text,owners:[row.owners[i]]}))
-  })
+  const rows=[]
+  for(const [index,row] of result.entries()){
+    if(row.exchange){
+      const pair=rows.filter(x=>x.index>=row.start)
+      const ids=new Set(pair.flatMap(x=>x.owners||[]))
+      if(pair.length===2&&ids.size===2&&pair.every(x=>x.owners?.length===1&&x.text.match(quoted)?.length===1&&
+        !x.exclusive&&!x.only&&!x.suppress&&!x.unknown)){
+        for(const item of pair)item.owners=[...ids]
+      }else for(const item of pair)item.unknown=true
+      continue
+    }
+    row.index=index
+    if(!row.separate){rows.push(row);continue}
+    const names=row.text.match(quoted)
+    const docs=names||row.text.slice(row.text.indexOf(row.separate)+2).split(/(?:和|与|以及|及|、)/u)
+    // “依次” can also mean that everyone reads the entire list in order.
+    const unclear=row.separate==='依次'&&!/(?:一人|每人|各)(?:一|1)份/u.test(row.scope)
+    if(unclear||!row.owners||row.owners.length<2||new Set(row.owners).size!==docs.length||row.owners.length!==docs.length)
+      rows.push({...row,unknown:true})
+    else rows.push(...docs.map((text,i)=>({...row,text,owners:[row.owners[i]]})))
+  }
+  return rows
 }
 
 // Retain a small set of hashed topic pairs only. A generic action ("核对")
@@ -174,7 +226,8 @@ export function relevant(pins,tasks){
       need(!pin.owners||pin.owners.every(id=>available.includes(id)),unresolved)
     }
     for(const owner of pin.count?available:pin.owners||[null]){
-      let matches=plans.filter(p=>!owner||p.member===owner)
+      if(owner&&pin.excluded?.includes(owner))continue
+      let matches=plans.filter(p=>owner?p.member===owner:!pin.excluded?.includes(p.member))
       if(pin.byDuty&&!owner){
         matches=matches.filter(p=>topics(p.duty).some(x=>pin.topics.includes(x)))
         need(matches.length===1,unresolved)

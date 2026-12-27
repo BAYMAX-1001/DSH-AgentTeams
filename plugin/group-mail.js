@@ -350,7 +350,8 @@ export class GroupMail{
     if(!ctx&&this.group.dispatch?.summarizing(agent.session))return decision
     const sid=ctx?.task.parentSession||branch
     if(!this.db.get(`SELECT 1 FROM group_mail WHERE session=? AND (status='queued' OR status='answered' AND returned=0)
-      UNION ALL SELECT 1 FROM group_notes WHERE run=? AND status='queued' LIMIT 1`,sid,run||null))return decision
+      UNION ALL SELECT 1 FROM group_notes WHERE run=? AND status='queued'
+      UNION ALL SELECT 1 FROM group_stage_notifications WHERE run=? AND status='queued' LIMIT 1`,sid,run||null,run||null))return decision
     if(ctx){
       const request=ctx.request
       if(!this.db.get('SELECT 1 FROM group_deliveries WHERE run=? AND request=? AND branch=?',run,request,branch))return decision
@@ -367,8 +368,10 @@ export class GroupMail{
     return this.db.tx(()=>{
       const notes=run?this.control.notes(run):[]
       const mail=this.unread(from)
-      if(!notes.length&&!mail.length)return decision
+      const reminder=run&&this.group.workflow.progress.inject(ctx,from,branch)
+      if(!notes.length&&!mail.length&&!reminder)return decision
       const lines=[]
+      if(reminder)lines.push(reminder)
       if(notes.length)lines.push('用户在执行中补充了以下要求，请整合进本次交付。',...notes.map(m=>m.body))
       if(mail.length)lines.push(intro,JSON.stringify(mail.map(m=>this.support.show(m,names(from.snap)))))
       for(const m of notes)this.db.sql(`UPDATE group_notes SET status='delivered',request=?,branch=?

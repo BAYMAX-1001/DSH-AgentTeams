@@ -16,7 +16,7 @@ export const stepSource=item=>originals.get(item)||item
 // Keep quoted column names in the original sentence, but never look inside
 // a quote for an action, a question or a clause separator.
 const quoted=/`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'/gu
-const switchTopic=/(?:另(?:外)?一?(?:个|件|项)|^(?:其他|别的)|(?<!更)新的?)(?:项目|任务|需求|问题|话题)|换(?:个|一个)话题/u
+const switchTopic=/(?:另(?:外)?一?(?:个|件|项)|^(?:其他|别的)|(?<!更)新的?)(?:项目|任务|需求|问题|话题)|换(?:个|一个)话题|^(?:对了|还有(?:一?个|一?件)事|题外话|顺便问|另外问)(?:下|一下|儿|$|[：:])/u
 // A separate request can be answered alongside a pause. Never use the
 // extracted text to authorize work, resume, or approve a phase transition.
 export function separateStepRequest(text){
@@ -45,8 +45,16 @@ export function stepClauses(text){
 export function excerpts(text,parts,request=text){
   const offset=text.length-request.length
   if(!parts.length||!text.endsWith(request))return
-  const items=parts.map(({start,end})=>[start+offset,end+offset])
-  if(items.some(([a,b],i)=>text.slice(a,b)!==parts[i].raw))return
+  const items=[]
+  for(const part of parts){
+    const start=part.start+offset,end=part.end+offset
+    if(text.slice(start,end)!==part.raw)return
+    // Keep a restriction and its field as one addressable item. Never
+    // bridge a quote, a control clause or any other unselected text.
+    const last=items.at(-1)
+    if(part.attached&&last&&/^[，,。；;！!\s]+$/u.test(text.slice(last[1],start)))last[1]=end
+    else items.push([start,end])
+  }
   const slices=[]
   for(const [start,end] of items){
     const last=slices.at(-1)
@@ -56,6 +64,6 @@ export function excerpts(text,parts,request=text){
   // Retain sentence punctuation only when it belongs to the last excerpt.
   const last=slices.at(-1)
   if(/^[。！!][ \t]*$/u.test(text.slice(last[1])))last[1]++
-  return {note:excerptText(text,slices),slices,items}
+  return {note:excerptText(text,slices),slices,items,parts:items.map(([a,b])=>text.slice(a,b))}
 }
 export const excerptText=(text,slices)=>slices?slices.map(([a,b])=>text.slice(a,b)).join('\n'):text

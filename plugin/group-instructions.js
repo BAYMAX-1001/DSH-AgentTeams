@@ -2,7 +2,8 @@ import {delegation,userInstruction} from './delegation-scope.js'
 import {need} from './store.js'
 import {readTask,writeTask,command,human} from './work-intent.js'
 import {userInput} from './group-followups.js'
-import {operationOrder,operationScope,operationBlock} from './operation-scope.js'
+import {operationOrder,operationScope,operationBlock,taskOperations} from './operation-scope.js'
+import {PublicationChecks} from './publication-checks.js'
 
 const applicable=/(?:仅|只|不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不允许|不需要|不委派|不分工|不转派|本人|一人|独自|单独|自己|亲自|批准|授权|卡一下|同意|等待|确认|拍板|过我这关|点头|等我|未经|delegate|assign|involve|yourself|just|only)/iu
 const solo='用户要求亲自处理，不可转派'
@@ -14,6 +15,8 @@ export class GroupInstructions{
     this.group=group
     this.db=group.db
     this.seen=new WeakMap()
+    this.context=new WeakMap()
+    this.publications=new PublicationChecks(group)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_instruction_limits('+
       'session TEXT,binding TEXT,team TEXT,source TEXT,anchor TEXT,rule TEXT NOT NULL,'+
       'PRIMARY KEY(session,binding,team,source));'+
@@ -73,13 +76,22 @@ export class GroupInstructions{
   }
   record(sid,binding,team,source,anchor,actions){
     if(!actions||!Object.keys(actions).length)return
+    if(source!==anchor&&actions.publication?.some(r=>r.approved)){
+      const prior=this.scope(this.operations(sid,binding,team,anchor))
+      actions={...actions,publication:this.publications.approve({sid,binding,team,anchor},actions.publication,prior?.publication)}
+    }
     this.db.sql('INSERT OR IGNORE INTO group_operation_scope VALUES(?,?,?,?,?,?)',
       sid,binding,team,source,anchor,JSON.stringify(actions))
   }
   scope(rows){
-    return operationScope(rows.map(({actions,changed})=>{
+    return operationScope(rows.map(({actions,changed,source})=>{
       const data=JSON.parse(actions)
       if(changed)for(const key of Object.keys(data))if(data[key]==='allow')data[key]='pending'
+      if(data.publication)data.publication=data.publication.map(rule=>({...rule,source,
+        ...changed&&rule.state==='allow'&&{state:'pending'}}))
+      // Older records did not pin a destination. They cannot prove that
+      // their original grant covered the current environment.
+      else if(data.publish==='allow')data.publish='pending'
       return data
     }))
   }
@@ -103,20 +115,34 @@ export class GroupInstructions{
     if(operations&&operations.actions.repair==='allow')for(const rule of rules)
       if(rule.approval&&rule.scope==='approval')rule.message='已批准本地修复'
     if(operations)rules.push({scope:'approval',members:[],operations,message:operations.message})
+    this.context.set(rules,{sid,binding:r.bindingId,team:r.team,anchor})
     return rules
   }
   forRun(sid,run,binding){
-    return this.list(sid,this.group.control.work.key(sid,run),binding)
+    const rules=this.list(sid,this.group.control.work.key(sid,run),binding)
+    const context=this.context.get(rules)
+    if(context)context.run=run
+    return rules
+  }
+  pin(sid,run){
+    const node=this.group.control.work.task(run)
+    if(!taskOperations(node).includes('publish'))return
+    const rules=this.forRun(sid,run)
+    const scope=rules.find(r=>r.operations)?.operations
+    if(scope)this.publications.pin(this.context.get(rules),scope,node)
   }
   allowed(rules,id){
     return rules.every(rule=>rule.scope==='approval'||rule.members.some(a=>a.id===id))
   }
   block(rules,node){
+    const context=this.context.get(rules)
     for(const rule of rules){
       const scope=rule.operations||(rule.noPublish&&operationScope([{publish:'deny',push:'deny',share:'deny'}]))
-      const block=operationBlock(scope,node)
+      const block=operationBlock(scope,node,(grant,step)=>context&&this.publications.check(context,grant,step).reason)
       if(block)return block
     }
+    if(context&&node&&!rules.some(r=>r.operations)&&taskOperations(node).includes('publish'))
+      return {denied:false,message:'发布尚未获准，等待明确授权和目标环境'}
   }
   assert(rules,id,node,proposal=false){
     // Keep the dependency graph visible, including a declined action. Its

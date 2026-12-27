@@ -98,3 +98,15 @@ test('138 local three-route replay is anonymous and read-only across a restart',
   assert.equal(f.room.workspace.route('main').team,f.team)
   assert.equal(f.calls.length,3)
 })
+test('142 distinct follow-ups compare only for measured requests and expose no labels or fragments',()=>{
+  const clauses={current:1,duplicate:19,replaced:0,revoked:0,private:'Do not retain this'}
+  const a={...single,linkedFollowups:2,clauses},b={...team,linkedFollowups:0}
+  const rows=[...three(a),...three(b),{...direct,linkedFollowups:-1,clauses:{...clauses,revoked:-1}}]
+  const report=anonymousReview({rows,orphanCalls:0,orphanRuns:0})
+  const data=report.efficiency.baseline
+  assert.deepEqual(data.groups[0].comparison.comparable.followups,['single','collaborate'])
+  assert.match(display(data),/关联补充与追问.*6 次/)
+  assert.doesNotMatch(JSON.stringify(report),/Do not retain this/)
+  assert.deepEqual(report.segments.find(s=>s.kind==='dispatch').quality.clauses,
+    {n:3,current:3,duplicate:57,replaced:0,revoked:0})
+})

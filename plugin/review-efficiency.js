@@ -145,12 +145,15 @@ function routeComparison(rows,known,unassigned){
       unverified:done.filter(r=>r.verdict==='unknown').length,
       tokens:measure(passed,{n:metered.length,mean}),
       first:measure(done,latency(done,'firstResultMs')),elapsed:measure(done,latency(done,'elapsedMs')),
+      followups:measure(resolved,frequency(resolved,'linkedFollowups')),
       repeats:measure(resolved,repeats),
       rework:measure(resolved,{n:rework.length,count:rework.filter(r=>r.reworked).length}),
       intervention:measure(resolved,{n:intervention.length,count:intervention.filter(r=>r.actions||r.userCorrections||r.reminded).length})}
   })
   const comparable={}
-  for(const key of ['tokens','first','elapsed','repeats','rework','intervention']){
+  const metrics=['tokens','first','elapsed','repeats','rework','intervention']
+  if(routes.some(r=>r.followups.n))metrics.push('followups')
+  for(const key of metrics){
     const complete=routes.filter(r=>known&&r[key].n>=minimum&&!r[key].missing&&(key!=='tokens'||r.tokens.mean!=null))
     comparable[key]=complete.length>=2?complete.map(r=>r.actual):[]
   }

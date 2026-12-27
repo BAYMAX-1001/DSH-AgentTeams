@@ -1,4 +1,5 @@
-import {inquiryAnswered} from './summary-measures.js'
+import {diagnosisClaim,inquiryAnswered} from './summary-measures.js'
+import {identifierClaim} from './summary-identifiers.js'
 import {causeQuestion,uncertainCause,unconfirmed} from './summary-findings.js'
 import {documentCandidate,documentCheck,isDocument,requestedEndpoints,countEndpoints} from './delivery-check.js'
 
@@ -41,21 +42,28 @@ const risky=t=>manual.test(t)||sensitive.test(t)||restricted.test(t)||privateVal
 // Used by completion only, never by routing, delegation or authorisation.
 // Require one reporting request and reject imperatives in its object.
 function resultInquiry(text){
-  const s=text.trim().replace(/^(?:麻烦|请)?(?:帮我)?(?:只需|仅需|只)?/u,'').replace(/[。！？?]$/u,'')
+  const s=text.trim().replace(/^(?:麻烦|请问|请)?(?:帮我)?(?:只需|仅需|只)?/u,'').replace(/[。！？?]$/u,'')
   // Statistics must be a single read-only request. Classifying an
   // inquiry does not certify any numbers, group coverage or operations.
   const stats=/^(?:分别|各自)?统计(?:一下)?([\p{L}\p{N}._ -]{1,64})(?:[，,](?:只|仅)(?:给|要|需|列出)(?:数字|结果|数量))?$/u.exec(s)
   if(stats&&!change.test(s)&&!check.test(s)&&!other.test(s)&&!risky(s)&&!document.test(s)&&!fileRequested.test(s)&&
     !/执行|跑|先|并|再|同时|然后|接着|生成|创建|写|保存|制作|导出到|操作|触发|请|重试/u.test(stats[1]))return 'statistics'
-  const match=/^(说明|查询|汇报|汇总|列出|描述|查看|统计)(?:一下)?([\p{L}\p{N}._ -]{0,48}?)(测试|回归|单测|验证|修复)?的?(耗时|用时|结果|情况|进度|问题)$/u.exec(s)
+  const question=/(?:结果|情况|进度)(?:如何|怎样|怎么样|是什么)$|(?:验证|回归|单测|测试)(?:是否通过|通过了吗)$/u.test(s)
+  const report=question?'查询'+s.replace(/(?:如何|怎么样|怎样|是什么)$/u,'').replace(/(?:是否通过|通过了吗)$/u,'结果'):s
+  const match=/^(说明|查询|汇报|汇总|列出|描述|查看|统计)(?:一下)?([\p{L}\p{N}._ -]{0,48}?)(测试|回归|单测|验证|修复)?的?(耗时|用时|结果|情况|进度|问题)$/u.exec(report)
   if(!match)return
-  const [,,object,target,what]=match
-  if(change.test(object)||check.test(object)||other.test(object)||/执行|跑|实测|必测|先|并|再|同时|然后|接着|生成|创建|完成|进行|确保|要求|实际|开始|必须|马上|立刻|给我|导出到|提供|上传|操作|触发|请|去|重试/u.test(object))return
+  const [,,label,target,what]=match
+  const object=label.replace(/测试环境/gu,'')
+  if(change.test(object)||check.test(object)||other.test(object)||/执行|跑|实测|必测|先|并|再|同时|然后|接着|生成|创建|完成|进行|确保|要求|实际|开始|必须|马上|立刻|给我|导出到|提供|上传|操作|触发|请|去|重试|务必|补测|重测|做一?下/u.test(object))return
   if(!target)return
   if(what==='问题')return
   if(what==='耗时'||what==='用时')return 'elapsed'
   return target==='修复'?'repair':'tests'
 }
+// Only a single question about an existing result can name production
+// without requesting an operation. Never use this exception for delegation.
+const completionRisk=(text,inquiry)=>risky(actions(inquiry==='tests'&&resultInquiry(text)==='tests'?
+  text.replace(/生产环境|线上环境/gu,''):text))
 function classify(text){
   const action=actions(text),doc=document.test(text)||caseDocument.test(text)||
     /(?:交付|补交|创建|编写).{0,40}(?:清单|文档|手册|文件|报告|\.md\b)/iu.test(text)||
@@ -86,6 +94,7 @@ export const documentFiles=(m,includeEmpty=false)=>m&&!m.deleted&&!m.edited?
 function incomplete(m,inquiry){
   if(!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text))return true
   let text=m.text.trim()
+  if(inquiry&&/(?:缺(?:少)?|无|没(?:有)?|未获(?:得)?|需要|申请)(?:访问|查看|读取|操作|测试)?权限|权限(?:不足|不够|待批)|等待(?:你|我|用户|人工)(?:确认|批准|授权|验收)/u.test(text))return true
   if(inquiry==='tests'||inquiry==='repair'){
     if(/环境未就绪|环境不可用|无法|待批准|待授权|尚需|仍需|请批准|缺少|必须|证据不足|待补充/u.test(text))return true
     // Excuse just the reported outcome. Pending authorisations, blockers
@@ -94,7 +103,7 @@ function incomplete(m,inquiry){
       text.replace(/尚未(?:开始|启动|完成)?修复/gu,'')
   }
   if(inquiry==='diagnostic'){
-    if(/权限|批准|授权|确认(?:范围|口径|需求)|(?:范围|口径|需求)待确认|待我|请你|请您/u.test(text))return true
+    if(/批准|授权|确认(?:范围|口径|需求)|(?:范围|口径|需求)待确认|待我|请你|请您/u.test(text))return true
     text=text.replace(/尚未复现/gu,'未复现').split(/([，,。；;\n])/u).map(s=>s.replace(unconfirmed,'')).join('')
   }
   return unresolved.test(text)
@@ -110,13 +119,18 @@ const reasons={
 
 export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map(),originals,verifyPeer){
   const category=classify(prompt.text)
-  const inquiry=resultInquiry(prompt.text)||(['answer','research'].includes(category)&&
-    causeQuestion.test(prompt.text)&&(uncertainCause(answer?.text)||live.some(p=>uncertainCause(byRun.get(p.run)?.reply?.text)))?'diagnostic':undefined)
+  let inquiry=resultInquiry(prompt.text)
+  if(!inquiry&&['answer','research'].includes(category)){
+    const reported=check=>check(answer?.text)||live.some(p=>check(byRun.get(p.run)?.reply?.text))
+    if(causeQuestion.test(prompt.text)&&(reported(uncertainCause)||diagnosisClaim(answer?.text)))
+      inquiry='diagnostic'
+    else if(/结果|情况|编号|单号|前导[零0]|流水号/u.test(prompt.text)&&reported(identifierClaim))inquiry='identifier'
+  }
   const kind=inquiry&&inquiry!=='diagnostic'?'answer':category
   let documents
   const hold=reason=>({kind,automatic:false,reason,...documents&&{documents}})
   const requests=[prompt,...additions.filter(m=>m!==prompt)]
-  if(requests.some(m=>m.edited||m.deleted||!m.text||m.text.length>4000||waiting(m)||risky(actions(m.text))))
+  if(requests.some(m=>m.edited||m.deleted||!m.text||m.text.length>4000||waiting(m)||completionRisk(m.text,inquiry)))
     return hold('要求中有人工确认、受限操作或尚未解决的事项。')
   const outputs=originals||[...documentFiles(answer),...live.flatMap(p=>documentFiles(byRun.get(p.run)?.reply))]
   const requiredTexts=requests.filter(m=>m===prompt||m.followup?.kind!=='question').map(m=>m.text)
@@ -149,7 +163,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
       review&&review.action!=='accept'||p.quality&&p.quality.status!=='passed'||p.summaryGap||
       p.progress?.at(-1)?.blocker||p.receipt?.supplements?.some(s=>!['done','delivered'].includes(s.status)||risky(actions(s.text))))
       return hold('分工已变化或仍有阻塞项。')
-    if(risky(actions(task.text))||!dev&&classify(task.text)==='development'&&!(inquiry&&resultInquiry(task.text)===inquiry)||
+    if(completionRisk(task.text,inquiry)||!dev&&classify(task.text)==='development'&&!(inquiry&&resultInquiry(task.text)===inquiry)||
       other.test(actions(task.text))&&!(doc&&fileRequested.test(task.text))||
       incomplete(reply,inquiry)||outputRisk(reply)||review?.reason&&incomplete({text:review.reason},inquiry))
       return hold('请核对分工范围、成员回复和负责人判断。')

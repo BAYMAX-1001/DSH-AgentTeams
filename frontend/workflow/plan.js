@@ -261,7 +261,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   }
   const step=(t,draft=false)=>{
     const project=projectOf(t,t.run),r=relations.get(t.id)
-    const status=draft?'待确认':t.supersededBy?'已转复审':t.reason||project?.receipt?.label||statusName(t.status)
+    const status=draft?t.reason||'待确认':t.supersededBy?'已转复审':t.reason||project?.receipt?.label||statusName(t.status)
     const q=t.quality
     const passed=t.acceptance.filter(item=>q?.status!=='stale'&&q?.criteria?.some(c=>c.item===item&&c.passed)).length
     const versions=t.versions?.slice().reverse()||[]
@@ -427,7 +427,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       const v=t.run&&group.find(s=>s.id===t.id)?.versions?.find(x=>x.run===t.run)
       return v?.available&&v.excerpt?[v.excerpt]:[]
     }).join(' · ')
-    const states=work.map(t=>workflowState(t,projectOf(t,t.run),t.pending||w.draft.includes(t)))
+    const states=work.map(t=>t.pending?['draft','待确认']:executionState140(w,t,projectOf(t,t.run)))
     const state=['error','running','hold','draft','wait','done','review'].map(key=>states.find(a=>a[0]===key)).find(Boolean)
     const label=f.round?'第 '+f.number+' 轮':w.archived?'未执行':'预览分工'
     return h('button',{key:f.round,type:'button',className:'at9-taskTitle at76-round',title:[about,result].filter(Boolean).join('\n'),
@@ -473,10 +473,20 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const phaseLabel=id=>stages.get(id)?.find(t=>t.phaseTitle)?.phaseTitle||id
     const history=w.requirements
     if(!history)return null
+    const current=(history.current||[]).flatMap(c=>(c.items||[]).map(x=>({part:x,c})))
+    const labels={replaced:'已更新',revoked:'已撤销',revoke:'撤销记录',duplicate:'已合并'}
+    const priorItem=(x,i)=>h('li',{key:i},x.text,labels[x.state]&&span('at139-tag',labels[x.state]))
     const source=history.original&&data.group.find(m=>m.key===history.original&&m.mine&&!m.deleted&&!m.edited)
     return h('details',{className:'at63-graph','data-requirement-history':''},
       h('summary',null,'需求记录 · 用户变更 '+history.changes.length+' · 负责人建议 '+history.advice.length),
       box('at26-fields',
+        Array.isArray(history.current)&&history.changes.length>0&&h('section',{className:'at139-current','data-current-conditions':current.length},
+          h('strong',null,current.length?'当前有效的补充要求 · '+current.length:'当前没有生效的补充要求'),
+          ...current.map(({part,c})=>h('div',{className:'at139-item',key:part.id||c.seq+'.'+part.index},
+            h('span',{className:'at139-code'},part.id||'#'+c.seq),
+            h('div',null,box('at9-plain',part.text),
+              box('at9-subtle',[phaseLabel(c.from||c.phase),'变更 #'+c.seq,c.receivedBy?.length?'已签收 '+c.receivedBy.length+' 项分工':''].filter(Boolean).join(' · '))),
+            c.sourceKey&&btn('原话',()=>locate43(sid,data,c.sourceKey),'at9-link')))),
         h('strong',null,'原要求 · 计划版本 '+history.version),
         source?box('at9-plain',source.text):box('at9-plain',w.goal),
         ...history.tasks.map(t=>h('div',{className:'at9-subtle',key:t.id},t.id+' · '+t.task,
@@ -493,7 +503,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           c.baseRevision&&box('at9-subtle','基于验收 #'+c.baseRevision+' 修改，保留原验收记录'),
           c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
           box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
-          c.items?.length>1?h('ol',{className:'at135-clauses'},...c.items.map((part,i)=>h('li',{key:i},part.text))):box('at9-plain',c.note),
+          c.items?.length&&(c.items.length>1||c.items.some(x=>labels[x.state]))?h('ol',{className:'at135-clauses'},...c.items.map(priorItem)):box('at9-plain',c.note),
           c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
           c.condition&&box('at9-plain','补充验收条件 '+c.condition),
           h(ChangeRecipients,{sid,data,w,seq:c.seq,key:JSON.stringify([sid,w.id,w.version,c.seq])}))),
@@ -505,7 +515,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
   }
   const impactView=f=>{
     if(!f.changeImpact?.length)return null
-    const labels={recheck:'已交付，需重新核对',notify:'执行中，可提醒成员',kept:'核对后沿用',adjust:'需要调整',
+    const labels={recheck:'已交付，需重新核对',notify:'执行中，等待签收',kept:'核对后沿用',adjust:'需要调整',
       pending:'未派发，按新要求核对',included:'变更后已派发',unaffected:'不受影响',blocked:'请先核对分工状态'}
     const notice={queued:'提醒已排队',sent:'提醒已提交',delivered:'提醒已送达',done:'补充已处理',cancelled:'提醒已取消'}
     const row=it=>{
@@ -777,6 +787,14 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     box('at9-subtle',tasks.length?'未执行的历史草案，仅供查阅。':'未执行的历史草案，旧记录没有保存步骤快照。'),execution())
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+    !w.held&&w.progress?.blocked&&h('section',{className:'at140-progress','data-progress-owner':w.progress.owner,role:'status'},
+      h('strong',null,w.progress.message||'交付待核对'),
+      !!w.progress.issues?.length&&h('details',null,
+        h('summary',null,'查看未满足的要求 · '+w.progress.issues.length),
+        ...w.progress.issues.map((it,i)=>h('div',{className:'at139-item',key:i},
+          h('span',{className:'at139-code'},it.state),
+          h('div',null,box('at9-plain',it.text),it.proof&&box('at9-subtle',it.proof)),
+          it.run&&projectRows(it.run)?.[0]&&btn('分工',()=>openRun(sid,projectRows(it.run)[0]),'at9-link'))))),
     requirements(),
     !previewing&&!inactive&&w.tasks.some(t=>t.run&&!t.supersededBy)&&h(PlanMaterialVersions,{
       key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
@@ -791,6 +809,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
       h('details',{className:'at63-graph'},h('summary',null,'核对完整要求和验收条件'),
         ...w.draft.map(t=>h('div',{key:t.id,className:'at63-prior'},
           h('strong',null,(t.stageId||t.id)+' · '+who(t.member)),box('at9-plain',t.task),
+          t.reason&&box('at9-subtle',t.reason),
           t.duty&&box('at9-plain',t.duty),t.acceptance.length>0&&box('at9-subtle','验收 · '+t.acceptance.join('、'))))),
       data.canPost&&!proposal&&!w.tasks.length&&box('',
         tick('逐步验收',stepwise,checked=>chooseStepwise({version:w.version,checked})),

@@ -50,7 +50,9 @@ test('a replacement and a deletion each reopen the accepted phase once and keep 
   await post('next','开始开发')
   await f.pending(2)
   assert.equal((await read()).focus.phase,'C')
-  assert.match(f.calls[1].prompt,/换为流水号.*金额保持不变.*这一列不要了.*交易号.*不要导出金额/s)
+  assert.match(f.calls[1].prompt,/这一列不要了.*订单号改叫交易号.*不要导出金额/s)
+  assert.doesNotMatch(f.calls[1].prompt,/换为流水号|金额保持不变/)
+  assert.match(before.requirements.changes.at(-1).note,/换为流水号.*金额保持不变/)
 })
 
 test('questions, negative edits and forwarded instructions preserve acceptance',async t=>{

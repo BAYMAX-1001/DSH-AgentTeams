@@ -47,6 +47,7 @@ function fixture(t,localStorage,unavailable){
   const React={
     Fragment:'fragment',
     createElement:(type,props,...children)=>({type,props:props||{},children}),
+    useMemo:factory=>factory(),
     useRef:value=>{const i=cursor++;return store.state[i]??={current:value}},
     useState:value=>{
       const scope=store,i=cursor++
@@ -1602,9 +1603,12 @@ test('only compact chat remains, with a clear composer and a question filter in 
   const data={...f.feed,group:[{key:'u:demo',mine:true,text:'测试问题',time:100}]}
   f.slot('conversation.session.header.utilities:local-agent-teams')
   const filled=f.mount(item.type,{...item.props,data})
-  assert.ok(control(filled,'筛选问题'))
-  assert.equal(filled.scope.nodes.filter(n=>n.type==='select').length,1)
-  assert.ok(filled.scope.nodes.some(n=>n.type==='portal'&&n.props.target==='header'&&n.label.includes('测试问题')))
+  const header=filled.scope.nodes.find(n=>n.type==='portal'&&n.props.target==='header')
+  assert.equal(header?.children[0]?.type.name,'QuestionFilter142')
+  const filter=childView(f,filled,'QuestionFilter142')
+  assert.ok(control(filter,'筛选问题'))
+  assert.equal(filter.scope.nodes.filter(n=>n.type==='select').length,1)
+  assert.ok(filter.scope.text.includes('测试问题'))
 })
 
 test('team actions mount on the native bar and header for the same session only',async t=>{

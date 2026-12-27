@@ -20,6 +20,32 @@ function requirementIndex135(data){
   requirementCache135.set(data,byMessage)
   return byMessage
 }
+// The original message owns the receipt even after a later edit supersedes
+// some of its clauses. A signed dispatch is distinct from verified work.
+function changeReceipt139(c,w){
+  const count=c.items?.length||1
+  const states=c.items?.map(x=>x.state)||[]
+  const changed=states.filter(s=>s==='replaced'||s==='revoked').length
+  const duplicate=states.filter(s=>s==='duplicate').length
+  const cancelled=states.filter(s=>s==='revoke').length
+  const labels=[]
+  if(changed===count)labels.push(states.every(s=>s==='revoked')?'要求已撤销':'原要求已更新')
+  else if(duplicate===count)labels.push('要求未变 · 已合并')
+  else if(cancelled===count)labels.push('已撤销 '+count+' 项要求')
+  else{
+    const active=count-changed-duplicate-cancelled
+    if(active)labels.push('已纳入计划 · '+active+' 项要求')
+    if(changed)labels.push(changed+' 项已更新')
+    if(cancelled)labels.push('撤销 '+cancelled+' 项')
+    if(duplicate)labels.push('合并 '+duplicate+' 项重复要求')
+  }
+  const affected=w.progress?.issues?.filter(x=>x.seq===c.seq)
+  const actions=w.requirements?.changeImpact?.filter(x=>x.seq===c.seq)||[]
+  const follow=affected?.length?w.progress.message:
+    actions.some(x=>x.state==='notify')?'等待成员签收':
+    c.receivedBy?.length?'成员已签收':actions.some(x=>x.state==='pending')?'待派发':''
+  return {label:labels.join(' · '),follow:changed+duplicate===count?'':follow}
+}
 function requirementNotices(sid,data,item){
   const scope=scope43(sid,data)
   if(!scope||!item.mine||item.edited||item.deleted)return null
@@ -33,14 +59,15 @@ function requirementNotices(sid,data,item){
     !!notices.length&&h('div',{className:'at9 at62-follow at130-effective',role:'status',
       'data-operation-scope':!repeated&&operation?'':undefined,'data-attention':item.instruction?.scope==='choose'},
       h('strong',null,[...new Set(notices)].join(' · '))),
-    ...info?.choices.map(q=>h(ResolveRequirement135,{key:JSON.stringify([scope,source,q.excerpt,q.targets.map(t=>t.stamp)]),sid,data,q}))||[],
+    ...info?.choices.map(q=>h(ResolveRequirement135,{key:JSON.stringify([scope,source,q.excerpt,q.targets.map(t=>[t.stamp,t.itemId,t.expired])]),sid,data,q}))||[],
     ...info?.updates.filter(()=>!info.choices.length).map(({w,c})=>{
+      const {label,follow}=changeReceipt139(c,w)
       const steps=(c.impact||[]).map(id=>w.tasks.find(t=>phaseOf(t)===id)?.phaseTitle||id)
       const open=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:c.phase,
         team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
       return h('div',{className:'at9 at62-follow at135-receipt',role:'status',key:JSON.stringify([w.id,c.seq])},
-        h('strong',null,'已纳入计划 · '+(c.items?.length||1)+' 项要求'),
-        !!steps.length&&span('at9-ell','影响 '+steps.join('、')),
+        h('strong',null,label),
+        follow?span('at139-follow',follow):!!steps.length&&span('at9-ell','影响 '+steps.join('、')),
         btn('查看计划',open,'at9-link'))
     })||[])
 }
@@ -48,12 +75,12 @@ function ResolveRequirement135({sid,data,q}){
   const [busy,wait]=useState(false),[error,report]=useState('')
   const lock=useRef(false)
   const resolve=async(target,decision)=>{
-    if(lock.current||!scope43(sid,data)||!q.targets.includes(target))return
+    if(lock.current||!scope43(sid,data)||!q.targets.includes(target)||decision==='new'&&target.expired)return
     lock.current=true;wait(true);report('')
     const {id,version,phase,stamp}=target
     try{
       await api('groupWorkflow',{op:'resolveRequirement',session:sid,team:data.team,bindingId:data.bindingId,
-        confirmed:true,source:q.source,id,version,phase,stamp,decision})
+        confirmed:true,source:q.source,id,version,phase,stamp,decision,...target.itemId&&{itemId:target.itemId}})
       await refresh(sid,true)
     }catch(e){report(e.message||'计划已变化，请刷新后核对。');refresh(sid,true)}
     finally{lock.current=false;wait(false)}
@@ -61,8 +88,9 @@ function ResolveRequirement135({sid,data,q}){
   return h('div',{role:'status',className:'at9 at62-follow at134-decision at135-choice','data-attention':true},
     h('strong',null,(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
     span('at9-plain',q.excerpt),
-    ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase]),
-      disabled:busy,onClick:()=>resolve(t,'new')},'纳入「'+t.goal+'」· '+t.stage)),
+    ...q.targets.map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
+      disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
+      t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
     btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy),
     error&&span('at9-error',error))
 }

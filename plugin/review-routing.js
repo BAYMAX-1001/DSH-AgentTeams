@@ -46,13 +46,17 @@ export function routingRecords(db,data,original,links,events){
     if(!holds.has(h.anchor))holds.set(h.anchor,[])
     holds.get(h.anchor).push({source:h.source,revision:h.revision,marked:modes.get('hold:'+h.revision+':'+h.source)==='misheld'})
   }
-  const additions=new Map(),corrections=new Map(),rewrites=new Map()
+  const linked=new Map(),present=new Set(),additions=new Map(),corrections=new Map(),rewrites=new Map()
   // Ordered host events avoid wall-clock ties. Only count a distinct
   // summary-only receipt after an explicitly linked human follow-up.
   for(const e of events||[]){
     if(e.type!=='user/message'||e.data?.source?.kind!=='user')continue
     const source='u:'+e.data.id,anchor=links.get(source)
-    if(anchor&&!controls.has(source)&&!additions.has(anchor))additions.set(anchor,e)
+    present.add(source)
+    if(!anchor||controls.has(source))continue
+    if(!linked.has(anchor))linked.set(anchor,new Set())
+    linked.get(anchor).add(source)
+    if(!additions.has(anchor))additions.set(anchor,e)
   }
   if(events?.length){
     // c.message is the original receipt retained for replay. d.message
@@ -76,6 +80,8 @@ export function routingRecords(db,data,original,links,events){
     const suggested=modes.get(r.key),list=holds.get(r.key)||[]
     if(controls.has(r.key))return null
     return {summaryCorrections:rewrites.get(r.key)||0,...suggestions.includes(suggested)&&{suggested},
+      // Do not treat a paged-out or inherited original as measuring zero.
+      ...present.has(r.key)&&{linkedFollowups:linked.get(r.key)?.size||0},
       ...corrections.has(r.key)&&{afterFollowup:corrections.get(r.key)},
       ...list.length&&{holds:list,holdCount:list.length,markedHolds:list.filter(h=>h.marked).length}}
   }
@@ -84,6 +90,7 @@ export function routingRecords(db,data,original,links,events){
 export function safeRouting(r){
   return {...suggestions.includes(r.suggested)&&{suggested:r.suggested},
     ...actuals.includes(r.actual)&&{actual:r.actual},
+    ...num(r.linkedFollowups)&&{linkedFollowups:r.linkedFollowups},
     ...num(r.afterFollowup)&&{afterFollowup:r.afterFollowup},
     ...num(r.holdCount)&&num(r.markedHolds)&&r.markedHolds<=r.holdCount&&{holdCount:r.holdCount,markedHolds:r.markedHolds}}
 }

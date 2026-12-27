@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {digestOf,messageControl,textOf,userInput,requestOf,followIntent} from './group-followups.js'
 import {userSpeech} from './user-instruction.js'
 import {operationOrder,scopeCommand,taskOperations} from './operation-scope.js'
+import {withoutPublicationControl} from './publication.js'
 
 const code=anchor=>createHash('sha256').update(anchor).digest('hex').slice(0,10)
 export const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&(!e.data.role||e.data.role==='user')&&!!e.data.id
@@ -11,11 +12,18 @@ export const human=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'&&(
 export function userControl(session,m){
   if(!session?.snapshotEvents||session.header?.origin||session.header?.id!==session.id)return
   if(!userInput(m))return
-  const intent=messageControl(m)
+  let intent=messageControl(m)
   const raw=requestOf(m),pin=raw.match(/^【追加 #([a-f0-9]{10})】\s*/u)
   const text=raw.slice(pin?.[0].length||0)
   if(!text||/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u.test(text))return intent
   const actions=operationOrder(text,m.content.length===1&&raw.length<=2000)
+  if(actions?.publication&&['hold','cancel'].includes(intent?.kind)&&!intent.whole&&!intent.regressionOnly){
+    const local=withoutPublicationControl(raw)
+    if(local!==raw){
+      const remaining=messageControl({...m,content:[{type:'text',text:local}]})
+      if(remaining?.kind!=='resume')intent=remaining
+    }
+  }
   if(intent?.kind==='resume'||intent?.whole||intent?.regressionOnly)return {...intent,actions}
   // A limit on commit/push/publication is independent of permission to
   // change local files. An explicit request to keep investigating still

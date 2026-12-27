@@ -383,6 +383,7 @@ export class TeamRoom {
   async close(){
     this.closing=true
     this.group.dispatch.close()
+    await this.group.workflow.progress.review.close()
     await Promise.allSettled([...this.opening.values(),...this.workspace.opening.values()])
   }
 }

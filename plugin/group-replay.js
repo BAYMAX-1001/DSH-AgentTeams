@@ -146,7 +146,7 @@ export class GroupReplay {
     result.token=hash([w.session,w.binding,w.team,w.anchor,w.leader,result,stamp,refs])
     return {result,refs,stamp,materials}
   }
-  act(w,p,snap,catalog){
+  act(w,p,snap,catalog,automatic=false){
     const {result,refs,stamp,materials}=this.plan(w,p,snap)
     if(p.op==='previewRerun')return result
     need(p.op==='rerun'&&p.confirmed===true&&!result.blocked&&result.token&&result.token===p.token,result.blocked||changed)
@@ -172,7 +172,7 @@ export class GroupReplay {
     }
     w.state='active'
     this.workflow.save(w)
-    audit(this.db,'','用户','按交付版本重跑',JSON.stringify({plan:w.id,version:w.version,source:result.run,steps:refs.map(r=>r.id)}))
+    audit(this.db,'',automatic?'调度器':'用户','按交付版本重跑',JSON.stringify({plan:w.id,version:w.version,source:result.run,steps:refs.map(r=>r.id)}))
     return {id:w.id,version:w.version,state:w.state}
   }
   check(w,node,rows){

@@ -32,3 +32,11 @@
 
 .at138-checks{display:grid;min-width:0;gap:4px;overflow-wrap:anywhere;margin-block:6px}
 .at138-checks summary{cursor:pointer}
+.at139-current,.at140-progress{min-inline-size:0;border-inline-start:3px solid var(--at9-sea);padding:9px 12px;border-radius:6px;background:var(--at9-pale);overflow-wrap:anywhere}
+.at139-item{display:grid;align-items:start;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;line-height:1.55;margin-top:7px}
+.at139-code,.at139-tag{color:var(--at9-sea);font-weight:600;font-size:.93em}
+.at139-tag{display:inline-block;margin-inline-start:8px}
+.at139-follow{overflow-wrap:anywhere}
+.at140-progress{background:rgba(193,122,54,.09);border-inline-start-color:var(--at-warn,#b45814)}
+.at140-progress summary{cursor:pointer;margin-top:4px}
+.at140-progress .at139-code,.at138-checks [data-check-result]:not([data-check-result=通过])>b{color:var(--at-warn,#b45814)}

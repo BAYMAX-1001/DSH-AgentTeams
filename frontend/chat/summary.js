@@ -47,8 +47,18 @@ function NextStep59({sid,data,p}){
       box('at9-plain',delivery.text),h(DeliveryFiles,{sid,data,item:delivery})),
     monitor&&h(WorkerLog,{sid,data,p,locate:()=>locate43(sid,data,p.anchor||'r:'+p.run)}))
 }
+const reviewKeys142=new WeakMap()
+function summaryByKey142(rows,key){
+  if(!rows)return
+  if(!reviewKeys142.has(rows)){
+    const idx=new Map()
+    for(const row of rows)if(!idx.has(row.key))idx.set(row.key,row)
+    reviewKeys142.set(rows,idx)
+  }
+  return reviewKeys142.get(rows).get(key)
+}
 function ExecutionSummary59({sid,data,anchor,projects=[],answer}){
-  const record=data.reviewRows?.find(r=>r.key===anchor)
+  const record=summaryByKey142(data.reviewRows,anchor)
   const [expanded,expand]=useState(false)
   const [,pulse]=useState(0)
   const live=['running','summary'].includes(record?.state)

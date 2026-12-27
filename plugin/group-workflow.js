@@ -7,9 +7,11 @@ import {WorkflowRevisions,joinPhases} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
 import {WorkflowMaterials} from './workflow-materials.js'
+import {WorkflowProgress} from './workflow-progress.js'
 import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
 import {heldNode} from './work-intent.js'
+import {withoutPublicationControl} from './publication.js'
 import {scopeSchema,writerWait} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
@@ -101,7 +103,7 @@ function stepSpecs(nodes,prior=[]){
 }
 // "先拟一份修复计划" and similar requests are previews even in direct mode.
 function draftRequest(input){
-  const text=(input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0]
+  const text=withoutPublicationControl((input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
     .replace(/(?:不(?:用|必|需要)|无需)等我确认/gu,'')
     // A hold on modifications is applied by GroupWork. It does not
     // require approval of a preceding inspection or of the whole plan.
@@ -160,6 +162,7 @@ export class GroupWorkflow{
     this.turns=new WorkflowTurns(this)
     this.focus=new WorkflowFocus(this)
     this.materials=new WorkflowMaterials(this)
+    this.progress=new WorkflowProgress(this)
   }
   read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
   policy(sid,binding,snap){
@@ -399,7 +402,9 @@ export class GroupWorkflow{
       if(!source&&p.op==='resolveRequirement')return this.focus.requirements.resolve(old,p,session)
       if(!source&&['stageReport','stageChange','stageCheck','includeStepQuestion','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
         need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
-        return this.focus.act(old,p,session)
+        const action=this.focus.act(old,p,session)
+        if(p.op==='acceptStep')this.progress.sign(old,p.phase)
+        return action
       }
       if(policy.progress==='qa'&&(fresh||p.op==='confirm'))throw new Notice('问答轮次不启动多步计划，请先切换到整体计划。')
       if(policy.progress==='plan'&&fresh)need(!this.focus.active(sid),'请在当前步骤补充，或编辑已有整体计划。')
@@ -495,7 +500,7 @@ export class GroupWorkflow{
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
     })
-    if((result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
+    if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
   limit(w){
@@ -538,11 +543,13 @@ export class GroupWorkflow{
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
         const {mode,autoPlan,progress,stepwise}=result.policy
-        const workflows=result.workflows.map(({editTasks,...w})=>{
+        const workflows=result.workflows.map(({editTasks,progress,...w})=>{
           const focus=w.tasks.length&&this.focus.get({id:w.id,session:sid,binding:scope.binding,team:snap.id})
           const changeImpact=focus&&!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})&&
             this.focus.stage.coordination(w,focus,{sid,binding:scope.binding,team:snap.id,anchor})
-          return {...w,...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},
+          const follow=progress?.blocked&&!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})&&
+            {message:progress.message,issues:progress.issues.map(({node,id,state})=>({node,id,state}))}
+          return {...w,...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},...follow&&{progress:follow},
             tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
         })
         return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,
@@ -587,6 +594,7 @@ export class GroupWorkflow{
   // Only an explicit, confirmed replay can pin an older dependency.
   results(w,node,rows,canRead=true){
     this.replay.check(w,node,rows)
+    this.progress.assert(w,node,rows)
     const parents=this.replay.parents(node,rows)
     return node.after.map((id,index)=>{
       const row=rows.find(r=>r.run===parents[index]&&r.node===id)
@@ -831,9 +839,17 @@ export class GroupWorkflow{
         }
       }
       const excluded=this.excluded(w,current)
+      this.progress.notify(w,current)
+      const progress=this.progress.inspect(w,current)
+      if(progress.blocked&&!this.progress.review.start(w,current,progress,excluded,catalog)&&
+        this.progress.repair(w,current,progress,excluded,catalog)){
+        // A replay replaced only the affected slots. Refresh every run and
+        // approval before starting them or any still-independent work.
+        return this.wake(sid)
+      }
       if(w.tasks.every(t=>excluded.has(t.id)||finished(t))){
         db.tx(()=>{
-          if(!this.hold(w)&&!this.focus.requirements.pending(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
+          if(!progress.blocked&&!this.hold(w)&&!this.focus.requirements.pending(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
         })
         continue
       }
@@ -879,6 +895,7 @@ export class GroupWorkflow{
       const rounds=this.revisions.rounds(w,history)
       const rows=history.filter(r=>r.current)
       const waiting=this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
+      const draftRules=w.draft.length&&this.group.instructions.list(w.session,w.anchor,w.binding)
       const held=this.hold(w)
       const excluded=this.excluded(w,rows)
       const tasks=w.tasks.map(node=>{
@@ -893,16 +910,20 @@ export class GroupWorkflow{
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
           status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason}
       })
-      const stale=w.state==='done'&&tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed'))
+      const progress=this.progress.inspect(w,rows)
+      const stale=w.state==='done'&&(progress.blocked||tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')))
       let basis
       try{
         const ref=this.basis(w)
         if(ref)basis={run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt}
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
-        updated:w.updated,...basis?{basis}:{},
+        updated:w.updated,...basis?{basis}:{},...progress.seq&&{progress},
         held,...held&&this.group.control.work.effective(w.session,w.anchor)?.scope==='writes'?
-          {holdMessage:'已暂停后续写入，排查结果可查看。恢复后按原计划继续。'}:{},tasks,draft:w.draft.map(t=>({...publicTask(t),phaseRound:rounds.number(t),round:0})),
+          {holdMessage:'已暂停后续写入，排查结果可查看。恢复后按原计划继续。'}:{},tasks,draft:w.draft.map(t=>{
+            const reason=this.group.instructions.block(draftRules,t)?.message
+            return {...publicTask(t),phaseRound:rounds.number(t),round:0,...reason&&{reason}}
+          }),
         ...w.draft.some(n=>n.stageId||n.after.some(id=>w.tasks.some(t=>t.stageId&&t.id===id)))?{editTasks:stepSpecs(w.draft,w.tasks)}:{}}
     })
   }
@@ -931,7 +952,10 @@ export class GroupWorkflow{
       const focus=this.focus.get({...w,session:data.sessionId,binding:data.bindingId||'',team:data.team})
       if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[])
       const requirements=current.has(w.id)&&this.focus.stage.history(w,data.group||[])
-      if(requirements)w.requirements=requirements
+      if(requirements){
+        this.progress.history(w,requirements)
+        w.requirements=requirements
+      }
     }
     data.workflowTemplates=this.templates(data.team)
     if(!data.workflows.length)return
