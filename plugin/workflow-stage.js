@@ -5,6 +5,7 @@ import {redact} from './team-generation.js'
 import {stepSource,excerptText} from './workflow-text.js'
 import {bindItems,effectiveChanges} from './workflow-current.js'
 
+export const changeLimit=64
 const phase=t=>t.phase||t.stageId||t.id
 const stale='需求、步骤或分工已经变化，请重新核对。'
 // Include all participants of a multi-member phase and follow actual DAG edges,
@@ -342,7 +343,7 @@ export class WorkflowStage{
       (!view.held||heldRequest&&sourceKey&&sourceKind==='request'),'请先填写变更原因，并确认本步骤正在跟进。')
     const previous=this.db.get('SELECT seq,detail FROM group_stage_changes WHERE workflow=? ORDER BY seq DESC LIMIT 1',w.id)
     const seq=(previous?.seq||0)+1
-    need(seq<=64,'本计划已记录 64 次变更，请整理后新建计划。')
+    need(seq<=changeLimit,'本计划已记录 '+changeLimit+' 次变更，请整理后新建计划。')
     const {base,impact:affected}=this.scope(view,focus.phase)
     const impact=affected.map(t=>t.id)
     const assigned=view.tasks.filter(t=>t.run&&!t.supersededBy&&impact.includes(phase(t))).map(t=>t.run)

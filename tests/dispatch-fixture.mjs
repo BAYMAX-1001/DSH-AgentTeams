@@ -12,14 +12,14 @@ import {installPolicy} from '../plugin/policy.js'
 import {TaskWindows} from '../plugin/task-windows.js'
 import {MemberHealth} from '../plugin/member-health.js'
 
-const models=['负责人','甲','乙'].map(model=>({model,provider:'test',efforts:[],image:true}))
 export const item=(task,member='甲')=>({task,member})
 export const parse=m=>JSON.parse(m.content[0].text.split('\n')[1])
 export const reason={kind:'completed'}
 
 // Real Flow, SQLite and team bindings. Only the DSH driver and provider are
 // simulated, so jobs, approvals, public messages and receipt checks stay real.
-export function fixture(t,{approval=false}={}){
+export function fixture(t,{approval=false,extras=[]}={}){
+  const models=['负责人','甲','乙',...extras].map(model=>({model,provider:'test',efforts:[],image:true}))
   const path=mkdtempSync(join(tmpdir(),'team-dispatch41-'))
   const agents=new Map(),calls=[],events=[],notices=[],hooks={},tools=new Map(),restores=[]
   const ws={id:'work',path,sessionIds:['main','other']}
@@ -58,8 +58,8 @@ export function fixture(t,{approval=false}={}){
     installPolicy(ctx,db)
   }
   start()
-  const [leader,a,b]=models.map(m=>f.db.save({...m,kind:'agent',name:m.model,policy:'inherit'},models))
-  const team=f.db.save({name:'测试',kind:'team',leader,members:[leader,a,b].map(id=>({id})),approval},models)
+  const [leader,a,b,...others]=models.map(m=>f.db.save({...m,kind:'agent',name:m.model,policy:'inherit'},models))
+  const team=f.db.save({name:'测试',kind:'team',leader,members:[leader,a,b,...others].map(id=>({id})),approval},models)
   const originals=new Map()
   for(const id of ws.sessionIds){
     const session={id,header:{id,cwd:path,agentPreset:teamPresetId(team)},snapshotEvents:()=>id==='main'?events:[]}

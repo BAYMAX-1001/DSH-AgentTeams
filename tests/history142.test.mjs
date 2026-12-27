@@ -60,13 +60,13 @@ function history(count=3){
     frame()
     return stop
   }
-  const complete=async i=>{
+  const complete=async (i,steps=4)=>{
     const read=reads[i]
     now+=650;start=read.seq;read.done=true;read.resolve()
     await new Promise(resolve=>setImmediate(resolve))
-    frame();frame()
+    for(let n=0;n<steps;n++)frame()
   }
-  return {ui,data,host,binding,stream,view,row,choose,complete,timers,scrolled,samples,
+  return {frame,ui,data,host,binding,stream,view,row,choose,complete,timers,scrolled,samples,
     loads:()=>reads.map(r=>r.seq),counts:()=>({scans,measured}),commit:()=>mutate(),render:()=>flat(ui.GroupRows({sid,data,root:{}}))}
 }
 
@@ -84,7 +84,7 @@ test('142 identical and covered requests share one host read and only the latest
   assert.deepEqual(f.scrolled,['u:1'])
   assert.equal(f.view().only,'u:1')
   assert.equal(f.samples.length,1)
-  assert.ok(f.samples[0].paged&&f.samples[0].loadMs===650&&f.samples[0].restoreMs===18)
+  assert.ok(f.samples[0].paged&&f.samples[0].loadMs===650&&f.samples[0].restoreMs===50)
 })
 
 test('142 a deeper superseding request waits for the shared page and asks only for the final cursor',async()=>{
@@ -171,6 +171,51 @@ test('142 key index and filter ownership survive 30 warm selections and refresh 
   assert.equal(f.ui.findMessage75(f.host,'u:0'),undefined)
   stop()
 })
+
+test('after a paged jump, a host scroll adjustment must not leave the selected message off screen',async()=>{
+  const f=history(1000)
+  f.choose(1)
+  const row=f.row(1)
+  row.slot.getBoundingClientRect=()=>f.scrolled.length===1?{top:-3766,bottom:-3668,height:98}:{top:20,bottom:118,height:98}
+  await f.complete(0)
+  assert.equal(f.samples.length,0)
+  f.frame()
+  assert.deepEqual(f.scrolled,['u:1','u:1'])
+  assert.equal(f.samples.length,1)
+  assert.equal(f.samples[0].fallback,false)
+  assert.equal(f.view().flowPreview,null)
+})
+
+test('a permanently hidden page target falls back instead of declaring a false landing',async()=>{
+  const f=history()
+  f.choose(1)
+  f.row(1).slot.getBoundingClientRect=()=>({top:650,bottom:700,height:50})
+  await f.complete(0)
+  for(let i=0;i<10;i++)f.frame()
+  assert.equal(f.scrolled.length,4)
+  assert.equal(f.samples.length,1)
+  assert.equal(f.samples[0].fallback,true)
+  assert.equal(f.view().flowPreview.key,'u:1')
+  assert.equal(f.view().only,undefined)
+})
+
+for(const type of ['wheel','pointerdown','touchstart','keydown']){
+  test('a '+type+' action cancels page correction without stealing focus',async()=>{
+    const f=history(),listeners=new Map()
+    f.host.addEventListener=(k,fn)=>listeners.set(k,fn)
+    f.host.removeEventListener=k=>listeners.delete(k)
+    f.choose(1)
+    f.row(1).slot.getBoundingClientRect=()=>({top:-200,bottom:-150,height:50})
+    await f.complete(0,2)
+    listeners.get(type)()
+    f.frame()
+    assert.equal(f.scrolled.length,1)
+    assert.equal(f.view().jump,null)
+    assert.equal(f.samples.length,1)
+    assert.equal(f.samples[0].fallback,true)
+    assert.equal(listeners.size,0)
+  })
+}
 
 test('142 phases keep cold and warm quantiles separate and omit invalid or failed splits',()=>{
   const scope={session:'one',team:'two',bindingId:'three'}

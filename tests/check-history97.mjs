@@ -137,6 +137,45 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     const list=(await room()).group.filter(m=>m.mine&&!m.deleted&&m.key.startsWith('u:')&&m.text.includes('份验收资料，不需要再委派'))
     const targets=list.slice(0,30)
     assert.equal(targets.length,30)
+    const count=Number(process.argv.find(arg=>arg.startsWith('--cold-samples='))?.split('=')[1]||0)
+    if(count){
+      assert.ok(Number.isInteger(count)&&count>0&&count<=100)
+      const elapsed=[]
+      for(let n=0;n<count;n++){
+        const item=targets[(n*13)%30],id=JSON.stringify(item.key)
+        const focus=q('.at18-native[data-group-message="'+item.key+'"]')+"?.closest('[data-chat-flow-kind]')?.querySelector('[data-at43c-focus]')"
+        console.log('Reload for cold sample',n+1)
+        await reload()
+        await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+        assert.ok(await read(q('.at18-native[data-group-message="'+item.key+'"]')+'==null'))
+        const profile=n===0&&process.argv.includes('--profile-jump')
+        if(profile){await send('Profiler.enable');await send('Profiler.start')}
+        console.log('Request cold history sample',n+1)
+        const measured=await read('(async()=>{const frame=()=>new Promise(ok=>requestAnimationFrame(ok));'+
+          'const el='+choice+';el.value='+id+';if(el.value!=='+id+')return "option";'+
+          'const start=performance.now();el.dispatchEvent(new Event("change",{bubbles:true}));'+
+          'let last,seen=0;while(performance.now()-start<12000){await frame();const f='+focus+';if(!f?.clientHeight)continue;'+
+          'const r=f.getBoundingClientRect(),p='+pos+'.getBoundingClientRect();seen++;last=[r.top,r.bottom,p.top,p.bottom];'+
+          'if(r.top<p.bottom&&r.bottom>p.top&&'+choice+'.value==='+id+')return Math.round(performance.now()-start)}'+
+          'return {last,seen,value:el.value,id:'+id+',slots:document.querySelectorAll("[data-at43c-focus]").length}})()')
+        if(profile){
+          const {profile:cpu}=await send('Profiler.stop')
+          const frames=cpu.nodes.map(({callFrame:f,id,hitCount,children})=>({id,hits:hitCount,children,name:f.functionName,row:f.lineNumber,file:f.url.split('?')[0].split('/').pop().slice(-55)}))
+          await writeFile('.sandbox/cold-history.json',JSON.stringify(frames))
+          await send('Profiler.disable')
+        }
+        if(typeof measured!=='number')console.log('Unresolved',await read("({id:"+choice+".value,visible:"+focus+"?.clientHeight, back:"+close+"?.parentElement?.innerText})"))
+        assert.equal(typeof measured,'number','cold lookup '+(n+1)+' '+JSON.stringify(measured))
+        console.log('Cold history sample',n+1,measured)
+        elapsed.push(measured)
+        assert.ok(await read(focus+'?.textContent.includes('+JSON.stringify(item.text.slice(-16))+')'))
+        await read(q('.at75-return')+'.click()')
+        await until(choice+".value===''")
+        await read('new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
+      }
+      elapsed.sort((a,b)=>a-b)
+      console.log('Cold early-history focus in ms',JSON.stringify({turns:volume,n:count,median:elapsed[Math.floor(count/2)],p95:elapsed[Math.ceil(count*.95)-1],max:elapsed.at(-1)}))
+    }
     const elapsed=[]
     for(let n=0;n<30;n++){
       const item=targets[(n*13)%30],id=JSON.stringify(item.key)

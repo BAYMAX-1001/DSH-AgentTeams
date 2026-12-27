@@ -25,21 +25,26 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await send('Input.insertText',{text:'QUEUE-HOLD-11 等待用户指定资料'})
     for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
     await until(chat+'?.innerText.includes("执行日志")')
-    await click('document.querySelector(".at19-tree [data-call-run]")')
-    await until(tree+'!=null')
+    const progress="document.querySelector('.at88-quick [data-action=calls]')"
+    const showProgress=async()=>{
+      await click(progress)
+      await until(progress+"?.getAttribute('aria-pressed')==='true'")
+    }
     await click('document.querySelector(".at26-members .at26-caret")')
     await until(folded(members))
-    assert.ok(await read(tree+'.clientHeight>0'))
+    await showProgress()
+    const node='document.querySelector(".at19-tree [data-call-run]")'
+    await until(node+'?.clientWidth>0')
+    if(!await read(tree+'!=null'))await click(node)
+    await until(tree+'?.clientHeight>0')
     await click(calls)
     await until(folded(calls))
     assert.equal(await read(tree+'.clientHeight'),0)
-    assert.match(await read(calls+'.innerText'),/进行中/)
     await click("document.querySelector('.at18-feed .at18-execution')")
     await until('document.querySelector(".at19-tree .at19-info")?.clientHeight>0')
-    await click(home)
-    assert.ok(await read(folded(members)))
+    await until(tree+'?.clientHeight>0')
     const badge=state=>'document.querySelector("[data-at56-status='+state+']")!=null'
-    await until(badge('running'))
+    await until(badge('waiting'))
     const run=await read(chat+'.dataset.logRun')
     assert.ok(run)
     assert.equal(await read(tree+'.dataset.logRun'),run)
@@ -63,7 +68,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
       // Keep the worker waiting past its original 15 s idle cutoff.
       await wait(5100)
       assert.equal(await read(chat+'.dataset.logRun'),run)
-      assert.ok(await read(badge('running')))
+      assert.ok(await read(badge('waiting')))
       await click(chat+'.querySelector(".at55-toggle")')
       await until(chat+'?.innerText.includes("用户延长时限")')
       letProjectsFinish()
@@ -90,7 +95,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await click(calls)
     await wait(5500)
     await until(chat+'?.dataset.level==="warning"')
-    assert.ok(await read(folded(calls)+'&&'+folded(members)))
+    assert.ok(await read(folded(calls)))
     await click(calls)
     assert.equal(await read(draft+'?.value'),'待确认的补充说明')
     await click('document.querySelector(".at19-info .at26-controls .at9-link")')
@@ -105,6 +110,15 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     for(const expected of ['无进展超时','时限的 75%','时限的 90%','未自动续跑'])assert.ok(history.includes(expected),history)
     assert.doesNotMatch(history,/QUEUE-HOLD|等待用户指定资料/)
     const alerts='document.querySelector(".at9-side .at16-head")'
+    if(process.argv.includes('--screenshots')){
+      const {writeFile}=await import('node:fs/promises')
+      await until(tree+'?.querySelector(".at84-checkpoint")!=null')
+      await read(tree+'.querySelector(".at84-checkpoint").scrollIntoView({block:"center",behavior:"instant"})')
+      const detail=await send('Page.captureScreenshot',{format:'png'})
+      await writeFile('.sandbox/checkpoint84.png',Buffer.from(detail.data,'base64'))
+    }
+    await click(home)
+    await until(folded(members))
     await until(alerts+'?.innerText.includes("1 项分工需关注")')
     await click(alerts)
     await until('document.querySelector(".at9-side .at16-body")?.innerText.includes("无进展超时")')
@@ -112,12 +126,10 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
       const {writeFile}=await import('node:fs/promises')
       const shot=await send('Page.captureScreenshot',{format:'png'})
       await writeFile('.sandbox/worker-timeout55.png',Buffer.from(shot.data,'base64'))
-      await read(tree+'.querySelector(".at84-checkpoint").scrollIntoView({block:"center",behavior:"instant"})')
-      const detail=await send('Page.captureScreenshot',{format:'png'})
-      await writeFile('.sandbox/checkpoint84.png',Buffer.from(detail.data,'base64'))
     }
+    await showProgress()
     await click(calls)
-    await until(folded(calls)+'&&'+folded(members))
+    await until(folded(calls))
     if(process.argv.includes('--screenshots')){
       const {writeFile}=await import('node:fs/promises')
       const shot=await send('Page.captureScreenshot',{format:'png'})
@@ -136,11 +148,17 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until('document.querySelector(".at59-worker .at59-warn")?.innerText.length>0')
     assert.equal(await read('document.querySelector(".at59-worker .at55-log").dataset.logRun'),run)
     console.log('Original task and timeout advice linked to the same run OK')
-    if(!await read(calls+'?.clientWidth>0'))await click("document.querySelector('button[aria-label=团队面板]')")
-    await until(folded(calls)+'&&'+folded(members))
+    if(!await read(progress+'?.clientWidth>0'))await click("document.querySelector('button[aria-label=团队面板]')")
+    // Reload starts on overview. The saved fold persists. Opening a tab
+    // explicitly reveals the requested section while leaving storage alone.
+    await until(home+"?.getAttribute('aria-pressed')==='true'")
+    const savedFold='Object.keys(localStorage).some(k=>k.startsWith("agentteams.panel.fold.")&&JSON.parse(k.slice("agentteams.panel.fold.".length)).at(-1)==="calls"&&localStorage.getItem(k)==="closed")'
+    assert.ok(await read(savedFold))
+    await until(folded(members))
     await click(members)
     assert.ok(await read('document.querySelector(".at26-members .at9-person")?.clientHeight>0'))
-    assert.ok(await read(folded(calls)))
+    await showProgress()
+    await until(calls+'?.getAttribute("aria-expanded")==="true"')
     console.log('Independent panel folds, task focus, live updates and persistence across reload OK')
     console.log('Worker monitor in chat & call tree, 75/90% warnings, idle timeout and page reload OK')
   }finally{letProjectsFinish()}

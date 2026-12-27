@@ -1,4 +1,4 @@
-import {diagnosisClaim,inquiryAnswered} from './summary-measures.js'
+import {diagnosisClaim,inquiryAnswered,plainResult} from './summary-measures.js'
 import {identifierClaim} from './summary-identifiers.js'
 import {causeQuestion,uncertainCause,unconfirmed} from './summary-findings.js'
 import {documentCandidate,documentCheck,isDocument,requestedEndpoints,countEndpoints} from './delivery-check.js'
@@ -126,6 +126,13 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
       inquiry='diagnostic'
     else if(/结果|情况|编号|单号|前导[零0]|流水号/u.test(prompt.text)&&reported(identifierClaim))inquiry='identifier'
   }
+  // Word choice ("结果如何", "核对一下结果") must not skip numerical
+  // and scoped evidence checks. Keep execution, documents and independent
+  // review requests on their original paths.
+  if((!inquiry||inquiry==='statistics')&&plainResult(prompt.text)&&
+    (inquiry==='statistics'||category==='answer'||category==='research'||category==='unknown'&&/^(?:请|帮我|请帮我)?(?:核对|查看|汇总|汇报|列出|描述)/u.test(prompt.text))&&
+    !/执行|操作|实测|必测|重试|独立|另行|复核|交叉检查|并|然后|接着|先|再次/u.test(prompt.text))
+    inquiry='report'
   const kind=inquiry&&inquiry!=='diagnostic'?'answer':category
   let documents
   const hold=reason=>({kind,automatic:false,reason,...documents&&{documents}})

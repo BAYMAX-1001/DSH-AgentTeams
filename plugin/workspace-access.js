@@ -18,7 +18,7 @@ export function teamFork(session,team){
 // The team owns a main conversation. Refresh its two identity records in
 // the same transaction as the roster. Never retarget workers or project
 // snapshots, nor repair a mismatched workspace, owner or branch association.
-export function refreshTeamRoots(db,changed=null){
+export function refreshTeamRoots(db,changed=null,priorLeader=null){
   if(!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_routes'"))return []
   const rows=db.all(`SELECT b.session,b.owner,b.agent,b.signature,b.scope
     FROM bindings b JOIN profiles p ON p.id=b.owner AND p.kind='team'
@@ -28,7 +28,11 @@ export function refreshTeamRoots(db,changed=null){
       AND NOT EXISTS(SELECT 1 FROM links l WHERE l.session=b.session)
       AND ((b.scope='ws-team' AND r.kind='team' AND r.leader=b.agent AND r.thread IS NULL
         AND w.active IN (1,2) AND w.team=b.owner AND w.root=b.root)
-        OR (b.scope='native-team' AND r.session IS NULL))`,changed,changed,changed)
+        OR (b.scope='native-team' AND r.session IS NULL)
+        OR (b.scope='room' AND r.session IS NULL AND b.agent=? AND EXISTS(
+          SELECT 1 FROM team_members m JOIN team_rooms tr ON m.team=tr.team
+          WHERE m.team=b.owner AND m.agent=b.agent AND m.session=b.session
+            AND tr.thread=b.thread AND tr.workspace=b.root)))`,changed,changed,changed,priorLeader)
   const updated=[],teams=new Map()
   for(const b of rows){
     if(!teams.has(b.owner)){
@@ -41,7 +45,16 @@ export function refreshTeamRoots(db,changed=null){
     let former
     try{former=JSON.parse(b.signature)}catch{continue}
     if(!Array.isArray(former)||former.length!==8||former[0]!==true||former[1]!==b.agent)continue
-    if(b.scope==='ws-team'&&typeof former[2]==='string'&&(former[2]!==next.name||b.agent!==next.id)){
+    // The default team room is indexed by its current leader. Transfer
+    // that exact root on a profile edit, never an arbitrary team branch or
+    // a historical room on startup. A previous worker binding stays stale.
+    if(b.scope==='room'&&b.agent!==next.id){
+      db.sql('DELETE FROM team_members WHERE team=? AND agent=? AND session=?',b.owner,b.agent,b.session)
+      db.sql(`INSERT INTO team_members(team,agent,session,state,activity,updated) VALUES(?,?,?,'idle','',?)
+        ON CONFLICT(team,agent) DO UPDATE SET session=excluded.session,state='idle',activity='',updated=excluded.updated`,
+        b.owner,next.id,b.session,Date.now())
+    }
+    if((b.scope==='ws-team'||b.scope==='room')&&typeof former[2]==='string'&&(former[2]!==next.name||b.agent!==next.id)){
       db.sql('INSERT INTO group_leader_history(session,through,agent,name) VALUES(?,?,?,?)',b.session,Date.now(),b.agent,former[2])
     }
     // Persist a reset even for a cold session. The previous leader's last

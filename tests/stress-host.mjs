@@ -1,0 +1,66 @@
+import {spawnSync} from 'node:child_process'
+import {join,resolve} from 'node:path'
+import {mkdtempSync,mkdirSync,cpSync,writeFileSync,readFileSync,existsSync,readdirSync,copyFileSync,statSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+// Run from the checkout. A lane owns two loopback ports. Distinct lanes
+// may run concurrently. Tests always create disposable DSH profiles.
+const here=resolve('.sandbox','stress-host')
+const [lane,run,...names]=process.argv.slice(2)
+if(!/^[0-7]$/.test(lane)||!/^[-a-zA-Z0-9]+$/.test(run||'')||!names.length)throw Error('lane (0-7) and label required')
+const DSH_BIN=resolve(process.env.DSH_BIN||'node_modules/@deepseek-ai/dsh/lib/bin.js')
+if(!existsSync(DSH_BIN))throw Error('set DSH_BIN')
+const folder=join(here,run)
+mkdirSync(folder,{recursive:true})
+const dir=mkdtempSync(join(here,'lane-'+lane+'-'))
+const port=39340+Number(lane)*2
+const cases={
+  incompatible:'--supplement99 --text-leader',
+  cold1000:'--history97 --metrics115 --turns138=1000 --deep142 --cold-samples=30',
+  extend:'host --worker-monitor --extend77',
+  search:'--delivery-search',versions:'--delivery99',popups:'--popup97',navigation:'--navigation97',
+  effective:'--progress97 --change139',combined:'--progress97 --change135',history100:'--history97 --metrics115 --turns138=100',
+  deep100:'--history97 --metrics115 --turns138=100 --deep142',deep500:'--history97 --metrics115 --turns138=500 --deep142',deep1000:'--history97 --metrics115 --turns138=1000 --deep142',
+  approval:'--approval134',field:'--focus77 --field134 --choice134',table:'--measures117 --stores130 --table131',
+  pause:'--hold116 --hold130',restrict:'--exclusive130',store:'--measures117 --stores130',isolation:'--focus77 --scope130',
+  adoption:'--focus77 --include116',stages:'--focus77',auto:'--progress97 --auto101',
+  change:'--progress97 --changes109 --stage121',handoff:'--pause1201 --review127',
+  area:'--measures117 --regional125',amount:'--measures117 --evidence122',proof:'--proof124',
+  history:'--history97 --metrics115 --long134',review:'--worker-live --compare105 --review130 --baseline134 --review115 --review120 --review127 --estimate110',
+  parallel:'resume --parallel105',recovery:'resume --remaining109 --recheck113',retry:'resume --repeat',
+  smoke:'smoke',core:'core',restart:'resume',
+  picker:'host --picker',settings:'--settings90',model:'--settings95',inbox:'--inbox-layout',
+  clipboard:'host --clipboard',draft:'host --agent-draft',repos:'host --repositories',workspace:'host --workspace',
+  worker:'host --worker-monitor',leader:'host --leader-progress',defects:'--cycle93',cycle:'--cycle87',
+  files:'--delivery96',followup:'--supplement99',closure:'--closure99',points:'--points99',nested:'host --nested',
+  graph:'--delivery-search --graph94',plain:'--conversation58',deadline:'resume --deadlines',checkpoints:'resume --checkpoints'
+}
+if(names.length===1&&names[0]==='all')names.splice(0,1,...Object.keys(cases))
+if(names.some(name=>!Object.hasOwn(cases,name)))throw Error('Unknown case. Available: '+Object.keys(cases).join(', '))
+let fail=0
+for (const name of names) {
+ for(const src of ['plugin','tests','examples'])cpSync(src,join(dir,src),{recursive:true})
+ for(const file of ['resume-integration.mjs','integration.mjs','mock.mjs','smoke.mjs','fixture.yml']){
+  const path=join(dir,'tests',file)
+  writeFileSync(path,readFileSync(path,'utf8').replaceAll('39182',String(port)).replaceAll('39183',String(port+1)))
+ }
+ const hash=createHash('sha256')
+ for(const f of readdirSync(join(dir,'plugin'),{recursive:true}).sort().filter(f=>statSync(join(dir,'plugin',f)).isFile()))hash.update(f).update(readFileSync(join(dir,'plugin',f)))
+ const flags=cases[name].split(' '),kind=flags[0]
+ const cmd=kind==='smoke'?['tests/smoke.mjs']:kind==='resume'?['tests/resume-integration.mjs',...flags.slice(1)]:
+ kind==='core'?['tests/integration.mjs']:['tests/integration.mjs',...kind==='host'?flags.slice(1):
+    flags[0].startsWith('--delivery-search')||flags[0]==='--delivery99'||name==='plain'?flags:['--conversation58',...flags],'--screenshots']
+ console.log('Started',name)
+ const start=Date.now()
+ const before=new Map(existsSync(join(dir,'.sandbox'))?readdirSync(join(dir,'.sandbox')).map(f=>[f,statSync(join(dir,'.sandbox',f)).mtimeMs]):[])
+ const r=spawnSync(process.execPath,cmd,{windowsHide:true,encoding:'utf8',maxBuffer:2e7,timeout:900000,cwd:dir,env:{...process.env,DSH_BIN}})
+ const elapsed=(Date.now()-start)/1000
+ const log=('node '+cmd.join(' ')+'\nplugin sha256 '+hash.digest('hex')+'\n'+r.stdout+'\n'+r.stderr+'\n'+(r.error?.message||'')+'\nseconds '+elapsed+' exit '+r.status+'\n').replace(/token=[^\s]+/gi,'token=***').replaceAll(process.env.USERPROFILE||process.env.HOME||'!!!!!','<USER>')
+ writeFileSync(join(folder,name+'.log'),log)
+ if(existsSync(join(dir,'.sandbox')))for(const f of readdirSync(join(dir,'.sandbox'))){
+   const path=join(dir,'.sandbox',f)
+   if(f.endsWith('.png')&&statSync(path).mtimeMs!==before.get(f))copyFileSync(path,join(folder,name+'-'+f))
+ }
+ console.log(name,r.status,elapsed)
+ if(r.status!==0)fail++
+}
+process.exitCode=fail?1:0

@@ -1,0 +1,211 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {fixture,item} from './dispatch-fixture.mjs'
+import {observeTeamInput} from '../plugin/group-input.js'
+
+const initial='本次导出只能导出最近90天的订单。'
+const fields='订单号保留前导零，同时加一列支付渠道。'
+const phases=[
+  {id:'a',phase:'A',member:'甲',task:'核对订单号和订单导出字段',after:[]},
+  {id:'b',phase:'B',phaseTitle:'开发',member:'乙',task:'开发订单导出',after:['a']}
+]
+async function scenario(t,{manual=false,tasks=phases}={}){
+  const f=fixture(t)
+  const where={session:'main',team:f.team,bindingId:f.room.workspace.route('main').bindingId,confirmed:true}
+  const act=(op,p)=>f.room.group.workflow.act({...where,op,...p})
+  let serial=0
+  function observe(id,text){
+    f.user(id,text)
+    for(let i=0;i<2;i++)observeTeamInput(f.room.group,f.main.session,f.events.at(-1).data,{warn:assert.fail})
+  }
+  const post=async text=>{
+    const id='sub'+(++serial)
+    observe(id,text)
+    await f.end('已收到')
+    return 'u:'+id
+  }
+  observe('original','请先核对订单号，再开发订单导出。')
+  const draft=await f.call('group_plan',{op:'draft',draftOnly:manual,goal:'实现订单导出',tasks})
+  await f.end('已安排')
+  if(manual)await act('confirm',{...draft,stepwise:true})
+  await f.pending(tasks.filter(t=>!t.after.length).length)
+  const info=()=>f.room.sessionInfo('main')
+  const read=async()=>(await info()).workflows.find(w=>w.id===draft.id)
+  const handoff=async()=>{
+    await f.deliver((await read()).tasks[0],'核对完订单号。')
+    if(manual){
+      assert.equal(f.calls.length,1)
+      const {id,version,focus:{phase,revision,stamp}}=await read()
+      await act('acceptStep',{id,version,phase,revision,stamp})
+      await post('开始开发')
+    }
+    await f.pending(2)
+    return f.calls[1].prompt
+  }
+  return {f,post,read,info,act,handoff,where}
+}
+
+for(const manual of [false,true])for(const [steps,expected,absent] of [
+  [[initial,'90天太多了，就30天吧。'],/导出范围为30天/,/90天/],
+  [[initial,'范围缩小到一个月。'],/导出范围为一个月/,/90天/],
+  [[initial,'天数按30来，其他不动。'],/导出范围为30天/,/90天|其他不动/],
+  [[initial,'改成最近30天。','还是按原来的90天吧。'],/导出范围为90天/,/30天/],
+  [[fields,'第二个先砍掉，第一个照旧。'],/前导零.*撤销要求 R2/s,/支付渠道/],
+  [[fields,'渠道那列就算了。'],/前导零.*撤销要求 R2/s,/支付渠道/],
+  [[fields,'刚才说的第二项先不做。'],/前导零.*撤销要求 R2/s,/支付渠道/],
+  [['新增支付渠道列，仅管理员可见。','财务也能看这一列，其他人不行。'],/支付渠道.*仅管理员、财务可见/s,/仅管理员可见/],
+  [[initial,'如果改成30天会不会更快？'],/90天/,/30天/],
+  [[initial,'导出范围改成最近30天。'],/30天/,/90天/]
+]){
+  test('handoff · '+(manual?'stepwise':'automatic')+' · '+steps.slice(1).join(' → '),async t=>{
+    const {f,post,read,info,handoff}=await scenario(t,{manual})
+    for(const s of steps)await post(s)
+    await post('新问题：库存报表是否能导出7天？')
+    await post('> 导出范围改成1天。\n日志：加一列秘密字段。')
+    const before=await read()
+    assert.equal(before.held,'')
+    assert.equal((await info()).requirementChoices,undefined)
+    assert.ok(before.requirements.current.every(x=>!x.receivedBy?.length))
+    const prompt=await handoff()
+    assert.match(prompt,expected)
+    assert.doesNotMatch(prompt,absent)
+    assert.doesNotMatch(prompt,/库存报表|秘密字段|改成1天/)
+    const after=await read()
+    for(const c of after.requirements.current)assert.deepEqual(c.receivedBy,[after.tasks[1].run])
+    assert.deepEqual(after.requirements.current.map(c=>c.note),before.requirements.current.map(c=>c.note))
+    assert.equal(f.calls.length,2)
+  })
+}
+
+for(const [task,cmd] of [['开发环境检查','开始开发'],['测试环境排查','开始测试'],['编写开发计划','开始开发'],['测试用例草案','开始测试']]){
+  test('a fallback phase key never promotes a noun to an executable phase · '+task,async t=>{
+    const {f,post,read,act}=await scenario(t,{manual:true,tasks:[phases[0],{...phases[1],task,phaseTitle:undefined}]})
+    await f.deliver((await read()).tasks[0],'核对完订单号。')
+    const {id,version,focus:{phase,revision,stamp}}=await read()
+    await act('acceptStep',{id,version,phase,revision,stamp})
+    await post(cmd)
+    assert.equal((await read()).focus.phase,'A')
+    assert.equal(f.calls.length,1)
+    assert.match((await read()).focus.notice,/不符/)
+    await post('进入步骤 B')
+    await f.pending(2)
+    assert.equal((await read()).focus.phase,'B')
+  })
+}
+
+test('64 revisions, replayed user events, one active revision and a visible 65th overflow',async t=>{
+  const {f,post,read,where}=await scenario(t)
+  for(let d=96;d>=33;d--)await post('导出范围改成最近'+d+'天。')
+  const key=await post('导出范围改成最近32天。')
+  const w=await read()
+  assert.equal(w.requirements.changes.length,64)
+  assert.deepEqual(w.requirements.current.map(c=>[c.seq,c.items[0].id,c.items[0].text]),[[64,'R1','导出范围改成最近33天']])
+  assert.match(f.room.group.workflow.focus.notice('main',where.bindingId,f.team,key),/64 次变更.*未登记/)
+  assert.equal(f.calls.length,1)
+})
+
+test('multi-member fan-out · short update belongs to the data branch only, late sibling replies cannot sign it',async t=>{
+  const {f,post,read}=await scenario(t,{tasks:[...phases,
+    {id:'font',phase:'F',member:'乙',task:'核对字体',after:[]},
+    {id:'css',phase:'S',member:'甲',task:'核对行间距',after:['font']}
+  ]})
+  await post(initial)
+  await post('90天太多了，就30天吧。')
+  const w=await read()
+  assert.deepEqual(w.requirements.current.map(c=>c.from),['A'])
+  await Promise.all([f.deliver(w.tasks[2],'字体已核对'),f.deliver(w.tasks[0],'字段已核对')])
+  await f.pending(4)
+  const after=await read()
+  const lookup=i=>f.calls.find(c=>c.task.run===after.tasks[i].run)
+  assert.match(lookup(1).prompt,/30天/)
+  assert.doesNotMatch(lookup(3).prompt,/30天|90天|本步骤关联的用户变更/)
+  assert.deepEqual(after.requirements.current[0].receivedBy,[after.tasks[1].run])
+})
+
+test('a shorthand referring to two similar columns pauses the affected handoff until an exact choice',async t=>{
+  const {f,post,read,info,act,handoff}=await scenario(t)
+  await post('加一列支付渠道，同时加一列退款渠道。')
+  await post('渠道那列就算了。')
+  const choice=(await info()).requirementChoices[0]
+  assert.deepEqual(choice.targets.map(x=>x.itemId),['R1','R2'])
+  const target={...choice.targets[1],source:choice.source,decision:'new'}
+  await assert.rejects(act('resolveRequirement',{...target,itemId:'R9'}))
+  assert.equal(f.calls.length,1)
+  await act('resolveRequirement',target)
+  await assert.rejects(act('resolveRequirement',target))
+  assert.equal((await info()).requirementChoices,undefined)
+  const prompt=await handoff()
+  assert.match(prompt,/支付渠道/)
+  assert.doesNotMatch(prompt,/退款渠道/)
+  assert.deepEqual((await read()).requirements.current.at(-1).revoked,['R2'])
+})
+
+test('recovery · changing the same role twice and a withdrawal do not return after restart',async t=>{
+  const {f,post,read,handoff}=await scenario(t)
+  await post('新增支付渠道列，仅管理员可见。')
+  await post('财务也能看这一列。')
+  await post('财务也能看这一列。')
+  await post('同时加一列退款类型。')
+  await post('第二项先砍掉。')
+  const prompt=await handoff()
+  assert.match(prompt,/管理员、财务可见/)
+  assert.doesNotMatch(prompt,/财务、财务|退款类型/)
+  await f.deliver((await read()).tasks[1],'变更#2.1 | 通过 | 已对照管理员、财务和普通用户的导出列')
+  const before=(await read()).requirements.current
+  await f.restart()
+  const after=(await read()).requirements.current
+  assert.deepEqual(after,before)
+  assert.equal(after.filter(x=>x.items.length).length,1)
+  assert.equal(after[0].items[0].version,2)
+})
+
+const docs=['订单设计 v2','订单设计 v3','接口约定']
+const tasks=[item('排查后端错误','甲'),item('核对订单字段','乙')]
+async function materials(t){
+  const f=fixture(t)
+  const scope={session:'main',team:f.team,bindingId:f.room.group.current('main').bindingId,confirmed:true}
+  for(const title of docs)await f.room.group.memory.act({...scope,op:'save',scope:'team',title,text:title+' 专用正文'})
+  return f
+}
+for(const reverse of [false,true])for(const [text,a,b] of [
+  ['甲负责《接口约定》，乙负责《订单设计 v3》，都要先看各自的资料。',[2],[1]],
+  ['甲看《订单设计 v3》，乙跟甲看同一份。',[1],[1]],
+  ['《订单设计 v3》甲乙都得过一遍，旧的《订单设计 v2》就不用看了。',[1],[1]],
+  ['甲看《接口约定》，乙看《订单设计 v3》，两份都不用发给对方。',[2],[1]],
+  ['甲和乙都看《订单设计 v3》，后者还要对照《订单设计 v2》。',[1],[0,1]],
+  ['甲读《接口约定》。乙也读这份，再看一下《订单设计 v3》。',[2],[1,2]],
+  ['两个人都要看《订单设计 v3》，《接口约定》只要乙读就够了。',[1],[1,2]],
+  ['甲看《订单设计 v2》，乙看《订单设计 v3》。说反了，两人换一下。',[1],[0]],
+  ['甲看《接口约定》，乙看《订单设计 v3》。',[2],[1]],
+  ['甲和乙都阅读《订单设计 v3》。',[1],[1]]
+])test('documents · '+(reverse?'乙先派发':'甲先派发')+' · '+text,async t=>{
+  const f=await materials(t)
+  f.user('msg',text)
+  const jobs=await f.send(reverse?tasks.toReversed():tasks)
+  await f.pending(2)
+  for(const job of jobs){
+    const expected=job.member==='甲'?a:b
+    const names=f.room.group.workflow.materials.required(job.run)?.missing.map(x=>x.name)||[]
+    assert.deepEqual(names.sort(),expected.map(i=>docs[i]).sort())
+    const prompt=f.calls.find(c=>c.task.run===job.run).prompt
+    for(const [i,name] of docs.entries())if(!expected.includes(i))assert.ok(!prompt.includes(name+' 专用正文'))
+  }
+})
+
+test('ambiguous sharing never borrows another title, a missing reader, or an exclusive assignment',async t=>{
+  const f=await materials(t)
+  for(const [i,text] of [
+    '甲负责《接口约定》，丙负责《订单设计 v3》，都要先看各自的资料。',
+    '丙负责《接口约定》，乙负责《订单设计 v3》，都要先看各自的资料。',
+    '《订单设计 v3》甲丙都得过一遍，旧的《订单设计 v2》就不用看了。',
+    '甲读《接口约定》和《订单设计 v3》，乙跟甲看同一份。',
+    '甲看《订单设计 v2》，乙跟丙看同一份。',
+    '《订单设计 v3》只给甲，乙跟甲看同一份。',
+    '甲读《订单设计 v3》，乙读《接口约定》和《订单设计 v2》。说反了，两人换一下。',
+    '甲看《接口约定》，乙看《订单设计 v3》，《接口约定》只要丙读就够了。'
+  ].entries()){
+    f.user('x'+i,text)
+    await assert.rejects(f.send(tasks),/明确/,text)
+  }
+  assert.equal(f.calls.length,0)
+})

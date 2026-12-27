@@ -2,9 +2,9 @@ import {fieldEdit} from './workflow-subject.js'
 
 // The log stores item identifiers and operations, never inferred field names
 // or copies of user text. Replay only after the original receipts are checked.
-const header=/^(?:(?:在|对)?(?:当前步骤|本步骤?|这一步|本阶段|本次|这次)?(?:补充|追加)(?:要求|需求|条件)?[：:]\s*|在?本步骤?|同时|另外|并且|还有|顺便|请你?|麻烦|再|把|将|本次|这次|之前的|刚才的?)+/u
+const header=/^(?:(?:在|对)?(?:当前步骤|本步骤?|这一步|本阶段|本次|这次)?(?:补充|追加)(?:要求|需求|条件)?[：:]\s*|在?本步骤?|同时|另外|并且|还有|顺便|请你?|麻烦|再|把|将|本次|这次|之前的|(?:刚才|刚刚)(?:说的|提的|的)?)+/u
 const clean=value=>value.trim().replace(/^(?:导出的|新增的|添加的|加的)/u,'')
-  .replace(/(?:的?(?:这一?列|这项|这个字段|字段|列名|一列|列)|了|吧)$/u,'').replace(/^[“「『‘"'\x60]|[”」』’"'\x60]$/gu,'').trim()
+  .replace(/(?:的?(?:[这那]一?列|这项|这个字段|字段|列名|一列|列)|了|吧)$/u,'').replace(/^[“「『‘"'\x60]|[”」』’"'\x60]$/gu,'').trim()
 const numeral='零一二三四五六七八九十'
 const ordinal=/^第\s*(\d{1,3}|[一二三四五六七八九十]{1,3})\s*(?:个(?:要求|字段)?|项|条|列)/u
 function order(raw){
@@ -14,17 +14,25 @@ function order(raw){
   return (tens?numeral.indexOf(tens):1)*10+numeral.indexOf(ones)
 }
 const pointer=/^(?:它|这一?列|那一?列|这项|那项|这个(?:字段|要求)?|那个(?:字段|要求)?|该字段|该列|此列|此字段|刚才那条|上一条|上一个要求)$/u
-const period=/(?:最近|近|过去)?\s*(?:\d+|[一二三四五六七八九十百]+)\s*(?:天|日|周|个?月|年|小时)/gu
+const period=/(?:最近|近|过去)?\s*(?:\d+|[一二三四五六七八九十百两]+)\s*(?:天|日|周|个?月|年|小时)/gu
 const windowPrefix=/^(?:只(?:能)?|仅(?:限|可)?)?(?:(?:订单|数据|记录|报表|文件)?(?:导出|输出|查询|统计))?(?:(?:时间|日期)?范围|时间|日期|周期)?(?:只能|仅可|只|仅|限制为|限制在)?(?:导出|输出|查询|统计)?(?:从|由|为|调整为|调整到|缩短到|改为|改成|换成|改到|改用|改回|只要|改)?$/u
 const access=/^(?:(?:只(?:有|允许|限)?|仅(?:限|允许)?)(?:对|让|供|给)?(.{1,18}?)(?:才能|能|可以|可|允许|有权)(?:查?看|访问|见|使用)(.*)|(.{1,24}?)(?:仅|只)(?:对|允许|让|给|供)?(.{1,18}?)(?:可见|能看|可以查看))$/u
 const exception=/^(?:(?:但(?:是)?|其中|除非|对|对于)?(?:.{1,24}?)(?:不(?:再|得|可|能|要)?(?:显示|展示|可见|查看|看见|导出|包含|适用|计入)|隐藏|不可见|除外|例外)(?:这(?:一?列|个字段|项)|此列|该列|它)?|(?:仅限|只限|只适用|仅适用|不适用|例外|验收(?:标准|要求|条件)[：:为]|以.{1,32}为准|别把.{0,18}零.{0,6}(?:吃掉|去掉|删掉)).*)$/u
-const cancelPrefix=/^(?:撤销|撤回|取消|去掉|删掉|删去|删除|移除|不用再?加|不要再?加|别加)(?:刚才|之前|上一条)?(?:的)?(.+?)了?$/u
-const cancelSuffix=/^(.+?)(?:这一?列|列)?(?:暂时|暂且|先|就)?(?:不再加|不加|不用加|不需要加|不要加|不要了|不用了|撤销|撤回|取消|删除|去掉|删掉|作废)(?:了|吧)?$/u
+const cancelPrefix=/^(?:撤销|撤回|取消|砍掉|去掉|删掉|删去|删除|移除|不用再?加|不要再?加|别加)(?:刚才|之前|上一条)?(?:说的|提的|的)?(.+?)了?$/u
+const cancelSuffix=/^(.+?)(?:暂时|暂且|先|就)?(?:砍掉|算了|不做|不用做|不再做|不再加|不加|不用加|不需要加|不要加|不要了|不用了|撤销|撤回|取消|删除|去掉|删掉|作废)(?:了|吧)?$/u
+// A withdrawal scoped to a numbered requirement must not cancel the
+// whole plan. Keep this grammar identical in both command classifiers.
+export const numberedWithdrawal=/^(?:请|先|把|将)?(?:(?:撤销|撤回|取消|砍掉)(?:刚才|之前)?(?:说|提)?的?(?:第[一二三四五六七八九十\d]{1,3}[条项列]|R\d+)(?:要求|需求)?|(?:刚才|之前|刚刚)?(?:说|提)?的?(?:第[一二三四五六七八九十\d]{1,3}[条项列个]|R\d+)(?:要求|需求)?(?:暂时|暂且|先|就)?(?:砍掉|算了|不用做|不做|不再做|撤销|撤回|取消|删掉|去掉|不加|作废))(?:了|吧)?$/iu
+// A short reply is only actionable with an existing range in this phase.
+// Keep months as months. There is no fixed conversion to a number of days.
+const shortWindow=/^(?:(?:范围|时间范围|日期范围|导出范围)(?:缩小到|缩短到|扩大到|放宽到)|(?:还是|就)?(?:按|用|恢复到)(?:原来|之前|最初)的?|就(?:按|用|要|留)?|改回)(?:最近|近|过去)?\s*(\d+|[一二三四五六七八九十百两]+)\s*(天|日|周|个?月|年|小时)(?:来|即可|就行|就好|好了|吧)?$/u
+const dayCount=/^天数(?:就)?(?:按|改成|调整为|设为)\s*(\d{1,6}|[一二三四五六七八九十百两]+)\s*天?(?:来|即可|就行|就好|吧)?$/u
+const alsoVisible=/^([\p{L}\d_-]{1,18})也(?:能看|能查看|可以看|可以查看|可见)(?:这|那|该|此)(?:一?列|个字段|字段)$/u
 const fieldAdd=/^(?:导出(?:里|中)?|顺手)?(?:再|也)?(?:新增|增加|添加|加上|另加|补上|加|带上|多加)(?:一(?:个)?|个)?(?:列|字段)?[：:]?\s*(.{1,60}?)$/u
 const stable=/^R\d+(?:\.\d+)?$/iu
 function reference(value){
   const name=clean(value)
-  const count=ordinal.exec(name)
+  const count=ordinal.exec(value)||ordinal.exec(name)
   if(count)return {order:order(count[1])}
   if(stable.test(name))return {id:name.toUpperCase()}
   if(pointer.test(value)||pointer.test(name))return {pointer:true,last:/上|刚才/u.test(value)}
@@ -38,6 +46,10 @@ export function requirementAction(raw){
   const body=text.replace(header,'')
   const first=body.split(/[，,。；;！!\n（(]/u,1)[0]
   const tail=body.slice(first.length)
+  const short=shortWindow.exec(first)||dayCount.exec(first)
+  if(short)return {kind:'range',range:short[1]+(short[2]||'天'),explicit:false,tail}
+  const more=alsoVisible.exec(first)
+  if(more)return {kind:'limit',role:true,additional:more[1],tail}
   const ranges=[...first.matchAll(period)]
   if(ranges.length&&windowPrefix.test(first.slice(0,ranges[0].index).trim())){
     const range=ranges.at(-1)[0].trim()
@@ -50,7 +62,7 @@ export function requirementAction(raw){
   if(exception.test(first)&&!/(?:列|字段)(?:隐藏|不再显示)$/u.test(first))return {kind:'limit'}
   if(/^(?:不用|不要|不必|无需|不再|不)改名(?:了|吧)?$/u.test(first))return {kind:'cancel',rename:true}
   const cancel=cancelPrefix.exec(first)||cancelSuffix.exec(first)
-  if(cancel)return {kind:'cancel',...reference(cancel[1]),recent:/刚才|刚刚/u.test(text)}
+  if(cancel)return {kind:'cancel',...reference(cancel[1]),recent:/刚才|刚刚/u.test(text),column:/[这那]一?列/u.test(first)}
   const omit=/^(?:不要|别|不再)(?:导出|显示|列出|包含)(.+)$/u.exec(first)
   if(omit)return {kind:'omit',name:clean(omit[1])}
   const keep=/^(.+?)(?:保持|维持)?(?:不变|照旧|不动|保留)$|^保留(.+)$/u.exec(first)
@@ -94,6 +106,10 @@ export function itemTargets(action,items){
   if(action.kind==='limit'&&!action.name)return items.filter(isField)
   if(!action.name)return []
   const matched=items.filter(({action:a})=>[a.name,a.value].includes(action.name))
+  // A column shorthand must not match arbitrary words from other tasks.
+  // Keep multiple suffix matches visible for disambiguation.
+  if(action.kind==='cancel'&&action.column&&action.name.length>=2&&!matched.length)
+    return items.filter(item=>isField(item)&&(item.action.value||item.action.name)?.endsWith(action.name))
   if(action.kind==='add')return matched.filter(item=>['add','limit'].includes(item.action.kind))
   if(action.kind==='format')return matched.filter(item=>item.action.kind==='format')
   if(action.kind==='rename')return matched.filter(item=>['add','rename','limit'].includes(item.action.kind))
@@ -116,6 +132,13 @@ function revisedText(text,action,prior){
     return (old.name||prior.text)+'改为'+action.value+action.tail
   }
   if(action.kind==='limit'){
+    if(action.additional){
+      // A business field's readers are a requirement, not a tool grant.
+      // Preserve all unrelated constraints when widening a named audience.
+      const audience=/(仅|只)(对|允许)?([\p{L}\d、_-]{1,50}?)(可见|能看|可以查看)/u
+      if(audience.test(prior.text))return prior.text.replace(audience,(_,prefix,prep,roles,verb)=>
+        prefix+(prep||'')+roles+(roles.split('、').includes(action.additional)?'':'、'+action.additional)+verb)
+    }
     if(old.kind==='limit')return text
     return prior.text+'，'+text
   }

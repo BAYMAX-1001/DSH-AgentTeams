@@ -8731,6 +8731,49 @@ window.__ModuleLoader__.load({
           if(back)restoreFold97(display43(sid,live),back)
           change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
         }
+        // DSH restores the previous scroll offset after prepending old turns.
+        // Check the rendered row after that layout, before claiming success.
+        let unwatch
+        const position=()=>{
+          const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
+          focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
+        }
+        const landed=live=>{
+          unwatch?.()
+          focus.setAttribute('data-at43c-focus','')
+          sample(false)
+          change43(sid,live,{flowPreview:null})
+          timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+        }
+        const verifyPage=port=>{
+          let retries=0,stable=0
+          const inputs=['wheel','pointerdown','touchstart','keydown']
+          const interrupt=()=>{
+            unwatch()
+            const live=current()
+            if(!live)return
+            cancelAnimationFrame(frame)
+            sample(true)
+            change43(sid,live,{jump:null,flowPreview:null,flowNote:'已停止定位'})
+          }
+          unwatch=()=>{for(const type of inputs)port.removeEventListener?.(type,interrupt,true)}
+          for(const type of inputs)port.addEventListener?.(type,interrupt,{capture:true,passive:true})
+          const verify=()=>{
+            const live=current()
+            if(!live){unwatch();return}
+            focus=findMessage75(host,key,jump.original)
+            const r=focus?.getBoundingClientRect(),p=port.getBoundingClientRect()
+            if(r&&r.bottom>p.top&&r.top<p.bottom){
+              if(++stable===2){landed(live);return}
+            }else{
+              stable=0
+              if(++retries>3){unwatch();fail(live,{key});return}
+              if(focus)position()
+            }
+            frame=requestAnimationFrame(verify)
+          }
+          frame=requestAnimationFrame(verify)
+        }
         const find=()=>{
           const live=current()
           if(!live)return
@@ -8765,19 +8808,16 @@ window.__ModuleLoader__.load({
             frame=requestAnimationFrame(find)
             return
           }
-          focus.setAttribute('data-at43c-focus','')
-          const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
-          focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
-          sample(false)
-          change43(sid,live,{flowPreview:null})
-          timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+          position()
+          if(paged)verifyPage(flowPort75(host))
+          else landed(live)
         }
         frame=requestAnimationFrame(find)
         const progress=jump.pending&&setTimeout(()=>{
           const live=current()
           if(live&&jump.pending)loading(live)
         },Math.max(0,300-(now()-jump.start)))
-        return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+        return ()=>{stopped=true;unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
       }
       // Host rows have no one-to-one correspondence to questions. In
       // particular, steering can share a turn, and a notice can open a new
@@ -10183,13 +10223,19 @@ window.__ModuleLoader__.load({
         const pick=(member,mode)=>{
           try{toggle(false);if(isTask&&!taskMember(data,member))throw Error('该成员目前无法接收补充。');mention(sid,team,member,mode);report('')}catch(e){report(e.message)}
         }
+        // Identity refreshes return a new object even for the same sender. A
+        // changed draft or history page must not remount every old sender badge.
+        const speaker=active?.speaker
+        const author=speaker&&active.members?.find(a=>a.id===speaker.id)
+        const canMention=!!(canPost&&author?.enabled)
+        const onMention=useRef(null)
+        onLayout(()=>{onMention.current=canMention?()=>pick(author):null})
         onLayout(()=>{
-          if(!active?.speaker)return
+          if(!speaker)return
           const host=root.current?.closest('[data-conversation-content]')
           if(!host||host.dataset.conversationSession!==sid)return
-          const member=active.members?.find(a=>a.id===active.speaker.id)
-          return decorate(host,active.speaker,canPost&&member?.enabled?()=>pick(member):null,team)
-        },[active,team,canPost,task?.run,task?.projectRevision])
+          return decorate(host,speaker,canMention?()=>onMention.current?.():null,team)
+        },[sid,team,speaker?.id,speaker?.name,speaker?.avatar,speaker?.channel,speaker?.isLeader,canMention])
         useEffect(()=>{
           if(opened?.session===sid&&dialog.current&&!dialog.current.open)dialog.current.showModal()
         },[opened,sid,team])
@@ -15111,7 +15157,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

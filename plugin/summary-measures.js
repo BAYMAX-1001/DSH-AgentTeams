@@ -14,6 +14,9 @@ const categories=[
   ['耗时',/耗时|用时|耗费|时长|消耗时间/],
   ['峰值',/峰值|最高内存/],
   ['重复',/重复|多算|多计/],
+  ['到账',/到账|实收/],
+  ['金额',/金额|应收/],
+  ['去重后',/去重后|去重完|剔除重复后/],
   ['导入',/导入/],
   ['导出',/导出|导了/],
   ['总计',/合计|总数|总计|总量|共计/]
@@ -38,6 +41,10 @@ const subject=s=>{
   const labels=[...new Set(s.replaceAll('前后端','前端后端').match(/前端|后端|登录|退款|支付|库存|发货|账单|商品|客户|用户|文件|请求|订单|发票|退货|售后|物流|采购|合同|包裹|工单|产品[A-Z甲乙丙丁]|渠道[A-Z甲乙丙丁]|[A-Z甲乙丙丁](?:组|店|渠道|产品|仓库|仓)/gu)||[])]
   return single(labels.length===2&&labels.includes('订单')?labels.filter(l=>l!=='订单'):labels)
 }
+// File formats and client platforms are evidence dimensions, not a vote.
+// A combined claim ("CSV 和 Excel 都正常") has no single dimension.
+const channels=s=>[...new Set((s.match(/(?<![a-z])(?:csv|xlsx?|excel|android|ios|pdf|json)(?![a-z])|安卓/giu)||[])
+  .map(x=>x==='安卓'?'android':x.toLowerCase()))]
 const number=/(?<![.\d+\-~约超至到])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]{1,12})\s*(笔|条|行|单(?!位|测)|个订单|人|份|项|件|个|秒|毫秒|分钟|小时|MB|GB|元|%)/gu
 const digits='零一二三四五六七八九'
 const magnitudes={十:10,百:100,千:1000,万:10000}
@@ -126,7 +133,25 @@ function groupOf(left,metric){
 // Keep the total separate from the outcome in “80 项测试中 4 项失败”.
 // An unlabelled count can inherit its unit only from one unambiguous fact.
 function quantities(clause,title,inTests){
-  const values=[...clause.matchAll(number)]
+  // Direction belongs to each value. Do not treat a trend like a bag of
+  // interchangeable numbers or parse the middle of an approximate range.
+  const transition=/(?:上升|下降|提升|减少|增加|缩短|降低|增长|降|升|增|减|涨|跌|变)(?:到|至|为)了?|→/u
+  const normalized=clause.replace(transition,s=>s+' ')
+  let values=[...normalized.matchAll(number)]
+  if(values.length===2&&normalized!==clause&&!/预计|建议|计划|上限|下限/u.test(clause)){
+    const [start,end]=values
+    const between=normalized.slice(start.index+start[0].length,end.index).trim()
+    const metric=classify(normalized.slice(0,start.index))||classify(title)
+    if(metric&&transition.test(between)){
+      const pair=values.map((m,i)=>({metric:metric+(i?' · 变化后':' · 变化前'),value:valueOf(m[1]),unit:m[2]}))
+      if(pair.every(x=>Number.isFinite(x.value)&&x.value<=Number.MAX_SAFE_INTEGER)&&unitOf(pair[0])===unitOf(pair[1])){
+        const direction=/升|增长|增加|涨|增/u.test(between)?1:/降|减|缩短|跌/u.test(between)?-1:0
+        if(direction&&Math.sign(value(pair[1])-value(pair[0]))!==direction)pair[1].contradiction=true
+        return pair
+      }
+    }
+  }
+  if(normalized!==clause)values=[...clause.matchAll(number)]
   if(!values.length&&count.test(clause+title)){
     const lone=/(?:^|数量|总数|多少|共|缺失|漏了|少了)\s*[:为是]?\s*(\d+|[零〇一二两三四五六七八九十百千万]{1,12})$/.exec(clause)
     if(lone)values.push({0:lone[1],1:lone[1],2:'',index:clause.length-lone[1].length})
@@ -138,6 +163,8 @@ function quantities(clause,title,inTests){
     const first=i===0,only=values.length===1
     const left=first?clause.slice(0,m.index):clause.slice(values[i-1].index+values[i-1][0].length,m.index)
     const right=clause.slice(m.index+m[0].length,values[i+1]?.index)
+    // 第三行 is a coordinate for an identifier, not three exports.
+    if(/第\s*$/u.test(left))continue
     // A proposed batch size or limit isn't another observed count.
     if(!inTests&&/建议|推荐|计划|每批|每次|每页|上限|下限/u.test(left))continue
     const total=first&&!only&&inTests&&/^(项|个)$/.test(unit)&&/测试|回归|用例|共|单测|总/.test(left+right)&&!classify(left)
@@ -154,7 +181,7 @@ function quantities(clause,title,inTests){
   return rows
 }
 
-function conclusion(clause,numbers,inTests){
+function conclusion(clause,numbers,inTests,scoped){
   const byMetric=metric=>numbers.find(m=>m.metric===metric)
   const missing=byMetric('缺失')
   if(noLoss.test(clause)||missing?.value===0)return '无缺失'
@@ -162,6 +189,11 @@ function conclusion(clause,numbers,inTests){
   if(!inTests&&!/^(?:v[\d.]+)?\s*(?:[全部已均都未没尚]*通过|失败|未执行|未运行|没跑|跳过|弃权|无失败|未通过|全绿)[。!]?$/i.test(clause))return
   if(/无法(?:断言|证明|确定|判断)|不能(?:说|认定|确认)|不代表|不等于|未确认|待确认|不确定|不可(?:认为|断言)/.test(clause))return
   if(notRun.test(clause)&&byMetric('未执行')?.value!==0)return '未执行'
+  if(scoped){
+    if(/(?:无|未发现|没有)(?:异常|错误|报错)|(?:未|没(?:有)?)复现(?:导出)?丢单/u.test(clause))return '通过'
+    if(/(?:缺了|缺失|漏掉|丢失|丢单|异常|报错|不正常|有问题)/u.test(clause))return '失败'
+    if(/(?:正常|没(?:有)?问题|跑通了?)(?:$|[。!])/u.test(clause))return '通过'
+  }
   if(/明确弃权|^弃权$|本次弃权/.test(clause))return '弃权'
   if(noFailure.test(clause)||byMetric('失败')?.value===0)return '无失败'
   if(failure.test(clause))return '失败'
@@ -186,6 +218,7 @@ function measures(text,title='',target='',recordVersion=false){
   const parts=[...clauses(text,diagnostic)]
   const joined=parts.map(p=>p.clause).join('。')
   const inTests=tests.test(joined)||tests.test(title)
+  const result=plainResult(title)
   let version=single(versions(joined))||target
   let context,previous
   for(const {clause,independent,uncertain,boundary,pending,continued} of parts){
@@ -206,7 +239,8 @@ function measures(text,title='',target='',recordVersion=false){
     if(allPassed.test(clause)&&!subject(clause)&&/均|都|全部|所有/u.test(clause)&&
       /(?:环境|账号|管理员|Chrome|Edge|Firefox|Safari)/u.test(clause))common.subject=''
     const env=environment(clause)||(follow&&context?.env)||environment(title)
-    const suiteName=inTests&&(suite(clause)||(follow&&context?.suite)||suite(title))
+    const formats=result?channels(clause):[]
+    const suiteName=single(formats)||(inTests||result)&&(suite(clause)||(follow&&context?.suite)||suite(title))
     if(env)common.env=env
     if(suiteName)common.suite=suiteName
     context=tests.test(clause)||follow?common:undefined
@@ -226,7 +260,8 @@ function measures(text,title='',target='',recordVersion=false){
       if(numbers.length===1)previous=row
     }
     const observed=!uncertain?observations(clause,diagnostic):[]
-    const state=!uncertain&&!boundary&&(score?.state||conclusion(clause,numbers,inTests)||inTests&&observed.find(fileFailure)?.metric)
+    const scoped=result&&(!!env||formats.length>0||!!suiteName)
+    const state=!uncertain&&!boundary&&(score?.state||conclusion(clause,numbers,inTests||scoped,scoped)||inTests&&observed.find(fileFailure)?.metric)
     if(state)facts.push({...common,kind:'outcome',metric:state==='无缺失'?'缺失':state,state,unit:''})
     for(const fact of observed)facts.push({...common,...fact})
     if(boundary)continue
@@ -243,7 +278,10 @@ export function diagnosisClaim(text){
   return measures(text,'原因').some(f=>f.type==='cause'||f.type==='status'&&['复现','原因'].includes(f.topic))
 }
 
-export function receiptMeasures(results,request=''){
+// Only an inquiry about an existing result. Never implies permission
+// to run an operation, verify a deployment, or accept a delivery.
+export const plainResult=s=>/(?:结果|情况|进度)(?:如何|怎么样|怎样|是什么|呢)?[。？！?]?\s*$/u.test(s)
+export function receiptMeasures(results,request='',audit){
   const facts=[],seen=new Set()
   const target=single(measureVersions(request))
   const points=measuredPoints(request)
@@ -251,7 +289,7 @@ export function receiptMeasures(results,request=''){
   const recordVersion=points.some(p=>p.evidence==='version')
   for(const r of results||[]){
     if(r?.status!=='done'||r.partial||!r.source||typeof r.result!=='string')continue
-    const title=quantity?.title||(tests.test(request)||tests.test(r.task)?'测试':
+    const title=quantity?.title||(plainResult(request)?request:tests.test(request)||tests.test(r.task)?'测试':
       /统计/u.test(request)?request:causeQuestion.test(request)?'原因':'')
     for(const m of measures(r.result,title,single(measureVersions(r.task))||target,recordVersion)){
       if(!m.metric)continue
@@ -259,6 +297,9 @@ export function receiptMeasures(results,request=''){
       if(seen.has(key))continue
       seen.add(key)
       facts.push({...m,source:r.source,run:r.run,memberId:r.memberId,target})
+      // An automatic close requires complete facts. Stop here on that
+      // path only. The review UI still receives every explicit outcome.
+      if(audit&&facts.length>64){audit.truncated=true;return []}
     }
   }
   // A long table isn't a summary. Preserve explicit outcomes even when
@@ -305,7 +346,12 @@ const value=m=>m.value*(durations[m.unit]||1)
 const sameRange=(a,b)=>a.range===b.range&&a.version===b.version&&a.area===b.area&&
   (!a.subject||!b.subject||a.subject===b.subject)&&(!a.env||!b.env||a.env===b.env)&&
   (!a.suite||!b.suite||a.suite===b.suite)
-const sameNumber=(a,b)=>Math.abs(value(a)-value(b))<=Number.EPSILON*Math.max(value(a),value(b))
+const sameNumber=(a,b)=>{
+  const x=value(a),y=value(b)
+  // Do not merge adjacent large integers through relative epsilon.
+  return x===y||!(Number.isInteger(x)&&Number.isInteger(y))&&
+    Math.abs(x-y)<=Number.EPSILON*Math.max(x,y)
+}
 const discrepancy=({source,metric,unit,kind,group})=>({source,metric:group?group+' · '+metric:metric,unit,...kind?{kind}:{}})
 const success=m=>['无失败','通过','全部通过'].includes(m.state)
 
@@ -394,8 +440,11 @@ export function supportsPoint(facts,body,point){
 // Reporting an existing result never attests to running a command. Require
 // the named observation on both sides before treating the question as done.
 export function inquiryAnswered(inquiry,results,request,body){
-  const evidence=receiptMeasures(results,request)
-  const relevant=m=>inquiry==='elapsed'?m.metric==='耗时'&&!!durations[m.unit]:
+  const audit={}
+  const evidence=receiptMeasures(results,request,audit)
+  if(audit.truncated)return false
+  const relevant=m=>inquiry==='report'?!m.kind||m.kind==='outcome':
+    inquiry==='elapsed'?m.metric==='耗时'&&!!durations[m.unit]:
     inquiry==='statistics'?statistic(m):
     inquiry==='identifier'?m.kind==='identifier'&&m.role!=='预期值':
     inquiry==='diagnostic'?m.type==='cause'||m.type==='status'&&['复现','原因'].includes(m.topic):
@@ -403,13 +452,15 @@ export function inquiryAnswered(inquiry,results,request,body){
     m.kind==='outcome'&&m.metric!=='缺失'&&m.state!=='已执行'&&m.state!=='弃权'
   // The cause can legitimately name a different component from the
   // symptom. Still match that component between the reply and its source.
-  const requested={suite:suite(request),env:environment(request),version:single(measureVersions(request)),
+  const requested={suite:single(channels(request))||suite(request),env:environment(request),version:single(measureVersions(request)),
     subject:inquiry==='diagnostic'?'':subject(request)}
   const reports=evidence.filter(m=>relevant(m)&&(!requested.suite||m.suite===requested.suite)&&
     (!requested.env||m.env===requested.env)&&(!requested.version||m.version===requested.version)&&
     (!requested.subject||!m.subject||m.subject===requested.subject))
-  if(!reports.length||measurementMismatch(evidence,body,request))return false
-  const summary=measures(body,request,single([...new Set(reports.map(m=>m.version))]))
+  if(!reports.length||reports.some(f=>f.contradiction))return false
+  const version=single([...new Set(reports.map(m=>m.version))])
+  const summary=measures(body,request,version)
+  if(measurementMismatch(evidence,body,request,undefined,{version,summary}))return false
   if(summary.some(m=>m.kind==='identifier')&&!evidence.some(m=>m.kind==='identifier'))return false
   const claims=summary.filter(relevant)
   if(inquiry==='identifier')return claims.length>0&&!identifierMismatch(reports,claims,{sources:new Set()})
@@ -422,11 +473,16 @@ export function inquiryAnswered(inquiry,results,request,body){
     return proposed.every(c=>reports.some(f=>scoped(f,c)&&f.topic===c.topic&&
       (f.direction===c.direction||c.direction===0&&f.direction===1)))
   }
-  if(inquiry==='statistics'){
+  if(inquiry==='statistics'||inquiry==='report'){
     const covered=new Set()
     for(const c of claims){
       const rows=reports.filter(f=>sameRange(f,c)&&f.env===c.env&&f.suite===c.suite&&
-        f.metric===c.metric&&unitOf(f)===unitOf(c))
+        f.kind===c.kind&&f.metric===c.metric&&unitOf(f)===unitOf(c))
+      if(c.kind==='outcome'){
+        if(!rows.length)return false
+        for(const f of rows)covered.add(f)
+        continue
+      }
       let matched=namedRows(rows,c)
       if(!matched.length&&rate(c))matched=rateRows(reports,c)
       if(!matched.length||matched.some(f=>!sameNumber(f,c)))return false
@@ -441,13 +497,13 @@ export function inquiryAnswered(inquiry,results,request,body){
     reports.every(f=>!blocker(f)&&f.metric!=='失败'||claims.some(c=>matches(f,c)))
 }
 
-export function measurementMismatch(facts,body,title='',trace={sources:new Set()}){
+export function measurementMismatch(facts,body,title='',trace={sources:new Set()},parsed){
   if(!facts?.length||typeof body!=='string')return
   const file=facts.filter(f=>f.kind==='version')
   if(file.length&&/版本|哪一?版/u.test(title)&&file.every(f=>f.version===file[0].version)&&measureVersions(body).some(v=>v!==file[0].version))
     return discrepancy(file[0])
   const target=single(measureVersions(title))||facts[0].target||single([...new Set(facts.map(m=>m.version))])
-  const claims=measures(body,title,target)
+  const claims=parsed?.version===target?parsed.summary:measures(body,title,target)
   const identifier=identifierMismatch(facts,claims,trace)
   if(identifier)return identifier
   const finding=findingMismatch(facts,claims,body,sameRange,trace)
@@ -483,7 +539,7 @@ export function measurementMismatch(facts,body,title='',trace={sources:new Set()
       for(const f of matching)trace.sources.add(f.source)
       continue
     }
-    if(!sameNumber(first,m.unit?m:{...m,unit:first.unit}))numeric??=discrepancy(first)
+    if(m.contradiction||!sameNumber(first,m.unit?m:{...m,unit:first.unit}))numeric??=discrepancy(first)
     else for(const f of matching)trace.sources.add(f.source)
   }
   const outcomes=facts.filter(f=>f.kind==='outcome')

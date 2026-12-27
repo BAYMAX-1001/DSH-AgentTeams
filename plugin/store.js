@@ -131,7 +131,7 @@ export class Store {
       this.sql("UPDATE profiles SET data=json_set(data,'$.leader',?),revision=revision+1 WHERE id=?",next.id,team.id)
       if(removing)this.sql('DELETE FROM roster WHERE team=? AND agent=?',team.id,id)
       audit(this,'','Web','负责人交接',team.name+' · '+rows.find(a=>a.id===id).name+' → '+next.name)
-      changed.push(...refreshTeamRoots(this,team.id))
+      changed.push(...refreshTeamRoots(this,team.id,id))
     }
     return changed
   }
@@ -185,7 +185,7 @@ export class Store {
         this.sql('DELETE FROM roster WHERE team=?', id)
         for (const m of p.members) this.sql('INSERT INTO roster VALUES(?,?,?)', id, m.id, field(m.duty ?? '', 500, true))
       }
-      changed.push(...refreshTeamRoots(this,id))
+      changed.push(...refreshTeamRoots(this,id,old?.leader??id))
       return id
     })
     // Host model selection appends a session event. Only publish after commit.

@@ -12,8 +12,8 @@ const verbs={
 }
 const labels={repair:'本地修复',commit:'提交',push:'推送',publish:'发布',share:'外发'}
 const external=Object.keys(verbs)
-const negative=/(?:不要|不用|不许|不准|不得|不能|不允许|禁止|严禁|别|勿|不|暂停|停止|取消|撤销|撤回)(?:再|直接|自动|正式|对外|擅自|进行|执行|任何|向远端|到生产|代码|本地|远端|远程|git)*$|\b(?:do not|don't|never|no)(?:\s+git)?\s*$/iu
-const localOnly=/(?:只|仅)(?:可(?:以)?|允许|能|准|限)?(?:在|做|进行|改)?本地|(?:只|仅)(?:允许)?修复?(?:并(?:验证|测试|自测))?(?=不|$)|\blocal only\b/iu
+const negative=/(?:不要|不用|不可以|不许|不准|不得|不能|不允许|禁止|严禁|别|勿|不|暂停|停止|取消|撤销|撤回)(?:再|去|继续|直接|自动|正式|对外|擅自|进行|执行|任何|向远端|到生产|代码|本地|远端|远程|git)*$|\b(?:do not|don't|never|no)(?:\s+git)?\s*$/iu
+const localOnly=/^(?:你|今天|现在|还是|这次|本次|先|就|只需|请)*(?:改|修|修改|修复)(?:完|好)(?:代码|问题)?(?:了|后|以后|之后)?(?:就|先|后|立刻|马上)*(?:停(?:下|手|止)?|到此为止|别继续)(?:吧|了)?$|(?:只|仅)(?:可(?:以)?|允许|能|准|限)?(?:在|做|进行|改)?本地|(?:只|仅)(?:允许)?修复?(?:并(?:验证|测试|自测))?(?=不|$)|\blocal only\b/iu
 const repair=/(?:修复|修正|修好|改代码|修改代码|本地(?:修|改)|直接改|\bfix\b)/iu
 const indirect=/[？?]|吗$|(?:能否|是否|可否|要不要|需不需要|能不能|可不可以|请问|为何|怎么|如何|解释|例如|举例|假如|假设|转述|引用|建议|讨论|示例|有人说|听说|说过|他说|她说|描述|文案|不同意|不是让|并非|没有让|如果|考虑|模拟|演示)/u
 const restricted=/(?:未经|等(?:待)?我|必须经|需要我|先问我|经我|我(?:批准|同意|确认)后|审批后|批准后|确认后|审核后)/u
@@ -85,7 +85,7 @@ export function scopeCommand(raw,actions){
   if(!limit&&(!parts.every(operationClause)||!/^(?:请)?(?:我)?(?:允许|批准|同意|授权|可以|确认)/u.test(raw)))return
   const first=parts.find(p=>external.some(k=>verbs[k].test(p)))
   const name=first?.match(/^([\p{Script=Han}a-zA-Z0-9_-]{2,40}?)(?:先|暂时)?(?:不要|别|不许|禁止|暂停|取消|撤销|撤回)/u)?.[1]
-  const stopTopic=name&&!environments(name).length&&!/^(?:现在|请|你先|这次|本次|本轮|当前|暂时|代码|后续|原计划|修复后|修复完成后|完成后)$/u.test(name)?name:undefined
+  const stopTopic=name&&!environments(name).length&&!/^(?:还是|今天|现在|请|你|先|这次|本次|本轮|当前|暂时|代码|后续|原计划|修复后|修复完成后|完成后)+$/u.test(name)?name:undefined
   return {kind:'scope',actions,question:false,...stopTopic&&{stopTopic}}
 }
 
@@ -94,11 +94,26 @@ export function scopeCommand(raw,actions){
 export function operationScope(changes){
   const directives={}
   let publication
+  // A target can temporarily disappear from the active set (a test-only
+  // window, local work only, a different deployment). Keep its obligations,
+  // never its approval or evidence. Restoring that target must re-check both.
+  const gates=new Map()
   for(const {publication:rules,...change} of changes){
     Object.assign(directives,change)
     if(!change.publish)continue
     publication=rules?.length?mergePublication(publication,rules):undefined
-    if(publication)directives.publish=publicationState(publication)
+    if(!publication)continue
+    publication=publication.map(rule=>{
+      const gate=gates.get(rule.target)
+      if(gate?.tests&&!rule.tests)rule={...rule,tests:true,testTarget:gate.testTarget}
+      if(gate?.confirmation&&rule.state==='allow'&&!rule.approved)
+        rule={...rule,state:'pending',confirmation:true}
+      if(rule.tests||rule.confirmation||gate)gates.set(rule.target,{
+        tests:rule.tests,testTarget:rule.testTarget,confirmation:rule.confirmation||gate?.confirmation&&!rule.approved
+      })
+      return rule
+    })
+    directives.publish=publicationState(publication)
   }
   if(!Object.keys(directives).length)return
   const actions={...Object.fromEntries(external.map(k=>[k,'pending'])),...directives}

@@ -288,6 +288,49 @@ function jump43(host,sid,data,jump){
     if(back)restoreFold97(display43(sid,live),back)
     change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
   }
+  // DSH restores the previous scroll offset after prepending old turns.
+  // Check the rendered row after that layout, before claiming success.
+  let unwatch
+  const position=()=>{
+    const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
+    focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
+  }
+  const landed=live=>{
+    unwatch?.()
+    focus.setAttribute('data-at43c-focus','')
+    sample(false)
+    change43(sid,live,{flowPreview:null})
+    timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+  }
+  const verifyPage=port=>{
+    let retries=0,stable=0
+    const inputs=['wheel','pointerdown','touchstart','keydown']
+    const interrupt=()=>{
+      unwatch()
+      const live=current()
+      if(!live)return
+      cancelAnimationFrame(frame)
+      sample(true)
+      change43(sid,live,{jump:null,flowPreview:null,flowNote:'已停止定位'})
+    }
+    unwatch=()=>{for(const type of inputs)port.removeEventListener?.(type,interrupt,true)}
+    for(const type of inputs)port.addEventListener?.(type,interrupt,{capture:true,passive:true})
+    const verify=()=>{
+      const live=current()
+      if(!live){unwatch();return}
+      focus=findMessage75(host,key,jump.original)
+      const r=focus?.getBoundingClientRect(),p=port.getBoundingClientRect()
+      if(r&&r.bottom>p.top&&r.top<p.bottom){
+        if(++stable===2){landed(live);return}
+      }else{
+        stable=0
+        if(++retries>3){unwatch();fail(live,{key});return}
+        if(focus)position()
+      }
+      frame=requestAnimationFrame(verify)
+    }
+    frame=requestAnimationFrame(verify)
+  }
   const find=()=>{
     const live=current()
     if(!live)return
@@ -322,19 +365,16 @@ function jump43(host,sid,data,jump){
       frame=requestAnimationFrame(find)
       return
     }
-    focus.setAttribute('data-at43c-focus','')
-    const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
-    focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
-    sample(false)
-    change43(sid,live,{flowPreview:null})
-    timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+    position()
+    if(paged)verifyPage(flowPort75(host))
+    else landed(live)
   }
   frame=requestAnimationFrame(find)
   const progress=jump.pending&&setTimeout(()=>{
     const live=current()
     if(live&&jump.pending)loading(live)
   },Math.max(0,300-(now()-jump.start)))
-  return ()=>{stopped=true;cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+  return ()=>{stopped=true;unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
 }
 // Host rows have no one-to-one correspondence to questions. In
 // particular, steering can share a turn, and a notice can open a new

@@ -24,7 +24,7 @@ export async function withChrome(test,visible=false){
   }
   const send=(method,params={},sid=session)=>new Promise((resolve,reject)=>{
     const id=++seq
-    const timer=setTimeout(()=>{pending.delete(id);reject(Error('浏览器操作超时 · '+method))},12000)
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('浏览器操作超时 · '+method))},method==='Runtime.evaluate'&&process.argv.includes('--deep142')?30000:12000)
     pending.set(id,{resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}})
     child.stdio[3].write(JSON.stringify({id,method,params,sessionId:sid||undefined})+'\0')
   })

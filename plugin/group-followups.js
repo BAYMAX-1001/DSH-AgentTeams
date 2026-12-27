@@ -1,3 +1,4 @@
+import {numberedWithdrawal} from './workflow-current.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
@@ -93,7 +94,7 @@ function restriction(text){
         let part=clause.replace(/\s/g,'').replace(/撤掉|撤下|取消掉/gu,'撤销')
         // Withdrawing a numbered requirement is local to that item. Keep
         // processing any accompanying pause, operation or whole-plan stop.
-        if(/^(?:请|先|把|将)?(?:撤销|撤回|取消)(?:刚才|之前)?的?(?:第[一二三四五六七八九十\d]{1,3}[条项列]|R\d+)(?:要求|需求)?(?:了|吧)?$/iu.test(part))continue
+        if(numberedWithdrawal.test(part))continue
         if(!part||planObject.test(part)&&keepPlan.test(part.replace(planObject,''))||keepField.test(part))continue
         part=part.replace(/^如果(?:发现|出现|有)(?:了)?(?:问题|异常|错误)(?:的话)?(?=先|请|暂时|别|不要|$)/u,'')
         // A request to see logs does not turn the user's next clause into

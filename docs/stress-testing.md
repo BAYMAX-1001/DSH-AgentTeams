@@ -1,0 +1,71 @@
+# AgentTeams 全量回归与压力测试
+
+适用于 v0.142.0 后的工作树。执行前记录 Git 提交、未提交的改动、Node、DSH、Chrome 版本和本次运行批次名。使用 Node 24，真实 DSH 场景还需要本机 DSH 和兼容的 Chrome。所有数据均应来自隔离实例和合成文件。
+
+## 复现方法
+
+在仓库根目录的 PowerShell 中执行以下命令。不要使用生产配置或真实模型密钥。
+
+```powershell
+node frontend/build.mjs --check
+node --test --test-concurrency=4 "tests/*.test.mjs"
+$env:STRESS_REPEAT='20'
+node --test tests/stress-collaboration.test.mjs
+Remove-Item Env:STRESS_REPEAT
+node tests/bench-frontend.mjs
+$env:AGENTTEAMS_SUMMARY_STRESS='1'
+node --test tests/stress-summary-results.test.mjs
+Remove-Item Env:AGENTTEAMS_SUMMARY_STRESS
+```
+
+需要每项耗时、结果及源代码位置时用双报告器。NDJSON 文件每行一个测试。参数化循环的检查次数不计为新的 Node 测试。
+
+```powershell
+node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/stress-reporter.mjs --test-reporter-destination=cases.ndjson "tests/*.test.mjs"
+```
+
+用本机安装的 DSH 命令行入口运行集成测试。默认路径为仓库的 node_modules/@deepseek-ai/dsh/lib/bin.js，也可设置 DSH_BIN。测试把插件和夹具复制到 .sandbox，在临时 DSH_HOME 中运行。仅使用本机回环地址的模拟模型。每条链路单独启停宿主，耗时包含服务启动、回执等待和截图。不要在同一时刻复用同一通道或用相同的批次名重复输出同一用例。通道 0 至 7 各自使用 39340 + 2 × 通道号及后一个端口。
+
+```powershell
+node tests/stress-host.mjs 0 quick core worker extend auto incompatible
+node tests/stress-host.mjs 1 history deep100 deep500 cold1000
+node tests/stress-host.mjs 2 complete all
+node tests/check-profiles-stress.mjs
+node tests/check-files-stress.mjs
+```
+
+第三条执行运行器中登记的所有宿主用例。最后两项分别独立核验负责人交接、文件菜单与预览，使用端口 39518 至 39521。要分批并行，可在多个终端使用不同通道并传入下列场景名。日志和截图位于 .sandbox/stress-host/批次名。日志开头记录真实执行命令和插件内容哈希，末尾记录退出码。非零或超时都属失败。核对失败发生在模型模拟、浏览器定位、宿主、插件逻辑还是脚本预期后，再用相同场景复测。不要把失败记录覆盖成成功。
+
+## 测试边界与判断依据
+
+| 场景名 | 准备和触发 | 通过条件及反例 |
+|---|---|---|
+| smoke core nested | 临时宿主加载，创建团队，并发打开、委派、审批、重派、重启，改变宿主允许的嵌套深度 | 主会话复用，审批状态有效，重放没有第二份工单，嵌套受限时有说明 |
+| workspace picker draft model settings | 工作区绑定、从入口切换、创建草稿，切换模型和预设 | 当前会话、成员权限和实际使用的模型一致，不吞消息或修改无关团队 |
+| plain inbox | 先派 A 后派 B，B 先完成，归档一条并恢复，给原问题追加修复与追问，调整既有计划 | 两个问答独立，待办计数与左侧一致，分支截断准确，追加只进原问题，原分工不重复执行 |
+| graph cycle defects navigation popups | 节点菜单、面板标签、需求切换、历史定位及弹层退出 | 单击只看详情，显式定位才跳转，页签、草稿与返回位置保留，弹层可关闭 |
+| worker extend leader | 让成员等模型、制造停滞，分别不续时和续时，观察负责人和成员 | 75% 与 90% 告警可见，超时有检查点，续时后同一次运行可在原截止时间之后交付 |
+| parallel recovery retry restart checkpoints deadline | 模拟并发启动、进程重启、剩余步骤恢复、重试与时限 | 同一结果不重复消费，保留已提交交付和权限约束，重试次数不超预算 |
+| auto stages change effective combined field adoption | 建立三阶段计划，关闭进度页，分阶段追加、改口、确认及撤销 | 满足依赖才推进，主会话展示各阶段交付，旧版本不继续进入下游 |
+| approval pause restrict isolation handoff | 待审批、暂停、限定人员，交接前后交换指令 | 审批未完成的分工不能启动，旧授权和另一问题不能被借用 |
+| review closure points store table area amount proof | 成员回执包含数字、表格、区域、口径和文件，负责人尝试结案 | 主张必须有对应证据，冲突要求核对，证据充分时正常结束 |
+| search versions files repos clipboard followup incompatible | 多版本、同名及跨来源文件，黏贴图片与文档，分别发给负责人和执行成员 | 预览、搜索和版本对应原件，图文模型收到正确附件，纯文本模型提示并保留草稿 |
+| history history100 deep100 deep500 deep1000 cold1000 | 实际写入分页历史，跨会话定位早期提问、交付，恢复草稿和附件 | 验证指定消息文本、选中项、视口坐标、返回位置。单列已加载与重新加载耗时，不能只判断出现“已定位” |
+
+## 多智能体高压矩阵
+
+1. **并发重放和乱序交付**。每轮处理 3 条分工的全部 6 种返回顺序，每次同一请求并发提交 8 份，同时穿插另一问题。交替让同一成员或不同成员领取分工。核对分支数、成员、交付集合、通知数量和数据库记录。重启和并发唤醒后仍应只有 4 条执行记录。
+2. **依赖拓扑**。每轮分别建立 16 个节点的多路汇合、顺序串联、菱形、同成员、混合依赖计划。轮换 8 名成员，计划最多并行 3 项。每次交付前并发唤醒 3 次，检查每个上游唯一凭据、派发时序、人员互斥和最终状态。混合依赖用独立阶段，避免将组内顺序误认为阶段依赖。
+3. **输入边界**。空步骤、重复编号或成员、自依赖、不存在的依赖、职责数量不符、过长任务、展开超限、重复上游均应整体拒绝。8 人并行汇合到与生成编号相似的节点时，全部 ID 唯一且最后一个节点不抢跑。
+4. **四轮授权**。11 种指令全排列，逐条对生产、测试、预发、开发四个目标判定。另测改期、撤权、部分失败、带参数的目标、在途变更、并发恢复和重复工具调用，只使用模拟工具。
+5. **交付与收尾**。交换平台、地区、金额、增减、计量单位和正负结论。用正确结果和矛盾结果成对验证。长报告超过可核实范围时保留人工核对。实际发送纠正时须只读且不重复。
+6. **资料与需求**。改 90 天为 30 天、撤销第二条、恢复原值，检查当前有效要求和原始历史。打乱人员、文件、版本和标题顺序，插入未知人名，验证无串发。检查第 64 和 65 次变更边界与失败提示。
+7. **定位与干预**。在 1,000 轮历史中加载开头 30 个不同问题。模拟宿主滚动偏移、目标一直不可见、切换会话、滚轮与键盘干预。恢复滚动仅在目标会话仍有效时执行，用户干预应终止自动纠偏。
+
+重复次数 R 的协作矩阵执行 11 × R + 1 个 Node 子测试，对应 104 × R + 9 次有效分工。拒绝的批次与重复请求不计入有效分工。单个参数值不是一个独立智能体或一条真实模型调用。
+
+## 判定和留证
+
+- 所有断言、构建一致性和回归必须通过。保留首次失败、修复差异、复测日志和异常截图。若测试目标是按设计拒绝，必须同时核对没有新增运行、没有越权副作用且能恢复。
+- 对比相同函数、输入规模和分位数。报告中位数、P95、最大值和样本数。首屏绘制、加载历史、已有记录定位、索引微基准和模型等待分别记录。
+- 使用隔离夹具可以检验业务规则和事件顺序。真实供应商、网络限流、整机掉电、真实超大文件、用户私有项目与跨版本宿主兼容性，需单列环境验证，不能根据本地自动化推断通过。

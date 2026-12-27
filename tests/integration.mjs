@@ -22,7 +22,7 @@ if(process.argv.includes('--static94')){
   assert.ok(!local&&!process.argv.includes('--ui')&&process.argv.includes('--delivery-search')&&process.argv.includes('--graph94'))
   env.DSH_PERMISSION_MODE='danger-full-access'
 }
-if(process.argv.includes('--clipboard'))config=config.replace('input: [text]','input: [text, image]')
+if(process.argv.includes('--clipboard')||(process.argv.includes('--supplement99')&&!process.argv.includes('--text-leader')))config=config.replace('input: [text]','input: [text, image]')
 if(local){
   const port=Number(process.env.DSH_TEST_MODEL_PORT)
   const model=process.env.DSH_TEST_MODEL

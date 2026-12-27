@@ -76,13 +76,19 @@ function Dock({sid,input,session,useAccess}){
   const pick=(member,mode)=>{
     try{toggle(false);if(isTask&&!taskMember(data,member))throw Error('该成员目前无法接收补充。');mention(sid,team,member,mode);report('')}catch(e){report(e.message)}
   }
+  // Identity refreshes return a new object even for the same sender. A
+  // changed draft or history page must not remount every old sender badge.
+  const speaker=active?.speaker
+  const author=speaker&&active.members?.find(a=>a.id===speaker.id)
+  const canMention=!!(canPost&&author?.enabled)
+  const onMention=useRef(null)
+  onLayout(()=>{onMention.current=canMention?()=>pick(author):null})
   onLayout(()=>{
-    if(!active?.speaker)return
+    if(!speaker)return
     const host=root.current?.closest('[data-conversation-content]')
     if(!host||host.dataset.conversationSession!==sid)return
-    const member=active.members?.find(a=>a.id===active.speaker.id)
-    return decorate(host,active.speaker,canPost&&member?.enabled?()=>pick(member):null,team)
-  },[active,team,canPost,task?.run,task?.projectRevision])
+    return decorate(host,speaker,canMention?()=>onMention.current?.():null,team)
+  },[sid,team,speaker?.id,speaker?.name,speaker?.avatar,speaker?.channel,speaker?.isLeader,canMention])
   useEffect(()=>{
     if(opened?.session===sid&&dialog.current&&!dialog.current.open)dialog.current.showModal()
   },[opened,sid,team])

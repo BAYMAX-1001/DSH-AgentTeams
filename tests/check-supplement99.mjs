@@ -49,6 +49,17 @@ export async function checkSupplement99({api,save,a,lead,child,to,send,click,rea
     await click("document.querySelector('.at79-choice')")
     await fill('SUP99-LEADER 主问题补充截图。',false)
     await enter()
+    if(process.argv.includes('--text-leader')){
+      await until("document.body.innerText.includes('当前模型不支持图片')")
+      assert.ok(await read("document.querySelector('.ati-draft img')!=null&&"+edit58+".innerText.includes('SUP99-LEADER')"))
+      const room=await live()
+      assert.equal(room.projects.length,1)
+      assert.equal(room.projects[0].receipt.supplements.length,1)
+      assert.ok(!room.group.some(m=>m.mine&&m.text.includes('SUP99-LEADER')))
+      assert.ok(!supplements99.some(r=>r.widths.includes(5)))
+      console.log('Text-only leader rejected image and retained complete draft without re-sending to member OK')
+      return
+    }
     await until("!document.querySelector('.ati-draft img')&&!"+edit58+".innerText.includes('SUP99-LEADER')")
     await wait(450)
     const after=await live()

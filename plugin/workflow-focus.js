@@ -1,9 +1,9 @@
-import {WorkflowStage,affectedPhases} from './workflow-stage.js'
+import {WorkflowStage,affectedPhases,changeLimit} from './workflow-stage.js'
 import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
 import {fieldEdit,stepSubject,constrainsOutput} from './workflow-subject.js'
 import {operationClause} from './operation-scope.js'
 import {WorkflowRequirements} from './workflow-requirements.js'
-import {currentItems,itemTargets,requirementAction} from './workflow-current.js'
+import {currentItems,itemTargets,requirementAction,numberedWithdrawal} from './workflow-current.js'
 import {userInput,textOf,requestOf} from './group-followups.js'
 import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
@@ -95,8 +95,8 @@ function turnIntent(text,w,focus,media,evidence,items){
     if(/^(?:另外|再说个|还有件事)/u.test(part))aside=true
     quoted=reported.test(part)||quoted&&continuation&&!/^(?:我的要求|我要求|我现在|实际要求)/u.test(part)
     consulting=discussOnly.test(part)||/^(?:如果|假如|假设)/u.test(part)||consulting&&continuation
-    if(operationClause(part))continue
-    if(quoted||consulting||progressOnly.test(part)||recalled.test(part)||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
+    if(operationClause(part)||/^(?:其他|其它|其余|别的)(?:都|的|的都)?(?:照旧|不动|不变|保持原样)$/u.test(part))continue
+    if(quoted||consulting||progressOnly.test(part)||recalled.test(part)&&!numberedWithdrawal.test(part.replace(/\s/gu,''))||media&&/^补充(?:发|一|个|张|份|下|附件|截图|图|文件)/u.test(part)){
       if(discussing||progressOnly.test(part))kind='discussion'
       continue
     }
@@ -593,11 +593,13 @@ export class WorkflowFocus{
       // neither releases the hold nor authorizes downstream execution.
       const heldChange=heldRequest||kind==='change'&&work.state(w.session,w.anchor)?.mode==='hold'
       if(kind==='change'&&(heldChange||!this.flow.hold(w))){
-        if(!selection||selection.note.length>600){
+        const full=this.db.get('SELECT 1 FROM group_stage_changes WHERE workflow=? AND seq>=? LIMIT 1',w.id,changeLimit)
+        if(full||!selection||selection.note.length>600){
           // Never send a truncated edit downstream (the end may contain a
           // restriction). Keep the original turn and make the omission visible.
           const reason=selection?'变更内容超过 600 字':'未能完整提取变更内容'
-          const feedback=reason+'，未登记到后续步骤。请单独发送较短的变更要求，核对后再验收。'
+          const feedback=full?'本计划已记录 '+changeLimit+' 次变更，本条未登记到后续步骤。请核对正在执行的分工，整理后新建计划。':
+            reason+'，未登记到后续步骤。请单独发送较短的变更要求，核对后再验收。'
           this.stage.invalidate(w)
           this.db.sql('UPDATE group_workflow_focus SET notice=? WHERE workflow=?',feedback,w.id)
           this.db.sql('INSERT INTO group_step_commands VALUES(?,?,?,?,?)',...fields,source,feedback)
