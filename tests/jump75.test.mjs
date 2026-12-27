@@ -219,9 +219,18 @@ function paged(){
   const deferred=Promise.withResolvers()
   f.binding.session={getSnapshot:()=>({openState:'open',hasMore:true}),loadThrough:seq=>{loads.push(seq);return deferred.promise}}
   f.binding.eventSource={getSnapshot:()=>({entries:[{event:{seq:120}}]})}
-  const go=label=>{f.targets().find(t=>t.label===label).action();f.jump();f.tick()}
+  const go=label=>{f.targets().find(t=>t.label===label).action();f.jump();if(!loads.length)f.tick()}
   return {...f,loads,deferred,go}
 }
+test('134 historical rows start loading on the first frame only with a confirmed older sequence',()=>{
+  for(const first of [120,undefined,10]){
+    const f=paged()
+    f.binding.eventSource={getSnapshot:()=>({entries:[{event:{seq:first}}]})}
+    f.targets().find(t=>t.label==='定位交付结果').action()
+    f.jump()
+    assert.deepEqual(f.loads,first===120?[14]:[])
+  }
+})
 test('an explicit jump loads the parent turn for a missing worker exactly once, then focuses only its own row',async()=>{
   const f=paged()
   f.api.hoverFlowMessage(sid,f.data,'old',true)

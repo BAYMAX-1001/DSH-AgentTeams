@@ -192,9 +192,9 @@ export class GroupPlan {
       return {name:answer.name,...prerequisite(answer,parents.length,canRead)}
     })
   }
-  prompt(run,canRead=true){
+  prompt(run,canRead=true,onRequirements){
     const step=this.db.get('SELECT root,stage,current FROM group_steps WHERE run=?',run)
-    if(!step)return this.room.group.workflow?.prompt(run,canRead)||''
+    if(!step)return this.room.group.workflow?.prompt(run,canRead,onRequirements)||''
     need(step.current,stale)
     const answers=this.results(this.rows(step.root),step.stage,canRead)
     return ['用户已明确安排多人分工。仅处理分给你本人的任务，直接提交结果。后续接力由系统安排，不要重复委派。',

@@ -13,6 +13,9 @@ function inboxRun81(p,currentRun){
   if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
     quality.status==='failed'?'验收未通过':'等待你核验',quality.issues?.[0]||quality.issue||quality.label,'查看验收')
   if(r?.paused||r?.state==='paused')return entry('后续已暂停',e?.reason||r?.detail,'查看暂停原因')
+  if(p.status==='blocked'&&p.workStatus?.run===p.run&&p.workStatus.leaderAction==='retry'&&
+    ['pending','sent'].includes(p.dispatchState))
+    return {...entry('等待负责人处理',p.workStatus.next.action,'查看分工',false),alert:false}
   if(alert)return entry(e.label||r?.label||'执行需核对',null,'查看分工')
   if(['blocked','interrupted','failed','rejected'].includes(p.status)||r?.state==='unconfirmed')
     return entry(r?.label||({blocked:'执行受阻',interrupted:'执行中断',failed:'执行失败',rejected:'审批已拒绝'})[p.status]||'交付待核对',
@@ -30,6 +33,7 @@ function inboxPlan81(plan){
   const issue=tasks.find(t=>t.reason&&(t.status==='done'||!t.run&&!t.reason.startsWith('等待')))
   const focus=plan.focus
   const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
+    focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===focus.phase)?'等待你确认本步变更':
     focus?.following&&focus.ready?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
     issue?.reason)
   if(!reason&&plan.state!=='active')return

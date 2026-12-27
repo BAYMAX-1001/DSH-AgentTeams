@@ -113,7 +113,7 @@ const tones56={
   paused:['已暂停','pause','#826112','#ebc65e'],stopped:['已停止','stop','#606976','#b4becd'],
   alert:['异常','info','#b04915','#ffad74'],failed:['失败','info','#bf3a43','#ff9c9c'],
   input:['待补充','chat','#9a5106','#ffc078'],review:['待验收','panel','#935609','#ffcc7a'],
-  advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
+  decision:['待确认','panel','#935609','#ffcc7a'],advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
   attention:['待处理','panel','#935609','#ffcc7a'],checking:['核对中','clock','#606976','#b4becd'],
   done:['已完成','check','#177865','#78d8c2']
 }
@@ -124,7 +124,7 @@ function tone56(state){
 function activitySuffix56(row){
   if(row.step)return ' '+row.step+(row.pending>1?' · 待处理 '+row.pending:'')
   if(row.pending){
-    if(['attention','approval','input','review','advance','archive'].includes(row.state))return ' '+row.pending
+    if(['attention','approval','input','decision','review','advance','archive'].includes(row.state))return ' '+row.pending
     return ' · 待处理 '+row.pending
   }
   return row.count>1&&row.state!=='done'?' '+row.count:''

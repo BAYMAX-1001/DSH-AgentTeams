@@ -30,7 +30,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/标准模式|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -311,6 +311,36 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
       const profiles=(await api('list')).profiles
       await save({...profiles.find(p=>p.id===a),name:'报告作者',...((process.argv.includes('--worker-live')||process.argv.includes('--cycle87')||process.argv.includes('--cycle93'))?{policy:'inherit'}:{})})
       await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+      if(process.argv.includes('--approval134')){
+        const {finishLookup62,development134}=await import('./mock.mjs')
+        const post=(text,requestId)=>api('sessionPost',{session:to,bindingId:child.bindingId,team:child.team,target:lead,text,requestId})
+        const live=()=>api('sessionInfo',{session:to})
+        const receipt="document.querySelector('.at1201-notice')"
+        try{
+          await post('先排查订单，修复必须经我批准。ASK62','approval134')
+          await until("document.body.innerText.includes('ACK62')")
+          await until(receipt+"?.querySelector('.at31-release')?.innerText.includes('批准修复')")
+          const room=await live()
+          assert.equal(room.workControls[0].mode,'hold')
+          assert.equal(room.workControls[0].confirmation,true)
+          assert.equal(room.projects.length,1)
+          const button=receipt+".querySelector('.at31-release')"
+          development134.followup=true
+          await post('继续','no-release134')
+          await until("document.body.innerText.includes('ACK134')")
+          assert.equal((await live()).workControls[0].mode,'hold')
+          await click(button)
+          await until(receipt+"?.querySelector('.at31-confirm')?.innerText.includes('确认批准修复')")
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/approval134.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await click(receipt+".querySelector('.at31-confirm')")
+          await until("!document.querySelector('.at1201-notice .at31-confirm')")
+          const after=await live()
+          assert.equal(after.workControls[0].mode,'release')
+          assert.equal(after.projects.length,1)
+          console.log('Approval is scoped to this work, plain continue did not release, explicit confirmation released once')
+        }finally{finishLookup62()}
+        return
+      }
       if(process.argv.includes('--exclusive130')){
         const {finishLookup62}=await import('./mock.mjs')
         try{
@@ -474,6 +504,59 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
           await check(w=>w.focus.accepted)
         }
         await accept()
+        if(process.argv.includes('--field134')){
+          await say('如果订单号改成交易号，工作量大吗？')
+          assert.equal((await status()).focus.accepted,true)
+          if(process.argv.includes('--choice134')){
+            await say('把这个字段改成交易号')
+            const undecided=await check(w=>w.turns?.some(t=>t.decision))
+            assert.ok(undecided.focus.accepted)
+            const selector=label=>"[...document.querySelectorAll('.at62-follow button')].find(b=>b.innerText==="+JSON.stringify(label)+"&&b.clientWidth)"
+            await until(selector('按新要求开发')+'!=null')
+            const badge="document.querySelector('[data-row-key=\"session:"+to+"\"]')"
+            const state="("+badge+"?.dataset.at56Blank||"+badge+"?.querySelector('[data-at56-status]')?.innerText)"
+            await until(state+"?.includes('待确认')")
+            const keep=selector('沿用已验收版本')
+            await read(keep+".scrollIntoView({block:'center',behavior:'instant'})")
+            await wait(200)
+            if(process.argv.includes('--screenshots'))await writeFile('.sandbox/choice134.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+            await click(keep)
+            const kept=await check(w=>!w.turns?.some(t=>t.decision))
+            assert.ok(kept.focus.accepted)
+            assert.equal(kept.focus.changes.length,2)
+            assert.ok(!kept.tasks[1].run)
+            await until(state+"?.includes('待推进')")
+            console.log('Session badge confirms decision required and returns to ready for next step only after the owner chooses')
+            console.log('An unresolved edit can explicitly retain the accepted version without launching any new work')
+          }
+          await say('麻烦把订单号的表头改成交易号')
+          const next=await check(w=>w.focus.changes.length===3&&!w.focus.accepted)
+          assert.ok(!next.tasks[1].run)
+          const row="[...document.querySelectorAll('.at62-follow')].find(r=>r.textContent.includes('交易号')&&r.textContent.includes('已纳入本步'))"
+          await until(row+'!=null')
+          await read(row+".scrollIntoView({block:'center',behavior:'instant'})")
+          await wait(260)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/field134.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          await accept()
+          await say('开始开发')
+          const started=await check(w=>w.focus.phase==='P1'&&w.focus.ready)
+          assert.equal(started.tasks[2].run,undefined)
+          const {development134}=await import('./mock.mjs')
+          assert.ok(development134.received)
+          const history=inside('[data-requirement-history]')
+          await until(history+'!=null')
+          if(!await read(history+'.open'))await click(history+".querySelector('summary')")
+          const signed="[..."+history+".querySelectorAll('.at63-prior')].find(el=>el.textContent.includes('麻烦把订单号的表头改成交易号'))?.querySelector('details')"
+          await until(signed+'!=null')
+          await click(signed+".querySelector('summary')")
+          await until(signed+"?.innerText.includes('Task1')&&"+signed+"?.innerText.includes('已签收')")
+          await read(signed+".scrollIntoView({block:'center',behavior:'instant'})")
+          await wait(220)
+          if(process.argv.includes('--screenshots'))await writeFile('.sandbox/receipt134.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+          console.log('Downstream handoff visible in the same requirement history, linked to Task1')
+          console.log('Consultation kept signoff, rename reopened the step, new requirement observed at the development provider')
+          return
+        }
         if(process.argv.includes('--scope130')){
           await say('另外，帮我修改一下登录页面的标题，和订单没关系')
           const isolated=await status()
@@ -643,6 +726,14 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               const info=await read(metrics+'.innerText')
               for(const key of ['简单问答','单人调查','合格交付','人工操作','用户纠错','返工'])assert.ok(info.includes(key),key+' missing from efficiency report')
               await snapshot('efficiency130',metrics)
+              if(process.argv.includes('--baseline134')){
+                const baseline=metrics+".querySelector('details')"
+                await until(baseline+"?.innerText.includes('同类任务基线')")
+                await click(baseline+".querySelector('summary')")
+                await until(baseline+"?.innerText.includes('同文重复委派')")
+                assert.ok(!await read(baseline+".innerText.includes('可比路径中最高')"))
+                await snapshot('baseline134',baseline)
+              }
               await click(metrics+".querySelector('summary')")
             }
             if(process.argv.includes('--review115')){
@@ -676,6 +767,12 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home}){
               const modes=report.efficiency.groups.map(g=>g.mode)
               assert.ok(modes.includes('answer')&&modes.includes('investigate'))
               assert.equal(report.efficiency.tracked,2)
+              if(process.argv.includes('--baseline134')){
+                const {minimum,groups}=report.efficiency.baseline
+                assert.equal(minimum,3)
+                assert.ok(groups.length)
+                assert.ok(groups.every(g=>g.paths.every(p=>!p.highest.length)))
+              }
               console.log('130 efficiency: observed answer and single investigator, original requests only')
             }
             assert.equal(report.comparison.team.done,1)

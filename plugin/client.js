@@ -133,7 +133,7 @@ window.__ModuleLoader__.load({
       paused:['已暂停','pause','#826112','#ebc65e'],stopped:['已停止','stop','#606976','#b4becd'],
       alert:['异常','info','#b04915','#ffad74'],failed:['失败','info','#bf3a43','#ff9c9c'],
       input:['待补充','chat','#9a5106','#ffc078'],review:['待验收','panel','#935609','#ffcc7a'],
-      advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
+      decision:['待确认','panel','#935609','#ffcc7a'],advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
       attention:['待处理','panel','#935609','#ffcc7a'],checking:['核对中','clock','#606976','#b4becd'],
       done:['已完成','check','#177865','#78d8c2']
     }
@@ -144,7 +144,7 @@ window.__ModuleLoader__.load({
     function activitySuffix56(row){
       if(row.step)return ' '+row.step+(row.pending>1?' · 待处理 '+row.pending:'')
       if(row.pending){
-        if(['attention','approval','input','review','advance','archive'].includes(row.state))return ' '+row.pending
+        if(['attention','approval','input','decision','review','advance','archive'].includes(row.state))return ' '+row.pending
         return ' · 待处理 '+row.pending
       }
       return row.count>1&&row.state!=='done'?' '+row.count:''
@@ -1296,7 +1296,9 @@ window.__ModuleLoader__.load({
       const list=clocks115.get(key)[kind]
       // One bounded window for success + fallback, so the denominator cannot
       // outlive the numerator. Store no reason, key, error or browser data.
-      list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged:kind==='jump'&&result?.paged===true})
+      const paged=kind==='jump'&&result?.paged===true
+      const loadMs=paged&&Number.isFinite(result?.loadMs)&&result.loadMs>=0&&result.loadMs<=ms?Math.round(result.loadMs):null
+      list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs})
       if(list.length>128)list.shift()
     }
     function timer115(data,kind){
@@ -1319,7 +1321,20 @@ window.__ModuleLoader__.load({
             ...name==='jump'&&{attempts:values.length,fallbacks:values.length-n}}
         }
         out[name]=summary(items)
-        if(name==='jump'&&items.some(v=>v.paged))out[name].history=summary(items.filter(v=>v.paged))
+        if(name==='jump'&&items.some(v=>v.paged)){
+          const pages=items.filter(v=>v.paged)
+          const history=out[name].history=summary(pages)
+          // Only successful jumps with measured page waits have an attributable split.
+          const measured=pages.filter(v=>v.loadMs!=null&&v.ms!=null)
+          if(measured.length){
+            const split=values=>{
+              const {n,median,p95}=summary(values)
+              return {n,median,p95}
+            }
+            history.loading=split(measured.map(v=>({ms:v.loadMs})))
+            history.other=split(measured.map(v=>({ms:v.ms-v.loadMs})))
+          }
+        }
       }
       return out
     }
@@ -1406,6 +1421,8 @@ window.__ModuleLoader__.load({
             (s.attempts?' · 成功 '+s.n+'/'+s.attempts:'')+' · '+latency(s))),
           data.interfaceMs?.jump?.history&&hint('其中需加载历史消息 · 成功 '+data.interfaceMs.jump.history.n+'/'+
             data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
+          data.interfaceMs?.jump?.history?.loading&&hint('成功定位中的历史加载等待 '+latency(data.interfaceMs.jump.history.loading)+
+            ' · 其余定位耗时 '+latency(data.interfaceMs.jump.history.other)),
           !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
           ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
             h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
@@ -1420,6 +1437,47 @@ window.__ModuleLoader__.load({
           hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
     }
     const efficiencyModes130={answer:'简单问答',investigate:'单人调查',parallel:'并行协作',plan:'整体计划',other:'其他或执行记录不足'}
+    function ReviewBaseline134({data}){
+      const [open,expand]=useState(false),[limit,more]=useState(6)
+      if(!data)return null
+      if(!data.groups.length)return hint('还没有可核对的原始需求。采样后刷新复盘即可查看同类任务基线。')
+      const pathName=path=>{
+        const [kind,actual]=path.split('/')
+        return [reviewKinds[kind],actual==='parallel'?'并行协作':route127[actual]].filter(Boolean).join(' · ')
+      }
+      const time=v=>v.n?v.median+' / '+v.p95+' 毫秒（'+v.n+' 项）':'暂无计时'
+      const freq=v=>v.n?v.total+' 次（'+v.count+'/'+v.n+' 项）':'暂无记录'
+      const labels={elapsed:'完成耗时中位数',tokens:'合格交付平均 Token',fee:'合格交付平均费用'}
+      const path=p=>h('div',{key:p.path,className:'at-stack'},
+        h('strong',null,pathName(p.path)+' · 完成 '+p.done+'/'+p.total+' 项'),
+        !!p.highest.length&&hint('可比路径中最高 · '+p.highest.map(k=>labels[k]).join('、')),
+        hint('完成 '+time(p.elapsed)+' · 首个有效结果 '+time(p.first)),
+        !!p.summary.n&&hint('成员交付至负责人汇总 '+time(p.summary)),
+        hint('人工操作 '+freq(p.actions)+' · 用户纠错 '+freq(p.corrections)),
+        hint('同文重复委派 '+freq(p.repeats)+' · 汇总补写 '+freq(p.rewrites)+' · 返工 '+(p.resolved?p.reworked+'/'+p.resolved+' 项':'暂无样本')),
+        hint('合格交付 '+p.passed+' 项 · 平均用量 '+(p.meanTokens==null?'未知':Math.round(p.meanTokens).toLocaleString()+' Token')+
+          '（完整计量 '+p.metered+'/'+p.passed+'） · 平均费用 '+reviewFee(p.meanFee)+'（可计价 '+p.priced+'/'+p.passed+'）'),
+        !!p.passed&&(p.passed<data.minimum||p.priced<p.passed||p.estimated>0)&&hint([
+          p.passed<data.minimum&&'合格样本不足 '+data.minimum+' 项',
+          p.metered<p.passed&&'用量不完整 '+(p.passed-p.metered)+' 项',
+          p.missingPrice&&'缺少模型价格 '+p.missingPrice+' 项',
+          p.priced+p.missingPrice<p.metered&&'账单未核实 '+(p.metered-p.priced-p.missingPrice)+' 项',
+          p.estimated&&'含现价补估 '+p.estimated+' 项'
+        ].filter(Boolean).join(' · ')))
+      return h('details',{className:'at-item',onToggle:e=>expand(e.currentTarget.open)},
+        h('summary',null,'同类任务基线 · '+data.groups.length+' 组'),
+        open&&box('at-stack',
+          hint('仅比较本会话内版本、类型和规模相同的需求。每项指标至少需要两条路径，各有 '+data.minimum+' 项完整样本。类别或路径未知、费用含补估时不参与相应比较。'),
+          data.unassigned&&hint('有调用或分工无法归属，合格交付平均用量和费用暂不计算。'),
+          ...data.groups.slice(0,limit).map(g=>h('div',{key:[g.release,g.category,g.size].join('/'),className:'at-item'},
+            h('strong',null,['v'+g.release,area115[g.category],size115[g.size],g.total+' 项'].join(' · ')),
+            hint(Math.max(...Object.values(g.eligible))<2?'可比样本不足，仅展示记录。':
+              '满足比较条件的路径数 · 耗时 '+g.eligible.elapsed+' · Token '+g.eligible.tokens+' · 费用 '+g.eligible.fee),
+            ...g.paths.map(path))),
+          limit<data.groups.length&&btn('查看更多基线',()=>more(n=>n+6),'border'),
+          hint('耗时取完成项的中位数 / P95。人工操作只统计已记录的界面操作。操作、纠错、重复委派、补写和返工统计已完成、需核对或汇总失败的需求。'),
+          hint('自动收尾不算验收。比较值仅反映已观察的差异，无法推算节省比例。同文委派可能是必要的复核。')))
+    }
     function reviewEfficiency130(data){
       if(!data)return null
       const tokens=n=>Number.isFinite(n)?Math.round(n).toLocaleString()+' Token':'未知'
@@ -1430,6 +1488,7 @@ window.__ModuleLoader__.load({
         h('summary',null,'按实际执行方式复盘 · '+data.tracked+' 项原始需求'),
         box('at-stack',
           hint('按版本分别统计。另有 '+data.excluded+' 条记录未纳入，含追加、控制消息和缺少采样依据的历史记录。'),
+          h(ReviewBaseline134,{data:data.baseline}),
           ...data.groups.map(g=>h('div',{className:'at-item',key:g.release+'/'+g.mode},
             h('strong',null,efficiencyModes130[g.mode]+' · v'+g.release+' · 完成 '+g.done+'/'+g.total+' 项'),
             hint('首个有效结果（中位数 / P95） '+first(g.firstResult)),
@@ -2228,6 +2287,10 @@ window.__ModuleLoader__.load({
       .at101-previous>summary{color:var(--at9-dim);cursor:pointer;line-height:2}
       .at9.at62-notice,.at9.at62-follow{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;font-size:14px;line-height:1.6;overflow-wrap:anywhere;
         background:var(--at9-pale);color:var(--at9-sea);padding:9px 13px;border-radius:10px;margin-block:6px}
+      /* Native composer overlays the bottom of a short conversation. Keep both
+         choices above the floating step reminder even at the scroll limit. */
+      .at9.at62-follow.at134-decision{margin-block-end:48px}
+      .at134-decision button{scroll-margin-block-end:48px}
       .at9.at62-notice{border-inline-start:3px solid currentColor;font-size:15px}
       .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
       .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}
@@ -6730,6 +6793,8 @@ window.__ModuleLoader__.load({
           }
           const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
           const hint=work?.goal?'目标 · '+roundExcerpt37(work.goal):counts.get(p.member)>1&&task?roundExcerpt37(task):''
+          const prior=working&&!structured?.steps?.length&&work?.previousAchievement
+          const previous=prior&&'上次成员汇报已完成 · '+prior.title+' · '+when(prior.at)
           const proof=work?.evidence
           const evidence=proof&&'最近依据 · '+proof.label+(proof.at?' · '+when(proof.at):'')
           const blocker=work?.blocker&&!(focusText&&structured?.blocker)&&'阻塞 · '+work.blocker
@@ -6739,14 +6804,15 @@ window.__ModuleLoader__.load({
           const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
           return h('div',{key:id,className:'at78-member'},
             h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-              'aria-expanded':open,'aria-label':[name,hint,achieved,focusText,progress||state,evidence,blocker,next,issue,
-                recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
+              'aria-expanded':open,'aria-label':[name,hint,achieved,previous,focusText,progress||state,evidence,blocker,next,issue,
+                recovery?.outcome?.label,recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
               onClick:toggle},
               face(actor||{name},23),h('strong',null,name),
               span('at78-label',hint&&span('at78-task',hint),
                 live&&activity.stage&&span('at78-task',activity.stage),
                 achieved&&h('span',{className:'at129-achieved',title:achieved},'成员汇报 · '+achieved,
                   step.at>0&&h('time',null,' · '+when(step.at))),
+                previous&&span('at78-update',previous),
                 focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},(achieved?'':'成员汇报 · ')+focusText),
                 live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
                 evidence&&span('at78-update',evidence),
@@ -6754,7 +6820,8 @@ window.__ModuleLoader__.load({
                 issue&&span('at78-quiet','协作 · '+issue),
                 next&&span('at119-next',next),
                 recovery&&span('at119-resume',
-                  span('','已完成 · '+recovery.completed),
+                  recovery.outcome&&span('',recovery.outcome.label),
+                  span('',(recovery.outcome?'已核对 · ':'已完成 · ')+recovery.completed),
                   span('','待核对 · '+recovery.check),
                   span('',(recovery.allowed?'可继续':'暂缓')+' · '+recovery.remaining)),
                 (!work||open)&&receipts&&span('at107-receipts',span('','工具回执 · '+receipts),
@@ -7244,7 +7311,7 @@ window.__ModuleLoader__.load({
       function RunAlert80({sid,data,p}){
         const [check,setCheck]=useState(null),[busy,lock]=useState(false),[error,report]=useState('')
         const m=p.execution?.monitor,r=p.receipt
-        if(!m||p.execution.task===null||r?.nextRun||p.execution?.leaderReview?.nextRun||['replaced','stopped'].includes(r?.state)||
+        if(!m||p.workStatus?.run===p.run&&p.workStatus?.leaderAction==='retry'||p.execution.task===null||r?.nextRun||p.execution?.leaderReview?.nextRun||['replaced','stopped'].includes(r?.state)||
           !['warning','danger'].includes(m.level)||m.level==='warning'&&p.status==='approval')return null
         const match=check&&check.version===r?.version&&check.run===p.run
         const verify=async()=>{
@@ -8300,9 +8367,11 @@ window.__ModuleLoader__.load({
         const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
         // A host event sequence is never a member's message sequence. Old
         // @commands may have no hostSeq. Read older pages only while advancing.
-        let firstSeen,waiting=0,filtered=false,paged=false
+        let firstSeen,waiting=0,filtered=false,paged=false,started,loadMs=0
+        const now=()=>globalThis.performance?.now?.()??Date.now()
+        const sample=fallback=>jump.measured?.({fallback,paged,...(loadMs>0||started!=null)&&{loadMs:loadMs+(started==null?0:now()-started)}})
         const deadline=Date.now()+20000
-        const loadPage=(live,item)=>{
+        const loadPage=(live,item,immediate)=>{
           const binding=ctx.sessions.binding(sid),session=binding?.session
           if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
           const state=session.getSnapshot()
@@ -8311,7 +8380,11 @@ window.__ModuleLoader__.load({
           const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
           const known=Number.isSafeInteger(seq)&&seq>=0
           if(known&&first!=null&&seq>=first)return false
+          // Fetch on the first frame only when the host confirms the target
+          // predates the visible page. Other targets may still be mounting.
+          if(immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
           paged=true
+          started??=now()
           if(state.loadingOlder&&waiting++<100){
             change43(sid,live,{flowPreview:{key,loading:true}})
             timer=setTimeout(find,120)
@@ -8328,6 +8401,8 @@ window.__ModuleLoader__.load({
           const resume=success=>{
             if(resumed||!current()||ctx.sessions.binding(sid)?.session!==session||!activeFlow75(sid,data))return
             resumed=true;clearTimeout(timer);attempt=0
+            loadMs+=now()-started
+            started=undefined
             if(success&&!through)requested=false
             frame=requestAnimationFrame(find)
           }
@@ -8336,7 +8411,7 @@ window.__ModuleLoader__.load({
           return true
         }
         const fail=(live,flowPreview)=>{
-          jump.measured?.({fallback:true,paged})
+          sample(true)
           const back=display43(sid,live).flowBack
           if(back)restoreFold97(display43(sid,live),back)
           change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
@@ -8361,7 +8436,7 @@ window.__ModuleLoader__.load({
               fail(live,{key,sidebar:true})
               return
             }
-            if(!requested&&attempt===1)try{if(loadPage(live,item))return}catch{/* A legacy host can still show the public record. */}
+            if(!requested&&attempt<=1)try{if(loadPage(live,item,attempt===0))return}catch{requested=true}
             if(++attempt<10){timer=setTimeout(find,55);return}
             // The host may have paged the message out of the scrollport.
             // Keep the inspected graph in place and show an explicit fallback.
@@ -8378,7 +8453,7 @@ window.__ModuleLoader__.load({
           focus.setAttribute('data-at43c-focus','')
           const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
           focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
-          jump.measured?.({paged})
+          sample(false)
           timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
         }
         frame=requestAnimationFrame(find)
@@ -9289,11 +9364,15 @@ window.__ModuleLoader__.load({
         const included=f.changes?.find(c=>c.from===f.phase&&c.sourceKey===source)
         const feedback=f.feedback?.source===source?f.feedback:null
         const active=!w.held&&!w.draft?.length
+        const choice=active&&stepDecision(w,feedback?null:source)
+        if(choice)return h(IncludeStepQuestion,{sid,data,w,source:choice.source,decision:true,chat:true,
+          key:JSON.stringify([sid,data.bindingId,w.id,f.phase,f.revision,choice.source])})
         if(included||feedback){
           const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
           const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
           return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
             included?.before&&included?.after&&span('',included.before+' → '+included.after),
+            included?.edits&&span('',included.edits.map(e=>e.before+' → '+e.after).join('、')),
             !!impact?.length&&span('','影响后续步骤 · '+impact.join('、')),
             (target||included&&w.canLinkTurns&&!w.archived)&&h(StepReceiptAction,{sid,data,w,source,target,
               key:JSON.stringify([sid,data.bindingId,w.id,f.phase,source,w.version,f.stamp,target?.id])}))
@@ -9322,18 +9401,33 @@ window.__ModuleLoader__.load({
               btn('移出本步',()=>ask(true),'at9-link',busy),
           error&&span('at9-error',error))
       }
-      function IncludeStepQuestion({sid,data,w,source}){
+      function stepDecision(w,source){
+        return w.turns?.find(q=>q.decision&&q.proposal&&q.phase===w.focus.phase&&(!source||q.source===source))
+      }
+      function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false}){
         const [busy,wait]=useState(false),[error,report]=useState('')
         const {phase,revision,stamp,stage}=w.focus
-        const include=async()=>{
-          if(busy)return
+        const lock=useRef(false)
+        const include=async choice=>{
+          if(lock.current)return
+          lock.current=true
           wait(true);report('')
           try{
             await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,op:'includeStepQuestion',
-              id:w.id,version:w.version,phase,revision,stamp,source,confirmed:true})
+              id:w.id,version:w.version,phase,revision,stamp,source,confirmed:true,...decision&&{decision:choice}})
             await refresh(sid,true)
           }catch(e){report(e.message||'步骤已变化，请刷新后核对。');refresh(sid,true)}
-          finally{wait(false)}
+          finally{lock.current=false;wait(false)}
+        }
+        if(decision){
+          const text=data.group.find(m=>m.key===source&&m.mine&&!m.deleted&&!m.edited)?.text
+          const next=w.focus.next||[]
+          const name=next.length===1&&next[0].name.includes('开发')?'按新要求开发':'按新要求调整'
+          return h('div',{className:'at9 at62-follow'+(chat?' at134-decision':''),role:'status'},
+            h('strong',null,'「'+stage+'」改动对象待确认'),text&&span('at9-plain',text),
+            span('','选择新要求后需重新验收，暂不派发。'),
+            btn(name,()=>include('new'),'at9-action',busy),
+            btn('沿用已验收版本',()=>include('keep'),'at9-link',busy),error&&span('at9-error',error))
         }
         return h('div',{className:'at9 at62-follow',role:'status'},
           h('strong',null,'当前计划保持原范围'),span('','纳入后需重新验收「'+stage+'」。'),
@@ -9344,14 +9438,16 @@ window.__ModuleLoader__.load({
         if(!w)return null
         const f=w.focus,states=w.tasks.filter(t=>phaseOf(t)===f.phase).map(t=>workflowState(t))
         const state=['error','hold','running','wait'].map(key=>states.find(s=>s[0]===key)).find(Boolean)
-        const label=w.held||(f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
+        const choice=stepDecision(w)
+        const label=w.held||(choice?'变更待确认':f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
         const title='正在跟进 · '+f.phase+' · '+f.stage
         const view=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:f.phase,
           team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
         return h('div',{className:'at9 at-step-focus notranslate',role:'status','data-step-focus':f.phase},
           box('at9-fill',box('at9-row',h('strong',{className:'at9-ell',title},title),span('at9-role',label)),
             f.notice&&box('at9-error',f.notice),
-            (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
+            choice&&!w.held?box('at9-small','请先选择是否采用新要求。'):
+              (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
           btn(f.ready&&!f.accepted?'查看验收':'查看步骤',view,'at9-link'))
       }
       function GroupRows({sid,root,data}){
@@ -9836,7 +9932,7 @@ window.__ModuleLoader__.load({
         return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed},
           h('strong',null,notice.message),
           notice.failed&&notice.version&&data.canPost&&btn('重新核对并执行',()=>act('retry'),'at9-link',busy),
-          notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
+          notice.anchor!==source&&notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
           notice.mode==='hold'&&!notice.failed&&!notice.choices?.length&&
             data.workControls?.some(w=>w.anchor===notice.anchor&&w.mode==='hold'&&!w.inFlight&&w.revision===notice.revision)&&
             h(WorkControls,{sid,data,anchor:notice.anchor,inline:true}),
@@ -9850,11 +9946,13 @@ window.__ModuleLoader__.load({
         const work=data.workControls?.find(w=>w.anchor===anchor)
         if(!work||!data.canPost)return null
         const held=work.mode==='hold',stopped=work.mode==='halt'
-        const actions={hold:'暂停本次分工',release:stopped?'解除停止':'全部继续',wake:'单独继续',halt:'停止本次分工'}
+        const approval=held&&work.confirmation&&work.scope==='writes'
+        const actions={hold:'暂停本次分工',release:stopped?'解除停止':approval?'批准修复':'全部继续',
+          wake:'单独继续',halt:'停止本次分工'}
         const show=op=>{edit({op,version:work.version});report('')}
         const control=(op,icon)=>h('button',{type:'button',className:'at9-link at31-'+op,
           disabled:busy,onClick:()=>show(op),title:actions[op]},glyph(icon),
-          inline?(op==='release'?'继续':'暂停'):actions[op])
+          inline&&!approval?(op==='release'?'继续':'暂停'):actions[op])
         const submit=async()=>{
           if(busy)return
           lock(true)
@@ -9873,7 +9971,7 @@ window.__ModuleLoader__.load({
           !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
           !form&&(inline?(held?control('release','play'):control('hold','pause')):box('at9-links',
             (!held&&!stopped||held&&work.released.length>0)&&control('hold','pause'),
-            held&&choice.length>0&&control('wake','step'),
+            held&&!work.confirmation&&choice.length>0&&control('wake','step'),
             (held||stopped)&&control('release','play'),
             !stopped&&control('halt','stop'))),
           form&&box('at26-fields',
@@ -9882,7 +9980,8 @@ window.__ModuleLoader__.load({
               form.run||'',run=>edit({...form,run}),'选择单独继续的分支'),
             box('at9-subtle',form.op==='halt'?'中止本次成员分支，未启动的工作将停止调度。已写文件和外部操作会保留。':
               form.op==='wake'?'仅放行所选分支，仍需满足前置条件和独立审批。':
-              form.op==='hold'?'当前模型请求可先结束，暂停后续分工。同群其他请求不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
+              form.op==='hold'?'当前模型请求可先结束，暂停后续分工。同群其他请求不受影响。':
+              approval?'批准后，本次分工可按原范围继续修改。其他分工和独立审批不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
             stale&&box('at9-error','分工有变化，请取消后重新核对。'),
             box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
               btn('确认'+actions[form.op],submit,'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run))),
@@ -12136,7 +12235,8 @@ window.__ModuleLoader__.load({
                 c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
                 box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
                 box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
-                c.condition&&box('at9-plain','补充验收条件 '+c.condition))),
+                c.condition&&box('at9-plain','补充验收条件 '+c.condition),
+                h(ChangeRecipients,{sid,data,w,seq:c.seq,key:JSON.stringify([sid,w.id,w.version,c.seq])}))),
               history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),
               ...history.advice.map((a,n)=>h('div',{className:'at63-prior',key:n},
                 h('strong',null,'负责人建议 · 版本 '+a.version+' · '+(a.applied?'已应用到版本 '+a.applied:'未应用')),
@@ -12193,18 +12293,20 @@ window.__ModuleLoader__.load({
           const move=(op,target)=>act({...action(op),phase:f.phase,revision:f.revision,stamp:f.stamp,...(target?{target}:{})})
           const ids=[...new Set(w.tasks.map(t=>t.phase||t.stageId||t.id))]
           const last=w.state==='done'&&!f.returning&&!f.next.length
-          const status=f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
+          const choice=!w.held&&!w.draft?.length&&stepDecision(w)
+          const status=choice?'变更待确认':f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
           return box('at97-stage',
             box('at9-row',h('strong',{className:'at9-fill'},'第 '+(ids.indexOf(f.phase)+1)+' / '+ids.length+' 步 · '+f.stage),
               span('at9-role',status)),
             box('at9-links',
               (overview||pinned!==f.phase)&&claim('返回当前步骤',()=>changeView(null),true),
               f.previous&&claim('回退至'+f.previous.name,()=>askBack(token),true,!f.canBack),
-              !f.accepted?claim(last?'完成并归档':'推进下一步',()=>{},false,true):
+              choice?null:!f.accepted?claim(last?'完成并归档':'推进下一步',()=>{},false,true):
                 last?claim('完成并归档',()=>move('finishStep')):
                 f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-action',disabled:pending,
                   'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},'推进至'+n.name))),
-            !f.accepted&&box('at9-subtle',f.ready?'请先展开步骤验收单，确认最新交付。':'当前步骤交付并验收后可推进。'),
+            choice&&h(IncludeStepQuestion,{sid,data,w,source:choice.source,decision:true,key:token+choice.source}),
+            !choice&&!f.accepted&&box('at9-subtle',f.ready?'请先展开步骤验收单，确认最新交付。':'当前步骤交付并验收后可推进。'),
             f.previous&&!f.canBack&&box('at9-subtle','请先处理执行中的任务、审批或计划调整，再回退。'),
             backToken===token&&f.canBack&&box('at26-fields',
               box('at9-plain','回退到「'+f.previous.name+'」后需重新验收。保留文件和历史轮次，不自动重跑。'),
@@ -12232,7 +12334,8 @@ window.__ModuleLoader__.load({
           }
           const summary=sheet?.result
           const name='步骤验收单.md',text=()=>stepReviewText(w,items,who,summary)
-          const canAccept=seen&&f.ready&&!!f.stamp&&!pending&&(!f.stageReview||!!summary)
+          const choice=f.following&&stepDecision(w)
+          const canAccept=!choice&&seen&&f.ready&&!!f.stamp&&!pending&&(!f.stageReview||!!summary)
           const editing=draftChange?.id===w.id&&draftChange.phase===f.phase?draftChange:null
           const set=(key,value)=>changeStage({...editing,[key]:value})
           const impact=f.impact?.slice(1)||[]
@@ -12246,8 +12349,8 @@ window.__ModuleLoader__.load({
                 claim('继续归入',()=>stepAction('followStep'),true,!!conflict||!!w.held)),
             !f.following&&conflict&&box('at9-error',conflict),
             f.notice&&box('at9-error',f.notice),
-            f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
-            box('at9-subtle',hint),
+            !choice&&f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
+            !choice&&box('at9-subtle',hint),
             f.stageReview&&box('at26-fields at100-stage',
               box('at9-row',h('strong',{className:'at9-fill'},'阶段资料和影响'),
                 claim(sheet?.loading?'核对中…':summary?'重新核对':'核对资料',inspectSources,true,sheet?.loading),
@@ -12498,7 +12601,7 @@ window.__ModuleLoader__.load({
           span('at9-fill',report?.affected.length?'建议核对分工 · '+report.affected.join('、'):'仅核对当前分工，不改变进度或验收结果。'),
           btn('重新核对',inspect,'at9-link')),
         report&&box('at26-fields',
-          report.required?.length>0&&requiredEvidence129(sid,data,report.required),
+          report.required?.length>0&&requiredEvidence129(sid,data,report.required,[],null,item=>w.tasks.find(t=>t.id===item.node)),
           ...(report.reviews||[]).map(review=>h(MaterialReview,{key:review.run+review.stamp,sid,data,w,review,inspect})),
           report.partial&&box('at9-error','仅列出最近 200 条使用记录，其他资料请在分工中核对。'),
           !report.sources.length?box('at9-subtle','当前分工还没有资料使用记录。'):
@@ -12557,6 +12660,34 @@ window.__ModuleLoader__.load({
                 preview.blocked&&box('at9-error',preview.blocked)),
             box('at9-links',btn('取消',()=>show(null),'at9-link'),
               btn(keep?'确认沿用':'确认按新版重跑',()=>run(keep?'keepMaterial':'rerun'),'at9-primary',!!preview?.blocked))))
+      }
+
+      // The request can be expensive for a large repository. Resolve versions
+      // only when the user opens this specific change, never on panel refresh.
+      function ChangeRecipients({sid,data,w,seq}){
+        const [result,show]=useState(null)
+        const active=useRef(0)
+        const read=async event=>{
+          const ticket=++active.current
+          show(null)
+          if(!event.currentTarget.open)return
+          try{
+            const rows=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,
+              version:w.version,op:'materialImpact',changeSeq:seq})
+            if(ticket===active.current)show(rows)
+          }catch(e){if(ticket===active.current)show({error:e.message||'无法读取签收记录，请刷新重试。'})}
+        }
+        return h('details',{onToggle:read},
+          h('summary',null,'查看下游签收与资料版本'),
+          !result?box('at9-subtle','正在核对分工回执…'):result.error?box('at9-error',result.error):
+            box('at26-fields',
+              !result.items.length&&box('at9-subtle','尚无包含此变更的分工签收记录。'),
+              ...result.items.map((r,i)=>h('div',{key:i},
+                h('strong',null,r.node+' · 计划版本 '+r.version+' · '+format(r.accepted)+' 已签收'),
+                !r.files.length&&box('at9-subtle','没有可核实的资料版本记录。'),
+                ...r.files.map((x,j)=>h('div',{key:j,className:'at9-plain'},
+                  x.name+' · '+x.version+(x.read?' · 已读':' · 已提供')+(x.status==='changed'?' → 当前 '+x.current:''))))),
+              result.partial&&box('at9-subtle','仅展示最近 200 条资料引用。')))
       }
       function toolHeading(icon,title,expanded,onClick,cls='',meta=null){
         return h('button',{type:'button',className:'at9-link at9-row at26-tool '+cls,'aria-expanded':expanded,onClick},
@@ -12955,6 +13086,7 @@ window.__ModuleLoader__.load({
           const passed=states.filter(s=>s==='done'||s==='review').length
           const stepsDone=passed+' / '+states.length
           const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
+            plan.focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===plan.focus.phase)?['变更待确认','approval']:
             plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
             plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
             plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:
@@ -13186,6 +13318,9 @@ window.__ModuleLoader__.load({
         if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
           quality.status==='failed'?'验收未通过':'等待你核验',quality.issues?.[0]||quality.issue||quality.label,'查看验收')
         if(r?.paused||r?.state==='paused')return entry('后续已暂停',e?.reason||r?.detail,'查看暂停原因')
+        if(p.status==='blocked'&&p.workStatus?.run===p.run&&p.workStatus.leaderAction==='retry'&&
+          ['pending','sent'].includes(p.dispatchState))
+          return {...entry('等待负责人处理',p.workStatus.next.action,'查看分工',false),alert:false}
         if(alert)return entry(e.label||r?.label||'执行需核对',null,'查看分工')
         if(['blocked','interrupted','failed','rejected'].includes(p.status)||r?.state==='unconfirmed')
           return entry(r?.label||({blocked:'执行受阻',interrupted:'执行中断',failed:'执行失败',rejected:'审批已拒绝'})[p.status]||'交付待核对',
@@ -13203,6 +13338,7 @@ window.__ModuleLoader__.load({
         const issue=tasks.find(t=>t.reason&&(t.status==='done'||!t.run&&!t.reason.startsWith('等待')))
         const focus=plan.focus
         const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
+          focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===focus.phase)?'等待你确认本步变更':
           focus?.following&&focus.ready?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
           issue?.reason)
         if(!reason&&plan.state!=='active')return
@@ -14235,7 +14371,7 @@ window.__ModuleLoader__.load({
             (count('conflict')?' · 同名差异 '+count('conflict'):'')+
             (required.length?' · 必读 '+required.length+' 份':'')+(reports.length?' · 验收 '+reports.length+' 次':'')),
           error&&box('at9-error',error),
-          !loading&&required.length>0&&requiredEvidence129(sid,data,required,current,jump),
+          !loading&&required.length>0&&requiredEvidence129(sid,data,required,current,jump,()=>job),
           !!items.length&&box('at9-subtle','已提供指自动附带摘录。已读指工具返回正文，已引用指答复标明该版本的来源。各项可重叠。'),
           metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
             box('at9-subtle',metrics.detail)),
@@ -14255,7 +14391,14 @@ window.__ModuleLoader__.load({
           ...reports.map(v=>box('at9-subtle','历史交付 · '+[v.status,v.note,v.diagnosis].filter(Boolean).join(' · '))),
           btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
       }
-      function requiredEvidence129(sid,data,items,current=[],jump){
+      function requiredEvidence129(sid,data,items,current=[],jump,assignment){
+        const reader=item=>{
+          const task=assignment?.(item)
+          const member=data.members?.find(a=>a.id===task?.member)
+          if(!member||item.status==='unavailable'||item.status==='ambiguous')return null
+          const step=task.phaseTitle||task.phase||task.stageId
+          return box('at9-subtle',[step&&'步骤 '+step,'要求 '+member.name+' 阅读',item.status==='read'&&'已核实 '+member.name+' 完整读取'].filter(Boolean).join(' · '))
+        }
         const status={unread:'未读取',partial:'仅部分读取',read:'已完整读取',changed:'版本已变化',ambiguous:'同名待确认',unavailable:'已失效'}
         const labels={matched:'已匹配表头',missing:'未找到该列',linked:'有对应记录',unknown:'待核实'}
         return h('div',{className:'at26-fields','data-required-evidence':''},
@@ -14266,6 +14409,7 @@ window.__ModuleLoader__.load({
               span('at9-subtle',status[item.status]),
               item.reference&&current.some(x=>x.id===item.reference)&&btn('定位资料',()=>jump(item.reference),'at9-link'),
               item.source&&btn('查看交付',()=>locate43(sid,data,item.source,true),'at9-link')),
+            reader(item),
             item.points?.length?item.points.map((p,j)=>h('div',{key:j,className:['missing','unknown'].includes(p.status)?'at9-error':'at9-plain'},
               [p.kind==='column'?'列「'+p.label+'」':p.label,labels[p.status],p.file&&p.file+' 第 '+p.ordinal+' 版',
                 p.testAt&&'测试回执 '+format(p.testAt),p.changeAt&&'变更回执 '+format(p.changeAt)].filter(Boolean).join(' · '))):
@@ -14534,7 +14678,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.130.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.134.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

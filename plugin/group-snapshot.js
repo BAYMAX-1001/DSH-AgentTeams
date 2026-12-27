@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto'
+import {hash} from 'node:crypto'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -7,7 +7,9 @@ const sections=['group','projects','callChains','members','tasks','workflows','r
 // Older clients reject unfamiliar delta keys. Only include these columns
 // for a caller that opted into preserving the progress indexes.
 const indexSections=[...sections,'taskContexts','workControls','archivedPlans']
-const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('base64url')
+// Thousands of independently serialized rows per refresh. Use the one-shot
+// digest (Node >=22.13) without constructing a stream object for each row.
+const digest=value=>hash('sha256',JSON.stringify(value),'base64url')
 // Keep the same fixed number of hash slots for busy rooms. Larger rooms
 // compare adjacent rows in small blocks but send the original per-row wire
 // format, including null markers only for complete, unchanged blocks.

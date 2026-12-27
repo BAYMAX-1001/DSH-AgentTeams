@@ -494,7 +494,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           c.sourceKey&&btn(c.sourceKind==='request'?'定位修改原话':'定位已采纳建议',()=>locate43(sid,data,c.sourceKey),'at9-link'),
           box('at9-subtle',format(c.at)+' · 登记时涉及 '+c.impact.map(phaseLabel).join('、')),
           box('at9-plain',c.note),c.deliverable&&box('at9-plain','交付物 '+c.deliverable),
-          c.condition&&box('at9-plain','补充验收条件 '+c.condition))),
+          c.condition&&box('at9-plain','补充验收条件 '+c.condition),
+          h(ChangeRecipients,{sid,data,w,seq:c.seq,key:JSON.stringify([sid,w.id,w.version,c.seq])}))),
         history.advice.length>0&&box('at9-subtle','最多保留最近 8 条负责人建议。仅预览不会改变分工。'),
         ...history.advice.map((a,n)=>h('div',{className:'at63-prior',key:n},
           h('strong',null,'负责人建议 · 版本 '+a.version+' · '+(a.applied?'已应用到版本 '+a.applied:'未应用')),
@@ -551,18 +552,20 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     const move=(op,target)=>act({...action(op),phase:f.phase,revision:f.revision,stamp:f.stamp,...(target?{target}:{})})
     const ids=[...new Set(w.tasks.map(t=>t.phase||t.stageId||t.id))]
     const last=w.state==='done'&&!f.returning&&!f.next.length
-    const status=f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
+    const choice=!w.held&&!w.draft?.length&&stepDecision(w)
+    const status=choice?'变更待确认':f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
     return box('at97-stage',
       box('at9-row',h('strong',{className:'at9-fill'},'第 '+(ids.indexOf(f.phase)+1)+' / '+ids.length+' 步 · '+f.stage),
         span('at9-role',status)),
       box('at9-links',
         (overview||pinned!==f.phase)&&claim('返回当前步骤',()=>changeView(null),true),
         f.previous&&claim('回退至'+f.previous.name,()=>askBack(token),true,!f.canBack),
-        !f.accepted?claim(last?'完成并归档':'推进下一步',()=>{},false,true):
+        choice?null:!f.accepted?claim(last?'完成并归档':'推进下一步',()=>{},false,true):
           last?claim('完成并归档',()=>move('finishStep')):
           f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-action',disabled:pending,
             'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},'推进至'+n.name))),
-      !f.accepted&&box('at9-subtle',f.ready?'请先展开步骤验收单，确认最新交付。':'当前步骤交付并验收后可推进。'),
+      choice&&h(IncludeStepQuestion,{sid,data,w,source:choice.source,decision:true,key:token+choice.source}),
+      !choice&&!f.accepted&&box('at9-subtle',f.ready?'请先展开步骤验收单，确认最新交付。':'当前步骤交付并验收后可推进。'),
       f.previous&&!f.canBack&&box('at9-subtle','请先处理执行中的任务、审批或计划调整，再回退。'),
       backToken===token&&f.canBack&&box('at26-fields',
         box('at9-plain','回退到「'+f.previous.name+'」后需重新验收。保留文件和历史轮次，不自动重跑。'),
@@ -590,7 +593,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
     }
     const summary=sheet?.result
     const name='步骤验收单.md',text=()=>stepReviewText(w,items,who,summary)
-    const canAccept=seen&&f.ready&&!!f.stamp&&!pending&&(!f.stageReview||!!summary)
+    const choice=f.following&&stepDecision(w)
+    const canAccept=!choice&&seen&&f.ready&&!!f.stamp&&!pending&&(!f.stageReview||!!summary)
     const editing=draftChange?.id===w.id&&draftChange.phase===f.phase?draftChange:null
     const set=(key,value)=>changeStage({...editing,[key]:value})
     const impact=f.impact?.slice(1)||[]
@@ -604,8 +608,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
           claim('继续归入',()=>stepAction('followStep'),true,!!conflict||!!w.held)),
       !f.following&&conflict&&box('at9-error',conflict),
       f.notice&&box('at9-error',f.notice),
-      f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
-      box('at9-subtle',hint),
+      !choice&&f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
+      !choice&&box('at9-subtle',hint),
       f.stageReview&&box('at26-fields at100-stage',
         box('at9-row',h('strong',{className:'at9-fill'},'阶段资料和影响'),
           claim(sheet?.loading?'核对中…':summary?'重新核对':'核对资料',inspectSources,true,sheet?.loading),
@@ -856,7 +860,7 @@ function PlanMaterialVersions({sid,data,w,who}){
     span('at9-fill',report?.affected.length?'建议核对分工 · '+report.affected.join('、'):'仅核对当前分工，不改变进度或验收结果。'),
     btn('重新核对',inspect,'at9-link')),
   report&&box('at26-fields',
-    report.required?.length>0&&requiredEvidence129(sid,data,report.required),
+    report.required?.length>0&&requiredEvidence129(sid,data,report.required,[],null,item=>w.tasks.find(t=>t.id===item.node)),
     ...(report.reviews||[]).map(review=>h(MaterialReview,{key:review.run+review.stamp,sid,data,w,review,inspect})),
     report.partial&&box('at9-error','仅列出最近 200 条使用记录，其他资料请在分工中核对。'),
     !report.sources.length?box('at9-subtle','当前分工还没有资料使用记录。'):
@@ -915,4 +919,32 @@ function MaterialReview({sid,data,w,review,inspect}){
           preview.blocked&&box('at9-error',preview.blocked)),
       box('at9-links',btn('取消',()=>show(null),'at9-link'),
         btn(keep?'确认沿用':'确认按新版重跑',()=>run(keep?'keepMaterial':'rerun'),'at9-primary',!!preview?.blocked))))
+}
+
+// The request can be expensive for a large repository. Resolve versions
+// only when the user opens this specific change, never on panel refresh.
+function ChangeRecipients({sid,data,w,seq}){
+  const [result,show]=useState(null)
+  const active=useRef(0)
+  const read=async event=>{
+    const ticket=++active.current
+    show(null)
+    if(!event.currentTarget.open)return
+    try{
+      const rows=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,
+        version:w.version,op:'materialImpact',changeSeq:seq})
+      if(ticket===active.current)show(rows)
+    }catch(e){if(ticket===active.current)show({error:e.message||'无法读取签收记录，请刷新重试。'})}
+  }
+  return h('details',{onToggle:read},
+    h('summary',null,'查看下游签收与资料版本'),
+    !result?box('at9-subtle','正在核对分工回执…'):result.error?box('at9-error',result.error):
+      box('at26-fields',
+        !result.items.length&&box('at9-subtle','尚无包含此变更的分工签收记录。'),
+        ...result.items.map((r,i)=>h('div',{key:i},
+          h('strong',null,r.node+' · 计划版本 '+r.version+' · '+format(r.accepted)+' 已签收'),
+          !r.files.length&&box('at9-subtle','没有可核实的资料版本记录。'),
+          ...r.files.map((x,j)=>h('div',{key:j,className:'at9-plain'},
+            x.name+' · '+x.version+(x.read?' · 已读':' · 已提供')+(x.status==='changed'?' → 当前 '+x.current:''))))),
+        result.partial&&box('at9-subtle','仅展示最近 200 条资料引用。')))
 }

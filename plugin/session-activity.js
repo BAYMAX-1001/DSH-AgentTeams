@@ -22,6 +22,10 @@ export function pendingActivity(data){
     if(key&&!rounds.has(key))rounds.set(key,{anchor:key,prompt:m})
   }
   const {pending}=leaderInbox80(data,{messages,runs,rounds},activeStatus)
+  // At most one plan follows the conversation. Cache the boolean only,
+  // after the room checked the exact version and original message.
+  const decision=data.workflows?.some(w=>w.focus?.following&&!w.held&&
+    w.turns?.some(t=>t.phase===w.focus.phase&&t.decision))
   const kinds=new Set()
   for(const card of pending){
     if(card.ready)kinds.add('review')
@@ -34,12 +38,12 @@ export function pendingActivity(data){
     for(const {plan,reason} of card.plans){
       if(!reason)continue
       const f=plan.focus
-      kinds.add(plan.draft?.length?'approval':f?.following&&f.ready?
+      kinds.add(plan.draft?.length?'approval':f?.following&&decision?'decision':f?.following&&f.ready?
         !f.accepted?'review':plan.state==='done'&&!f.returning&&!f.next?.length?'archive':'advance':'attention')
     }
     if(card.follow.length)kinds.add('attention')
   }
-  return {pending:pending.length,kind:kinds.size===1?[...kinds][0]:'attention'}
+  return {pending:pending.length,...decision&&{decision:true},kind:kinds.size===1?[...kinds][0]:'attention'}
 }
 
 // All fields come from the plugin's indices. Changes to another room or to
@@ -53,6 +57,8 @@ const revisionSQL=`SELECT
   (SELECT json_group_array(json_array(w.id,w.state,w.version,f.revision))
      FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
      WHERE w.session=?1 AND w.binding=?3 AND w.team=?2) plans,
+  (SELECT json_group_array(q.rowid) FROM group_step_questions q
+     WHERE q.session=?1 AND q.binding=?3 AND q.team=?2 AND q.needsReview=1) changes,
   (SELECT sum(revision) FROM group_user_acceptance WHERE session=?1 AND binding=?3 AND team=?2) accepted,
   (SELECT sum(version) FROM group_marks WHERE session=?1) marks,
   (SELECT sum(revision) FROM group_holds WHERE session=?1) holds,
@@ -130,7 +136,7 @@ const plans=`SELECT w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
   WHERE w.session=? AND w.team=? AND w.binding=? AND w.state!='discarded'
     AND (w.state='active' OR w.draft!='[]' OR f.phase IS NOT NULL AND f.notice!='已归档')`
 
-const order=['approval','alert','running','summary','input','paused','review','advance','archive','waiting','failed','stopped','done']
+const order=['approval','alert','running','summary','input','paused','decision','review','advance','archive','waiting','failed','stopped','done']
 function memberState(r){
   if(r.stopped||r.status==='cancelled')return ['stopped',r.live?'正在停止':'已停止']
   if(r.paused)return ['paused','已暂停后续步骤']
@@ -177,7 +183,8 @@ export function summarizeActivity(rows,workflows,leader,inbox){
       else if(!stage.length)mark('alert','步骤已变化')
       else if(stage.some(([,s])=>['failed','interrupted','rejected','cancelled'].includes(s)))mark('alert','当前步骤需处理')
       else if(stage.every(([,s])=>s==='done')){
-        if(!w.accepted)mark('review','核对当前交付')
+        if(inbox?.decision)mark('decision','等待确认本步变更')
+        else if(!w.accepted)mark('review','核对当前交付')
         else if(w.state==='done'&&!w.returningStep)mark('archive','最后一步已验收')
         else mark('advance','等待推进下一步')
       }else if(!rows.some(r=>r.anchor===w.anchor&&r.live))mark('waiting','等待当前步骤执行')

@@ -23,7 +23,7 @@ function WorkNotice1201({sid,data,source}){
   return h('div',{className:'at9 at1201-notice',role:'status','data-error':!!notice.failed},
     h('strong',null,notice.message),
     notice.failed&&notice.version&&data.canPost&&btn('重新核对并执行',()=>act('retry'),'at9-link',busy),
-    notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
+    notice.anchor!==source&&notice.anchor?.startsWith('u:')&&btn('定位原问题',()=>locate43(sid,data,notice.anchor),'at9-link'),
     notice.mode==='hold'&&!notice.failed&&!notice.choices?.length&&
       data.workControls?.some(w=>w.anchor===notice.anchor&&w.mode==='hold'&&!w.inFlight&&w.revision===notice.revision)&&
       h(WorkControls,{sid,data,anchor:notice.anchor,inline:true}),
@@ -37,11 +37,13 @@ function WorkControls({sid,data,anchor,inline=false}){
   const work=data.workControls?.find(w=>w.anchor===anchor)
   if(!work||!data.canPost)return null
   const held=work.mode==='hold',stopped=work.mode==='halt'
-  const actions={hold:'暂停本次分工',release:stopped?'解除停止':'全部继续',wake:'单独继续',halt:'停止本次分工'}
+  const approval=held&&work.confirmation&&work.scope==='writes'
+  const actions={hold:'暂停本次分工',release:stopped?'解除停止':approval?'批准修复':'全部继续',
+    wake:'单独继续',halt:'停止本次分工'}
   const show=op=>{edit({op,version:work.version});report('')}
   const control=(op,icon)=>h('button',{type:'button',className:'at9-link at31-'+op,
     disabled:busy,onClick:()=>show(op),title:actions[op]},glyph(icon),
-    inline?(op==='release'?'继续':'暂停'):actions[op])
+    inline&&!approval?(op==='release'?'继续':'暂停'):actions[op])
   const submit=async()=>{
     if(busy)return
     lock(true)
@@ -60,7 +62,7 @@ function WorkControls({sid,data,anchor,inline=false}){
     !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
     !form&&(inline?(held?control('release','play'):control('hold','pause')):box('at9-links',
       (!held&&!stopped||held&&work.released.length>0)&&control('hold','pause'),
-      held&&choice.length>0&&control('wake','step'),
+      held&&!work.confirmation&&choice.length>0&&control('wake','step'),
       (held||stopped)&&control('release','play'),
       !stopped&&control('halt','stop'))),
     form&&box('at26-fields',
@@ -69,7 +71,8 @@ function WorkControls({sid,data,anchor,inline=false}){
         form.run||'',run=>edit({...form,run}),'选择单独继续的分支'),
       box('at9-subtle',form.op==='halt'?'中止本次成员分支，未启动的工作将停止调度。已写文件和外部操作会保留。':
         form.op==='wake'?'仅放行所选分支，仍需满足前置条件和独立审批。':
-        form.op==='hold'?'当前模型请求可先结束，暂停后续分工。同群其他请求不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
+        form.op==='hold'?'当前模型请求可先结束，暂停后续分工。同群其他请求不受影响。':
+        approval?'批准后，本次分工可按原范围继续修改。其他分工和独立审批不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
       stale&&box('at9-error','分工有变化，请取消后重新核对。'),
       box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
         btn('确认'+actions[form.op],submit,'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run))),

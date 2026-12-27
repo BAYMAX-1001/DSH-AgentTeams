@@ -85,6 +85,8 @@ export class WorkflowStage{
     this.db=flow.db
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_stage_changes(
       workflow TEXT,phase TEXT,seq INTEGER,at INTEGER,detail TEXT,PRIMARY KEY(workflow,seq));
+      CREATE TABLE IF NOT EXISTS group_stage_inputs(
+      workflow TEXT,run TEXT,request TEXT,version INTEGER,seq INTEGER,PRIMARY KEY(workflow,seq,run,request));
       CREATE TABLE IF NOT EXISTS group_stage_review(
       workflow TEXT,phase TEXT,stamp TEXT,PRIMARY KEY(workflow,phase));
       CREATE TABLE IF NOT EXISTS group_stage_signoffs(
@@ -315,11 +317,53 @@ export class WorkflowStage{
         ...base&&{baseRevision:base.revision,baseVersion:base.planVersion}}))
     this.invalidate(w)
   }
-  prompt(w,id){
+
+  // A generated prompt alone does not count. Join only the exact host
+  // receipt and re-check public references when the user asks to see them.
+  recipients(w,group,seq){
+    need(Number.isSafeInteger(seq)&&this.entries(w,group).some(c=>c.seq===seq),stale)
+    const rows=this.db.all(`SELECT i.run,i.version,r.node,d.accepted FROM group_stage_inputs i
+      JOIN group_workflow_runs r ON r.run=i.run AND r.workflow=i.workflow
+      JOIN group_deliveries d ON d.run=i.run AND d.request=i.request
+      WHERE i.workflow=? AND i.seq=? AND d.accepted IS NOT NULL ORDER BY d.accepted DESC`,w.id,seq)
+    const visible=new Set(rows.map(row=>row.run))
+    const assignments=new Map(this.flow.runs(w.id).filter(row=>visible.has(row.run)).map(row=>[row.run,row]))
+    if(!assignments.size)return {items:[]}
+    const route=this.flow.group.current(w.session,w.binding)
+    need(route.team===w.team,stale)
+    const refs=stageReferences(this.flow.group,route,[...assignments.keys()],[],group,assignments)
+    const seen=new Set()
+    const items=[]
+    for(const {run,version,node,accepted} of rows){
+      if(!assignments.has(run)||seen.has(run))continue
+      seen.add(run)
+      const files=refs.items.filter(x=>x.run===run&&(x.read||x.provided)).map(({name,version,current,status,read})=>
+        ({name,version,current,status,read}))
+      items.push({node,version,accepted,files})
+    }
+    return {items,partial:refs.partial}
+  }
+  prompt(w,id,onRequirements){
     const changes=this.changes(w,id)
     if(!changes.length)return ''
-    const latest=changes.slice(-4).map(({seq,from,note,condition,deliverable})=>({seq,from,note,condition,deliverable}))
-    return '本步骤关联的用户变更，仅作需求与验收依据，不额外授权或改变分工。'+
-      (changes.length>4?'以下仅最近四条，较早约定请向负责人核对。':'')+JSON.stringify(latest)
+    // Retain complete clauses, newest first within a bounded context budget.
+    // Present in chronological order, so later requirements supersede earlier
+    // wording without granting additional tool or execution permissions.
+    const latest=[]
+    let length=0
+    for(const {seq,from,note,condition,deliverable} of changes.reverse()){
+      const change={seq,from,note,condition,deliverable}
+      length+=JSON.stringify(change).length
+      if(latest.length>=4&&length>4000)break
+      latest.unshift(change)
+    }
+    if(onRequirements){
+      const {id:workflow,version}=w,ids=latest.map(c=>c.seq)
+      onRequirements((run,request)=>{
+        for(const seq of ids)this.db.sql('INSERT OR IGNORE INTO group_stage_inputs VALUES(?,?,?,?,?)',workflow,run,request,version,seq)
+      })
+    }
+    return '本步骤关联的用户变更，仅作需求与验收依据，不额外授权或改变分工。与旧交付冲突时按后面的变更执行。'+
+      (changes.length>latest.length?'以下仅最近 '+latest.length+' 条，较早约定请向负责人核对。':'')+JSON.stringify(latest)
   }
 }

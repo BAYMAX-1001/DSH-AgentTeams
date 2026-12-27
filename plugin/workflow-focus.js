@@ -14,11 +14,15 @@ const latest=session=>session?.snapshotEvents?.().findLast(e=>e.type==='user/mes
 const acknowledged=/^(?:这个(?:步骤|阶段)?|这一?步|本步|本阶段|当前(?:步骤|阶段)|我)?(?:已经?(?:确认|验收)(?:通过)?|(?:确认|验收)通过)了?$/u
 function command(text){
   const parts=text.trim().replace(/[。！!]$/u,'').split(/[，,。；;！!]\s*/u)
-  const ack=acknowledged.test(parts[0])
+  const ack=acknowledged.test(parts[0])||/^刚(?:刚)?(?:确认|验收)完(?:字段|表头|需求|交付物?)了?$/u.test(parts[0])
   if(parts.length===1&&ack)return {review:true}
   if(parts.length>2||parts.length===2&&!ack&&parts[0]!=='请继续')return
   if(/^(?:可以(?:开发|测试|修复)了|(?:请|继续)?(?:下一步|下一阶段)吧?|(?:请)?(?:开始|进入|执行)(?:下一步|下一阶段|开发|测试|修复)吧)$/u.test(parts.at(-1)))return {review:true}
-  const match=/^(?:请)?(?:现在)?(可以)?(?:开始|进入|执行|进行|推进到|转入)(?:(下一步|下(?:一?个|一)阶段|需求确认|开发|修复|测试|验收|归档)|步骤\s*([A-Za-z0-9_-]{1,32}))(了)?$/u.exec(parts.at(-1))
+  // Keep an explicit action after “下一步” so “下一步开发” cannot
+  // accidentally start testing when development is no longer available.
+  const verb=parts.at(-1).replace(/^现在请/u,'请现在').replace(/^(请)?(现在)?直接(?=开始|进入|执行)/u,'$1$2')
+    .replace(/^(请)?(现在)?(开始|进入|执行)下一步(?=开发|修复|测试|验收|归档)/u,'$1$2$3')
+  const match=/^(?:请)?(?:现在)?(可以)?(?:开始|进入|执行|进行|推进到|转入)(?:(下一步|下(?:一?个|一)阶段|需求确认|开发|修复|测试|验收|归档)|步骤\s*([A-Za-z0-9_-]{1,32}))(了)?$/u.exec(verb)
   if(!match)return
   // A statement of possibility or completion alone needs a deliberate click.
   if(match[1]&&!ack||match[4]&&!match[1])return {review:true}
@@ -26,6 +30,7 @@ function command(text){
 }
 const kinds={开发:'develop',修复:'fix',测试:'verify',验收:'review'}
 const stale='当前步骤或交付已经变化，请刷新后核对。'
+const unresolved='本步还有未确认的变更，请先选择新要求或沿用已验收版本。'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const scope=w=>[w.session,w.binding,w.team]
 const done=t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed'||t.supersededBy)
@@ -58,7 +63,7 @@ const uncertain=/^(?:请|麻烦|把|将|这一步|先)*(?:它|这一?列|那一?
 const past=/(?:已经|曾经|并未|尚未|没有|没改|有无|无需|不必|发生了|了没|了吗|已(?:改|更名|重命名|隐藏|删|换|替换|去掉|增加|移除|添加|更新)|改过|删过|换过)/u
 const discussOnly=/(?:[只仅]是?想?(?:问|讨论|咨询|了解)|就问|问问|先讨论|先不做改动)/u
 const feasibility=/^(?:可(?:以|行)吗|行吗|好吗|怎么样|能做到吗|有没有影响|会影响什么|会有影响吗|有什么影响|会怎样|行不行|好不好)[?？]?$/u
-const asksImpact=part=>query.test(part)&&/(?:会|有|造成|带来).{0,4}(?:影响|风险|后果)|(?:影响|波及)(?:哪|什么)/u.test(part)
+const asksImpact=part=>query.test(part)&&/(?:工作量|成本|工时|风险|耗时|需要多久)|(?:会|有|造成|带来).{0,4}(?:影响|风险|后果)|(?:影响|波及)(?:哪|什么)/u.test(part)
 function turnIntent(text,w,focus,media,evidence){
   if(independent.test(text)||/^[@/#]|【追加/u.test(text))return {kind:'independent'}
   const {speech,clauses:all,split}=stepClauses(text)
@@ -74,7 +79,7 @@ function turnIntent(text,w,focus,media,evidence){
   let kind=media?'discussion':'independent'
   const changed=[],proposed=[],kept=[]
   const discussing=related||query.test(plain)||progress.test(plain)
-  let quoted=false,aside=false
+  let quoted=false,aside=false,decision=false
   for(const [i,{plain:part,raw,continuation}] of clauses.entries()){
     if(/^(?:另外|再说个|还有件事)/u.test(part))aside=true
     quoted=reported.test(part)||quoted&&continuation&&!/^(?:我的要求|我要求|我现在|实际要求)/u.test(part)
@@ -88,7 +93,7 @@ function turnIntent(text,w,focus,media,evidence){
     const ask=impactQuery||tentative||query.test(part)||possibility.test(part)
     const removal=removeField.test(part)||omitField.test(part)
     const ambiguous=uncertain.test(part)
-    const action=removal||ambiguous||change.test(part)||/(?:改叫|改名成|更名为|重命名成|隐藏)/u.test(part)||includeField.test(part)||reviseFromFile.test(part)||
+    const action=removal||ambiguous||change.test(part)||/(?:统一(?:改)?叫|另加一?列|改叫|改名成|更名为|重命名成|隐藏)/u.test(part)||includeField.test(part)||reviseFromFile.test(part)||
       /^(?:请|再|帮我|这一步)*(?:加|补).{1,18}(?:列|字段|一份表)/u.test(part)
     // A negative edit protects its object. It must not erase an independent
     // positive instruction in a different clause, or become one by itself.
@@ -101,7 +106,12 @@ function turnIntent(text,w,focus,media,evidence){
       const object=fieldEdit(part)?.before||part
       const explicit=stepRef.test(part)||subject.named(object)||i>0&&/^(?:这一步|本步|当前步骤|这个阶段)$/u.test(clauses[i-1].plain)
       if(!ambiguous&&(explicit||subject.owns(raw,media&&reviseFromFile.test(part))))changed.push(i)
-      else if(!aside)proposed.push(i)
+      else if(!aside){
+        proposed.push(i)
+        // Only an imperative that points back to this step needs a choice.
+        // An unknown named item, an impact question or a quote stays optional.
+        if(ambiguous&&(explicit||/(?:列|字段)/u.test(part)&&subject.tableEvidence()))decision=true
+      }
       continue
     }
     if(!ask&&!aside&&keep.test(part)&&!past.test(part))kept.push(i)
@@ -118,7 +128,7 @@ function turnIntent(text,w,focus,media,evidence){
   if(!changed.length&&!proposed.length)return {kind:split>=0||aside&&!current?'independent':kind}
   const selected=new Set([...kept,...(changed.length?changed:proposed)])
   const parts=selected.size===all.length&&!speech.includes('\n')?[speech]:clauses.filter((_,i)=>selected.has(i)).map(c=>c.raw)
-  return {kind:changed.length?'change':'proposal',parts}
+  return {kind:changed.length?'change':'proposal',parts,decision:decision&&!changed.length}
 }
 // Exactly one conversational focus per binding. Suspending collection never
 // releases a gate or cancels work. The scheduler still checks each dependency.
@@ -243,7 +253,10 @@ export class WorkflowFocus{
     // UI decoration follows hashing, so older accepted steps stay accepted.
     for(const c of changes)if(c.sourceKind==='request'){
       const edits=stepClauses(c.note.replace(/^用户明确变更（原话）/u,'')).clauses.map(t=>fieldEdit(t.raw)).filter(Boolean)
-      if(edits.length===1&&edits[0].before&&edits[0].after.length<=80)Object.assign(c,edits[0])
+      const visible=edits.filter(e=>e.before&&e.after&&e.after.length<=80)
+      for(const edit of visible)edit.before=edit.before.replace(/^导出的(?=.)/u,'')
+      if(visible.length===1)Object.assign(c,visible[0])
+      else if(visible.length)c.edits=visible
     }
     return {phase:focus.phase,stage,stageReview:true,changes,changeImpact,impact:this.stage.scope(plan,focus.phase).impact,revision:focus.revision,following:!!focus.following,notice:focus.notice,
       previous,canBack,returning:!!resume,stamp,accepted,ready,next,keys:messages.map(m=>m.key),...feedback&&{feedback}}
@@ -280,11 +293,13 @@ export class WorkflowFocus{
     const refs=group.filter(m=>m.mine&&m.key.startsWith('u:')&&view.keys.includes(m.key)&&!changes.has(m.key)).map(m=>[m.key,digest(stampOf(m))])
     const report=this.stage.report(w,focus,group)
     if(report.drift)view.accepted=false
+    view.pending=this.flow.turns.pending(w,focus,group).length
     return {view,plan,refs,report}
   }
   // Both the main chat and the panel pass the same gate inside the caller's
   // transaction. Re-entering a finished phase never replays its side effects.
   advance(w,focus,view,refs,id,source){
+    need(!view.pending,unresolved)
     need(view.ready&&view.accepted,'请先核对并确认当前步骤的最新交付。')
     const snap=this.flow.verify(w)
     if(id==null){
@@ -321,18 +336,31 @@ export class WorkflowFocus{
       if(p.op==='includeStepQuestion'){
         const source=field(p.source,180)
         const msg=group.find(m=>m.key===source&&m.mine&&!m.deleted&&!m.edited)
-        const q=this.db.get('SELECT q.proposal FROM group_step_questions q LEFT JOIN group_workflow_turns l USING(session,binding,team,source) '+
+        const q=this.db.get('SELECT q.proposal,q.needsReview FROM group_step_questions q LEFT JOIN group_workflow_turns l USING(session,binding,team,source) '+
           'WHERE q.session=? AND q.binding=? AND q.team=? AND q.source=? AND q.workflow=? AND q.phase=? AND l.source IS NULL',
           ...scope(w),source,w.id,focus.phase)
-        need(msg&&q?.proposal===this.proposal(w,focus.phase,msg,focus.revision)&&!this.otherTask(w,source)&&
-          this.active(w.session)?.w.id===w.id&&!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',w.session,source),stale)
+        need(msg&&q?.proposal===this.proposal(w,focus.phase,msg,focus.revision)&&this.flow.turns.actionable(w,source)&&
+          this.active(w.session)?.w.id===w.id,stale)
         // The click promotes the original question. Client-supplied details
         // and the leader's answer are never treated as user requirements.
         const {text,request,mediaDigest}=stepSource(msg)
         const intent=this.intent(request??text,w,focus,!!mediaDigest,session.snapshotEvents())
         const selection=intent.kind==='proposal'&&excerpts(text,intent.parts)
         need(selection,stale)
+        if(p.decision!=null){
+          need(q.needsReview&&intent.decision&&!plan.held&&!plan.draft.length&&['keep','new'].includes(p.decision),stale)
+          if(p.decision==='keep'){
+            this.db.sql('UPDATE group_step_questions SET needsReview=0,proposal=NULL WHERE workflow=? AND phase=? AND source=?',w.id,focus.phase,source)
+            this.db.sql("UPDATE group_workflow_focus SET notice='' WHERE workflow=? AND notice=?",w.id,unresolved)
+            return {id:w.id,version:w.version}
+          }
+        }
+        // A sibling pending choice must not disappear when adopting one
+        // increments the revision. Rebind only the still-exact messages here.
+        const siblings=this.flow.turns.pending(w,focus,group).filter(m=>m.key!==source)
         this.stage.record(w,focus,selection,plan,source)
+        for(const other of siblings)this.db.sql('UPDATE group_step_questions SET proposal=? WHERE workflow=? AND phase=? AND source=?',
+          this.proposal(w,focus.phase,other,this.get(w).revision),w.id,focus.phase,other.key)
         // Keep the original receipt until unlink so a later edit or manual
         // relink cannot grant this change to a different message or step.
         this.db.sql('INSERT INTO group_workflow_turns SELECT session,binding,team,source,workflow,phase,executionRound,position,proposal '+
@@ -373,6 +401,7 @@ export class WorkflowFocus{
           this.advance(w,focus,view,refs,p.op==='finishStep'?null:field(p.target,32),'panel:'+focus.revision)
           return {id:w.id,version:w.version,state:w.state}
         }else{
+          need(!view.pending,unresolved)
           need(p.op==='acceptStep'&&view.ready,stale)
           need(!report.stamp&&!p.materialStamp||report.stamp===p.materialStamp,'阶段资料版本有变化，请重新核对阶段资料。')
           this.stage.sign(w,focus,viewPlan,view)
@@ -437,7 +466,7 @@ export class WorkflowFocus{
     if(!text&&!media||source===w.anchor||independent.test(text))return
     const heldRequest=!!notice
     const advance=!heldRequest&&command(text)
-    const {kind,parts}=advance?{kind:'command'}:this.intent(text,w,focus,media,events)
+    const {kind,parts,decision}=advance?{kind:'command'}:this.intent(text,w,focus,media,events)
     if(kind==='independent'||notice&&kind!=='change')return
     const selection=parts&&excerpts(body,parts)
     const fields=scope(w)
@@ -462,6 +491,7 @@ export class WorkflowFocus{
           const {view,plan,refs,report}=this.inspect(w,focus,session)
           need(view.accepted,report.drift?'阶段资料版本有变化。':'步骤内容有变化。')
           checking=false
+          need(!view.pending,unresolved)
           if(view.next.length===1)target=view.next[0].id
           need(!advance.review,'本步已验收，仍停在「'+view.stage+'」。')
           const {to,byId}=advance
@@ -493,8 +523,11 @@ export class WorkflowFocus{
         // A control message does not also create an empty clarification round.
         return
       }
-      this.flow.turns.observe(w,focus,source,kind,bindStepText({key:source,text:body},m),event.seq??position)
-      if(kind==='change'&&!w.draft.length&&(heldRequest||!this.flow.hold(w))){
+      this.flow.turns.observe(w,focus,source,kind,bindStepText({key:source,text:body},m),event.seq??position,decision)
+      // A paused plan can still receive requirements. Registering them
+      // neither releases the hold nor authorizes downstream execution.
+      const heldChange=heldRequest||kind==='change'&&work.state(w.session,w.anchor)?.mode==='hold'
+      if(kind==='change'&&!w.draft.length&&(heldChange||!this.flow.hold(w))){
         if(!selection||selection.note.length>600){
           // Never send a truncated edit downstream (the end may contain a
           // restriction). Keep the original turn and make the omission visible.
@@ -506,7 +539,7 @@ export class WorkflowFocus{
           return
         }
         const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
-        this.stage.record(w,focus,selection,plan,source,'request',heldRequest)
+        this.stage.record(w,focus,selection,plan,source,'request',heldChange)
       }else if(kind!=='discussion'&&kind!=='proposal')this.stage.invalidate(w)
     })
     if(wake)this.flow.wake(session.id).catch(()=>this.flow.group.ctx?.logger?.warn?.('步骤已切换，请重新检查待办'))

@@ -60,7 +60,7 @@ function ProjectReferences({sid,data,run,anchor}){
       (count('conflict')?' · 同名差异 '+count('conflict'):'')+
       (required.length?' · 必读 '+required.length+' 份':'')+(reports.length?' · 验收 '+reports.length+' 次':'')),
     error&&box('at9-error',error),
-    !loading&&required.length>0&&requiredEvidence129(sid,data,required,current,jump),
+    !loading&&required.length>0&&requiredEvidence129(sid,data,required,current,jump,()=>job),
     !!items.length&&box('at9-subtle','已提供指自动附带摘录。已读指工具返回正文，已引用指答复标明该版本的来源。各项可重叠。'),
     metrics&&h('div',{className:'at85-stats'},h('strong',null,metrics.label),
       box('at9-subtle',metrics.detail)),
@@ -80,7 +80,14 @@ function ProjectReferences({sid,data,run,anchor}){
     ...reports.map(v=>box('at9-subtle','历史交付 · '+[v.status,v.note,v.diagnosis].filter(Boolean).join(' · '))),
     btn('刷新引用',()=>reload(i=>i+1),'at9-link'))
 }
-function requiredEvidence129(sid,data,items,current=[],jump){
+function requiredEvidence129(sid,data,items,current=[],jump,assignment){
+  const reader=item=>{
+    const task=assignment?.(item)
+    const member=data.members?.find(a=>a.id===task?.member)
+    if(!member||item.status==='unavailable'||item.status==='ambiguous')return null
+    const step=task.phaseTitle||task.phase||task.stageId
+    return box('at9-subtle',[step&&'步骤 '+step,'要求 '+member.name+' 阅读',item.status==='read'&&'已核实 '+member.name+' 完整读取'].filter(Boolean).join(' · '))
+  }
   const status={unread:'未读取',partial:'仅部分读取',read:'已完整读取',changed:'版本已变化',ambiguous:'同名待确认',unavailable:'已失效'}
   const labels={matched:'已匹配表头',missing:'未找到该列',linked:'有对应记录',unknown:'待核实'}
   return h('div',{className:'at26-fields','data-required-evidence':''},
@@ -91,6 +98,7 @@ function requiredEvidence129(sid,data,items,current=[],jump){
         span('at9-subtle',status[item.status]),
         item.reference&&current.some(x=>x.id===item.reference)&&btn('定位资料',()=>jump(item.reference),'at9-link'),
         item.source&&btn('查看交付',()=>locate43(sid,data,item.source,true),'at9-link')),
+      reader(item),
       item.points?.length?item.points.map((p,j)=>h('div',{key:j,className:['missing','unknown'].includes(p.status)?'at9-error':'at9-plain'},
         [p.kind==='column'?'列「'+p.label+'」':p.label,labels[p.status],p.file&&p.file+' 第 '+p.ordinal+' 版',
           p.testAt&&'测试回执 '+format(p.testAt),p.changeAt&&'变更回执 '+format(p.changeAt)].filter(Boolean).join(' · '))):

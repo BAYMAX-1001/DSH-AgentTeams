@@ -1,5 +1,9 @@
 .at9.at62-notice,.at9.at62-follow{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;font-size:14px;line-height:1.6;overflow-wrap:anywhere;
   background:var(--at9-pale);color:var(--at9-sea);padding:9px 13px;border-radius:10px;margin-block:6px}
+/* Native composer overlays the bottom of a short conversation. Keep both
+   choices above the floating step reminder even at the scroll limit. */
+.at9.at62-follow.at134-decision{margin-block-end:48px}
+.at134-decision button{scroll-margin-block-end:48px}
 .at9.at62-notice{border-inline-start:3px solid currentColor;font-size:15px}
 .at9.at62-notice[data-attention=true],.at9.at62-follow[data-attention=true]{background:light-dark(#fff1dc,#452a13);color:light-dark(#884105,#ffce98)}
 .at62-notice .at9-ell,.at62-follow .at9-ell{flex:1 1 140px;min-width:0;text-align:start}

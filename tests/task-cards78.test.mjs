@@ -332,3 +332,22 @@ test('counts, receipt time and advice stay with their worker even without a mode
   p.execution.task=null
   assert.doesNotMatch(text(rows()[0]),/读取成功|验证命令失败|准备补充资料/)
 })
+
+test('130.1 the chat button distinguishes approval from pause and checks the pending revision',async()=>{
+  const {data,calls,controls}=fixture()
+  const info=data.workControls[0]
+  Object.assign(info,{mode:'hold',scope:'writes'})
+  assert.equal(text(by(controls(),'at31-release')[0]),'继续')
+  info.confirmation=true
+  const button=by(controls(),'at31-release')[0]
+  assert.equal(text(button),'批准修复')
+  button.props.onClick()
+  assert.match(text(controls()),/本次分工可按原范围继续修改/)
+  assert.equal(calls.length,0)
+  info.version='v2'
+  assert.equal(by(controls(),'at31-confirm')[0].props.disabled,true)
+  all(controls()).find(n=>n.type==='button'&&text(n)==='取消').props.onClick()
+  by(controls(),'at31-release')[0].props.onClick()
+  await by(controls(),'at31-confirm')[0].props.onClick()
+  assert.deepEqual(calls,[{action:'groupWork',session:'sid',team:'t',bindingId:'b',anchor:'u:order',op:'release',version:'v2',confirmed:true}])
+})

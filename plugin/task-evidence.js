@@ -14,6 +14,9 @@ export function installEvidence(db){
   );
   CREATE INDEX IF NOT EXISTS workspace_tool_run ON workspace_tool_events(run,id);
   CREATE INDEX IF NOT EXISTS workspace_tool_pending ON workspace_tool_events(run,id) WHERE ended IS NULL;
+  CREATE TABLE IF NOT EXISTS workspace_local_file_actions(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS workspace_operation_hints(
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
     kind TEXT NOT NULL CHECK(kind IN ('read','query','verify','build'))
@@ -66,6 +69,9 @@ export function toolEvents(db,cwd){
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)
       const ref={id:lastInsertRowid,request:row.request,run:row.run,name:exec.name}
       if(link.project.kind==='team'&&!reason&&!exec.host&&!exec.parent?.host){
+        // Persist only the native tool origin. A host may register an
+        // identically named action, which cannot inherit a local handoff.
+        if(exec.name==='write'||exec.name==='edit')db.sql('INSERT INTO workspace_local_file_actions VALUES(?)',ref.id)
         ref.label=publicOperation(exec.name,exec.arguments)
         const hint=operationHint(ref.label)
         if(hint)db.sql('INSERT INTO workspace_operation_hints VALUES(?,?)',ref.id,hint)

@@ -174,9 +174,11 @@ function jump43(host,sid,data,jump){
   const current=()=>!stopped&&host.isConnected&&host.dataset.conversationSession===sid&&display43(sid,data)?.jump===jump
   // A host event sequence is never a member's message sequence. Old
   // @commands may have no hostSeq. Read older pages only while advancing.
-  let firstSeen,waiting=0,filtered=false,paged=false
+  let firstSeen,waiting=0,filtered=false,paged=false,started,loadMs=0
+  const now=()=>globalThis.performance?.now?.()??Date.now()
+  const sample=fallback=>jump.measured?.({fallback,paged,...(loadMs>0||started!=null)&&{loadMs:loadMs+(started==null?0:now()-started)}})
   const deadline=Date.now()+20000
-  const loadPage=(live,item)=>{
+  const loadPage=(live,item,immediate)=>{
     const binding=ctx.sessions.binding(sid),session=binding?.session
     if(!session||binding.sessionId!==sid||Date.now()>=deadline)return false
     const state=session.getSnapshot()
@@ -185,7 +187,11 @@ function jump43(host,sid,data,jump){
     const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
     const known=Number.isSafeInteger(seq)&&seq>=0
     if(known&&first!=null&&seq>=first)return false
+    // Fetch on the first frame only when the host confirms the target
+    // predates the visible page. Other targets may still be mounting.
+    if(immediate&&(!known||!Number.isSafeInteger(first)||state.loadingOlder))return false
     paged=true
+    started??=now()
     if(state.loadingOlder&&waiting++<100){
       change43(sid,live,{flowPreview:{key,loading:true}})
       timer=setTimeout(find,120)
@@ -202,6 +208,8 @@ function jump43(host,sid,data,jump){
     const resume=success=>{
       if(resumed||!current()||ctx.sessions.binding(sid)?.session!==session||!activeFlow75(sid,data))return
       resumed=true;clearTimeout(timer);attempt=0
+      loadMs+=now()-started
+      started=undefined
       if(success&&!through)requested=false
       frame=requestAnimationFrame(find)
     }
@@ -210,7 +218,7 @@ function jump43(host,sid,data,jump){
     return true
   }
   const fail=(live,flowPreview)=>{
-    jump.measured?.({fallback:true,paged})
+    sample(true)
     const back=display43(sid,live).flowBack
     if(back)restoreFold97(display43(sid,live),back)
     change43(sid,live,{flowPreview,...(back?{only:back.only,reveal:back.reveal}:{})})
@@ -235,7 +243,7 @@ function jump43(host,sid,data,jump){
         fail(live,{key,sidebar:true})
         return
       }
-      if(!requested&&attempt===1)try{if(loadPage(live,item))return}catch{/* A legacy host can still show the public record. */}
+      if(!requested&&attempt<=1)try{if(loadPage(live,item,attempt===0))return}catch{requested=true}
       if(++attempt<10){timer=setTimeout(find,55);return}
       // The host may have paged the message out of the scrollport.
       // Keep the inspected graph in place and show an explicit fallback.
@@ -252,7 +260,7 @@ function jump43(host,sid,data,jump){
     focus.setAttribute('data-at43c-focus','')
     const large=focus.getBoundingClientRect().height>flowPort75(host).clientHeight/2
     focus.scrollIntoView({block:large?'start':'center',inline:'nearest',behavior:'instant'})
-    jump.measured?.({paged})
+    sample(false)
     timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
   }
   frame=requestAnimationFrame(find)

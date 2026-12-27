@@ -233,6 +233,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     const passed=states.filter(s=>s==='done'||s==='review').length
     const stepsDone=passed+' / '+states.length
     const planStatus=!plan?null:plan.held?[plan.held,'approval']:plan.basis?.error?['交付待核对','blocked']:
+      plan.focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===plan.focus.phase)?['变更待确认','approval']:
       plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
       plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
       plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:

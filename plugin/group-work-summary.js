@@ -23,11 +23,12 @@ function interruption(p){
   if(c?.writes?.verified&&c.writes.checked)completed.push('核验时 '+c.writes.checked+' 个文件与写入记录一致')
   const check=allowed?'核对未完成范围及原文件当前版本':
     review?.reason||c?.next||'先核对原会话、工具回执与文件，避免重复执行。'
-  return {allowed,completed:completed.join('，')||'暂无可确认的操作结果',check,
+  const outcome=r.operationOutcome
+  return {allowed,...outcome&&{outcome},completed:completed.join('，')||'暂无可确认的操作结果',check,
     remaining:allowed?'你确认范围后，仅交接剩余工作':'暂不续跑，先核对原记录'}
 }
 
-export function workSummary(p,messages,projects){
+export function workSummary(p,messages,projects,unchanged=true){
   const x=p.execution,r=p.receipt
   if(!x?.task||x.run!==p.run||!r||r.state==='replaced')return
   const result=evidence(p,messages)
@@ -46,6 +47,10 @@ export function workSummary(p,messages,projects){
     const target=projects.get(x.leaderReview.nextRun)
     if(target?.anchor===p.anchor&&target?.name&&['running','queued','recovering'].includes(target.status))
       return next(target.name,'完成后续分工')
+  }
+  if(x.leaderCanRetry&&p.status==='blocked'&&['pending','sent'].includes(p.dispatchState)){
+    summary.leaderAction='retry'
+    return next('负责人','核对失败原因并决定是否重试',r.label)
   }
   if(['blocked','interrupted','failed'].includes(p.status)){
     summary.recovery=interruption(p)
@@ -68,6 +73,17 @@ export function workSummary(p,messages,projects){
   // Only the latest public snapshot for this assignment can describe work
   // accomplished. A successful tool call is evidence of the call alone.
   const steps=report?.steps||[]
+  // An unstructured update does not erase the preceding achievement. A
+  // newer list, including a correction with no done steps, supersedes it.
+  if(unchanged&&!steps.length&&p.status==='running'&&r.accepted&&!r.nextRun&&!x.leaderReview?.nextRun&&
+    (!x.member||x.member===p.member)&&!['paused','stopped','stopping'].includes(r.state)){
+    const prior=p.progress?.findLast(entry=>entry.steps?.length)
+    const last=prior?.steps.findLast(s=>s.state==='done')
+    if(last&&prior.time>0&&prior.time<=report.time&&(!r.acceptedAt||prior.time>=r.acceptedAt)&&
+      (!x.monitor?.startedAt||prior.time>=x.monitor.startedAt)&&!prior.edited&&!prior.deleted&&
+      (!prior.run||prior.run===p.run)&&(!prior.agent||prior.agent===p.member))
+      summary.previousAchievement={at:prior.time,title:last.title}
+  }
   if(steps.length&&p.status==='running'&&r.accepted){
     const completed=steps.filter(s=>s.state==='done')
     const active=steps.filter(s=>s.state==='active')

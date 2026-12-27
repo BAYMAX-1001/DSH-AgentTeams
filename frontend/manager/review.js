@@ -81,6 +81,8 @@ function ReviewSegments115({data}){
         (s.attempts?' · 成功 '+s.n+'/'+s.attempts:'')+' · '+latency(s))),
       data.interfaceMs?.jump?.history&&hint('其中需加载历史消息 · 成功 '+data.interfaceMs.jump.history.n+'/'+
         data.interfaceMs.jump.history.attempts+' · '+latency(data.interfaceMs.jump.history)),
+      data.interfaceMs?.jump?.history?.loading&&hint('成功定位中的历史加载等待 '+latency(data.interfaceMs.jump.history.loading)+
+        ' · 其余定位耗时 '+latency(data.interfaceMs.jump.history.other)),
       !ui.length&&hint('本页还没有切换或定位样本。完成操作后刷新复盘即可查看。'),
       ...rows.slice(0,limit).map(s=>h('div',{className:'at-item',key:[s.release,s.category,s.size,s.kind].join('/')},
         h('strong',null,[s.release?'v'+s.release:'历史版本未知',area115[s.category],size115[s.size],reviewKinds[s.kind]].join(' · ')),
@@ -95,6 +97,47 @@ function ReviewSegments115({data}){
       hint('首次合格需有明确通过记录。自动收尾不算验收。合格项费用缺失或存在未归属调用时，平均费用显示未知。原账单未计价率包含后来补估的需求。')))
 }
 const efficiencyModes130={answer:'简单问答',investigate:'单人调查',parallel:'并行协作',plan:'整体计划',other:'其他或执行记录不足'}
+function ReviewBaseline134({data}){
+  const [open,expand]=useState(false),[limit,more]=useState(6)
+  if(!data)return null
+  if(!data.groups.length)return hint('还没有可核对的原始需求。采样后刷新复盘即可查看同类任务基线。')
+  const pathName=path=>{
+    const [kind,actual]=path.split('/')
+    return [reviewKinds[kind],actual==='parallel'?'并行协作':route127[actual]].filter(Boolean).join(' · ')
+  }
+  const time=v=>v.n?v.median+' / '+v.p95+' 毫秒（'+v.n+' 项）':'暂无计时'
+  const freq=v=>v.n?v.total+' 次（'+v.count+'/'+v.n+' 项）':'暂无记录'
+  const labels={elapsed:'完成耗时中位数',tokens:'合格交付平均 Token',fee:'合格交付平均费用'}
+  const path=p=>h('div',{key:p.path,className:'at-stack'},
+    h('strong',null,pathName(p.path)+' · 完成 '+p.done+'/'+p.total+' 项'),
+    !!p.highest.length&&hint('可比路径中最高 · '+p.highest.map(k=>labels[k]).join('、')),
+    hint('完成 '+time(p.elapsed)+' · 首个有效结果 '+time(p.first)),
+    !!p.summary.n&&hint('成员交付至负责人汇总 '+time(p.summary)),
+    hint('人工操作 '+freq(p.actions)+' · 用户纠错 '+freq(p.corrections)),
+    hint('同文重复委派 '+freq(p.repeats)+' · 汇总补写 '+freq(p.rewrites)+' · 返工 '+(p.resolved?p.reworked+'/'+p.resolved+' 项':'暂无样本')),
+    hint('合格交付 '+p.passed+' 项 · 平均用量 '+(p.meanTokens==null?'未知':Math.round(p.meanTokens).toLocaleString()+' Token')+
+      '（完整计量 '+p.metered+'/'+p.passed+'） · 平均费用 '+reviewFee(p.meanFee)+'（可计价 '+p.priced+'/'+p.passed+'）'),
+    !!p.passed&&(p.passed<data.minimum||p.priced<p.passed||p.estimated>0)&&hint([
+      p.passed<data.minimum&&'合格样本不足 '+data.minimum+' 项',
+      p.metered<p.passed&&'用量不完整 '+(p.passed-p.metered)+' 项',
+      p.missingPrice&&'缺少模型价格 '+p.missingPrice+' 项',
+      p.priced+p.missingPrice<p.metered&&'账单未核实 '+(p.metered-p.priced-p.missingPrice)+' 项',
+      p.estimated&&'含现价补估 '+p.estimated+' 项'
+    ].filter(Boolean).join(' · ')))
+  return h('details',{className:'at-item',onToggle:e=>expand(e.currentTarget.open)},
+    h('summary',null,'同类任务基线 · '+data.groups.length+' 组'),
+    open&&box('at-stack',
+      hint('仅比较本会话内版本、类型和规模相同的需求。每项指标至少需要两条路径，各有 '+data.minimum+' 项完整样本。类别或路径未知、费用含补估时不参与相应比较。'),
+      data.unassigned&&hint('有调用或分工无法归属，合格交付平均用量和费用暂不计算。'),
+      ...data.groups.slice(0,limit).map(g=>h('div',{key:[g.release,g.category,g.size].join('/'),className:'at-item'},
+        h('strong',null,['v'+g.release,area115[g.category],size115[g.size],g.total+' 项'].join(' · ')),
+        hint(Math.max(...Object.values(g.eligible))<2?'可比样本不足，仅展示记录。':
+          '满足比较条件的路径数 · 耗时 '+g.eligible.elapsed+' · Token '+g.eligible.tokens+' · 费用 '+g.eligible.fee),
+        ...g.paths.map(path))),
+      limit<data.groups.length&&btn('查看更多基线',()=>more(n=>n+6),'border'),
+      hint('耗时取完成项的中位数 / P95。人工操作只统计已记录的界面操作。操作、纠错、重复委派、补写和返工统计已完成、需核对或汇总失败的需求。'),
+      hint('自动收尾不算验收。比较值仅反映已观察的差异，无法推算节省比例。同文委派可能是必要的复核。')))
+}
 function reviewEfficiency130(data){
   if(!data)return null
   const tokens=n=>Number.isFinite(n)?Math.round(n).toLocaleString()+' Token':'未知'
@@ -105,6 +148,7 @@ function reviewEfficiency130(data){
     h('summary',null,'按实际执行方式复盘 · '+data.tracked+' 项原始需求'),
     box('at-stack',
       hint('按版本分别统计。另有 '+data.excluded+' 条记录未纳入，含追加、控制消息和缺少采样依据的历史记录。'),
+      h(ReviewBaseline134,{data:data.baseline}),
       ...data.groups.map(g=>h('div',{className:'at-item',key:g.release+'/'+g.mode},
         h('strong',null,efficiencyModes130[g.mode]+' · v'+g.release+' · 完成 '+g.done+'/'+g.total+' 项'),
         hint('首个有效结果（中位数 / P95） '+first(g.firstResult)),

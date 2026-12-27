@@ -19,7 +19,10 @@ export function command(session,m){
 // Treat an unknown action as potentially mutating. The tool guard applies
 // independently to every branch, even when a read-only result may return.
 export function writeTask(node){
-  const task=node.duty||node.task||node.text||''
+  // A repeated boundary such as “只分析不修改” is not a write request.
+  // Strip only a complete negative clause, never the rest of a mixed task.
+  const task=(node.duty||node.task||node.text||'').replace(
+    /(^|[，,。；;\s]|只(?:分析|排查|查询|定位|读))(?:先|暂时)?(?:不要|禁止|不得|不许|别|不)(?:修复|修改|改动|写入)(?:代码|文件)?(?=[，,。；;\s]|$)/gu,'$1')
   return node.writeScopes?.length>0||['develop','fix'].includes(node.kind)||node.tools?.some(t=>/^(?:write|edit|bash|exec|apply_patch)$/i.test(t))||
     /修复|修正|修补|修改|改动|更改|改写|替换|删除|新增|添加|写入|落盘|开发|实现|提交|发布|部署|发出|上传|更新|生成文件|运行命令|\b(?:edit|write|fix|deploy|commit)\b/iu.test(task)
 }
@@ -97,6 +100,7 @@ export function prepare(work,session,cmd){
     candidates.push({anchor,revision:hold?.revision||0,planVersion:plan?.version||0,
       ...op==='hold'&&intent.kind==='cancel'&&{withdrawn:true},
       ...op==='hold'&&intent.confirmation&&{confirmation:true},
+      ...op==='release'&&intent.noPublish&&{noPublish:true},
       ...op==='release'&&intent.repairOnly&&{repair:true}})
   }
   // An unmatched restriction cannot be silently dropped or applied to

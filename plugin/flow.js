@@ -339,7 +339,8 @@ export class Flow {
       const cfg=db.profiles().find(m=>m.id===a.id)
       need(cfg?.enabled,'智能体已停用或删除：'+a.name)
       const decisions=db.all('SELECT note FROM decisions WHERE run=?',run).map(x=>x.note).filter(Boolean)
-      const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a)
+      let bindRequirements
+      const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a,bind=>{bindRequirements=bind})
       const room=!group&&snap.kind==='team'?db.detail(id).messages.filter(m=>['user','reply','intervention'].includes(m.kind)&&!m.mailId&&m.run!==run).slice(-12).map(m=>(m.name||'用户')+'：'+m.text.slice(0,1200)).join('\n'):''
       if(groupControl)await groupControl.wait(task,stepSignal)
       // Existing images are raw DSH prompt input. In that case let the
@@ -396,6 +397,7 @@ export class Flow {
           })
         }else if(!inspect){
           db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
+          if(!out)bindRequirements?.(run,request)
           this.live.start(run,slot,a.id,request)
           groupControl?.attach(run,request,notes)
           if(!out)log({kind:'step',agentId:a.id,name:a.name,phase,model:a.model,provider:a.provider,text:phase})

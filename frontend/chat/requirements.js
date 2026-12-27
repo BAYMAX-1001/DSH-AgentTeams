@@ -44,11 +44,15 @@ function questionAction(sid,data,item,origin){
   const included=f.changes?.find(c=>c.from===f.phase&&c.sourceKey===source)
   const feedback=f.feedback?.source===source?f.feedback:null
   const active=!w.held&&!w.draft?.length
+  const choice=active&&stepDecision(w,feedback?null:source)
+  if(choice)return h(IncludeStepQuestion,{sid,data,w,source:choice.source,decision:true,chat:true,
+    key:JSON.stringify([sid,data.bindingId,w.id,f.phase,f.revision,choice.source])})
   if(included||feedback){
     const target=active&&feedback?.target&&f.accepted&&f.next?.find(n=>n.id===feedback.target)
     const impact=included?.impact?.filter(id=>id!==f.phase).map(id=>f.next?.find(n=>n.id===id)?.name||id)
     return box('at9 at62-follow at130-step-receipt',included?'已纳入本步 · '+f.stage+(f.accepted?' · 已验收':' · 请核对最新交付'):feedback.notice,
       included?.before&&included?.after&&span('',included.before+' → '+included.after),
+      included?.edits&&span('',included.edits.map(e=>e.before+' → '+e.after).join('、')),
       !!impact?.length&&span('','影响后续步骤 · '+impact.join('、')),
       (target||included&&w.canLinkTurns&&!w.archived)&&h(StepReceiptAction,{sid,data,w,source,target,
         key:JSON.stringify([sid,data.bindingId,w.id,f.phase,source,w.version,f.stamp,target?.id])}))
@@ -77,18 +81,33 @@ function StepReceiptAction({sid,data,w,source,target}){
         btn('移出本步',()=>ask(true),'at9-link',busy),
     error&&span('at9-error',error))
 }
-function IncludeStepQuestion({sid,data,w,source}){
+function stepDecision(w,source){
+  return w.turns?.find(q=>q.decision&&q.proposal&&q.phase===w.focus.phase&&(!source||q.source===source))
+}
+function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false}){
   const [busy,wait]=useState(false),[error,report]=useState('')
   const {phase,revision,stamp,stage}=w.focus
-  const include=async()=>{
-    if(busy)return
+  const lock=useRef(false)
+  const include=async choice=>{
+    if(lock.current)return
+    lock.current=true
     wait(true);report('')
     try{
       await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,op:'includeStepQuestion',
-        id:w.id,version:w.version,phase,revision,stamp,source,confirmed:true})
+        id:w.id,version:w.version,phase,revision,stamp,source,confirmed:true,...decision&&{decision:choice}})
       await refresh(sid,true)
     }catch(e){report(e.message||'步骤已变化，请刷新后核对。');refresh(sid,true)}
-    finally{wait(false)}
+    finally{lock.current=false;wait(false)}
+  }
+  if(decision){
+    const text=data.group.find(m=>m.key===source&&m.mine&&!m.deleted&&!m.edited)?.text
+    const next=w.focus.next||[]
+    const name=next.length===1&&next[0].name.includes('开发')?'按新要求开发':'按新要求调整'
+    return h('div',{className:'at9 at62-follow'+(chat?' at134-decision':''),role:'status'},
+      h('strong',null,'「'+stage+'」改动对象待确认'),text&&span('at9-plain',text),
+      span('','选择新要求后需重新验收，暂不派发。'),
+      btn(name,()=>include('new'),'at9-action',busy),
+      btn('沿用已验收版本',()=>include('keep'),'at9-link',busy),error&&span('at9-error',error))
   }
   return h('div',{className:'at9 at62-follow',role:'status'},
     h('strong',null,'当前计划保持原范围'),span('','纳入后需重新验收「'+stage+'」。'),
@@ -99,13 +118,15 @@ function stepReminder(sid,data){
   if(!w)return null
   const f=w.focus,states=w.tasks.filter(t=>phaseOf(t)===f.phase).map(t=>workflowState(t))
   const state=['error','hold','running','wait'].map(key=>states.find(s=>s[0]===key)).find(Boolean)
-  const label=w.held||(f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
+  const choice=stepDecision(w)
+  const label=w.held||(choice?'变更待确认':f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
   const title='正在跟进 · '+f.phase+' · '+f.stage
   const view=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:f.phase,
     team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
   return h('div',{className:'at9 at-step-focus notranslate',role:'status','data-step-focus':f.phase},
     box('at9-fill',box('at9-row',h('strong',{className:'at9-ell',title},title),span('at9-role',label)),
       f.notice&&box('at9-error',f.notice),
-      (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
+      choice&&!w.held?box('at9-small','请先选择是否采用新要求。'):
+        (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
     btn(f.ready&&!f.accepted?'查看验收':'查看步骤',view,'at9-link'))
 }

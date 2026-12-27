@@ -15,7 +15,9 @@ function sampleUi115(data,kind,ms,result){
   const list=clocks115.get(key)[kind]
   // One bounded window for success + fallback, so the denominator cannot
   // outlive the numerator. Store no reason, key, error or browser data.
-  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged:kind==='jump'&&result?.paged===true})
+  const paged=kind==='jump'&&result?.paged===true
+  const loadMs=paged&&Number.isFinite(result?.loadMs)&&result.loadMs>=0&&result.loadMs<=ms?Math.round(result.loadMs):null
+  list.push({ms:kind==='jump'&&result?.fallback===true?null:Math.round(ms),paged,loadMs})
   if(list.length>128)list.shift()
 }
 function timer115(data,kind){
@@ -38,7 +40,20 @@ function timings115(data){
         ...name==='jump'&&{attempts:values.length,fallbacks:values.length-n}}
     }
     out[name]=summary(items)
-    if(name==='jump'&&items.some(v=>v.paged))out[name].history=summary(items.filter(v=>v.paged))
+    if(name==='jump'&&items.some(v=>v.paged)){
+      const pages=items.filter(v=>v.paged)
+      const history=out[name].history=summary(pages)
+      // Only successful jumps with measured page waits have an attributable split.
+      const measured=pages.filter(v=>v.loadMs!=null&&v.ms!=null)
+      if(measured.length){
+        const split=values=>{
+          const {n,median,p95}=summary(values)
+          return {n,median,p95}
+        }
+        history.loading=split(measured.map(v=>({ms:v.loadMs})))
+        history.other=split(measured.map(v=>({ms:v.ms-v.loadMs})))
+      }
+    }
   }
   return out
 }

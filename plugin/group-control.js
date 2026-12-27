@@ -7,7 +7,7 @@ import {field,need,Notice,route} from './store.js'
 import {GroupWork} from './group-work.js'
 import {resumeReason} from './group-resume.js'
 import {mainModel} from './group-model.js'
-import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining} from './group-remaining.js'
+import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining,operationOutcome} from './group-remaining.js'
 import {recheckWrites} from './group-recheck.js'
 import {reserveWriter} from './group-writers.js'
 
@@ -184,7 +184,8 @@ export class GroupControl{
     const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
     const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
-    const stages=db.all(`SELECT s.request,s.attempt,s.state,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
+    const stages=db.all(`SELECT s.request,s.attempt,s.state,
+      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.calledTools') END calledTools,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
       CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
       FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
       LEFT JOIN group_deliveries d ON d.run=s.run AND d.request=s.request
@@ -278,6 +279,15 @@ export class GroupControl{
     if(state.actions.includes('retry')&&row.kind==='group'&&!row.parent&&accepted&&toolCount&&
       !db.get('SELECT 1 FROM group_steps WHERE run=?',run)&&
       db.get('SELECT 1 FROM group_dispatches WHERE run=?',run))state.mayVerify=true
+    if(state.actions.includes('retry')){
+      const outcome=operationOutcome(db,run,member,toolCount,stages.some(s=>s.calledTools),state.recovery)
+      if(outcome)state.operationOutcome=outcome
+      if(outcome?.state==='unknown'){
+        state.actions=state.actions.filter(a=>a==='reassign'&&outcome.scopedLocal||!['retry','reassign','takeover','remaining'].includes(a))
+        state.advice=outcome.label
+        if(state.recovery)Object.assign(state.recovery,{allowed:false,reason:outcome.label})
+      }
+    }
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
     return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),checkpoint:resumed?.checkpoint,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
       started:stages[0]?.started,ended:last?.ended,request:last?.request,replySeq:reply?.seq,
@@ -285,7 +295,7 @@ export class GroupControl{
       tokens:tokens.length?tokens.reduce((sum,s)=>sum+s.tokens,0):null,attempt:last?.attempt||0,
       warning:toolCount?'原分支已调用工具，请先核对结果，避免重复操作。':'',
       version:digest([run,status,row.updated,ctrl,priority,scopeHold,this.work.revision(session,run),prev,next,main,approval,inputs.map(i=>[i.seq,i.version]),
-        last?.request,last?.state,accepted,toolCount,supplements,team.agents.map(a=>[a.id,a.revision,a.duty]),reviewStamp])}
+        last?.request,last?.state,accepted,toolCount,state.operationOutcome,supplements,team.agents.map(a=>[a.id,a.revision,a.duty]),reviewStamp])}
   }
   decorate(data){
     if(data.kind!=='team'||!data.active||!data.canPost)return data

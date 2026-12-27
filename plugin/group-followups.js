@@ -103,12 +103,21 @@ function restriction(text){
     }
   }
   const compact=parts.join('，')
+  // Only explicit references to this round may constrain an active plan.
+  // A stand-alone named question must not inherit a previous assignment.
+  const investigator=/^(?:本轮|本次|这次|此轮)(?:仅|只)(?:能|可)?(?:允许|让|找|由|交给|委派给?)[@＠]?[^，]{1,32}?(?:查询|核对|排查|查明|分析|调查|定位|检查|查看|核查)([^，]{0,60})$/u.exec(compact)
+  if(investigator&&!/修复|修改|实现|开发|提交|发布|部署|写入|改动/u.test(compact)){
+    const subject=investigator[1].replace(/(?:漏导|异常|故障|缺失)?(?:的?原因|问题)$/u,'')
+    const stopTopic=topicOf(subject)
+    if(stopTopic||!subject)return {kind:'hold',question:false,repairOnly:true,memberRead:true,...stopTopic&&{stopTopic}}
+  }
   const gate=/(?:先|只|仅)(?:需(?:要)?)?(?:要|给我|让我|发(?:给)?我|告诉我|给我发|向我汇报|给我汇报|给我说|说|说明|看)(?:看(?:一下|看)?|过目|一下)?(?:原因|根因|结论|方案|排查结果|结果|分析|计划|报告)|先(?:给我|发(?:给)?我|让我)(?:看(?:看|一下)?|过目)|先(?:汇报|报告|列个方案)|(?:等(?:待)?|待我|先问|先请|需(?:要)?|必须)(?:我|我来|我先|用户)?(?:确认|同意|批准|点头|审核|看过|看完|说(?:□|可以了?|开始|继续|好))|(?:我|用户)?(?:确认|同意|批准|审核|看完)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理)|我(?:还)?没(?:有)?(?:确认|点头|同意|批准)(?:之前|前)/u
   const preview=/(?:先|(?:查完|查明|定位|排查完)(?:原因|问题)?后)(?:把|将|发)?(?:方案|原因|结论|计划|结果)?(?:发|给|发给)我(?:看看?|过目)|先(?:把|将)?(?:方案|原因|结论|计划|结果)(?:发|给|发给)我|(?:先把|先将|(?:把|将)(?=[^，]{0,60}先))(?:[\p{Script=Han}a-zA-Z0-9_-]{1,50}的)?(?:定位|排查|调查|分析)?(?:结果|原因|根因|结论|方案|报告)(?:先)?(?:发给?|同步给|给|告诉)我(?:看看?|过目|再说)?/u
   const halt=/(?:暂停|暂缓|撤销|撤回|取消|停止|停下|先停|停一下|先等等|先缓一缓|放一放|先放放|先搁置|先问我|先确认(?=，|$)|只查|只排查|只分析|仅分析|只读|只定位|(?:别|勿|不(?:要|必|需(?:要)?|用|得|许|准|允许|可|再)?|无需|禁止)(?:你|再|直接|马上|擅自|自动|自行|着急|急着|立刻|继续|先|往下|向下)*(?:动手|动代码|动文件|碰代码|碰文件|动(?=[了，]|$)|改动?|修(?:改|复|正)?|做|执行|操作|提交|写入|推进|处理|回归|后续回归|独立回归|自动接续|继续))/u
   const signoff=/(?:等(?:待)?我(?:明确|亲自|最后|先)?(?:说了?|通知|发话|答复|回复|许可|确认|点头|批准|同意)|(?:我|用户)(?:明确|亲自)?(?:点头|批准|同意|确认|看过|看完|审核通过|说可以|说了)(?:了|之后|以后|后)?(?:你)?(?:才|再|才能)(?:去)?(?:动手|修|改|做|执行|继续|处理|开始)|(?:定位|排查|调查|分析|查)(?:完|好|清楚|明)(?:成)?(?:原因|问题)?(?:之后|后)?(?:发给?|给)我(?:看(?:一眼|一下|看)?|过目))/u
   const approval=/(?<!不)(?:(?:必须|需要?|务必)(?:先)?(?:经(?:过)?|获(?:得)?|征得)?(?:我|用户)(?:的|亲自|明确)?(?:批准|授权|同意|许可|确认|审批|拍板)|(?:等(?:待)?|待)我(?:来|先|亲自)?拍板|(?:未(?:经(?:过)?|获(?:得)?|征得)|没(?:有)?(?:经(?:过)?|获(?:得)?|征得))我(?:的|明确)?(?:批准|授权|同意|许可|确认|审批)|(?:先)?过我这关|(?:我|用户)(?:批准|确认|拍板|同意)(?:了|之后|以后|后)?(?:才[能可]?|再)(?:开始)?(?:动手|修|改|写|落盘|执行))/u
-  const match=[compact.match(gate),compact.match(preview),compact.match(signoff),compact.match(approval)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
+  const explicitGate=/(?<!不|无需|不用|不必|不需|需)(?:(?:接下来的?|之后的?)?(?:代码修改|修改代码|修复|改代码|修改)?(?:都)?要(?:先)?(?:经(?:过)?|获(?:得)?|征得)?我(?:的|明确)?(?:授权|同意|批准|许可)|没(?:有)?收到我(?:的|明确)?(?:同意|批准|授权)(?:之前|前)|修复这(?:一)?步(?:先)?卡一下(?=，我看完.{0,18}再决定)|修复(?:还)?得等我(?:，|$))/u
+  const match=[compact.match(explicitGate),compact.match(gate),compact.match(preview),compact.match(signoff),compact.match(approval)].filter(Boolean).sort((a,b)=>a.index-b.index)[0]
   const stop=compact.match(halt)
   if(!match&&!stop)return
   const start=Math.min(match?.index??Infinity,stop?.index??Infinity)
@@ -156,6 +165,9 @@ export function controlIntent(raw){
   if(!raw)return
   const pin=raw.match(issuePin),text=raw.slice(pin?.[0].length||0).trim()
   if(!text||newSubject.test(text))return
+  const limited=raw.length<=2000&&publicationLimit(text)
+  const local=limited&&resume(limited)
+  if(local?.repairOnly)return {...local,noPublish:true,pin:pin?.[1]}
   const intent=raw.length<=2000&&resume(text)||restriction(text)
   if(intent)return {...intent,pin:pin?.[1]}
 }
@@ -255,7 +267,7 @@ export class GroupFollowups{
     if(intent.repairOnly||intent.regressionOnly||intent.continuation)return true
     return rows.some(r=>['repair','investigate'].includes(r.kind)&&['pending','held','started','regression-cancelled'].includes(r.state))
   }
-  pausedRepair(sid,binding,anchor,inputs,exclude){
+  pausedRepair(sid,binding,anchor,inputs,exclude,repairOnly){
     if(this.group.control.isWorkPaused(sid,anchor)||this.group.control.isWorkStopped(sid,anchor)||
       this.db.get("SELECT 1 FROM group_dispatches WHERE session=? AND binding=? AND anchor=? AND state='sent'",sid,binding,anchor))return
     const rows=this.rows(sid,binding).filter(r=>r.source!==exclude&&affects(r,anchor))
@@ -265,6 +277,8 @@ export class GroupFollowups{
       !(inputs.has(r.source)&&followOf(inputs.get(r.source))?.regressionOnly))
     if(grant?.state!=='held'||grant.nextRun||gate?.kind!=='hold'||gate.ordinal<=grant.ordinal||
       !this.valid(grant,inputs)||!this.valid(gate,inputs))return
+    if(!repairOnly&&rows.some(r=>r.ordinal>grant.ordinal&&r.kind==='hold'&&inputs.has(r.source)&&
+      followOf(inputs.get(r.source))?.confirmation))return
     const rule=intentOf(grant,inputs.get(grant.source))
     if(rule?.kind!=='repair')return
     const test=rule.regression&&!rows.some(r=>r.ordinal>grant.ordinal&&r.state==='pending'&&
@@ -344,7 +358,7 @@ export class GroupFollowups{
       if(!choices.length&&!intent.pin)return
     }
     if(resuming){
-      const held=choices.filter(a=>this.pausedRepair(sid,binding,a,inputs))
+      const held=choices.filter(a=>this.pausedRepair(sid,binding,a,inputs,undefined,intent.repairOnly))
       if(!held.length&&!intent.pin&&!choices.some(a=>this.rows(sid,binding,a).some(r=>stopping(r.kind)||r.kind==='repair'&&r.state==='cancelled')))return
       choices=held
     }else if(!intent.pin&&!intent.stopTopic&&intent.repairOnly&&choices.length>1){
@@ -478,9 +492,14 @@ export class GroupFollowups{
     if(!anchor)return
     if(rule?.kind==='resume'){
       const inputs=humanInputs(session.snapshotEvents())
-      const prior=this.pausedRepair(sid,binding,anchor,inputs,source)
+      const prior=this.pausedRepair(sid,binding,anchor,inputs,source,rule.repairOnly)
       need(prior,stale)
       db.sql('INSERT INTO group_repair_resumes VALUES(?,?,?,?,?,?,?)',sid,binding,source,prior.grant,prior.hold,+prior.test,+(prior.noPublish||!!rule.noPublish))
+    }
+    if(rule?.noPublish&&rule.kind==='resume'){
+      const route=this.group.room.workspace.route(sid)
+      need(route?.bindingId===binding,stale)
+      this.group.instructions.forbidPublication(sid,binding,route.team,source,anchor)
     }
     if(!regressionOnly&&['repair','cancel','hold'].includes(kind)){
       db.sql("UPDATE group_addenda SET state=? WHERE session=? AND binding=? AND anchor=? "+

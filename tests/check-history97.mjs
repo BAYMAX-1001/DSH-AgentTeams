@@ -30,7 +30,10 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     target:first.projects.find(p=>p.run===run).member,text:'核对后续任务的交付清单',requestId:'history97-newer'})
   assert.notEqual(newer.run,run)
   console.log('Delegation and original prompt linked. Preparing historic turns.')
-  for(let i=1;i<=29;i++){
+  const extra=process.argv.includes('--long134')
+  const turns=extra?84:29
+  console.log('Adding consecutive requests in the same DSH session:',turns)
+  for(let i=1;i<=turns;i++){
     const before=(await room()).group.filter(m=>m.key.startsWith('a:')).length
     await post('核对第 '+i+' 份验收资料，不需要再委派。',i)
     let replied=false
@@ -136,7 +139,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     // Both navigations and toggles must remain attributable when leaving
     // the conversation and selecting the same binding in project review.
     const mode=k=>q('.at10-space [data-progress-mode="'+k+'"]')
-    for(let i=0;i<5;i++){
+    for(let i=0;i<(extra?12:5);i++){
       for(const k of ['qa','plan']){
         await until(mode(k)+'?.clientWidth>0&&!'+mode(k)+'.disabled')
         if(await read(mode(k)+".getAttribute('aria-pressed')==='true'"))continue
@@ -167,8 +170,12 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     console.log('UI timestamps with paged history',JSON.stringify(interfaceMs))
     assert.equal(interfaceMs.jump.attempts,interfaceMs.jump.n+interfaceMs.jump.fallbacks)
     assert.ok(interfaceMs.jump.history?.n>=1,'expected a successful paged jump')
+    if(extra){
+      assert.ok(interfaceMs.jump.history.loading?.n>=1)
+      assert.ok(interfaceMs.jump.history.other.median>=0)
+    }
     for(const k of ['qa','plan','jump']){
-      assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:4),k)
+      assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:extra?11:4),k)
       assert.ok(interfaceMs[k].median>=0&&interfaceMs[k].p95>=interfaceMs[k].median,k)
     }
   }

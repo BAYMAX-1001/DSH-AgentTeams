@@ -481,6 +481,13 @@ function writeTarget(ctx,link,exec){
 const safeDuringHold=new Set(['read','read_image','glob','grep','group_history','group_status',
   'group_read_attachment','group_progress','group_knowledge','group_project','group_permissions'])
 
+// A restricted repair can use local file tools under the existing DSH
+// permission checks. An opaque shell, host tool or remote action cannot be
+// verified as local and must not be used to publish on its behalf.
+function publicationDenial(rules,exec){
+  if(rules.some(rule=>rule.noPublish)&&(exec.host||exec.parent?.host||!localFiles.has(exec.name)))
+    return '仅授权本地修复，禁止发布、对外操作或执行无法核实的命令。'
+}
 // Each tool call crosses this guard, including a worker that was already
 // running when the user froze writes. This never grants new permissions.
 export function workToolDenial(control,link,exec){
@@ -491,7 +498,9 @@ export function workToolDenial(control,link,exec){
     const sid=session?.header?.parentSession
     if(sid&&instructions){
       const rules=instructions.forRun(sid,link.run)
-      if(!instructions.allowed(rules,link.agent)||rules.some(rule=>rule.scope==='read'))
+      const restricted=publicationDenial(rules,exec)
+      if(restricted)return restricted
+      if(!instructions.allowed(rules,link.agent)||rules.some(rule=>rule.readOnly||rule.scope==='read'))
         return '用户已限制执行成员或指定只读排查，不能写入、运行命令、转派或对外操作。'
     }
     if(sid&&(control.work.restricted(sid,link.run)||control.isPaused(sid,link.run)||control.isStopped(sid,link.run)))
@@ -509,8 +518,10 @@ export function workToolDenial(control,link,exec){
     // A leader must not perform a restricted member's work via a direct tool.
     if(instructions&&!['group_plan','group_review','group_mention','group_self_check','group_send','group_intent'].includes(exec.name)){
       const rules=instructions.list(session.id,key)
+      const restricted=publicationDenial(rules,exec)
+      if(restricted)return restricted
       if(rules.some(rule=>rule.scope!=='solo'&&(rule.scope!=='approval'&&!rule.members.some(a=>a.id===link.agent)||
-        rule.scope==='read'||rule.approval&&held?.mode!=='release')))
+        rule.readOnly||rule.scope==='read'||rule.approval&&held?.mode!=='release')))
         return '用户已限定执行成员或要求先批准修改，本轮只能查阅资料并按限制协调分工。'
     }
   }

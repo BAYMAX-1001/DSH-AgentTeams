@@ -3,7 +3,7 @@
 function RunAlert80({sid,data,p}){
   const [check,setCheck]=useState(null),[busy,lock]=useState(false),[error,report]=useState('')
   const m=p.execution?.monitor,r=p.receipt
-  if(!m||p.execution.task===null||r?.nextRun||p.execution?.leaderReview?.nextRun||['replaced','stopped'].includes(r?.state)||
+  if(!m||p.workStatus?.run===p.run&&p.workStatus?.leaderAction==='retry'||p.execution.task===null||r?.nextRun||p.execution?.leaderReview?.nextRun||['replaced','stopped'].includes(r?.state)||
     !['warning','danger'].includes(m.level)||m.level==='warning'&&p.status==='approval')return null
   const match=check&&check.version===r?.version&&check.run===p.run
   const verify=async()=>{

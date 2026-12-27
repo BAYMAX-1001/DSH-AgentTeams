@@ -145,6 +145,7 @@ export class GroupWork{
     const message=(hold?label(hold.mode,hold.scope,hold):'')+(calls.length?'，仍有 '+calls.length+' 项在途调用':'')+
       (inFlight?'，其中 '+inFlight+' 项在途写入需核对结果':hold?.issued?issuedWarning:'')
     return {anchor,mode:hold?.mode||'release',count:running.length,workflow:!!workflow,
+      ...hold?.mode==='hold'&&hold.confirmation&&{confirmation:true},
       revision:hold?.revision||0,scope:hold?.scope||'all',message,inFlight,activeCalls:calls.length,
       runs:running.map(r=>r.run),allRuns:rows.map(r=>r.run),released,
       version:fingerprint([session,anchor,hold,rows,workflow])}
@@ -271,7 +272,7 @@ export class GroupWork{
     }catch{
       const route=this.room.workspace.route(sid)
       const error={source:cmd.source,anchor:p?.choices?.length===1?p.choices[0].anchor:null,
-        binding:route?.bindingId,team:route?.team,failed:true,message:p?.needsRepair?'修复已撤销，请明确发送“恢复修复”或在面板确认。':failure}
+        binding:route?.bindingId,team:route?.team,failed:true,message:p?.needsApproval?'修复仍需你批准，请明确发送“同意修复”或在面板批准。':p?.needsRepair?'修复已撤销，请明确发送“恢复修复”或在面板确认。':failure}
       if(!p?.needsRepair&&p?.seq!=null&&p.binding===error.binding&&p.team===error.team)error.version=fingerprint(p)
       this.errors.set(sid,{...error,notice:error,request:p})
       return error
@@ -312,7 +313,7 @@ export class GroupWork{
     let released=[]
     const mode=op==='wake'?'hold':op
     if(op==='wake'){
-      need(info.mode==='hold'&&info.runs.includes(p.run)&&!info.released.includes(p.run),changed)
+      need(!previous?.confirmation&&info.mode==='hold'&&info.runs.includes(p.run)&&!info.released.includes(p.run),changed)
       p.scope=info.scope
       if(info.scope==='step')Object.assign(target,{step:previous.step,stepIds:previous.stepIds})
       released=[...info.released,p.run]
@@ -320,7 +321,9 @@ export class GroupWork{
       need(info.mode!=='release'&&!info.inFlight,changed)
       if(chat){
         need(info.mode==='hold'&&p.seq>(previous?.seq??-1),changed)
-        if(previous?.withdrawn&&!target.repair){
+        if(target.noPublish)room.group.instructions.forbidPublication(sid,binding,team,source,key)
+        if((previous?.withdrawn||previous?.confirmation)&&!target.repair){
+          p.needsApproval=!!previous?.confirmation
           p.needsRepair=true
           need(false,changed)
         }

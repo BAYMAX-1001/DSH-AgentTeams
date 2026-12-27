@@ -1,3 +1,4 @@
+import {inquiryAnswered} from './summary-measures.js'
 import {documentCandidate,documentCheck,isDocument,requestedEndpoints,countEndpoints} from './delivery-check.js'
 
 // Guard obvious sensitive instructions before sharing anything with a new
@@ -36,6 +37,19 @@ function actions(text){
     .replace(/(?:自动化|单元|集成|端到端|性能|回归)?测试(?=的?(?:原理|方法|优缺点|优劣|优势|劣势|区别|方案|指南|流程|概念|框架|作用|意义|策略|工具|用例设计))|(?:登录|验证|运行|配置|实现|开发|部署|上线|修改|修复)(?=的?(?:原理|方式|机制|过程|流程|思路|建议|方案|指南|方法|失败|问题|异常|报错|历史|原因|风险|步骤|优缺点|优劣|区别))|(?:账号|身份|双重|双因素)验证/gu,'')
 }
 const risky=t=>manual.test(t)||sensitive.test(t)||restricted.test(t)||privateValue.test(t)
+// Used by completion only, never by routing, delegation or authorisation.
+// Require one reporting request and reject imperatives in its object.
+function resultInquiry(text){
+  const s=text.trim().replace(/^(?:麻烦|请)?(?:帮我)?(?:只需|仅需|只)?/u,'').replace(/[。！？?]$/u,'')
+  const match=/^(说明|查询|汇报|汇总|列出|描述|查看|统计)(?:一下)?([\p{L}\p{N}._ -]{0,48}?)(测试|回归|单测|验证|修复)?的?(耗时|用时|结果|情况|进度|问题)$/u.exec(s)
+  if(!match)return
+  const [,verb,object,target,what]=match
+  if(change.test(object)||check.test(object)||other.test(object)||/执行|跑|实测|必测|先|并|再|同时|然后|接着|生成|创建|完成|进行|确保|要求|实际|开始|必须|马上|立刻|给我|导出到|提供|上传|操作|触发|请|去|重试/u.test(object))return
+  if(!target)return verb==='统计'&&what==='问题'&&/导出|导入/u.test(object)?'statistics':undefined
+  if(what==='问题')return
+  if(what==='耗时'||what==='用时')return 'elapsed'
+  return target==='修复'?'repair':'tests'
+}
 function classify(text){
   const action=actions(text),doc=document.test(text)||caseDocument.test(text)||
     /(?:交付|补交|创建|编写).{0,40}(?:清单|文档|手册|文件|报告|\.md\b)/iu.test(text)||
@@ -63,7 +77,19 @@ export function loginExplanation(request,text){
 export const documentFiles=(m,includeEmpty=false)=>m&&!m.deleted&&!m.edited?
   m.media?.filter(f=>Number.isSafeInteger(m.fileVersions?.[f.index])&&m.fileVersions[f.index]>0&&
     (includeEmpty?documentCandidate(f):isDocument(f)))||[]:[]
-const incomplete=m=>!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text)||unresolved.test(m.text.trim())
+function incomplete(m,inquiry){
+  if(!m?.text?.trim()||m.edited||m.deleted||privateValue.test(m.text))return true
+  let text=m.text.trim()
+  if(inquiry==='tests'||inquiry==='repair'){
+    if(/环境未就绪|环境不可用|无法|待批准|待授权|尚需|仍需|请批准|缺少|必须|证据不足|待补充/u.test(text))return true
+    // Excuse just the reported outcome. Pending authorisations, blockers
+    // or a request for clarification elsewhere in the text remain active.
+    text=inquiry==='tests'?text.replace(/(?:测试|验证|回归)(?:未通过|失败)|(?:尚?未)(?:执行|运行|通过|验证|回归|测试)/gu,''):
+      text.replace(/尚未(?:开始|启动|完成)?修复/gu,'')
+  }
+  if(inquiry==='diagnostic')text=text.replace(/尚未复现/gu,'未复现')
+  return unresolved.test(text)
+}
 const waiting=m=>m.intent?.requiresConfirmation||['confirm','held','cancelled','expired'].includes(m.intent?.state)||
   m.scheduler?.state==='blocked'||m.followup?.blockedReason||m.followup?.restorable||m.followup?.canCancelRegression
 const evidence=/验收\s*[1-9]\d?\s*[:：]\s*通过\s*[|｜]\s*.{5}|(?:日志|样本|复现|对比|比对|实测|代码|依据|返回|接口).{0,36}\d|[\w.-]+\.[a-z]{1,8}:\d+/iu
@@ -74,7 +100,10 @@ const reasons={
 }
 
 export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map(),originals,verifyPeer){
-  const kind=classify(prompt.text)
+  const category=classify(prompt.text)
+  const inquiry=resultInquiry(prompt.text)||(['answer','research'].includes(category)&&
+    /原因|为何|为什么/u.test(prompt.text)&&/未复现|没有复现/u.test(answer?.text)?'diagnostic':undefined)
+  const kind=inquiry&&inquiry!=='diagnostic'?'answer':category
   let documents
   const hold=reason=>({kind,automatic:false,reason,...documents&&{documents}})
   const requests=[prompt,...additions.filter(m=>m!==prompt)]
@@ -98,11 +127,11 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
   const dev=kind==='development',doc=kind==='document',edits=dev&&change.test(actions(prompt.text))
   const file=doc&&(documents||requests.some(m=>fileRequested.test(m.text)))
   if(requests.some(m=>other.test(actions(m.text))&&!(file&&!other.test(actions(m.text).replace(/写文件|写入|保存到/gu,'')))||
-    !dev&&(m.intent?.explicitRepair||classify(m.text)==='development')))
+    !dev&&(m.intent?.explicitRepair||m!==prompt&&classify(m.text)==='development')))
     return hold('请核对实际操作范围和授权。')
   const outputRisk=m=>privateValue.test(m.text)||sensitive.test(m.text)&&!loginExplanation(prompt.text,m.text)||
     !dev&&claimedAction.test(m.text)
-  if(incomplete(answer)||answer.formerLeader||outputRisk(answer))return hold('汇总中仍有疑问、受限内容或缺少明确结论。')
+  if(incomplete(answer,inquiry)||answer.formerLeader||outputRisk(answer))return hold('汇总中仍有疑问、受限内容或缺少明确结论。')
   let tested=false,changed=false,peer=false
   for(const p of live){
     const x=p.execution,review=x?.leaderReview,record=byRun.get(p.run)
@@ -111,9 +140,9 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
       review&&review.action!=='accept'||p.quality&&p.quality.status!=='passed'||p.summaryGap||
       p.progress?.at(-1)?.blocker||p.receipt?.supplements?.some(s=>!['done','delivered'].includes(s.status)||risky(actions(s.text))))
       return hold('分工已变化或仍有阻塞项。')
-    if(risky(actions(task.text))||!dev&&classify(task.text)==='development'||
+    if(risky(actions(task.text))||!dev&&classify(task.text)==='development'&&!(inquiry&&resultInquiry(task.text)===inquiry)||
       other.test(actions(task.text))&&!(doc&&fileRequested.test(task.text))||
-      incomplete(reply)||outputRisk(reply)||review&&unresolved.test(review.reason||''))
+      incomplete(reply,inquiry)||outputRisk(reply)||review&&unresolved.test(review.reason||''))
       return hold('请核对分工范围、成员回复和负责人判断。')
     if(ops?.unknown||(p.receipt?.toolCount||0)>(ops?.total||0)||ops?.documents&&!doc||
       !edits&&ops?.written!=null||!dev&&ops?.tested!=null)
@@ -137,6 +166,10 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
         tested=true
       }
     }
+  }
+  if(inquiry){
+    const reports=live.map(p=>({status:'done',source:byRun.get(p.run).reply.key||p.run,run:p.run,result:byRun.get(p.run).reply.text}))
+    if(!inquiryAnswered(inquiry,reports,prompt.text,answer.text))return hold('缺少与汇总对应的本次结果依据。')
   }
   if(file&&!outputs.length)return hold('要求交付文件，尚未收到可核对的文档附件。')
   if(dev&&(!tested||edits&&!changed))return hold('缺少实际改动或验证证据。')

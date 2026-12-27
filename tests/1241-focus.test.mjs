@@ -127,7 +127,7 @@ test('the same message can register a change and hold writes but cannot advance'
   assert.deepEqual(w.focus.changes.map(c=>c.note),['用户明确变更（原话）订单号换为流水号'])
   await assert.rejects(move('advanceStep',{target:'C'}))
   await f.restart()
-  await post('release','继续')
+  await post('release','继续修复')
   const released=await read()
   assert.equal(released.held,'')
   assert.equal(released.focus.accepted,false)

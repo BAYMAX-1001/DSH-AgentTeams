@@ -381,7 +381,7 @@ export class GroupChat{
     catch{this.ctx.logger?.warn?.('未记录本次分工建议')}
     return [style,routeHint?.hint,taskPrompt(task),!task?.runs?.size&&this.workflow.focus.hint(session.id,text,key),notes].filter(Boolean).join('\n')
   }
-  async workerPrompt(task,a){
+  async workerPrompt(task,a,onRequirements){
     const job=this.db.get("SELECT kind,session,request FROM team_session_runs WHERE run=? AND thread=? AND kind IN ('group','mention')",task.run,task.id)
     if(!job||job.session!==task.parentSession||this.room.workspace.route(job.session)?.kind!=='team')return ''
     if(job.request.startsWith('["self-check",')){
@@ -398,7 +398,7 @@ export class GroupChat{
     if(job.request.startsWith('["remaining-only",'))return remainingPrompt(this.control,task,job.request)
     const r=this.current(job.session),active=this.db.snapshot(r.team).agents.find(m=>m.id===a.id)
     const canRead=!veto(a,'group_history',{})&&!veto(active,'group_history',{})
-    const plan=this.plan.prompt(task.run,canRead)
+    const plan=this.plan.prompt(task.run,canRead,onRequirements)
     const review=this.review.prompt(task,a)
     if(job.request.startsWith('["leader-review",')||job.request.startsWith('["user-repair",'))return [
       review,canRead&&'用 group_history 按 source 读取原文，group_read_attachment 只读相关附件。',

@@ -196,6 +196,7 @@ export class GroupMonitor{
       tools.get(t.run).push({name:publicToolName(t.name),state:interrupted?'interrupted':t.state,
         elapsedMs:interrupted?null:Math.max(0,(t.ended??Date.now())-t.started)})
     }
+    let snapshot
     const message=new Map(data.group.map(m=>[m.key,m]))
     const input=new Map(data.group.filter(m=>m.kind==='user').map(m=>[m.run,m]))
     for(const p of data.projects){
@@ -235,7 +236,18 @@ export class GroupMonitor{
       if(activity&&phase&&phase.workflow===p.workflow&&phase.node===p.node){
         activity.stage='计划第 '+phase.position+' / '+phase.total+' 步'+(phase.title?' · '+phase.title:'')
       }
-      p.workStatus=workSummary(p,message,projects)
+      // Only a currently available review action can move a failure out
+      // of the user's inbox. Recompute from the same receipt as group_review.
+      const request=message.get(p.anchor)
+      if(p.status==='blocked'&&['pending','sent'].includes(p.dispatchState)&&r.actions.includes('retry')&&
+        !r.toolCount&&!r.paused&&task&&!request?.edited&&!request?.deleted&&request?.text){
+        const row=this.group.control.row(data.sessionId,p.run),spec=this.group.review.spec(p.run)
+        if(row&&spec){
+          snapshot??=this.db.snapshot(data.team)
+          if(this.group.review.options(row,p,snapshot,spec,request.text).includes('retry'))p.execution.leaderCanRetry=true
+        }
+      }
+      p.workStatus=workSummary(p,message,projects,!title?.edited&&!source?.edited&&!request?.edited)
       // The compaction capability, version and branch ID are owner-only.
       p.compact=this.capability(p)
     }

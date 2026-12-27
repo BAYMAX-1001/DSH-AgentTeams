@@ -47,9 +47,32 @@ function namedConclusion(s,verbs){
     return {type:'cause',topic:target,direction:negative?-1:1}
 }
 
-export function findings(clause){
+// A tentative diagnosis can be quoted, but does not prove a root cause.
+// Preserve these observations separately from firm opinions or votes.
+export const tentative=/怀疑|疑似|推测|猜测|可能(?:是|为|由|与|因|导致)|初步(?:认为|判断|推断)|尚未证实|未获证实/u
+const notReproduced=/(?:未能?|没(?:有)?|无法|不能)(?:稳定|成功|再次)?复现/u
+const status=(topic,direction,metric)=>({kind:'finding',type:'status',topic,direction,metric,unit:''})
+export function observations(clause){
   const s=clause.replace(/\s+/gu,'')
-  if(uncertain.test(s))return []
+  if(/例如|示例|假设|假如|建议|是否|如果|不代表|不要|无需|计划|预计|将要|待确认|[?]/u.test(s))return []
+  const out=[]
+  if(notReproduced.test(s))out.push(status('复现',-1,'未复现'))
+  else if(/(?:已(?:经)?|成功|稳定)复现(?!用例|脚本|步骤)/u.test(s))out.push(status('复现',1,'已复现'))
+  if(/(?:尚?未|没(?:有)?|还没)(?:启动|开始|完成|进行|做)?修复|(?:代码|源码)(?:还|尚)?(?:没(?:有)?|未)(?:改动|修改|变更)|(?:修复|改动)(?:尚|还)?(?:没有|没|未)(?:启动|开始|完成)/u.test(s))
+    out.push(status('修复',-1,'修复未完成'))
+  else if(/(?:已经?|完成|成功)(?:完成)?修复(?!方案|计划|用例|步骤)|(?:代码|源码)(?:已经?|完成)(?:修改|改动|变更)|修复(?:已)?完成/u.test(s))
+    out.push(status('修复',1,'已修复'))
+  if(/(?:还没(?:有)?|没(?:有)?|未)(?:正式)?(?:上线|发布|部署)/u.test(s))
+    out.push(status('上线',-1,'未上线'))
+  else if(/(?:已(?:经)?|成功)(?:在|到)?(?:生产环境|线上)?(?:正式)?(?:上线|发布|部署)/u.test(s))
+    out.push(status('上线',1,'已上线'))
+  return out
+}
+
+export function findings(clause,pending=false){
+  const s=clause.replace(/\s+/gu,'')
+  const tentativeCause=(pending&&!/已经?|排除|并非|不是|不存在/u.test(s)||tentative.test(s))&&!/假设|假如|例如|示例|如果|是否|建议|不能排除|不排除|不能说|不代表/u.test(s)
+  if(!tentativeCause&&uncertain.test(s))return []
   const matches=topics.flatMap(([topic,re])=>{
     const m=re.exec(s)
     return m?[{topic,start:m.index,end:m.index+m[0].length}]:[]
@@ -58,14 +81,16 @@ export function findings(clause){
   // apply a negation, action, or exclusion to every noun in the sentence.
   if(matches.length>1)return []
   const verbs=[...s.matchAll(actions)]
-  const named=namedConclusion(s,verbs)
+  const object=tentativeCause?s.split(tentative).at(-1).replace(/^(?:是|为|由)/u,''):s
+  const named=namedConclusion(tentativeCause?'根因是'+object:s,verbs)
   const match=matches[0]||named
   if(!match)return []
   const {topic,start,end}=match
   const left=s.slice(0,start),right=s.slice(end)
   const result=[]
   const add=(type,direction,metric)=>result.push({kind:'finding',type,topic,direction,metric,unit:''})
-  if(match.type==='cause')add('cause',named.direction,(named.direction<0?'已排除':'根因是')+topic)
+  if(tentativeCause)add('cause',0,'尚未证实'+topic)
+  else if(match.type==='cause')add('cause',named.direction,(named.direction<0?'已排除':'根因是')+topic)
   else if(verbs.length||recommendation.test(s)){
     if(verbs.length===1){
       const [,neg,verb]=verbs[0]
@@ -95,13 +120,19 @@ export function findingMismatch(facts,claims,body,sameRange,trace){
     sameRange(f,a)&&a.direction===f.direction)
   for(const m of assertions){
     const related=reports.filter(f=>f.type===m.type&&sameRange(f,m))
-    const group=related.filter(f=>f.topic===m.topic)
+    const sameTopic=related.filter(f=>f.topic===m.topic)
+    if(m.direction===0){
+      for(const f of sameTopic)trace.sources.add(f.source)
+      continue
+    }
+    const established=sameTopic.filter(f=>f.direction!==0)
+    const group=established.length&&!consensus?established:sameTopic
     const different=group.filter(f=>f.direction!==m.direction)
     const supports=group.filter(f=>f.direction===m.direction)
     const cite=rows=>rows.forEach(f=>trace.sources.add(f.source))
     cite(supports)
     if(new Set(group.map(f=>f.direction)).size>1&&(consensus||!group.every(cited)))
-      return disagreement(group,m.topic+(m.type==='cause'?'原因':'建议'))
+      return disagreement(group,m.topic+({cause:'原因',advice:'建议',status:'状态'})[m.type])
     if(m.type==='cause'&&m.direction===1&&consensus){
       const diagnoses=related.filter(f=>f.direction===1)
       if(new Set(diagnoses.map(f=>f.topic)).size>1&&new Set(diagnoses.map(f=>f.source)).size>1)
@@ -113,12 +144,16 @@ export function findingMismatch(facts,claims,body,sameRange,trace){
       continue
     }
     if(m.type==='cause'&&m.direction===1&&!group.length&&/(?:根因|原因|主因)(?:是|为|在|:|：)|(?:导致|造成)的/u.test(body)){
-      const other=related.filter(f=>f.direction===1)
+      const other=related.filter(f=>f.direction===1||f.direction===0)
       if(other.length&&!assertions.some(a=>a.direction===1&&other.some(f=>a.topic===f.topic&&sameRange(a,f)))){
         if(new Set(other.map(f=>f.topic)).size>1)return disagreement(other,'原因')
         const {source,metric,unit,kind}=other[0]
         return {source,metric,unit,kind}
       }
+    }
+    if(m.type==='cause'&&m.direction===1&&!supports.length){
+      const missing=reports.find(f=>f.topic==='复现'&&f.direction===-1&&sameRange(f,m))
+      if(missing)return {kind:missing.kind,source:missing.source,metric:missing.metric,unit:''}
     }
     if(!different.length||supports.length)continue
     const {source,metric,unit,kind}=different[0]

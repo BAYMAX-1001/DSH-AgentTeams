@@ -117,6 +117,8 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     }
     const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
     const hint=work?.goal?'目标 · '+roundExcerpt37(work.goal):counts.get(p.member)>1&&task?roundExcerpt37(task):''
+    const prior=working&&!structured?.steps?.length&&work?.previousAchievement
+    const previous=prior&&'上次成员汇报已完成 · '+prior.title+' · '+when(prior.at)
     const proof=work?.evidence
     const evidence=proof&&'最近依据 · '+proof.label+(proof.at?' · '+when(proof.at):'')
     const blocker=work?.blocker&&!(focusText&&structured?.blocker)&&'阻塞 · '+work.blocker
@@ -126,14 +128,15 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
     return h('div',{key:id,className:'at78-member'},
       h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-        'aria-expanded':open,'aria-label':[name,hint,achieved,focusText,progress||state,evidence,blocker,next,issue,
-          recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
+        'aria-expanded':open,'aria-label':[name,hint,achieved,previous,focusText,progress||state,evidence,blocker,next,issue,
+          recovery?.outcome?.label,recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
         onClick:toggle},
         face(actor||{name},23),h('strong',null,name),
         span('at78-label',hint&&span('at78-task',hint),
           live&&activity.stage&&span('at78-task',activity.stage),
           achieved&&h('span',{className:'at129-achieved',title:achieved},'成员汇报 · '+achieved,
             step.at>0&&h('time',null,' · '+when(step.at))),
+          previous&&span('at78-update',previous),
           focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},(achieved?'':'成员汇报 · ')+focusText),
           live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
           evidence&&span('at78-update',evidence),
@@ -141,7 +144,8 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
           issue&&span('at78-quiet','协作 · '+issue),
           next&&span('at119-next',next),
           recovery&&span('at119-resume',
-            span('','已完成 · '+recovery.completed),
+            recovery.outcome&&span('',recovery.outcome.label),
+            span('',(recovery.outcome?'已核对 · ':'已完成 · ')+recovery.completed),
             span('','待核对 · '+recovery.check),
             span('',(recovery.allowed?'可继续':'暂缓')+' · '+recovery.remaining)),
           (!work||open)&&receipts&&span('at107-receipts',span('','工具回执 · '+receipts),

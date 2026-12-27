@@ -142,7 +142,8 @@ export const mock=http.createServer(async(req,res)=>{
       dispatch41.waiting=false
     }else dispatch41.overlap=dispatch41.waiting
     reply41='RESULT41-'+task41[1]+(process.argv.includes('--points99')?' 支持分页，导出时需要等待。':'')
-    if(process.argv.includes('--measures117'))reply41+=process.argv.includes('--stores130')?' 导出只取第一页。一店漏了 42 笔，二店漏了 7 笔。':
+    if(process.argv.includes('--measures117'))reply41+=process.argv.includes('--table131')?
+      ' 导出只取第一页。\n| 门店 | 漏单数（笔） |\n| --- | --- |\n| 一店 | 42 |\n| 二店 | 7 |\n应遍历所有分页。':process.argv.includes('--stores130')?' 导出只取第一页。一店漏了 42 笔，二店漏了 7 笔。':
       process.argv.includes('--regional125')?' 导出只取第一页。华北漏了 42 笔，华南漏了 7 笔。':' 导出只取第一页，漏了 42 笔订单。'
   }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
   // Use the actual receipt rather than a synthetic run id. Validate that
@@ -190,6 +191,17 @@ export const mock=http.createServer(async(req,res)=>{
   }
   // Real leader/worker turns. The fixture can only review a run that
   // actually reached the leader through the durable dispatch queue.
+  if(process.argv.includes('--approval134')&&model==='coder'&&development134.followup){
+    reply41='ACK134 只继续排查。'
+    invoke62=null
+  }
+  if(process.argv.includes('--field134')&&model==='vision'){
+    const request=input.messages.filter(m=>m.role==='user').map(read).join('\n')
+    if(request.includes('开发 · 核对订单筛选')){
+      development134.received=request.includes('交易号')
+      reply41=development134.received?'开发已按新版字段执行。':'开发未收到新版字段。'
+    }else reply41='确认导出订单号。'
+  }
   if(process.argv.includes('--cycle87')||process.argv.includes('--cycle93')){
     const k=input.messages.findLastIndex(m=>m.role==='user'&&/再处理一下之前的筛选条件|排查订单导出数据缺失|检查原问题的复现条件|分析导出缺行|针对原排查问题执行修复|【团队任务回执】/.test(read(m)))
     if(k>=0){
@@ -340,7 +352,7 @@ export const mock=http.createServer(async(req,res)=>{
       '1. 先按日期筛选订单。','2. 对比列表总数和导出行数。','',
       '| 场景 | 预期 |','| --- | --- |','| 两页订单 | 导出 120 行 |','',
       '```sql','SELECT COUNT(*) FROM orders;','```','','任务编号 `WORK41-B`'
-    ].join('\n'):'WORK41-'+ask41[1]
+    ].join('\n'):'WORK41-'+ask41[1]+(process.argv.includes('--estimate110')?' 查询并说明订单导出规则':'')
     return call('group_mention',{tasks:[{member:'报告作者',task}]})
   }
   if(revisions99){
@@ -402,3 +414,5 @@ export const mock=http.createServer(async(req,res)=>{
   res.write('data: '+JSON.stringify({...base,choices:[],usage:{prompt_tokens:16,completion_tokens:6,total_tokens:22}})+'\n\n')
   res.end('data: [DONE]\n\n')
 }).listen(39183,'127.0.0.1',()=>console.log('Mock ready'))
+
+export const development134={received:false,followup:false}

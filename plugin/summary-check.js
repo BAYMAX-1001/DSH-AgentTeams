@@ -1,5 +1,6 @@
 import {measurementMismatch,measureVersions,noticeMeasures,receiptMeasures,supportsPoint} from './summary-measures.js'
-import {needsMeasure,numbered,ordinal,pointRef,pointTitles,prose,requirementPoints,singlePoint} from './summary-requirements.js'
+import {reportedLines} from './summary-tables.js'
+import {needsMeasure,numbered,ordinal,pointRef,pointTitles,requirementPoints,singlePoint} from './summary-requirements.js'
 export {pointRef,pointTitles,requirementPoints}
 
 export function summaryPoints(payload,facts=receiptMeasures(payload.results,payload.request)){
@@ -50,7 +51,7 @@ function claim(ref,line){
 function answers(refs,text,unlisted){
   const groups=refs.map(()=>[])
   let current
-  for(const {line} of prose(text)){
+  for(const line of reportedLines(text)){
     const inline=unlisted?[]:numbered(line)
     if(inline.length){
       for(const {n,body} of inline){

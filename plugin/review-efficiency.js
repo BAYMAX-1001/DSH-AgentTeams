@@ -88,6 +88,57 @@ function frequency(rows,key){
   const samples=rows.filter(r=>count(r[key]))
   return {n:samples.length,count:samples.filter(r=>r[key]>0).length,total:samples.length?sum(samples,key):null}
 }
+// This projection receives the same allowlisted rows as the anonymous
+// export. Do not retain message labels or introduce a second sample table.
+const minimum=3
+function pathOf(r){
+  if(r.kind==='leader'&&r.actual==='answer'||r.kind==='plan'&&r.actual==='plan')return r.kind
+  if(!['dispatch','mention'].includes(r.kind))return 'unknown'
+  if(r.mode==='parallel')return r.kind+'/parallel'
+  return ['single','collaborate'].includes(r.actual)?r.kind+'/'+r.actual:'unknown'
+}
+function baselinePath(items,unassigned){
+  const done=items.filter(r=>r.state==='done')
+  const resolved=items.filter(r=>['done','attention','summaryFailed'].includes(r.state))
+  const passed=done.filter(qualifiedDelivery)
+  const metered=passed.filter(r=>count(r.tokens)&&!r.partial)
+  const priced=metered.filter(r=>Number.isFinite(r.fee)&&r.fee>=0)
+  const mean=(rows,key)=>!unassigned&&rows.length&&rows.length===passed.length?sum(rows,key)/rows.length:null
+  return {path:pathOf(items[0]),total:items.length,resolved:resolved.length,done:done.length,
+    elapsed:latency(done,'elapsedMs'),first:latency(done,'firstResultMs'),summary:latency(done,'summaryMs'),
+    actions:frequency(resolved,'actions'),corrections:frequency(resolved,'userCorrections'),
+    repeats:frequency(resolved,'repeatDispatches'),rewrites:frequency(resolved,'summaryCorrections'),
+    reworked:resolved.filter(r=>r.reworked).length,
+    passed:passed.length,metered:metered.length,priced:priced.length,
+    estimated:priced.filter(r=>r.estimated).length,
+    missingPrice:metered.filter(r=>r.unpriced&&r.fee==null).length,
+    meanTokens:mean(metered,'tokens'),meanFee:mean(priced,'fee'),highest:[]}
+}
+function baseline(tracked,unassigned){
+  const buckets=Map.groupBy(tracked,r=>[r.release,r.category,r.size].join('/'))
+  const groups=Array.from(buckets.values(),rows=>{
+    const {release,category,size}=rows[0]
+    const paths=Array.from(Map.groupBy(rows,pathOf).values(),items=>baselinePath(items,unassigned))
+    // Compare observations, never inferred savings. Each measure has its
+    // own coverage gate. Ignore current-rate estimates for price ranking.
+    const known=category==='other'||size==='unknown'?[]:paths.filter(p=>p.path!=='unknown')
+    function compare(key,value){
+      const complete=known.filter(p=>Number.isFinite(value(p)))
+      if(complete.length>=2){
+        const max=Math.max(...complete.map(value))
+        if(complete.some(p=>value(p)<max))for(const p of complete)if(value(p)===max)p.highest.push(key)
+      }
+      return complete.length
+    }
+    const elapsed=compare('elapsed',p=>p.done>=minimum&&p.elapsed.n===p.done?p.elapsed.median:null)
+    const tokens=compare('tokens',p=>p.passed>=minimum?p.meanTokens:null)
+    const fee=compare('fee',p=>p.passed>=minimum&&!p.estimated?p.meanFee:null)
+    return {release,category,size,total:rows.length,eligible:{elapsed,tokens,fee},paths}
+  })
+  groups.sort((a,b)=>Number(b.paths.some(p=>p.highest.length))-Number(a.paths.some(p=>p.highest.length))||b.total-a.total)
+  return {minimum,unassigned,groups}
+}
+
 export function reviewEfficiency(rows,unassigned){
   const tracked=rows.filter(r=>r.observed&&r.release)
   const byMode=Map.groupBy(tracked,r=>r.release+'/'+r.mode)
@@ -109,5 +160,5 @@ export function reviewEfficiency(rows,unassigned){
       meanCacheRead:meanCache('cacheRead'),meanCacheWrite:meanCache('cacheWrite'),
       priced:q.priced,estimated:q.estimated,meanPassedFee:q.meanFee,unpriced:q.unpriced}
   })
-  return {tracked:tracked.length,excluded:rows.length-tracked.length,groups}
+  return {tracked:tracked.length,excluded:rows.length-tracked.length,groups,baseline:baseline(tracked,unassigned)}
 }

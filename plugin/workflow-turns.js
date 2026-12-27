@@ -22,6 +22,9 @@ export class WorkflowTurns{
     // by reclassifying text against a later revision of the plan.
     if(!this.db.all('PRAGMA table_info(group_step_questions)').some(c=>c.name==='proposal'))
       this.db.db.exec('ALTER TABLE group_step_questions ADD COLUMN proposal TEXT')
+    if(!this.db.all('PRAGMA table_info(group_step_questions)').some(c=>c.name==='needsReview'))
+      this.db.db.exec('ALTER TABLE group_step_questions ADD COLUMN needsReview INTEGER NOT NULL DEFAULT 0')
+    this.db.db.exec('CREATE INDEX IF NOT EXISTS pending_step_questions ON group_step_questions(workflow,phase) WHERE needsReview=1')
     for(const table of ['group_step_questions','group_workflow_turns']){
       const names=new Set(this.db.all('PRAGMA table_info('+table+')').map(c=>c.name))
       if(!names.has('executionRound'))this.db.db.exec('ALTER TABLE '+table+' ADD COLUMN executionRound INTEGER')
@@ -31,14 +34,32 @@ export class WorkflowTurns{
   }
   // Pin the execution round when the user speaks. The wall clock may be
   // shared by several turns or move backwards while the plan is running.
-  observe(w,focus,source,kind,message,position){
+  observe(w,focus,source,kind,message,position,decision=false){
     const {session,binding,team,id}=w
     const at=[session,binding,team,source,id,focus.phase]
     const round=this.flow.revisions.rounds(w,this.flow.runs(id)).number({phase:focus.phase})
     const receipt=['proposal','change'].includes(kind)?this.flow.focus.proposal(w,focus.phase,message,focus.revision):null
     if(kind==='proposal'||kind==='discussion')
-      this.db.sql('INSERT INTO group_step_questions VALUES(?,?,?,?,?,?,?,?,?)',...at,receipt,round,position)
+      this.db.sql('INSERT INTO group_step_questions(session,binding,team,source,workflow,phase,proposal,executionRound,position,needsReview) '+
+        'VALUES(?,?,?,?,?,?,?,?,?,?)',...at,receipt,round,position,kind==='proposal'&&decision&&focus.accepted?1:0)
     else this.db.sql('INSERT INTO group_workflow_turns VALUES(?,?,?,?,?,?,?,?,?)',...at,round,position,receipt)
+  }
+  // Keep the acceptance digest stable for questions. Only a still-visible,
+  // unclaimed edit on this version can suspend the step's next transition.
+  actionable(w,source){
+    return !this.flow.focus.otherTask(w,source)&&!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',w.session,source)
+  }
+  pending(w,focus,group){
+    const rows=this.db.all(`SELECT q.source,q.proposal FROM group_step_questions q
+      LEFT JOIN group_workflow_turns l USING(session,binding,team,source)
+      WHERE q.workflow=? AND q.phase=? AND q.needsReview=1 AND q.session=? AND q.binding=? AND q.team=? AND l.source IS NULL`,
+      w.id,focus.phase,w.session,w.binding,w.team)
+    if(!rows.length)return []
+    const messages=new Map(group.filter(m=>human(m)&&!m.edited).map(m=>[m.key,m]))
+    return rows.flatMap(({source,proposal})=>{
+      const m=messages.get(source)
+      return m&&this.flow.focus.proposal(w,focus.phase,m,focus.revision)===proposal&&this.actionable(w,source)?[m]:[]
+    })
   }
   resolve(sid,binding,team,plans,messages){
     const rows=this.db.all('SELECT * FROM group_workflow_turns WHERE session=? AND binding=? AND team=?',sid,binding,team)
@@ -59,7 +80,8 @@ export class WorkflowTurns{
         this.flow.focus.proposal(w,id,m,focus.revision)===stored.proposal
       const {position,executionRound}=stored
       links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...position!=null&&{position,executionRound},
-        ...stored.discussion&&{discussion:true},...proposal&&{proposal:true}})
+        ...stored.discussion&&{discussion:true},...proposal&&{proposal:true},
+        ...proposal&&stored.needsReview&&this.actionable(stored,m.key)&&{decision:true}})
     }
     return links
   }

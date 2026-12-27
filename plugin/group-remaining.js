@@ -17,6 +17,30 @@ const isRead=name=>name==='read'||name==='read_image'
 const isWrite=name=>name==='write'||name==='edit'
 const histories=new WeakMap()
 
+// A command receipt alone cannot prove what changed outside the workspace.
+// A denied tool never started. Missing host/ledger entries may hide an
+// external effect and must not be replayed by an owner retry.
+export function operationOutcome(db,run,member,toolCount,called,review){
+  const events=db.all('SELECT e.agent,e.name,e.state,e.ended,l.event AS local FROM workspace_tool_events e '+
+    'LEFT JOIN workspace_local_file_actions l ON l.event=e.id WHERE e.run=? LIMIT 513',run)
+  const uncertain=events.length>512||toolCount>events.length||called&&!events.length||events.some(e=>
+    e.agent!==member||e.state!=='denied'&&!polling.has(e.name)&&!resumeReadOnly(e.name)&&
+      !(isWrite(e.name)&&e.state==='done'&&e.ended&&review?.writes&&!review.unknown))
+  if(uncertain){
+    // A handoff of a fenced local file transfers the existing writer claim.
+    // A shell, host operation or missing event must never inherit this path.
+    const scoped=events.length&&events.length<=512&&toolCount<=events.length&&
+      events.some(e=>isWrite(e.name))&&events.every(e=>e.agent===member&&
+        (e.state==='denied'||polling.has(e.name)||resumeReadOnly(e.name)||isWrite(e.name)&&e.local))&&
+      db.get("SELECT 1 FROM group_writer_claims WHERE run=? AND paths!='[]' AND localAnchor IS NULL "+
+        "AND NOT EXISTS(SELECT 1 FROM json_each(paths) WHERE value='.')",run)
+    if(scoped)return {state:'unknown',scopedLocal:true,label:'本地写入结果待核对，确认文件现状后可改派并沿用原写入范围。'}
+    return {state:'unknown',label:'操作结果不明，先核对原会话与外部结果，禁止重复执行。'}
+  }
+  if(events.length&&events.every(e=>e.state==='denied'))return {state:'notRun',label:'工具调用均被拒绝，未执行。'}
+  if(review?.allowed&&review.confirmed)return {state:'confirmed',label:'已确认完成的操作仅供复用，不重复执行。'}
+}
+
 // Eligibility is a preview, never a grant. Do not read user files or open
 // a historical DSH session during room refreshes. Only a confirmed request
 // can perform those checks, and it must repeat them at worker admission.
