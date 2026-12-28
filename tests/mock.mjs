@@ -287,10 +287,22 @@ export const mock=http.createServer(async(req,res)=>{
     const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('BATCH1441'))
     const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
     const received=recent.includes('【答复 #')
-    const question='1. 是否检查订单？ 2. 是否整理汇总？'
+    const count=process.argv.includes('--answers20')?20:process.argv.includes('--answers10')?10:process.argv.includes('--groups144')?5:0
+    const items=['检查订单范围？A. 本月 B. 上月','如何整理汇总？A. 按月 B. 按周','是否包含退款？A. 包含 B. 排除','导出格式？A. CSV B. Excel',
+      '导出到哪里？','是否保留原表？','金额单位？A. 元 B. 分','保留几位小数？','是否显示税额？','按地区分组吗？',
+      '是否排序？','需要饼图吗？','文件名？','是否去重？','保留空行吗？','是否汇总运费？','是否计算折扣？','目录名称？','要拆分文件吗？','需要明细吗？']
+    const question=count?items.slice(0,count).map((q,i)=>(i+1)+'. '+q).join(' '):
+      process.argv.includes('--advice144')?'1. 检查订单用哪种格式？A. PDF B. CSV。推荐 B，因为可直接导入表格。 2. 是否整理汇总？':'1. 是否检查订单？ 2. 是否整理汇总？'
     invoke62=asked||received?undefined:['group_intent',{kind:'unclear',goal:'核对订单和汇总',question,scope:[],acceptance:[],prohibitions:[],next:[]}]
     if(asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
     reply41=received?'BATCH1441-accepted':question
+  }
+  if(process.argv.includes('--advice144')&&recent.includes('PLANREC144')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PLANREC144'))
+    const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
+    invoke62=asked?undefined:['group_plan',{op:'draft',draftOnly:true,goal:'核对订单字段',
+      tasks:[{id:'A',member:'看图',task:'核对订单金额'}],recommendation:{action:'confirm',reason:'先查金额能缩小排查范围。'}}]
+    reply41='PLANREC144 草案请确认'
   }
   const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
   const summary=recent.includes('你是独立的需求审查智能体')?JSON.stringify({risks:[

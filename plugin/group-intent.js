@@ -13,7 +13,7 @@ const schema={
   op:{type:'string',enum:['record','get'],description:'默认 record 登记，仅查本轮记录用 get'},
   kind:{type:'string',enum:kinds},goal:{type:'string',maxLength:500},
   scope:list('限定范围'),acceptance:list('可核对的完成条件'),prohibitions:list('明确禁止或要求暂停的事项'),
-  next:list('用户明确要求的后续动作，按先后顺序'),question:{type:'string',maxLength:300,description:'意图不确定时需要向用户确认的问题'}
+  next:list('用户明确要求的后续动作，按先后顺序'),question:{type:'string',maxLength:300,description:'意图不确定时需要向用户确认的问题。明确的选项写成 A. 方案一 B. 方案二，有依据时在该题末尾加「推荐 B，因为具体理由。」每题只推荐一项。'}
 }
 const stale='仅能登记本轮主会话中尚未撤回或变更的用户原话。'
 const human=e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id

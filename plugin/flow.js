@@ -5,7 +5,7 @@ import {LiveWork} from './live.js'
 import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
-import {waitForDeclaration,wakeWriters} from './group-writers.js'
+import {waitForDeclaration,wakeWriters,checkWriterDelivery} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {fingerprint} from './workspace-knowledge.js'
@@ -500,6 +500,7 @@ export class Flow {
           deadline.check()
           timer.throwIfAborted()
           db.tx(()=>{
+            if(groupControl)checkWriterDelivery(db,run)
             if(groupControl)this.team.group.workflow.materials.finish(run)
             if(groupControl)this.team.group.baseline.validate(run)
             if(inspect||resume){

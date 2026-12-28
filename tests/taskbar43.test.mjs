@@ -15,7 +15,7 @@ const code=[
   part('const isWorkspace=info','const routeLabel='),
   part('const reselect=','const exact=(sid,data,token)'),
   part('function workRow(','// The choice lives'),
-  part('const priorities43b=','// A running DSH turn'),
+  part('const priorities43b=','function BusyTeamInput('),
   part('function elapsed(ms)','const tokensLabel='),
   part('const opts=(values','const box='),
   'TaskBar'

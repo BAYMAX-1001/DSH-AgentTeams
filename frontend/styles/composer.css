@@ -84,7 +84,6 @@
 }
 .at40-busy{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;padding:3px 6px;box-sizing:border-box}
 .at40-busy .at9-subtle{flex:1 1 210px;min-width:0}
-.at40-busy .at9-action{color:var(--at9-sea);background:var(--at9-pale);border-color:transparent;font-weight:550;padding:4px 10px}
 .at42-work{width:100%;min-width:0;padding:5px 6px 7px;box-sizing:border-box}
 .at42-work .at9-row{flex-wrap:wrap;gap:5px}
 .at42-work .at9-row strong{max-width:40%;font-size:12px}

@@ -201,6 +201,54 @@ export async function checkPlanConversion({api,send,click,read,until,session}){
 
 }
 
+// Runs inside the isolated DSH browser. Measure the time between dispatch
+// and a verified DOM change plus synchronous layout, excluding frame wait.
+async function measureAnswers144(modal){
+  const list=modal.querySelector('.at143-body')
+  const samples={fold:[],reopen:[],input:[],scroll:[]}
+  const frame=()=>new Promise(ok=>requestAnimationFrame(ok))
+  const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set
+  const measure=async(kind,act,check)=>{
+    await frame()
+    const start=performance.now()
+    act()
+    await Promise.resolve()
+    if(!check())await frame()
+    if(!check())throw Error(kind+' did not take effect')
+    list.getBoundingClientRect()
+    samples[kind].push(performance.now()-start)
+  }
+  const rows=[...list.querySelectorAll('.at144-item')]
+  const first=rows[0],get=selector=>first.querySelector(selector)
+  for(let i=0;i<30;i++){
+    await measure('reopen',()=>get('.at144-summary').click(),()=>get('textarea'))
+    const area=get('textarea')
+    const text=i%2?'核对金额':'按原表核对金额'
+    await measure('input',()=>{
+      setter.call(area,text)
+      area.dispatchEvent(new Event('input',{bubbles:true}))
+    },()=>area.value===text)
+    await measure('fold',()=>get('.at144-done').click(),()=>get('.at144-preview')?.textContent.includes(text))
+    const end=i%2===0
+    await measure('scroll',()=>{list.scrollTop=end?list.scrollHeight:0},()=>end?list.scrollTop>0:list.scrollTop===0)
+  }
+  // Measure sustained scrolling separately, including frames between paints.
+  samples.scrollFrame=[]
+  let last=await frame()
+  for(let n=1;n<=90;n++){
+    list.scrollTop=(list.scrollHeight-list.clientHeight)*(1-Math.cos(n*Math.PI/15))/2
+    const now=await frame()
+    samples.scrollFrame.push(now-last)
+    last=now
+  }
+  list.scrollTop=0
+  return Object.fromEntries(Object.entries(samples).map(([kind,values])=>{
+    const sorted=values.sort((a,b)=>a-b)
+    const ms=n=>Math.round(n*100)/100
+    return [kind,{n:values.length,p95:ms(sorted[Math.ceil(.95*values.length)-1]),max:ms(sorted.at(-1))}]
+  }))
+}
+
 export async function checkProgress97({api,send,click,read,until,session,child,target,lead,button}){
   const pane="document.querySelector('.at10-space')"
   const pick=s=>pane+'.querySelector('+JSON.stringify(s)+')'
@@ -251,24 +299,163 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   if(process.argv.includes('--batch1441')){
     const modal="document.querySelector('.at-native-dock > .at143-approval')"
     const el=selector=>modal+'?.querySelector('+JSON.stringify(selector)+')'
+    const advice=process.argv.includes('--advice144'),grouped=process.argv.includes('--groups144')
+    const screenshot=async name=>{
+      if(!process.argv.includes('--screenshots'))return
+      await wait(200)
+      const clip=await read("(()=>{const b="+modal+".getBoundingClientRect();return {x:b.x-4,y:b.y-4,width:b.width+8,height:b.height+8,scale:1.5}})()")
+      await writeFile('.sandbox/choice-'+name+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+    }
     const messages=async()=> (await data()).group.filter(m=>m.mine&&m.text?.includes('【答复 #'))
     await api('sessionPost',{...scope,target:lead,text:'BATCH1441 核对订单并汇总',requestId:'batch1441'})
     await until(el('.at144-answer')+'?.clientWidth>0')
+    const checkAlignment=async()=>{
+      const aligned=await read(`Array.from(${modal}.querySelectorAll('.at144-item')).every(item=>{
+        const field=item.querySelector('.at143-input').getBoundingClientRect()
+        const options=Array.from(item.querySelectorAll('.at144-answer'),b=>b.getBoundingClientRect())
+        return options.length>0&&options.every(b=>Math.abs(b.width-options[0].width)<1&&b.top===options[0].top)&&
+          Math.abs(options[0].left-field.left)<1&&Math.abs(options.at(-1).right-field.right)<1&&
+          item.scrollWidth<=item.clientWidth+1
+      })`)
+      assert.ok(aligned,'The choices must be equal in width and line up with their own input')
+    }
+    await checkAlignment()
+    if(advice){
+      assert.equal(await read(el('.at144-recommended')+"?.closest('button').innerText.includes('CSV')"),true)
+      assert.equal(await read(el('.at144-option-reason')+'?.textContent'),'可直接导入表格。')
+      assert.equal(await read(el('[aria-pressed=true]')+'===null'),true)
+      await screenshot('recommended')
+      for(const width of [300,350]){
+        await read(modal+".style.maxWidth='"+width+"px'")
+        await checkAlignment()
+        await screenshot('width-'+width)
+      }
+      await read(modal+".style.removeProperty('max-width')")
+    }
+    const editor="document.querySelector('[data-composer-card] [contenteditable=true]')"
+    const extra="document.querySelector('.at-native-dock .at40-busy,.at40-focus,.at40-steer')"
+    assert.equal(await read(extra+'===null'),true)
+    await click(editor)
+    await send('Input.insertText',{text:'保留给 DSH 的普通消息'})
+    await until(editor+"?.innerText.includes('保留给 DSH 的普通消息')")
+    assert.equal(await read(extra+'===null'),true)
     assert.equal(await read(el('.at144-submit-all')+'?.disabled'),true)
-    await click(el('.at144-answer'))
+    const row=(i,selector)=>el('[data-answer-index="'+i+'"] '+selector)
+    const count=process.argv.includes('--answers20')?20:process.argv.includes('--answers10')?10:grouped?5:2
+    assert.equal(await read(modal+".querySelectorAll('.at144-item textarea').length"),count)
+    assert.ok(await read(el('.at144-pages')+'===null'))
+    assert.ok(await read(el('.at143-input .at144-submit-all')+'===null'))
+    assert.ok(await read(el('.at144-bottom .at144-submit-all')+'?.disabled'))
+    assert.ok(await read(row(1,'.at144-question')+"?.textContent.includes('整理汇总')"))
+    if(advice)assert.equal(await read(row(1,'.at144-recommended')+'===null'),true)
+    if(count>2){
+      await screenshot('start')
+      const footerTop=await read(el('.at144-footer')+'.getBoundingClientRect().top')
+      const body=el('.at143-body')
+      assert.ok(await read(body+'.scrollHeight>'+body+'.clientHeight'))
+      await read(body+'.scrollTo(0,100000)')
+      assert.equal(await read(el('.at144-footer')+'.getBoundingClientRect().top'),footerTop)
+      await screenshot('end')
+      await read(modal+".style.maxWidth='300px'")
+      await checkAlignment()
+      await screenshot('narrow')
+      await read(modal+".style.removeProperty('max-width')")
+      await click(el('.at144-locate'))
+      await until(row(0,'textarea')+'===document.activeElement')
+    }
+    await click(row(0,'.at144-answer'))
+    await until(row(0,'.at144-summary')+'?.clientHeight>0')
     assert.equal((await messages()).length,0)
-    await click(el('.at144-pages button:last-child'))
-    await until(el('.at144-question')+"?.textContent.includes('整理汇总')")
-    await click(el('.at144-answer'))
-    await until(el('.at144-submit-all')+'?.disabled===false')
+    assert.equal(await read(row(0,'textarea')+'===null'),true)
+    await click(row(0,'.at144-summary'))
+    await until(row(0,'textarea')+'===document.activeElement')
+    assert.equal(await read(row(0,'.at144-answer')+".getAttribute('aria-pressed')"),'true')
+    for(const [i,text] of ['核对金额','汇总按月'].entries()){
+      assert.equal(await read(row(i,'textarea')+'.placeholder'),'请输入第 '+(i+1)+' 题的回答')
+      await click(row(i,'textarea'))
+      await send('Input.insertText',{text})
+      await until(row(i,'textarea')+'.value==='+JSON.stringify(text))
+      if(!i){
+        assert.equal(await read(el('.at144-submit-all')+'?.disabled'),true)
+        for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+        await until(row(1,'textarea')+'===document.activeElement')
+        assert.equal((await messages()).length,0)
+      }
+    }
+    await click(row(1,'.at144-answer'))
+    await until(row(1,'.at144-summary')+'?.clientHeight>0')
+    assert.ok(await read(row(0,'.at144-preview')+".textContent.includes('核对金额')"))
+    assert.ok(await read(row(1,'.at144-preview')+".textContent.includes('汇总按月')"))
+    await click(row(1,'.at144-summary'))
+    await until(row(1,'textarea')+'===document.activeElement')
+    assert.equal(await read(row(1,'textarea')+'.value'),'汇总按月')
+    await read(`(()=>{
+      const d=new DataTransfer(),c=document.createElement('canvas')
+      c.width=c.height=4
+      const bytes=Uint8Array.from(atob(c.toDataURL().split(',')[1]),v=>v.charCodeAt(0))
+      d.items.add(new File([bytes],'b.png',{type:'image/png'}))
+      return ${row(1,'textarea')}.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))
+    })()`)
+    await until(row(1,'.at143-thumbs img')+'?.naturalWidth>0')
+    assert.equal(await read(row(0,'.at143-thumbs img')+'===null'),true)
+    await click(row(1,'.at143-remove'))
+    await until(row(1,'.at143-thumbs img')+'===null')
+    assert.equal((await messages()).length,0)
+    await click(row(1,'.at144-done'))
+    await until(row(1,'.at144-summary')+'?.clientHeight>0')
+    if(count>2){
+      await screenshot('partial')
+      const performance=await read('('+measureAnswers144.toString()+')('+modal+')')
+      console.log('Reply list',count,'questions · dispatch to layout ms',JSON.stringify(performance))
+      for(const result of Object.values(performance))assert.ok(result.p95<100,'Slow reply interaction')
+      // Leave question 5 blank and scroll all the way past it.
+      for(let i=2;i<count;i++)if(i!==4){
+        await click(row(i,'.at144-answer'))
+        await until(row(i,'.at144-summary')+'?.clientHeight>0')
+      }
+      await read(el('.at143-body')+'.scrollTo(0,100000)')
+      assert.ok(await read(el('.at144-submit-all')+'.disabled'))
+      await click(el('.at144-locate'))
+      await until(row(4,'textarea')+'===document.activeElement')
+      assert.ok(await read(row(4,'textarea')+'.getBoundingClientRect().bottom<='+el('.at144-footer')+'.getBoundingClientRect().top'))
+      await screenshot('missing')
+      await send('Input.insertText',{text:'存到项目目录'})
+      await until(el('.at144-submit-all')+'?.disabled===false')
+      await click(row(4,'.at144-done'))
+      await until(row(4,'.at144-summary')+'?.clientHeight>0')
+      assert.equal(await read(modal+".querySelectorAll('.at144-summary').length"),count)
+      assert.equal(await read(el('.at144-locate')+'===null'),true)
+      assert.equal((await messages()).length,0)
+    }
+    await screenshot('filled')
+    if(count===10){
+      // One click must still reach Send when leaving the last text editor.
+      await click(row(4,'.at144-summary'))
+      await until(row(4,'textarea')+'===document.activeElement')
+      assert.equal(await read(row(4,'textarea')+'.value'),'存到项目目录')
+    }
     await click(el('.at144-submit-all'))
     await until("document.body.innerText.includes('BATCH1441-accepted')")
     const sent=await messages()
     assert.equal(sent.length,1)
-    assert.match(sent[0].text,/检查订单[\s\S]*整理汇总/)
+    assert.equal(sent[0].text.match(/\n答：/g).length,count)
+    if(count>2)assert.match(sent[0].text,/导出到哪里？\s*答：存到项目目录/)
+    assert.match(sent[0].text,/检查订单[\s\S]*核对金额[\s\S]*整理汇总[\s\S]*汇总按月/)
     assert.equal((await data()).group.find(m=>m.intent?.goal==='核对订单和汇总')?.intent.state,'answered')
     await until('!'+modal+"&&!document.querySelector('.at143-reopen')")
-    console.log('One reply to both questions; original prompt resolved, no stale badge.')
+    assert.ok(await read(editor+".innerText.includes('保留给 DSH 的普通消息')"))
+    if(advice){
+      assert.match(sent[0].text,/我选择 A「PDF」/)
+      assert.doesNotMatch(sent[0].text,/推荐|导入表格/)
+      await api('sessionPost',{...scope,target:lead,text:'PLANREC144 先给我制定核对订单的计划，等我确认',requestId:'planrec144'})
+      await until(el('.at144-plan-options .at144-recommended')+'?.clientWidth>0')
+      assert.ok(await read(el('.at144-recommended')+"?.closest('button').innerText.includes('确认并启动')"))
+      assert.equal(await read(el('.at144-option-reason')+'?.textContent'),'先查金额能缩小排查范围。')
+      assert.ok(await read(el('.at144-recommended')+"?.closest('button').contains("+el('.at144-option-reason')+")"))
+      assert.ok(await read(modal+'.scrollWidth<='+modal+'.clientWidth+1'))
+      await screenshot('draft')
+    }
+    console.log('Native composer preserved without extra send controls. One reply to all questions; original prompt resolved, no stale badge.')
     return
   }
   const originalPolicy=(await data()).dispatchPolicy
@@ -637,6 +824,9 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   }
   const verify=async(only=false)=>{
     const accept=option('[data-step-accept]')
+    // The new stage can appear in the transcript before its decision dock
+    // mounts. Wait for either action and still reject premature acceptance.
+    await until(option('.at143-open-review')+'?.disabled===false||'+accept+'?.disabled===false')
     assert.equal(await read(accept+'===null'),true)
     await until(option('.at143-open-review')+'?.disabled===false')
     await click(option('.at143-open-review'))

@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto'
 import {bindingInfo} from './browser-locations.js'
 import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
+import {mergeBridge,mergeFile} from './group-merge-bridge.js'
 import {currentDeadline} from './deadline.js'
 
 export const writerWait='同一文件已有并行修改'
@@ -109,6 +110,9 @@ export function initWriters(db){
     CREATE TABLE IF NOT EXISTS group_writer_checks(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,run TEXT,root TEXT NOT NULL,aliases TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS group_writer_check_root ON group_writer_checks(root);
+    CREATE TABLE IF NOT EXISTS group_merge_conflicts(
+      run TEXT NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
+      path TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(run,path));
     CREATE TEMP TABLE IF NOT EXISTS group_main_writes(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL);`)
 }
@@ -126,8 +130,13 @@ export function writerWaiting(db,run){
 export function wakeWriters(db,owner){
   const current=states.get(db)
   if(!current)return
-  for(const [id,run] of current.active)if(owner===run&&!db.get("SELECT 1 FROM threads WHERE run=? AND status='running'",run))
-    current.active.delete(id)
+  if(owner&&!db.get("SELECT 1 FROM threads WHERE run=? AND status='running'",owner)){
+    current.forget?.(owner)
+    // A finished branch cannot keep a live lock. Unconfirmed writes still
+    // have a durable group_writer_checks marker until the team verifies them.
+    for(const [exec,p] of current.preparing)if(p.owner===owner)current.preparing.delete(exec)
+    for(const [id,run] of current.active)if(run===owner)current.active.delete(id)
+  }
   for(const w of current.waiters)if(!owner||owner===w.owner||owner===w.run)w.wake()
 }
 // Include synchronous group_mention calls. A parent cannot finish while its
@@ -175,8 +184,23 @@ async function waitUntilFree(room,run,signal,until,claim){
   }
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed}={}){
+function sharedPaths(root,left,right){
+  let match=false
+  for(const a of left)for(const b of right){
+    if(!overlap({writeScopes:[a]},{writeScopes:[b]}))continue
+    if(a!==b||!mergeFile(root,a))return false
+    match=true
+  }
+  return match
+}
+
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share}={}){
   const {db}=room
+  const {preparing,active}=state(db)
+  for(const [other,p] of preparing){
+    if(other===exec||key!==p.key)continue
+    if(overlap({writeScopes:keys},{writeScopes:p.keys}))throw new WriterBusy(p.owner,p.main?'负责人':p.sid===sid&&p.name||'其他成员')
+  }
   // A pre-upgrade job has no declaration. Reconstruct only live jobs
   // from their original inputs, never from an assistant reply or a note.
   for(const prior of db.all(`SELECT s.run,s.session,j.payload FROM team_session_runs s
@@ -185,7 +209,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
       AND NOT EXISTS(SELECT 1 FROM group_writer_claims c WHERE c.run=s.run)`,run||'')){
     reserveWriter(room,prior.session,prior.run,{legacy:true,text:JSON.parse(prior.payload).text||''})
   }
-  const rows=db.all(`SELECT c.run,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name,t.status FROM group_writer_claims c
+  const rows=db.all(`SELECT c.run,s.session,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name,t.status FROM group_writer_claims c
     JOIN team_session_runs s ON s.run=c.run JOIN threads t ON t.id=s.thread AND t.run=s.run
     LEFT JOIN group_steps g ON g.run=c.run
     LEFT JOIN profiles p ON p.id=s.member AND s.session=?
@@ -195,24 +219,29 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_replacements r WHERE r.previousRun=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_main_handoffs h WHERE h.run=t.run) ORDER BY c.generation`,sid,key)
+  const refreshed=new Map(),shared=new Map()
   for(const row of rows){
     if(row.run===replace||row.plan&&row.plan===plan&&row.stage!==stage)continue
     if(local&&row.localAnchor&&local!==row.localAnchor)continue
     // A link or its target may have appeared since the original claim.
     const held=JSON.parse(row.aliases)
-    if(root)held.push(...aliases(root,JSON.parse(row.paths)).keys)
+    if(root){
+      if(!refreshed.has(row.paths))refreshed.set(row.paths,aliases(root,JSON.parse(row.paths)).keys)
+      held.push(...refreshed.get(row.paths))
+    }
     if(!overlap({writeScopes:keys},{writeScopes:held}))continue
     need(row.status!=='interrupted',writerWait+'，原分工已中断。请先核对原会话和文件，未自动重发。')
+    // Overlapping declarations can run together within one live team.
+    // Directory-wide and ambiguous claims keep their exclusive semantics.
+    if(share&&row.session===sid&&row.status!=='recovering'){
+      if(!shared.has(row.paths))shared.set(row.paths,sharedPaths(root,paths,JSON.parse(row.paths)))
+      if(shared.get(row.paths))continue
+    }
     throw new WriterBusy(row.run,row.name||'其他成员')
   }
   for(const row of db.all('SELECT session,aliases FROM group_main_writes WHERE root=?',key)){
     if(main&&row.session===sid)continue
     if(overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}))throw new WriterBusy('main:'+row.session,'负责人')
-  }
-  const {preparing,active}=state(db)
-  for(const [other,p] of preparing){
-    if(other===exec||key!==p.key||p.owner===(main?'main:'+sid:run))continue
-    if(overlap({writeScopes:keys},{writeScopes:p.keys}))throw new WriterBusy(p.owner,p.main?'负责人':'其他成员')
   }
   for(const row of db.all('SELECT * FROM group_writer_checks WHERE root=?',key)){
     if(reviewed&&replace&&row.run===replace&&run!==replace)continue
@@ -252,7 +281,8 @@ export function reserveWriter(room,sid,run,write={}){
     // turn a newly observed write to an unrelated file into a conflict.
     const incoming=write.supplement&&inferred.paths.length?
       root?aliases(root,inferred.paths).keys:inferred.paths:keys
-    try{checkOwners(room,sid,root,key,incoming,{...write,run,local})}
+    const share=state(db).merge&&!write.legacy&&(!write.supplement||!!write.sharedTool)
+    try{checkOwners(room,sid,root,key,incoming,{...write,run,local,share,paths:write.observed?[write.observed]:paths})}
     catch(error){
       if(!write.queue||!(error instanceof WriterBusy))throw error
       waiting=true
@@ -283,7 +313,7 @@ export function waitForDeclaration(room,task,actor,signal){
     const root=writerRoot(room,sid)
     const keys=JSON.parse(c.aliases)
     if(root)keys.push(...aliases(root,JSON.parse(c.paths)).keys)
-    checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor})
+    checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor,paths:JSON.parse(c.paths),share:state(db).merge})
     need(db.sql('DELETE FROM group_writer_queue WHERE run=?',run).changes,invalid)
   }).catch(error=>{
     if(db.db.isOpen!==false)db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
@@ -294,7 +324,12 @@ export function waitForDeclaration(room,task,actor,signal){
 export function writerPrompt(db,run){
   const claim=db.get("SELECT paths FROM group_writer_claims WHERE run=?",run)
   if(claim)return (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
-    '修改前先读取最新文件并保留他人改动。本地 write/edit 冲突会自动等待，版本变化须重读后合并，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
+    '修改前用本地 read 读取最新文件，优先用 edit 精确修改自己的部分。团队内同一文件可并行分工，互不重叠的改动会尝试自动合并。冲突时保留文件，向负责人报告位置及双方意图，勿强行覆盖。版本不明须重读，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
+}
+
+export function checkWriterDelivery(db,run){
+  const pending=db.get('SELECT path,reason FROM group_merge_conflicts WHERE run=? ORDER BY path LIMIT 1',run)
+  if(pending)throw new Notice('文件合并待核对 · '+pending.path+'。'+pending.reason)
 }
 
 export function validateWriter(room,sid,run){
@@ -347,15 +382,19 @@ const mainTeam=link=>link.workspace?.kind==='team'&&link.scope==='ws-team'
 const localTool=(link,exec)=>!exec.host&&!exec.parent?.host&&(mainTeam(link)||link.project?.kind==='team')
 const writeTool=exec=>exec.name==='write'||exec.name==='edit'
 
-export function writerGuard(room,cwd){
+export function writerGuard(room,cwd,ctx,canRead){
   const {db}=room,{preparing,active}=state(db)
+  const bridge=mergeBridge(ctx,canRead)
+  state(db).merge=!!bridge
+  state(db).forget=bridge?.forget
   const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap()
   function describe(link,exec){
     const main=mainTeam(link),session=exec.agent.session
     const sid=main?session.id:session.header?.parentSession
     const file=exec.arguments?.file_path??exec.arguments?.path
     need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
-    const target=resolved(resolve(cwd(session)||link.root,file.replaceAll('\\','/')))
+    const original=resolve(cwd(session)||link.root,file.replaceAll('\\','/'))
+    const target=resolved(original)
     const local=inside(resolved(link.root),target)
     if(!main&&/^(?:deliverables|artifacts)\//i.test(local||''))return
     const root=writerRoot(room,sid),path=inside(root,target)
@@ -365,7 +404,7 @@ export function writerGuard(room,cwd){
     const keys=root?aliases(root,[observed]).keys:[observed]
     const peer=root&&resolve(root,observed)
     const stamp=[target,version(target),peer&&peer!==target?version(peer):''].join('\0')
-    return {session,sid,main,key,root,observed,keys,stamp,owner:main?'main:'+sid:link.run}
+    return {session,sid,main,name:link.who?.name,key,root,observed,keys,stamp,original,target,owner:main?'main:'+sid:link.run}
   }
   function remember(p){
     const versions=seen.get(p.session)||new Map()
@@ -380,7 +419,7 @@ export function writerGuard(room,cwd){
       remember(before)
       throw new Notice(changed)
     }
-    need(!previous||p.stamp===previous,changed)
+    need(!previous||p.stamp===previous||before?.merge&&before.stamp===p.stamp,changed)
   }
   function claim(p,link,exec,preview){
     if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec})
@@ -388,7 +427,7 @@ export function writerGuard(room,cwd){
       const row=currentWriter(room,link,p.session,p.sid)
       if(p.request)need(p.request===row.request,invalid)
       p.request=row.request
-      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview})
+      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,sharedTool:bridge?.eligible(p)})
     }
   }
   function release(session,key,confirmed){
@@ -402,8 +441,8 @@ export function writerGuard(room,cwd){
       if(confirmed)db.sql('DELETE FROM group_writer_checks WHERE id=?',p.token)
       if(p.main)db.sql('DELETE FROM group_main_writes WHERE id=?',p.mainToken)
     }
+    wakeWriters(db,p.owner)
     if(p.main||!p.token){
-      wakeWriters(db,p.owner)
       room.group?.workflow?.settle(null)
     }
   }
@@ -416,11 +455,38 @@ export function writerGuard(room,cwd){
       .filter(c=>!active.has(c.id)&&JSON.parse(c.aliases).some(x=>p.keys.some(y=>fold(x)===fold(y)))):[]
     reads.set(exec,{link,p,checks})
   }
+  function latest(p,exec){
+    const live=p.authorized()
+    need(live&&live.run===p.owner&&preparing.get(p.exec)===p&&p.token&&active.has(p.token),invalid)
+    const next=describe(live,exec)
+    verify(next,p)
+    need(currentWriter(room,live,p.session,p.sid).request===p.request,invalid)
+    return next
+  }
   return {
+    async execute(exec,next){
+      if(!bridge)return next()
+      const read=reads.get(exec)
+      if(read){
+        const result=await next()
+        try{await bridge.capture(read.p,exec,result,()=>describe(read.link,exec))}catch{}
+        return result
+      }
+      const p=bridge.child(exec)||preparing.get(exec)
+      if(!p?.merge){
+        if(!p?.guarded)return next()
+        latest(p,exec)
+        return bridge.original(p,exec,next)
+      }
+      latest(p,exec)
+      return bridge.apply(p,exec,next,()=>latest(p,exec))
+    },
     async prepare(link,exec,recheck){
       if(!localTool(link,exec)||!writeTool(exec))return
       try{
-        const p=describe(link,exec)
+        const inner=bridge?.child(exec)
+        if(inner){latest(inner,exec);return}
+        let p=describe(link,exec)
         if(!p)return
         const limit=Date.now()+1000*Math.min(link.who?.timeout||900,link.snap?.timeout||900)
         const until=()=>p.request?(currentDeadline(p.owner,p.request)?.deadline-1000||limit):limit
@@ -429,21 +495,38 @@ export function writerGuard(room,cwd){
           if(!first){
             link=recheck()
             need(link,invalid)
-          }else verify(p)
-          const resumed=!first
+            const now=describe(link,exec)
+            if(!bridge?.eligible(p)||!bridge.eligible(now)||p.target!==now.target||p.owner!==now.owner||
+              !seen.get(p.session)?.has(fold(p.observed)))verify(now,p)
+            p=now
+          }
           first=false
+          if(!bridge?.eligible(p))verify(p)
           claim(p,link,exec,true)
-          if(resumed)verify(describe(link,exec),p)
           // Hold only a transient reservation across approval. The synchronous
           // guard below still checks every permission and commits the claim.
           const calls=pending.get(p.session)||new Map()
           need(!calls.has(exec.callId||exec),invalid)
-          p.exec=exec
+          p.exec=exec;p.authorized=recheck
           calls.set(exec.callId||exec,p)
           pending.set(p.session,calls)
           preparing.set(exec,p)
         })
-      }catch(e){return failure(e)}
+        if(bridge?.eligible(p)){
+          const previous=seen.get(p.session)?.get(fold(p.observed))
+          try{await bridge.prepare(p,exec,previous)}
+          catch(error){
+            // A text-only reply cannot silently turn a rejected merge into
+            // a successful delivery, including after service recovery.
+            if(previous&&previous!==p.stamp&&error instanceof Notice)
+              db.sql('INSERT OR REPLACE INTO group_merge_conflicts VALUES(?,?,?)',p.owner,p.observed,error.message)
+            throw error
+          }
+        }
+      }catch(e){
+        if(preparing.has(exec))release(exec.agent.session,exec.callId||exec,false)
+        return failure(e)
+      }
     },
     begin(link,exec){
       if(!localTool(link,exec))return
@@ -454,6 +537,8 @@ export function writerGuard(room,cwd){
       if(!writeTool(exec))return
       try{
         db.tx(()=>{
+          const inner=bridge?.child(exec)
+          if(inner){latest(inner,exec);return}
           const before=preparing.get(exec),p=describe(link,exec)
           verify(p,before)
           if(!p){
@@ -463,15 +548,21 @@ export function writerGuard(room,cwd){
           const calls=pending.get(p.session)||new Map(),id=exec.callId||exec
           need(calls.get(id)===before,invalid)
           p.request=before?.request
+          p.merge=before?.merge;p.authorized=before?.authorized
+          p.guarded=!!bridge?.eligible(p)
+          if(p.guarded)need(before?.authorized,invalid)
           claim(p,link,exec,false)
           const paths=JSON.stringify(p.keys)
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
             p.sid,p.main?null:link.run,p.key,paths).lastInsertRowid
           active.set(p.token,p.owner)
-          calls.set(id,{...p,exec})
+          p.exec=exec
+          calls.set(id,p)
           pending.set(p.session,calls)
-          preparing.delete(exec)
+          // Main-session permission probes can call guard directly without
+          // preparing a dispatch. Their durable lock already fences members.
+          if(before||!p.main)preparing.set(exec,p)
         })
       }catch(e){return failure(e)}
     },
@@ -490,7 +581,11 @@ export function writerGuard(room,cwd){
             for(const c of read.checks)if(db.sql('DELETE FROM group_writer_checks WHERE id=?',c.id).changes)removed=true
             if(removed)room.group?.workflow?.settle(null)
           }else remember(read.p)
-        }else if(write?.token)seen.get(session)?.delete(fold(write.observed))
+        }else if(write?.token){
+          if(bridge&&!write.main&&bridge.record(write,exec,describe(current,exec))&&!write.merge)
+            db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
+          if(!write.merge)seen.get(session)?.delete(fold(write.observed))
+        }
       }catch{/* Unreadable or changing files remain unverified. */}
       release(session,id,typeof result?.isError==='boolean')
     },

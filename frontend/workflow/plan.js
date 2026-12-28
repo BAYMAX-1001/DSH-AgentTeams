@@ -382,6 +382,24 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       ...form.stepwise!==undefined&&{stepwise:form.stepwise}})
   }
   const draftCount=new Set(w?.draft.map(phaseOf)).size
+  const legacy=w?.policy?.unknown&&w.state==='active'
+  function draftActions(){
+    const disabled=pending||!data.groupDelegate||!!w.basis?.error||!!legacy
+    const hint=w.recommendation
+    const advice=dialog&&!pending&&!w.held&&hint?.reason&&hint.version===w.version&&
+      (hint.action==='edit'||hint.action==='confirm'&&!disabled&&!w.draft.some(t=>t.reason))&&hint
+    const title=w.tasks.length?'确认追加':w.basis?'确认后续 '+draftCount+' 步':'确认并启动'
+    const submit=()=>act({...action('confirm'),stepwise:w.tasks.length?undefined:stepwise})
+    const edit=()=>start('edit')
+    const other=[canSkip&&claim('本次跳过计划',skipPreview,true,!data.groupDelegate),
+      claim('丢弃草案',()=>confirm(action('discard')),true)]
+    if(!advice)return box('at9-links',btn(title,submit,'at9-primary',disabled),claim('调整分工',edit),...other)
+    const option=(name,label,fn,off=false)=>btn(advice.action===name?recommendedOption144(label,advice.reason):label,
+      fn,'at143-option at144-answer',off)
+    return box('at144-plan-options',
+      box('at143-choices',option('confirm',title,submit,disabled),option('edit','调整分工',edit)),
+      box('at9-links',...other))
+  }
   const graphs=planGraphs(tasks,w,who,projectOf)
   const {stages,totals,live}=graphs
   const overview=view?!!view.plan:!w?.tasks.length
@@ -889,7 +907,6 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           token:proposal.token,goal:proposal.goal,tasks:proposal.tasks}),'at9-primary',pending)))
   }
   const outcomes=w?.state==='done'?w.tasks.filter(t=>t.run&&!t.supersededBy&&!w.tasks.some(x=>x.after.includes(t.id))):[]
-  const legacy=w?.policy?.unknown&&w.state==='active'
   const canRevise=!skipping&&data.canPost&&data.groupDelegate&&!w?.held&&!legacy
   const previewing=canRevise&&proposal&&proposal.id===w?.id&&proposal.version===w?.version
   const execution=()=>tasks.length>0&&(overview?planGraph():detailGraph())
@@ -987,11 +1004,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         box('at9-subtle',stepwise?'本计划每步等你验收，核对后可直接继续或仅验收。':'本计划按依赖自动推进。团队审批和工具权限仍然生效。')),
       !data.groupDelegate&&box('at9-error','请先在团队设置中允许负责人委派，再确认分工。'),
       w.basis?.error&&box('at9-error',w.basis.error),
-      data.canPost&&!proposal&&!ask&&offer(box('at9-links',btn(w.tasks.length?'确认追加':w.basis?'确认后续 '+draftCount+' 步':'确认并启动',
-        ()=>act({...action('confirm'),stepwise:w.tasks.length?undefined:stepwise}),
-        'at9-primary',pending||!data.groupDelegate||!!w.basis?.error||!!legacy),
-        claim('调整分工',()=>start('edit')),canSkip&&claim('本次跳过计划',skipPreview,true,!data.groupDelegate),
-        claim('丢弃草案',()=>confirm(action('discard')),true)))),
+      data.canPost&&!proposal&&!ask&&offer(draftActions())),
     !compact&&outcomes.length>0&&h('details',{className:'at63-graph'},h('summary',null,'查看最终交付 · '+outcomes.length+' 项'),
       ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
         box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),

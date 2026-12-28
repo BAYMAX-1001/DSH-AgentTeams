@@ -627,7 +627,13 @@ export function installPolicy(ctx,db,health) {
   const billing=new WeakMap()
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
-  const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session))
+  const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
+    const link=identity(p.session)
+    if(!link||link.run!==p.owner||link.denied)return false
+    const read={...exec,name:'read',arguments:{file_path:p.target}}
+    return !toolDenial(ctx,db,link,read,handoff(exec.agent))&&!workToolDenial(health?.team?.group?.control,link,read)
+  })
+  ctx.on('tools/execute',(exec,next)=>writers.execute(exec,next),{global:true})
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
     if(!['allow','ask'].includes(decision.kind)||!['write','edit'].includes(exec.name)||exec.host||exec.parent?.host)return decision

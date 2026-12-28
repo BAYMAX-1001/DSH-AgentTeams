@@ -16,6 +16,7 @@ import {mainModel} from './group-model.js'
 import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
+import {sensitive} from './completion-policy.js'
 import {scopeSchema,writerWait,missingWrite} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
@@ -112,8 +113,22 @@ function stepSpecs(nodes,prior=[]){
 const readPlans=`SELECT w.*,(SELECT policy FROM group_workflow_policy p
   WHERE p.workflow=w.id AND p.version<=w.version ORDER BY p.version DESC LIMIT 1) policy
   FROM group_workflows w WHERE `
-const decode=row=>row&&({...row,tasks:JSON.parse(row.tasks),draft:JSON.parse(row.draft),autoRepair:!!row.autoRepair,
-  policy:row.policy&&JSON.parse(row.policy)})
+// A suggestion is display-only and expires with the proposal. Keep it in
+// the existing per-version JSON record, separate from execution policy.
+const decode=row=>{
+  if(!row)return row
+  const {draftRecommendation,...rules}=row.policy?JSON.parse(row.policy):{}
+  const draft=JSON.parse(row.draft)
+  return {...row,draft,tasks:JSON.parse(row.tasks),autoRepair:!!row.autoRepair,policy:row.policy&&rules,
+    ...draft.length&&draftRecommendation?.version===row.version&&{recommendation:draftRecommendation}}
+}
+function draftAdvice(input){
+  if(!['confirm','edit'].includes(input?.action)||typeof input.reason!=='string')return
+  const reason=input.reason.trim().replace(/[。！？!?]$/u,'').trim()
+  if(!reason||reason.length>80||/[。！？!?\x00-\x1f\u202a-\u202e\u2066-\u2069]/u.test(reason)||
+    /^(?:无|暂无|理由|待定|略|不确定)$/u.test(reason)||sensitive.test(reason))return
+  return {action:input.action,reason:reason+'。'}
+}
 const toolProps={
   op:{type:'string',enum:['list','draft','edit','append','use']},
   id:{type:'string',description:'list 传 id 查一份计划的完整步骤，编辑或追加用本群计划 id'},
@@ -121,6 +136,9 @@ const toolProps={
   limit:{type:'integer',minimum:1,maximum:10,description:'list 默认 5 份，最多 10 份'},
   version:{type:'integer',description:'编辑或追加时必须提供当前版本'},
   goal:{type:'string'},template:{type:'string'},autoRepair:{type:'boolean'},
+  recommendation:{type:'object',additionalProperties:false,required:['action','reason'],
+    description:'仅待确认草案有明确建议时填写。confirm 建议确认分工，edit 建议调整分工。用一句话说明具体依据，无依据请省略，不代替用户确认。',
+    properties:{action:{type:'string',enum:['confirm','edit']},reason:{type:'string',maxLength:80}}},
   draftOnly:{type:'boolean',description:'仅起草，不启动。用户要求先看计划、暂不执行时必须为 true。'},
   fromRun:{type:'string',description:'仅在用户明确要求沿用某项已交付的分工时，从 list.deliveries 选择唯一对应的 run。仅新草案可用。'},
   tasks:{type:'array',minItems:1,maxItems:planCapacity,items:{type:'object',additionalProperties:false,required:['id','task'],properties:{
@@ -622,7 +640,8 @@ export class GroupWorkflow{
         w.state='active'
       }
       if(fresh||p.op==='edit'||p.op==='append')this.materials.draft(r,w)
-      this.save(w)
+      const advice=source&&w.draft.length&&(fresh||p.op==='edit'||p.op==='append')?draftAdvice(p.recommendation):undefined
+      this.save(w,advice)
       if(automatic||firstConfirmation){
         const limits=this.group.instructions.list(sid,anchor,binding)
         this.group.instructions.start(sid,binding,team,anchor,limits)
@@ -671,7 +690,7 @@ export class GroupWorkflow{
     const n=this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
     need(n+w.tasks.length+w.draft.length<=planCapacity,'已达本次请求的 '+planCapacity+' 项分工上限')
   }
-  save(w){
+  save(w,advice){
     if(w.version)this.revisions.capture(this.read(w.id))
     w.updated=Date.now()
     this.db.sql('INSERT INTO group_workflows VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '+
@@ -679,7 +698,8 @@ export class GroupWorkflow{
       'leader=excluded.leader,autoRepair=excluded.autoRepair,updated=excluded.updated',
       w.id,w.session,w.team,w.binding,w.anchor,w.goal,w.state,++w.version,JSON.stringify(w.tasks),JSON.stringify(w.draft),
       w.leader,Number(w.autoRepair),w.updated)
-    if(w.policy)this.db.sql('INSERT INTO group_workflow_policy VALUES(?,?,?)',w.id,w.version,JSON.stringify(w.policy))
+    if(w.policy)this.db.sql('INSERT INTO group_workflow_policy VALUES(?,?,?)',w.id,w.version,JSON.stringify(advice?
+      {...w.policy,draftRecommendation:{...advice,version:w.version}}:w.policy))
     this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
@@ -1199,7 +1219,7 @@ export class GroupWorkflow{
           ...ref.others&&{others:ref.others.map(({run,member,task,excerpt})=>({run,member,task,excerpt}))}}
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
-        updated:w.updated,policy:this.rules(w),...basis?{basis}:{},...progress.seq&&{progress},
+        updated:w.updated,policy:this.rules(w),...w.recommendation?.version===w.version&&{recommendation:w.recommendation},...basis?{basis}:{},...progress.seq&&{progress},
         held,...held&&this.group.control.work.effective(w.session,w.anchor)?.scope==='writes'?
           {holdMessage:'已暂停后续写入，排查结果可查看。恢复后按原计划继续。'}:{},tasks,draft:w.draft.map(t=>{
             const reason=this.group.instructions.block(draftRules,t)?.message

@@ -131,22 +131,53 @@ function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess}){
   return h(RecoveryReply143,{sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload})
 }
 
-// Prefer explicitly enumerated alternatives. Do not turn an open question
-// into a grant of permission or treat a fragment of a list as a decision.
-function replyChoices144(question,blocked){
-  const markers=[...question.matchAll(/(?:^|[\s；;：:，,？?])([1-9A-Z])[.、)）:：]\s*/gu)]
-  if(markers.length>=2&&markers.length<=5&&['A','1'].includes(markers[0][1])){
-    const choices=markers.map((m,i)=>question.slice(m.index+m[0].length,markers[i+1]?.index).trim())
-    if(markers.every((m,i)=>m[1].charCodeAt(0)===markers[0][1].charCodeAt(0)+i&&choices[i]&&choices[i].length<=44)&&
-       new Set(choices).size===choices.length)return choices.map((v,i)=>[v,'我选择 '+markers[i][1]+'「'+v+'」。'])
-  }
-  return [
+function recommendedOption144(label,reason){
+  return h('span',{className:'at144-option-copy'},
+    h('span',{className:'at144-option-title'},label,h('span',{className:'at144-recommended'},'推荐')),
+    reason&&h('span',{className:'at144-option-reason'},reason))
+}
+
+// A recommendation belongs to one question. Keep it out of option values,
+// answer text and authorization. Never infer one from position or styling.
+function replyOptions144(raw,blocked){
+  const fallback=()=>({question:raw,choices:[
     ...blocked?[]:[['按原范围继续','请在原任务范围和现有权限内继续，保留原审批与验收要求。']],
     ['请先给出建议','请先说明可选方案和你的建议，等我确认后再执行。'],
     ['暂不执行','暂不执行这项工作，请保留已有结果。']
-  ]
+  ]})
+  // Only parse the explicit, final recommendation or an annotation inside
+  // its own alternative. Multiple/conflicting suggestions remain unmarked.
+  const suffix=raw.match(/(?:^|[。！？?；;\s])(?:负责人|我)?(?:推荐|建议)(?:选择|选)?[：:\s]*(?:选项|方案)?\s*[「“]?([^，,：:。！？!?；;”」\s]{1,44})[」”]?(?=$|[，,：:。；;\s])(?:[，,：:；;]\s*|。\s*(?=理由|原因|因为)|\s+(?=理由|原因|因为))?([^。！？!?\n；;]*)[。！？!?]?\s*$/u)
+  const tail=suffix&&suffix.index>0&&/\S/u.test(raw.slice(0,suffix.index))?suffix:null
+  const text=tail?raw.slice(0,tail.index).trimEnd():raw
+  const markers=[...text.matchAll(/(?:^|[\s；;：:，,？?])([1-9A-Z])[.、)）:：]\s*/gu)]
+  if(markers.length<2||markers.length>5||!['A','1'].includes(markers[0][1])||
+    !markers.every((m,i)=>m[1].charCodeAt(0)===markers[0][1].charCodeAt(0)+i))return fallback()
+  const suggestions=tail?[[tail[1],tail[2]]]:[]
+  const values=markers.map((m,i)=>{
+    const value=text.slice(m.index+m[0].length,markers[i+1]?.index).trim()
+    const note=value.match(/[（(【](?:推荐|建议)(?:[，,：:；;\s]+(?:因为|理由(?:是|为)?)?[：:\s]*([^）)】]*))?[）)】][。；;]?$/u)
+    if(note)suggestions.push([m[1],note[1]])
+    return (note?value.slice(0,note.index):value).trim().replace(/[；;。]$/u,'').trimEnd()
+  })
+  if(values.some(v=>!v||v.length>44)||new Set(values).size!==values.length)return fallback()
+  const [id,explanation]=suggestions[0]||[]
+  const reason=explanation?.trim().replace(/^(?:因为|(?:理由|原因)(?:是|为)?)[：:\s]*/u,'').replace(/[。！？!?]$/u,'').trim()
+  const first=markers[0]
+  const stem=text.slice(0,first.index+Number(/^[？?]/u.test(first[0]))).trim()
+  const votes=markers.flatMap((m,i)=>m[1]===id||values[i]===id?[i]:[])
+  const clear=suggestions.length===1&&votes.length===1&&reason&&reason.length<=80&&
+    !/[。！？!?\n]|推荐|建议|^(?:或|以及|和[ A-Z1-9]|与[ A-Z1-9]|无$|暂无$|略$|待定$|不确定$)/u.test(reason)&&
+    ![stem,...values].some(v=>/推荐|建议(?:选择|选|[ A-Z1-9])/u.test(v))
+  const choices=values.map((v,i)=>{
+    const code=markers[i][1]
+    const pair=[v,'我选择 '+code+'「'+v+'」。']
+    if(clear&&i===votes[0])pair.push(reason+'。')
+    return pair
+  })
+  const question=suggestions.length?[stem,...values.map((v,i)=>markers[i][1]+'. '+v)].join(' ').trim():raw
+  return {question,stem:stem||'请选择',choices}
 }
-
 // Split explicitly numbered questions and independent interrogative
 // sentences. A list of answer choices belongs to one question.
 function splitQuestions144(raw){
@@ -172,8 +203,8 @@ function replyQuestions144(entries){
     const raw=entry.ask?.reason||entry.clarify?.intent?.question||entry.task||''
     const blocked=entry.clarify?.scheduler?.state==='blocked'||entry.plan?.progress?.blocked
     return (entry.ask||entry.clarify?splitQuestions144(raw):['']).map(question=>{
-      const choices=replyChoices144(question,blocked)
-      return {question,choices,multiple:/多选|可同时选择/u.test(question)&&choices[0][1].startsWith('我选择 ')}
+      const options=replyOptions144(question,blocked)
+      return {...options,multiple:/多选|可同时选择/u.test(question)&&options.choices[0][1].startsWith('我选择 ')}
     })
   })
 }
@@ -212,40 +243,159 @@ function currentQuestions144(live,entries){
 // A popup can remount while DSH admits a prompt. Share only in-flight
 // identities across views, never the answers or the ordinary draft.
 const pendingAnswers144=new WeakMap()
+// Keep each editor independent. A keystroke should not recreate the image
+// pickers or rebind the paste handlers for all the other questions.
+function replyFields144({i,q,value={},batch,upload,sending,busy,actions,submit,field,put}){
+  const {choices,multiple}=q
+  const {selected=[],text='',images=[]}=value
+  const select=answer=>{
+    if(busy||sending)return
+    if(!batch&&!multiple)return put(answer)
+    const next=selected.includes(answer)?selected.filter(v=>v!==answer):multiple?[...selected,answer]:[answer]
+    actions.change(i,{selected:next},!multiple)
+  }
+  const options=box('at143-choices',...choices.map(([label,answer,reason])=>h('button',{
+    type:'button',key:answer,className:'at143-option at144-answer',
+    'aria-description':batch?reason:undefined,
+    'aria-pressed':batch||multiple?selected.includes(answer):undefined,
+    onClick:()=>select(answer),disabled:busy||sending||!batch&&!multiple&&(!!text.trim()||images.length>0)},
+    reason?recommendedOption144(label,batch?null:reason):label)))
+  const label=batch?'第 '+(i+1)+' 题的回答':'自定义回答'
+  const input=box('at143-input',
+    h(EvidenceImages143,{key:i,compact:true,disabled:sending||upload===false,images,
+      onChange:next=>actions.change(i,{images:next}),onBusy:active=>actions.uploading(i,active)}),
+    h('textarea',{ref:field,disabled:sending,rows:1,maxLength:4000,value:text,
+      'aria-label':label,placeholder:batch?'请输入'+label:'请输入回答',
+      onFocus:batch?()=>actions.edit(i):undefined,
+      onChange:e=>actions.change(i,{text:e.target.value}),
+      onKeyDown:e=>{
+        if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing&&!e.isComposing&&e.keyCode!==229){
+          e.preventDefault();e.stopPropagation()
+          if(batch)actions.advance(i)
+          else put()
+        }
+      }}),
+    !batch&&submit)
+  return {input,options}
+}
+
+function AnswerRow144(props){
+  const {i,q,value,editing,sending,busy,actions}=props
+  const answered=hasAnswer144(value)
+  const fold=answered&&!editing&&!busy
+  const title=q.stem||q.question
+  const number=h('span',{className:'at144-number'},i+1)
+  const row={'data-answer-index':i,'aria-label':'第 '+(i+1)+' 题',className:'at144-item'}
+  if(fold){
+    const summary=[...(value.selected||[]).map(answer=>q.choices.find(c=>c[1]===answer)?.[0]||answer),
+      value.text?.trim(),value.images?.length?value.images.length+' 张图':''].filter(Boolean).join(' · ')
+    return h('section',row,h('button',{type:'button',className:'at144-summary',disabled:sending,
+      'aria-expanded':false,'aria-label':'修改第 '+(i+1)+' 题，'+title+'，已答 '+summary,
+      onClick:()=>actions.locate(i)},number,
+      h('span',{className:'at144-stem',title},title),
+      h('span',{className:'at144-preview',title:summary},summary),
+      h('span',{className:'at144-edit'},'修改')))
+  }
+  const advice=q.choices.find(choice=>choice[2])
+  const {input,options}=replyFields144(props)
+  return h('section',{...row,
+    onBlur:e=>{
+      // Let the target button receive the click before changing row heights.
+      if(!e.currentTarget.closest('.at144-batch')?.contains(e.relatedTarget))actions.finish(i)
+    }},
+    h('div',{className:'at144-question',title:q.question},number,
+      h('span',{className:'at9-fill'},title),
+      answered&&h('button',{type:'button',className:'at9-link at144-done',disabled:sending||busy,
+        onClick:()=>actions.finish(i)},'收起')),
+    options,
+    advice&&box('at144-hint',h('span',null,advice[0]),h('span',{className:'at144-option-reason'},advice[2])),
+    box('at143-reply',input))
+}
+
 function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer=node=>node,upload}){
-  const [answers,save]=useState({}),[page,go]=useState(0),[error,report]=useState('')
-  const [busy,setBusy]=useState(false),[sending,wait]=useState(false)
+  const [answers,save]=useState({}),[active,setActive]=useState(null),[error,report]=useState('')
+  const [busy,setBusy]=useState(0),[sending,wait]=useState(false)
   const field=useRef(null),lock=useRef(false),origin=useRef(null)
   const entries=item.questions||[item],keys=entries.map(replyKeyOf144).filter(Boolean)
   const questions=React.useMemo(()=>replyQuestions144(entries),[item])
-  const batch=questions.length>1,index=Math.min(page,questions.length-1)
-  const {question,choices,multiple}=questions[index]
-  const {text='',images=[],selected=[]}=answers[index]||{}
+  const draftsRef=useRef(answers),pendingImages=useRef(new Set())
+  const batch=questions.length>1
+  const Row=React.useMemo(()=>batch?React.memo(AnswerRow144):null,[batch])
+  const {question,stem,multiple}=questions[0]
+  const {text='',images=[]}=answers[0]||{}
   const ready=questions.filter((_,i)=>hasAnswer144(answers[i])).length
   const step=t?.stageId||t?.id,ask=item.ask
-  const title=ask||clarify?'问题「'+roundExcerpt37(ask?.reason||clarify?.text||question)+'」':plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
+  const title=ask||clarify?'问题「'+roundExcerpt37(questions[0].stem||ask?.reason||clarify?.text||question)+'」':plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
     '分工「'+roundExcerpt37(p?.execution?.task||p?.title||p?.name||'')+'」'
   const ticket=JSON.stringify([sid,data.bindingId,data.team,data.leader,p?.run,p?.thread,p?.receipt?.version,
     item.id,keys,clarify?.key,clarify?.version,clarify?.intent?.updatedAt,plan?.id,plan?.version,t?.run,t?.quality?.version])
-  const change=patch=>{
-    if(lock.current)return
-    const next={...answers,[index]:{text,images,selected,...patch}}
-    if(!Object.values(next).some(hasAnswer144))origin.current=null
-    else if(!origin.current)origin.current=ticket
-    save(next);report('')
-  }
+  // The list remains mounted even after the final editor folds. It also
+  // guards the async DSH send against a detached conversation.
+  const actions=React.useMemo(()=>{
+    const edit=i=>setActive(old=>old?.index===i?old:{index:i})
+    const finish=i=>setActive(old=>old?.index===i?null:old)
+    const locate=i=>{
+      if(i>=0&&!lock.current)setActive({index:i,focus:i})
+    }
+    const advance=i=>{
+      if(lock.current||pendingImages.current.has(i))return
+      const rows=draftsRef.current
+      for(let n=1;n<questions.length;n++){
+        const next=(i+n)%questions.length
+        if(!hasAnswer144(rows[next]))return locate(next)
+      }
+      if(hasAnswer144(rows[i]))setActive({index:-1,focus:i})
+    }
+    const change=(i,patch,fold=false)=>{
+      if(lock.current)return
+      // Image decoding can finish after another editor has gained focus.
+      const rows=draftsRef.current
+      const next={...rows,[i]:{...rows[i],...patch}}
+      draftsRef.current=next
+      if(!Object.values(next).some(hasAnswer144))origin.current=null
+      else if(!origin.current)origin.current=ticket
+      if(batch&&!('images' in patch)){
+        if(fold&&hasAnswer144(next[i]))setActive({index:-1,focus:i})
+        else edit(i)
+      }
+      save(next);report('')
+    }
+    const uploading=(i,active)=>{
+      if(active){
+        pendingImages.current.add(i)
+        if(batch)edit(i)
+      }else pendingImages.current.delete(i)
+      setBusy(pendingImages.current.size)
+    }
+    return {edit,finish,locate,advance,change,uploading}
+  },[ticket,questions])
+  onLayout(()=>{
+    if(active?.focus==null)return
+    const row=field.current?.querySelector('[data-answer-index="'+active.focus+'"]')
+    const scroller=row?.closest('.at143-body')
+    if(!scroller)return
+    const target=row.querySelector('textarea, .at144-summary')
+    target?.focus({preventScroll:true})
+    // Only move the questions, never the conversation behind the card.
+    const bounds=scroller.getBoundingClientRect(),rect=row.getBoundingClientRect()
+    if(rect.height>bounds.height&&target){
+      const input=target.getBoundingClientRect()
+      scroller.scrollTop+=input.bottom-bounds.bottom+4
+    }else if(rect.top<bounds.top||rect.bottom>bounds.bottom)scroller.scrollTop+=rect.top-bounds.top-4
+  },[active])
   useEffect(()=>{
     answerRef.current=run=>{
       if(lock.current)return
       if((text||images.length)&&run!==(t?.run||p?.run))return report('请先处理当前步骤的回答。')
       if(run!==t?.run&&tasks.some(a=>a.run===run))choose(run)
-      if(!text.trim())save({0:{text:'请只根据已有日志和回执，列出已确认的结果、未确认的操作和建议核对的位置。不要执行命令、写入文件或重新派单。'}})
-      field.current?.focus()
+      if(!batch&&!text.trim())actions.change(0,{text:'请只根据已有日志和回执，列出已确认的结果、未确认的操作和建议核对的位置。不要执行命令、写入文件或重新派单。'})
+      if(batch)actions.locate(questions.findIndex((_,i)=>!hasAnswer144(answers[i])))
+      else field.current?.focus()
     }
     return ()=>{answerRef.current=null}
   })
   const put=async preset=>{
-    if(busy||lock.current||(preset?batch||multiple||text.trim()||images.length:ready!==questions.length))return
+    if(busy||pendingImages.current.size||lock.current||(preset?batch||multiple||text.trim()||images.length:ready!==questions.length))return
     const session=ctx.sessions.binding(sid)?.session,service=ctx.conversation
     if(!session||!service?.sendSession)return report('当前 DSH 无法直接发送回答，请更新后重试。')
     const targets=keys.length?keys:[ticket]
@@ -313,43 +463,30 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
     }
   }
   const blocked=plan?.progress?.blocked&&!tasks.length&&!plan?.draft.length&&!plan?.focus?.following
-  const select=answer=>{
-    if(busy||lock.current)return
-    if(!batch&&!multiple)return put(answer)
-    change({selected:selected.includes(answer)?selected.filter(v=>v!==answer):multiple?[...selected,answer]:[answer]})
-  }
-  const disabled=busy||sending
-  const navigate=i=>{if(!disabled&&i>=0&&i<questions.length){go(i);report('')}}
+  const disabled=!!busy||sending
+  const status=sending?h('div',{role:'status',className:'at9-subtle'},'正在发送回答…'):
+    error&&h('div',{role:'alert',className:'at9-error'},error)
+  const submit=h('button',{type:'button',className:batch?'at9-primary at144-submit-all':'at143-send',
+    'aria-label':batch?'统一发送':'发送回答',title:batch?'答完所有问题后统一发送':'发送给负责人，Shift + Enter 换行',
+    onClick:()=>put(),disabled:disabled||ready!==questions.length},batch?'统一发送':glyph('send'))
+  if(batch)return h(React.Fragment,null,
+    offer(h('div',{className:'at144-batch',ref:field},...questions.map((q,i)=>
+      h(Row,{key:i,i,q,batch,value:answers[i],editing:active?.index===i,
+        busy:pendingImages.current.has(i),sending,upload,actions})))),
+    box('at144-bottom',status,box('at144-footer',
+      h('span',{className:'at9-fill','aria-live':'polite'},'已答 '+ready+' / '+questions.length+' 题'),
+      ready<questions.length&&btn('定位未答题',()=>actions.locate(questions.findIndex((_,i)=>!hasAnswer144(answers[i]))),
+        'at9-link at144-locate',sending),
+      submit)))
+  const {input,options}=replyFields144({i:0,q:questions[0],value:answers[0],batch,upload,sending,busy:disabled,actions,submit,field,put})
   return h(React.Fragment,null,
     (ask||clarify||blocked)&&offer(box('at26-fields',
-      batch&&box('at144-pages',
-        h('strong',{className:'at9-fill','aria-live':'polite'},'第 '+(index+1)+' / '+questions.length+' 题 · 已答 '+ready),
-        btn('上一题',()=>navigate(index-1),'at9-link',disabled||index===0),
-        btn('下一题',()=>navigate(index+1),'at9-link',disabled||index===questions.length-1)),
-      !!(ask||clarify)&&question&&h('div',{className:'at144-question',title:question},question),
-      box('at143-choices',...choices.map(([label,answer])=>h('button',{
-        type:'button',key:answer,className:'at143-option at144-answer',
-        'aria-pressed':batch||multiple?selected.includes(answer):undefined,
-        onClick:()=>select(answer),disabled:disabled||!batch&&!multiple&&(!!text.trim()||images.length>0)},label))))),
+      !!(ask||clarify)&&question&&h('div',{className:'at144-question',title:question},stem||question),
+      options)),
     box('at143-reply',
       tasks.length>1&&h('select',{'aria-label':'回答对应步骤',value:t.run,disabled:disabled||!!text||images.length>0,
         onChange:e=>choose(e.target.value)},...tasks.map(a=>h('option',{key:a.run,value:a.run},'步骤 '+(a.stageId||a.id)+' · '+(data.members.find(m=>m.id===a.member)?.name||a.id)))),
-      box('at143-input',
-        h(EvidenceImages143,{key:index,compact:true,disabled:sending||upload===false,images,onChange:next=>change({text:field.current?.value??text,images:next}),onBusy:setBusy}),
-        h('textarea',{ref:field,disabled:sending,rows:1,maxLength:4000,value:text,'aria-label':'自定义回答',placeholder:'请输入回答',
-          onChange:e=>change({text:e.target.value}),
-          onKeyDown:e=>{
-            if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing&&!e.isComposing&&e.keyCode!==229){
-              e.preventDefault();e.stopPropagation()
-              if(batch)navigate(index+1)
-              else put()
-            }
-          }}),
-        h('button',{type:'button',className:'at143-send'+(batch?' at144-submit-all':''),'aria-label':batch?'统一发送':'发送回答',
-          title:batch?'答完所有问题后统一发送':'发送给负责人，Shift + Enter 换行',
-          onClick:()=>put(),disabled:disabled||ready!==questions.length},batch?'统一发送':glyph('send'))),
-      sending&&h('div',{role:'status',className:'at9-subtle'},'正在发送回答…'),
-      error&&h('div',{role:'alert',className:'at9-error'},error)))
+      input,status))
 }
 // When replay is unsafe, give the owner concrete ways to resolve the
 // reminder without manufacturing a new task or changing the failed receipt.

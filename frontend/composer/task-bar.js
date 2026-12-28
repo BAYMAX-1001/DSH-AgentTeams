@@ -214,20 +214,18 @@ function TaskBar({sid,data,input,useAccess}){
     all&&box('at43b-list',...items.map(row)),chosen&&controls(chosen),
     issue&&h('div',{className:'at9-error',role:'alert'},issue,btn('关闭',()=>report(''),'at9-link')))
 }
-// A running DSH turn still accepts input. The native primary button
-// shows Stop over an empty draft, then follows the user's Enter setting.
-// Offer an explicit next-step send without changing that setting, taking
-// over the keyboard or keeping a second copy of the draft.
+// DSH owns the normal composer, including focus, queued drafts and steering.
+// Only contribute member-specific actions and background work here.
 function BusyTeamInput({sid,data,input,useAccess,running,hasBar}){
   const allowed=useAccess?.('session/prompt')
   if(!allowed)return null
-  const plain=input.phase==='plain',draft=input.draft.trim()
   const claimed=input.phase==='claimed'&&input.claim?.name?.startsWith('agentteams-')
   const member=claimed&&data.members.find(a=>input.claim.name.split(':')[0]==='agentteams-'+a.id)
-  if(!member&&(!plain||/^[/@＠]/.test(draft)))return null
   if(member&&(input.claim.name.includes(':')||!member.isLeader&&data.bindingId&&input.claim.token||
     data.projects.some(p=>p.member===member.id&&p.receipt?.version)))
     return h(MemberWork,{key:sid+':'+member.id,sid,data,input,member})
+  if(running&&(!member||member.isLeader))return null
+  if(!member&&(input.phase!=='plain'||/^[/@＠]/.test(input.draft.trim())))return null
   const workers=data.projects.filter(p=>p.status==='running'&&p.receipt?.actions?.includes('supplement'))
   const single=workers.length===1?workers[0]:null
   const manage=!hasBar&&workers.length>0&&btn('管理任务',()=>single?openRun(sid,single):openPanel(sid),'at9-link at40-manage')
@@ -242,30 +240,6 @@ function BusyTeamInput({sid,data,input,useAccess,running,hasBar}){
     return h('div',{className:'at40-busy at41-background',role:'group','aria-label':'后台分工'},
       span('at9-subtle',target,hint,'也可点名后选择「继续原任务」。'),manage)
   }
-  const empty=!draft&&!input.attachmentIds.length
-  const act=()=>{
-    const binding=ctx.sessions.binding(sid),live=binding?.session?.getSnapshot()
-    if(!live?.running||live.sessionId!==sid||live.removed||live.subagent)return
-    const field=facade(sid)
-    // Refuse a stale click, including a second click during admission,
-    // rather than submitting a replacement draft or clearing a chip.
-    if(!plain||field?.state.getSnapshot()!==input||!field.canInsertReferences()||field.editor?.isComposing?.())return
-    if(empty)return field.focus()
-    if(input.attachmentIds.length){
-      const files=ctx.conversation.resolveDraftAttachments(input.attachmentIds)
-      const uploads=ctx.conversation.fileUploads.getSnapshot()
-      if(files.length!==input.attachmentIds.length||files.some(a=>
-        (a.kind==='file'||uploads[a.id]!==undefined)&&uploads[a.id]?.status!=='ready'))
-        return field.notify('error','请等待附件上传完成，或重试上传失败的附件。')
-    }
-    field.submit('steer','click')
-  }
-  const hint=member&&!member.isLeader?'已点名 '+member.name+'，发送会新建分工。':
-    !member&&empty?(input.queue.length?input.queue.length+' 条消息已排队，':'')+'可继续输入或 @ 成员。':
-      '负责人会在下一步查看插话，当前工具会先执行完。'
-  return h('div',{className:'at40-busy',role:'group','aria-label':'执行中补充'},
-    span('at9-subtle',hint,!hasBar&&workers.length?' @ 成员后可选择「继续原任务」。':''),
-    manage,
-    plain&&h('button',{type:'button',className:'at9-action '+(empty?'at40-focus':'at40-steer'),
-      onMouseDown:e=>e.preventDefault(),onClick:act},empty?'继续输入':'插话给负责人'))
+  return h('div',{className:'at40-busy',role:'group','aria-label':'成员分工'},
+    span('at9-subtle','已点名 '+member.name+'，发送会新建分工。'),manage)
 }
