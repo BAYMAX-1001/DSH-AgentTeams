@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm'
 // Execute the production action picker and room projection with only the
 // component host stubbed. A send acknowledgement is separate from "later".
 const source=['frontend/chat/round-index.mjs','frontend/chat/reading.js','frontend/chat/contract.js',
-  'plugin/inbox-model.js','frontend/composer/approvals.js']
+  'plugin/inbox-model.js','frontend/composer/continue-plan.mjs','frontend/composer/approvals.js']
   .map(path=>readFileSync(new URL('../'+path,import.meta.url),'utf8').replace(/export \{.*\}/,'')).join('\n')
 function mount(data){
   const sid=data.sessionId,view={data},streams=new Map([[sid,{view}]])
@@ -19,7 +19,8 @@ function mount(data){
   })
   const render=(latest=view.data)=>{
     view.data=latest
-    return component.DispatchApprovals({sid,data:latest})
+    const rendered=component.DispatchApprovals({sid,data:latest})
+    return rendered?.children?.find(child=>child?.type?.name==='DispatchDialog')||rendered
   }
   const ack=(item,snapshot=view.data)=>component.answered143(sid,snapshot,item)
   const select=item=>component.requestAction143(sid,view.data,{id:item.id})

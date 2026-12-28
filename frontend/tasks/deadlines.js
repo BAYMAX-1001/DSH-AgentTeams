@@ -59,7 +59,7 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
 }
-function RecheckWrites113({sid,data,p}){
+function RecheckWrites113({sid,data,p,offer}){
   const lock=useRef(false),[busy,setBusy]=useState(false),[result,report]=useState('')
   const run=async()=>{
     if(lock.current)return
@@ -73,8 +73,10 @@ function RecheckWrites113({sid,data,p}){
     }catch(e){report(e.message||'无法核验，请先查看原会话。')}
     finally{lock.current=false;setBusy(false);await refresh(sid,true)}
   }
+  const button=h('button',{type:'button',className:offer?'at9-action at143-option':'at9-link',disabled:busy,onClick:run},
+    busy?'正在核验…':'重新核验文件')
   return box('at55-times',
-    h('button',{type:'button',className:'at9-link',disabled:busy,onClick:run},busy?'正在核验…':'重新核验文件'),
+    offer?offer(button):button,
     h('span',{role:'status'},result||'只读比对原分工文件，不重发任务。'))
 }
 // Use the same public reports as the conversation. Never copy their text to

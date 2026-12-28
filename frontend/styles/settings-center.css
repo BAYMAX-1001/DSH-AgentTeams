@@ -318,3 +318,11 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 .at143-options .at143-confirm-row .at143-confirm-back{min-width:76px;justify-content:center}
 .at143-approval .at143-options .at143-step-back:hover:enabled{background:var(--at9-wash)}
 .at143-approval:has(.at143-confirm-row,.at143-finish)>.at143-reply{display:none}
+
+.at-native-dock>.at143-controls.at144-resume{flex-wrap:nowrap;gap:8px;padding:3px 6px 3px 10px;
+  background:light-dark(#f1f8f6,#203832);border-radius:9px;line-height:1.45}
+.at144-resume>span,.at144-resume>select{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.at144-resume>.at144-goal,.at144-resume>select{flex:1 1 40%;font-weight:600}
+.at144-resume>select{font:inherit;color:inherit;border:0;background:transparent}
+.at144-resume>[role=status]{flex:1 1 48%;text-align:right}
+.at144-resume>.at144-continue{flex:none;min-height:28px;padding:3px 10px;font-size:13px;font-weight:600}

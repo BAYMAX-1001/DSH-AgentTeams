@@ -187,6 +187,7 @@ export class GroupWorkflow{
       workflow TEXT NOT NULL REFERENCES group_workflows(id),run TEXT NOT NULL REFERENCES team_session_runs(run),
       stamp TEXT NOT NULL,PRIMARY KEY(workflow,run))`)
     this.pendingCatalog=new Map()
+    this.pendingContinue=new Map()
     this.replay=new GroupReplay(this)
     this.revisions=new WorkflowRevisions(this,stepSpecs)
     this.turns=new WorkflowTurns(this)
@@ -540,6 +541,8 @@ export class GroupWorkflow{
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
       if(!source&&p.op==='resolveRequirement')return this.focus.requirements.resolve(old,p,session)
       if(!source&&['stageReport','stageChange','stageCheck','includeStepQuestion','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
+        if(p.op==='advanceStep'&&p.pendingOnly===true&&old.state==='active')
+          this.pendingPlan(sid,this.continuation(old))
         return this.focus.act(old,p,session)
       }
       if(!source&&p.op==='applyRevision')return this.revisions.apply(old,p,catalog)
@@ -582,6 +585,11 @@ export class GroupWorkflow{
       }else if(p.op==='resumePending'){
         need(w.state==='active'&&!this.hold(w),stale)
         this.verify(w)
+        if(p.pendingOnly===true){
+          need(p.confirmed===true&&!w.policy.unknown,stale)
+          const f=this.focus.get(w)
+          need(f?.phase===p.phase&&f?.revision===p.revision,stale)
+        }
         if(w.policy.unknown){
           need(p.confirmed===true&&typeof p.stepwise==='boolean',w.policy.reason)
           w.policy={mode:'confirm',source:'task',stepwise:p.stepwise,stepwiseSource:'task'}
@@ -663,6 +671,10 @@ export class GroupWorkflow{
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise||reopen?{stepwise:true}:{}}
     })
+    if(p.pendingOnly===true&&['resumePending','advanceStep'].includes(p.op)&&result.state==='active'){
+      await this.wake(sid,this.continuation(this.read(result.id)))
+      return result
+    }
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
@@ -1037,13 +1049,37 @@ export class GroupWorkflow{
     }while(size!==result.size)
     return result
   }
-  async wake(sid){
+  // The composer may only wake this version of this plan. A fresh catalog
+  // can arrive after a pause, a change of phase or another user's click.
+  continuation(w){
+    const focus=this.focus.get(w)
+    return {id:w.id,version:w.version,phase:focus?.phase,revision:focus?.revision}
+  }
+  pendingPlan(sid,only){
+    const w=this.read(only.id)
+    need(w?.session===sid&&w.state==='active'&&w.version===only.version&&!w.draft.length&&!this.hold(w),stale)
+    const f=this.focus.get(w)
+    need(f?.phase===only.phase&&f?.revision===only.revision&&f?.notice!=='已归档',stale)
+    this.verify(w)
+    const rows=this.runs(w.id).filter(r=>r.current)
+    for(const r of rows){
+      if(r.status==='done'){
+        const writes=this.group.monitor?.log?.read(r.run)?.checkpoint?.writes
+        need(!writes?.unconfirmed&&!writes?.drifted,'存在未核对的写入，请先核对原分工。')
+      }else need(only.release&&['running','queued','approval'].includes(r.status),
+        '分工状态已变化，请先查看最新执行情况。')
+    }
+    return w
+  }
+  async wake(sid,only){
     const {room,db}=this
     if(!sid||room.closing||room.flow.closing)return
-    const active=()=>db.all(readPlans+"session=? AND state='active' ORDER BY rowid",sid).map(decode)
+    const active=()=>only?[this.pendingPlan(sid,only)]:db.all(readPlans+"session=? AND state='active' ORDER BY rowid",sid).map(decode)
     // Share only the pre-snapshot wait. After the catalog resolves every
     // workflow is read afresh. A wake caused by a launch/repair gets its own pass.
-    const pending=this.pendingCatalog.get(sid)
+    const passes=only?this.pendingContinue:this.pendingCatalog
+    const key=only?JSON.stringify([sid,only]):sid
+    const pending=passes.get(key)
     if(pending)return pending
     if(!db.get("SELECT 1 FROM group_workflows WHERE session=? AND state='active' LIMIT 1",sid))return
     let source
@@ -1058,11 +1094,11 @@ export class GroupWorkflow{
       if(!catalog?.length&&!room.closing&&!room.flow.closing){
         try{catalog=await room.runtime.catalog()}catch{catalog=[]}
       }
-      this.pendingCatalog.delete(sid)
+      passes.delete(key)
       if(room.closing||room.flow.closing)return
-      return this.schedule(sid,active(),catalog)
+      return this.schedule(sid,active(),catalog,!!only)
     })()
-    this.pendingCatalog.set(sid,pass)
+    passes.set(key,pass)
     return pass
   }
   complete(w,current=this.runs(w.id).filter(r=>r.current),excluded=this.excluded(w,current),progress=this.progress.inspect(w,current)){
@@ -1079,13 +1115,13 @@ export class GroupWorkflow{
     w.state='done'
     return true
   }
-  schedule(sid,active,catalog){
+  schedule(sid,active,catalog,pendingOnly=false){
     const {room,db}=this
     for(let w of active){
       const current=this.runs(w.id).filter(r=>r.current)
       const policy=this.rules(w)
       if(policy.unknown||policy.stepwise&&!this.focus.get(w))continue
-      if(w.autoRepair&&!w.tasks.some(t=>t.repairOf)){
+      if(!pendingOnly&&w.autoRepair&&!w.tasks.some(t=>t.repairOf)){
         for(const row of current){
           const result=this.group.quality?.result(row.run)
           if(result?.status==='failed'&&this.repair(row.run,result.issues)){w=this.read(w.id);break}
@@ -1094,6 +1130,8 @@ export class GroupWorkflow{
       const excluded=this.excluded(w,current)
       this.progress.notify(w,current)
       const progress=this.progress.inspect(w,current)
+      // An explicit continuation never creates a repair/replay of completed work.
+      if(pendingOnly&&progress.blocked)continue
       if(progress.blocked&&!this.progress.review.start(w,current,progress,excluded,catalog)&&
         this.progress.repair(w,current,progress,excluded,catalog)){
         // A replay replaced only the affected slots. Refresh every run and

@@ -1,4 +1,4 @@
-function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false,answerRef,done,offer=node=>node}){
+function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false,continuation,answerRef,done,offer=node=>node}){
   const planCapacity=128
   const plans=data.workflows||[],templates=data.workflowTemplates||[]
   const [expandedSteps,setExpandedSteps]=useState(()=>new Set())
@@ -665,7 +665,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
             onClick:()=>{askBack(token);showInChat('.at143-back-note')}},glyph('backStep'),'回退上一步'),
         choice||pendingOwner||!f.accepted||backToken===token||w.draft.length||w.held?null:
           last?btn('完成并归档',()=>move('finishStep'),'at9-primary at143-finish',pending):
-          f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-primary',disabled:pending,
+          continuation||f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-primary',disabled:pending,
             'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},dialog?(f.next.length===1?'推进下一步':'推进至 '+n.id):'推进至'+n.name)))),
       choice&&h(IncludeStepQuestion,{sid,data,w,offer,source:choice.source,decision:true,key:token+choice.source}),
       pendingOwner&&box('at9-subtle','请先在原消息下确认补充要求的归属。'),
@@ -931,7 +931,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
     unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
-      unclaimed.reason,offer(btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
+      unclaimed.reason,offer(continuation||btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
     legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
       h('strong',null,'请确认旧计划的推进方式'),
       box('at9-plain',w.policy.reason||'缺少旧计划的推进记录。确认前不会派发后续步骤。'),

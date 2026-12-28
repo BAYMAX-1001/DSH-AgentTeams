@@ -482,6 +482,47 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await click(pick('.at19-history'))
   assert.deepEqual((await data()).dispatchPolicy,originalPolicy)
   assert.equal((await data()).dispatchPolicy.stepwise,false)
+  if(process.argv.includes('--continueMany')){
+    const ids=[]
+    for(let i=1;i<=3;i++){
+      const draft=await act('draft',{stepwise:true,goal:'并行计划 '+i+' · 主会话继续时只恢复选中计划',tasks:[
+        {id:'A',task:'第一步核对'+i,member:target},{id:'B',task:'第二步汇总'+i,member:target,after:['A']}]})
+      ids.push(draft.id)
+      await act('confirm',{...draft,confirmed:true})
+      let current
+      for(let n=0;n<120;n++){
+        current=await data()
+        if(current.workflows.find(w=>w.id===draft.id)?.focus?.ready)break
+        await wait(180)
+      }
+      const w=current.workflows.find(w=>w.id===draft.id)
+      assert.ok(w.focus.ready)
+      const control=current.workControls.find(h=>h.anchor===w.anchor)
+      await api('groupWork',{...scope,op:'hold',version:control.version,anchor:w.anchor,confirmed:true})
+    }
+    const select="document.querySelector('.at-native-dock .at144-resume select')"
+    const button="document.querySelector('.at-native-dock .at144-continue')"
+    await until(select+'?.options.length===3')
+    assert.equal(await read("document.querySelectorAll('.at144-continue').length"),1)
+    assert.equal(await read(select+'.parentElement.scrollWidth<='+select+'.parentElement.clientWidth'),true)
+    const before=(await data()).workflows
+    const id=ids[1]
+    await read("(()=>{const s="+select+";s.value="+JSON.stringify(id)+";s.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    await until(select+'.value==='+JSON.stringify(id))
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/resume-many.png',
+      Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    await click(button)
+    await until("document.querySelector('.at143-open-review')?.clientWidth>0")
+    const after=(await data()).workflows
+    for(const key of ids){
+      const w=after.find(w=>w.id===key)
+      assert.equal(!!w.held,key!==id)
+      assert.equal(w.tasks[0].run,before.find(x=>x.id===key).tasks[0].run)
+      assert.ok(!w.tasks[1].run&&!w.focus.accepted)
+    }
+    console.log('3 paused plans, one control, only the selected plan was released, no bypass or duplicate')
+    return
+  }
   if(process.argv.includes('--unblock143')){
     const dialog="document.querySelector('.at-native-dock > .at143-approval')"
     const chat="document.querySelector('[data-chat-flow] .at143-chat-review')"
@@ -505,6 +546,15 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       assert.ok(!initial.tasks[1].run)
       await until(dialog+'?.clientWidth>0')
       assert.equal(await read(pick('.at143-checks,.at31-halt,.at31-hold,.at97-stage,.at-step-review,.at63-plan textarea')+'===null'),true)
+      if(mode==='accept'){
+        await click(box('.at143-later'))
+        const resume="document.querySelector('.at-native-dock .at144-continue')"
+        await until(resume+"?.innerText==='继续计划'")
+        await click(resume)
+        await until(box('.at143-accept')+'?.clientWidth>0')
+        const unchanged=await current()
+        assert.ok(!unchanged.tasks[1].run&&unchanged.tasks[0].quality.status==='failed')
+      }
       if(mode==='review'){
         const tab=name=>box('.at143-view-'+name)
         await until(tab('log')+'?.clientWidth>0')
@@ -627,6 +677,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.ok(await read(modal+".getBoundingClientRect().top>innerHeight*.35"))
     await click(modal+".querySelector('.at143-later')")
     await until("document.querySelector('.at143-reopen')?.clientWidth>0")
+    assert.equal(await read("document.querySelector('.at143-reopen').innerText"),'继续计划')
     await click("document.querySelector('.at143-reopen')")
     await until(approve+'?.clientWidth>0')
     assert.match(await read(modal+'.innerText'),/是否允许负责人委派？/)
@@ -776,6 +827,8 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     return
   }
   assert.equal(await read(pick('[aria-label="整体计划逐步验收"]')+'===null'),true)
+  const continuing=process.argv.includes('--continue144')
+  const resume="document.querySelector('.at-native-dock .at144-continue')"
   const repeated=process.argv.includes('--confirm1441')
   const titles=repeated?Array.from({length:8},(_,i)=>'核对批次'+(i+1)):['需求确认','开发验证']
   const draft=await act('draft',{stepwise:true,goal:'订单筛选与导出',tasks:titles.map((title,i)=>({
@@ -801,6 +854,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   assert.equal(await read(transcript+"?.innerText.includes('订单筛选与导出')"),true)
   assert.equal(await read(modal+"?.textContent.includes('订单筛选与导出')"),false)
   assert.equal(await read(option('.at63-plan,[data-requirement-history],.at-step-preview,.at9-plain')+'===null'),true)
+  if(continuing)assert.equal(await read(resume+'===null'),true)
   await capture('draft')
   assert.equal((await current()).tasks.length,0)
   await graphOnly()
@@ -871,15 +925,48 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await click(pick('[data-flow-live]'))
   await graphOnly()
   await press('tools')
-  await click("document.querySelector('.at143-reopen')")
+  if(continuing){
+    const row=resume+".closest('.at144-resume')"
+    const p=await current()
+    const hold=(await data()).workControls.find(h=>h.anchor===p.anchor)
+    await api('groupWork',{...scope,op:'hold',anchor:p.anchor,version:hold.version,confirmed:true})
+    await until(resume+"?.closest('.at144-resume')?.innerText.includes('暂停')")
+    await capture('paused')
+    await click(resume)
+    await until(stage+"?.innerText.includes('待验收')||"+resume+"?.closest('.at144-resume')?.innerText.includes('验收')")
+    const resumed=await current()
+    assert.ok(!resumed.held&&!resumed.focus.accepted&&!resumed.tasks[1].run)
+    assert.equal(resumed.tasks[0].run,p.tasks[0].run)
+    if(await read(modal+'!=null'))await click(option('.at143-later'))
+    await until('!'+modal)
+    assert.equal(await read(row+'.scrollWidth<='+row+'.clientWidth'),true)
+    await click(resume)
+    await capture('reopened')
+  }else await click("document.querySelector('.at143-reopen')")
   await ready('需求确认')
   assert.ok(!(await current()).tasks[1].run)
   await verify(true)
   await until(stage+"?.textContent.includes('待推进')")
   await badge('advance','待推进 1/2')
   await capture('advance')
-  await click(option('[data-step-next]'))
+  if(continuing){
+    await until(resume+"?.innerText==='继续计划'")
+    assert.equal(await read("document.querySelectorAll('.at-native-dock .at144-continue').length"),1)
+    await read("(()=>{const b="+resume+";for(let i=0;i<50;i++)b.click()})()")
+  }else await click(option('[data-step-next]'))
   await ready('开发验证')
+  if(continuing){
+    const before=(await current()).tasks.map(t=>t.run)
+    assert.equal(new Set(before).size,2)
+    await verify()
+    await until('!'+modal+'&&!'+resume)
+    const end=await current()
+    assert.equal(end.focus.notice,'已归档')
+    assert.deepEqual(end.tasks.map(t=>t.run),before)
+    assert.deepEqual(end.tasks.map(t=>t.versions.length),[1,1])
+    console.log('Unified continuation restored a hold, reopened review, advanced exactly once under 50 clicks and disappeared after archive')
+    return
+  }
   const runs=(await current()).tasks.map(t=>t.run)
   await click(action('回退上一步'))
   const confirmBack=option('.at143-confirm-back')

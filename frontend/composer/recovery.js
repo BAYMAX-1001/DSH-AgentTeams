@@ -124,7 +124,7 @@ function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess}){
   if(prompt===false)return null
   const tasks=plan?.tasks.filter(t=>recoverableQuality(t)||failedExecution(t))||[]
   if(plan&&!tasks.length&&!plan.progress?.blocked&&!(plan.focus?.following&&stepDecision(plan)))return null
-  if(!ask&&!clarify&&!plan&&!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
+  if(!item.check&&!ask&&!clarify&&!plan&&!['blocked','failed','interrupted','cancelled','rejected'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
   const t=tasks.find(t=>t.run===target)||tasks[0]
   const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
     (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
@@ -534,14 +534,14 @@ function BlockedOptions143({sid,data,p,t,plan,later,answerRef,offer=node=>node})
       r?.mayVerify&&r.version&&btn('只读核对交付文件',()=>begin('verify'),'at143-option at143-verify'),
       btn('请负责人核对现有记录',()=>answerRef.current?.(t?.run||p?.run),'at143-option at143-ask'),
       archive&&btn('不再跟进，归档待办',()=>begin('archive'),'at143-option at143-archive'))),
-    r?.mayRecheckWrites&&r.request&&h(RecheckWrites113,{sid,data,p,key:p.run+':'+r.request}))
+    r?.mayRecheckWrites&&r.request&&h(RecheckWrites113,{sid,data,p,offer,key:p.run+':'+r.request}))
 }
 
 function ExecutionRecovery143({sid,data,p,t,plan,later,answerRef,offer=node=>node}){
   const fallback=h(BlockedOptions143,{sid,data,offer,p,t,plan,later,answerRef})
   return box('at26-fields',
     h(RecoveryDetails143,{sid,data,p,t}),
-    p?.receipt?h(GroupControls,{sid,data,offer,p,recovery:true,fallback}):fallback)
+    p?.receipt&&!(p.workflow&&uncertainPlanRun144(p))?h(GroupControls,{sid,data,offer,p,recovery:true,fallback}):fallback)
 }
 function FullHistoryToggle143({sid,data,p}){
   const [open,toggle]=useState(false)

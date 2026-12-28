@@ -3916,6 +3916,14 @@ window.__ModuleLoader__.load({
       .at143-options .at143-confirm-row .at143-confirm-back{min-width:76px;justify-content:center}
       .at143-approval .at143-options .at143-step-back:hover:enabled{background:var(--at9-wash)}
       .at143-approval:has(.at143-confirm-row,.at143-finish)>.at143-reply{display:none}
+
+      .at-native-dock>.at143-controls.at144-resume{flex-wrap:nowrap;gap:8px;padding:3px 6px 3px 10px;
+        background:light-dark(#f1f8f6,#203832);border-radius:9px;line-height:1.45}
+      .at144-resume>span,.at144-resume>select{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+      .at144-resume>.at144-goal,.at144-resume>select{flex:1 1 40%;font-weight:600}
+      .at144-resume>select{font:inherit;color:inherit;border:0;background:transparent}
+      .at144-resume>[role=status]{flex:1 1 48%;text-align:right}
+      .at144-resume>.at144-continue{flex:none;min-height:28px;padding:3px 10px;font-size:13px;font-weight:600}
       .at95-model{display:grid;gap:6px;padding-block:12px;border-top:1px solid var(--at9-border);min-width:0}
       .at95-model select{box-sizing:border-box;border:1px solid var(--at9-border);border-radius:9px;color:inherit;background:var(--at9-wash);padding:8px;max-width:100%;min-width:0;font:inherit}
       .at96-delivery{max-height:30dvh;overflow:auto;overscroll-behavior:contain;flex:1 1 100%;min-width:0;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
@@ -7732,7 +7740,7 @@ window.__ModuleLoader__.load({
               box('at55-note','暂无可核对的执行事件。')))
         return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
       }
-      function RecheckWrites113({sid,data,p}){
+      function RecheckWrites113({sid,data,p,offer}){
         const lock=useRef(false),[busy,setBusy]=useState(false),[result,report]=useState('')
         const run=async()=>{
           if(lock.current)return
@@ -7746,8 +7754,10 @@ window.__ModuleLoader__.load({
           }catch(e){report(e.message||'无法核验，请先查看原会话。')}
           finally{lock.current=false;setBusy(false);await refresh(sid,true)}
         }
+        const button=h('button',{type:'button',className:offer?'at9-action at143-option':'at9-link',disabled:busy,onClick:run},
+          busy?'正在核验…':'重新核验文件')
         return box('at55-times',
-          h('button',{type:'button',className:'at9-link',disabled:busy,onClick:run},busy?'正在核验…':'重新核验文件'),
+          offer?offer(button):button,
           h('span',{role:'status'},result||'只读比对原分工文件，不重发任务。'))
       }
       // Use the same public reports as the conversation. Never copy their text to
@@ -11155,7 +11165,7 @@ window.__ModuleLoader__.load({
         if(prompt===false)return null
         const tasks=plan?.tasks.filter(t=>recoverableQuality(t)||failedExecution(t))||[]
         if(plan&&!tasks.length&&!plan.progress?.blocked&&!(plan.focus?.following&&stepDecision(plan)))return null
-        if(!ask&&!clarify&&!plan&&!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
+        if(!item.check&&!ask&&!clarify&&!plan&&!['blocked','failed','interrupted','cancelled','rejected'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
         const t=tasks.find(t=>t.run===target)||tasks[0]
         const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
           (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
@@ -11565,19 +11575,107 @@ window.__ModuleLoader__.load({
             r?.mayVerify&&r.version&&btn('只读核对交付文件',()=>begin('verify'),'at143-option at143-verify'),
             btn('请负责人核对现有记录',()=>answerRef.current?.(t?.run||p?.run),'at143-option at143-ask'),
             archive&&btn('不再跟进，归档待办',()=>begin('archive'),'at143-option at143-archive'))),
-          r?.mayRecheckWrites&&r.request&&h(RecheckWrites113,{sid,data,p,key:p.run+':'+r.request}))
+          r?.mayRecheckWrites&&r.request&&h(RecheckWrites113,{sid,data,p,offer,key:p.run+':'+r.request}))
       }
 
       function ExecutionRecovery143({sid,data,p,t,plan,later,answerRef,offer=node=>node}){
         const fallback=h(BlockedOptions143,{sid,data,offer,p,t,plan,later,answerRef})
         return box('at26-fields',
           h(RecoveryDetails143,{sid,data,p,t}),
-          p?.receipt?h(GroupControls,{sid,data,offer,p,recovery:true,fallback}):fallback)
+          p?.receipt&&!(p.workflow&&uncertainPlanRun144(p))?h(GroupControls,{sid,data,offer,p,recovery:true,fallback}):fallback)
       }
       function FullHistoryToggle143({sid,data,p}){
         const [open,toggle]=useState(false)
         return box('at143-history',btn(open?'收起完整日志':'查看完整执行日志',()=>toggle(!open),'at9-link'),
           open&&h(RunLog143,{sid,data,p}))
+      }
+      // Derive one next action per live plan. Only identifiers and revision tokens
+      // cross a refresh. Never infer completion from a member's progress text.
+      function uncertainPlanRun144(p){
+        const r=p?.receipt,writes=p?.execution?.monitor?.checkpoint?.writes
+        return !!(r?.operationOutcome?.state==='unknown'||r?.state==='unconfirmed'||r?.mayRecheckWrites&&!r.recovery?.allowed||
+          r?.recovery?.unknown>0||writes?.unconfirmed||writes?.drifted)
+      }
+
+      function planContinuations144(data){
+        if(!data?.canPost||!data.workflows?.length)return []
+        const rows=new Map(),holds=new Map(),result=[]
+        for(const p of data.projects||[])if(p.workflow&&p.run)rows.set(p.run,rows.has(p.run)?null:p)
+        for(const h of data.workControls||[])if(h.mode!=='release')holds.set(h.anchor,h)
+        for(const w of data.workflows){
+          const s=w.snapshot,f=w.focus
+          if(!s||!w.id||!w.version||!w.tasks.length||w.archived||w.state==='discarded'||s.state==='done'||f?.notice==='已归档'||
+            data.inboxArchive?.[w.anchor]?.archived)continue
+          const work=holds.get(w.anchor)
+          const match=t=>{
+            const p=rows.get(t.run)
+            if(p&&p.workflow===w.id&&p.node===t.id&&p.anchor===w.anchor&&p.thread===t.thread&&!p.receipt?.nextRun)return p
+          }
+          const tasks=w.tasks.filter(t=>!t.supersededBy&&(t.run||t.status!=='cancelled'))
+          const todo=s.todos.find(t=>!t.actions?.includes('resumePending'))||s.todos[0]
+          const add=(kind,reason,p)=>{
+            const r=p?.receipt
+            const token=JSON.stringify([w.id,w.anchor,w.version,kind,f?.phase,f?.revision,f?.stamp,
+              work?.version,todo?.id,p?.run,p?.thread,r?.version])
+            result.push({w,kind,reason,p,work,todo,token})
+          }
+          const check=tasks.find(t=>t.run&&!['running','recovering','approval','queued'].includes(t.status)&&uncertainPlanRun144(match(t)))
+          if(check){
+            add('check','步骤 '+check.id+' · 先核对操作回执',match(check))
+            continue
+          }
+          if(work||w.held){
+            const simple=work?.mode==='hold'&&work.version&&!work.confirmation&&work.scope==='all'&&
+              !work.inFlight&&!work.activeCalls&&!work.released?.length&&!w.draft.length&&
+              tasks.every(t=>!t.run||['running','approval','queued','done'].includes(t.status))
+            add(simple?'release':'hold',work?.inFlight?'等待在途写入完成':work?.mode==='halt'?'已停止，需确认解除':
+              work?.confirmation?'暂停中，需确认授权':'计划已暂停')
+            continue
+          }
+          if(s.state==='stopped')continue
+          const paused=tasks.find(t=>{const r=match(t)?.receipt;return r?.paused&&r.version&&r.actions?.includes('continue')})
+          if(paused){
+            add('branch','步骤 '+paused.id+' · 已暂停',match(paused))
+            continue
+          }
+          if(w.draft.length||w.policy?.unknown){add('review',s.reason);continue}
+          const blocked=todo&&!todo.actions?.includes('resumePending')&&todo
+          if(blocked){
+            const p=blocked.run&&match(tasks.find(t=>t.run===blocked.run)||{})
+            if(blocked.kind==='advance'&&f?.following&&f.accepted&&f.next?.length===1&&f.stamp&&s.todos.length===1)
+              add('advance','已验收 · 推进到 '+f.next[0].id)
+            else if(p&&['failed','input','approval'].includes(blocked.kind))add(blocked.kind,blocked.reason,p)
+            else if(p&&p.dispatchState==='failed')add('summary',blocked.reason,p)
+            else add(blocked.choice?'choice':'review',blocked.reason)
+            continue
+          }
+          if(s.running||tasks.some(t=>t.run&&t.status!=='done'))continue
+          if(w.progress?.blocked||w.basis?.error){add('review',w.basis?.error||w.progress.message||s.reason);continue}
+          if(w.state==='active'&&tasks.length&&(tasks.some(t=>!t.run)||s.done===s.total))
+            add('pending',s.reason||'等待调度')
+        }
+        return result
+      }
+
+      // A click cannot sign an approval, accept a delivery or retry a failed run.
+      // Route those to the matching versioned decision in the main conversation.
+      function continueAction144(target,items=[]){
+        const {kind,w,p,work,todo}=target
+        const f=w.focus
+        const plan={id:w.id,version:w.version}
+        if(kind==='pending')return {api:'groupWorkflow',body:{...plan,op:'resumePending',pendingOnly:true,
+          phase:f?.phase,revision:f?.revision}}
+        if(kind==='advance')return {api:'groupWorkflow',body:{...plan,op:'advanceStep',pendingOnly:true,phase:f.phase,revision:f.revision,stamp:f.stamp,target:f.next[0].id}}
+        if(kind==='release')return {api:'groupWork',body:{resumePlanId:w.id,anchor:w.anchor,version:work.version,op:'release'}}
+        if(kind==='branch')return {api:'groupControl',body:{run:p.run,thread:p.thread,version:p.receipt.version,op:'continue'}}
+        if(kind==='hold'&&work)return {hold:work.anchor}
+        if(kind==='check'||kind==='failed')return {run:p.run,check:kind==='check'}
+        const selected=kind==='approval'?items.find(i=>i.approval&&i.project.run===p.run):
+          kind==='input'?items.find(i=>(i.questions||[i]).some(q=>q.askRun===p.run)):
+          kind==='summary'?items.find(i=>i.summaryKey===p.run):
+          kind==='choice'?items.find(i=>i.choice?.source===todo.source):null
+        const item=selected||items.find(i=>i.plan?.id===w.id)
+        return item?{id:item.id}:{workflow:w.id}
       }
       // Keep manual actions on the active room stream. Store identifiers only.
       // Always render against the latest room and use the server's version checks.
@@ -11717,6 +11815,11 @@ window.__ModuleLoader__.load({
       }
       function selectedAction143(data,action,items){
         if(!action)return
+        if(action.resumeToken&&!planContinuations144(data).some(t=>t.token===action.resumeToken))return
+        if(action.hold){
+          const work=data.workControls?.find(h=>h.anchor===action.hold&&h.mode!=='release')
+          if(work)return items.find(i=>i.work===work)||{id:'hold:'+work.version,title:work.mode==='halt'?'计划已停止':'计划已暂停',work,label:work.message}
+        }
         if(action.id)return items.find(it=>it.id===action.id||it.questions?.some(q=>q.id===action.id))
         if(action.create){
           if(!hasQuestion144(data))return
@@ -11739,7 +11842,7 @@ window.__ModuleLoader__.load({
           const queued=items.find(a=>a.approval&&a.project.run===action.run)
           if(queued&&!action.command)return queued
           const p=data.projects.find(row=>row.run===action.run)
-          if(p)return {id:'manage:'+p.run,title:'处理分工',project:p,label:p.name,
+          if(p)return {id:(action.check?'check:':'manage:')+p.run,check:action.check,title:action.check?'先核对操作回执':'处理分工',project:p,label:p.name,
             task:p.execution?.task||p.title,command:action.command}
         }
       }
@@ -11756,9 +11859,69 @@ window.__ModuleLoader__.load({
           confirmedAnswers144.get(live).add(key)
         }
       }
+      // Keep a single compact entry next to the main composer, even after “later”.
+      // Fetch a fresh projection on click; a changed ticket never changes the
+      // meaning of the user's click (especially after switching rooms).
+      function ContinuePlan144({sid,data,plans,inline,reopen}){
+        const [chosen,select]=useState(''),[busy,wait]=useState(false),[issue,report]=useState(null)
+        const lock=useRef(false)
+        const target=plans.find(t=>t.w.id===chosen)||plans[0]
+        const {w,reason,token}=target
+        const proceed=async()=>{
+          if(lock.current)return
+          const context=display43(sid,data)
+          const current=()=>{
+            const live=activeFlow75(sid,data)
+            if(live&&context&&planHosts144.get(sid)===context&&live.leader===data.leader)return live
+          }
+          lock.current=true;wait(true);report(null)
+          try{
+            if(!current())return
+            await refresh(sid,true)
+            const live=current()
+            if(!live)return
+            const next=planContinuations144(live).find(t=>t.w.id===w.id)
+            if(next?.token!==token){
+              facade(sid)?.notify?.('info','计划状态已变化，请按最新进度处理。')
+              return
+            }
+            const action=continueAction144(next,['pending','advance','release','branch'].includes(next.kind)?[]:dispatchRequests(live))
+            if(!action.api){
+              requestAction143(sid,live,{...action,resumeToken:token})
+              return
+            }
+            await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body})
+            await refresh(sid,true)
+            const fresh=current(),updated=fresh?.workflows?.find(row=>row.id===w.id)
+            if(!updated)return
+            const snapshot=updated.snapshot
+            if(planContinuations144(fresh).some(t=>t.token===token))
+              report({token,text:snapshot?.reason||'仍在等待，请核对当前步骤。'})
+            else if(!snapshot?.pending)facade(sid)?.notify?.('info',snapshot?.reason||'计划状态已更新')
+          }catch(e){
+            report({token,text:e.message||'未确认恢复结果，请核对最新进度。'})
+            await refresh(sid,true)
+          }finally{lock.current=false;wait(false)}
+        }
+        const label=t=>[t.w.snapshot.step,t.w.goal].filter(Boolean).join(' · ')
+        const note=issue?.token===token?issue.text:reason
+        if(inline)return h(React.Fragment,null,
+          issue?.token===token&&h('span',{className:'at9-error',role:'alert'},note),
+          h('button',{type:'button',className:'at9-primary at144-continue',disabled:busy,
+            'data-step-next':target.kind==='advance'?w.focus.next[0].id:undefined,
+            title:reason,onClick:proceed},busy?'检查中…':'继续计划'))
+        return h('div',{className:'at143-controls at144-resume',role:'group','aria-label':'中断计划'},
+          plans.length>1?h('select',{value:w.id,disabled:busy,'aria-label':'选择要继续的计划',onChange:e=>select(e.target.value)},
+            ...plans.map(t=>h('option',{key:t.w.id,value:t.w.id},label(t)+' · '+t.reason))):
+            h('span',{className:'at144-goal',title:w.goal},label(target)),
+          h('span',{className:issue?.token===token?'at9-error':'at9-subtle',role:'status',title:note},note),
+          btn(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
+      }
+
       function DispatchApprovals({sid,data,useAccess}){
         const [settings,configure]=useState(false)
         const context=useDisplay43(sid,data)
+        const plans=React.useMemo(()=>data.workflows?.length?planContinuations144(data):[],[data])
         const requests=React.useMemo(()=>rawRequests144(data),[data])
         const answered=confirmedAnswers144.get(data)
         const {open,items,active}=React.useMemo(()=>{
@@ -11786,20 +11949,28 @@ window.__ModuleLoader__.load({
         }
         const editor=settings&&h(SettingsCenter90,{sid,data,initialScope:item?.create?'session':'team',close:()=>configure(false)})
         if(settings&&!item?.create)return editor
+        // Reuse the existing decision row when it already shows this plan.
+        const one=plans.length===1?plans[0]:null
+        const related=one&&item&&(item.plan===one.w||item.project&&item.project===one.p||item.work&&item.work===one.work)
+        const inline=related&&item.plan&&(one.kind==='advance'||one.kind==='pending'&&one.todo?.node)&&!item.adjust
+        const reopen=one&&!item&&items.length===1&&(items[0].plan===one.w||items[0].project&&items[0].project===one.p)
+        const visible=plans.length&&!item?.create&&(inline||!related||item.plan&&['check','failed','branch','pending'].includes(one.kind))
+        const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen}):null
         if(!item){
-          if(!items.length&&!data.sessionGrant)return null
-          return box('at9-links at143-controls',
-            items.length>0&&btn('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
+          if((!items.length||reopen)&&!data.sessionGrant)return resume
+          const controls=box('at9-links at143-controls',
+            !reopen&&items.length>0&&btn('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
             data.sessionGrant&&h(SessionGrant143,{sid,data}))
+          return resume?h(React.Fragment,null,resume,controls):controls
         }
         const position=items.findIndex(entry=>entry.id===item.id)
-        const dialog=h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,explicit:!!context.action143,
+        const dialog=h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
           next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
           count:items.length,index:position+1,configure:()=>configure(true)})
-        return item.create?h(React.Fragment,null,dialog,editor):dialog
+        return item.create?h(React.Fragment,null,dialog,editor):resume&&!inline?h(React.Fragment,null,resume,dialog):dialog
       }
 
-      function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,configure}){
+      function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,configure,continuation}){
         const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
         const [error,report]=useState('')
         const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
@@ -11808,7 +11979,7 @@ window.__ModuleLoader__.load({
         }
         if(item.create||plan)return box('at26-fields',
           error&&box('at9-error',error),
-          h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,offer,done,chain:plan?{workflow:plan}:undefined,
+          h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,offer,done,continuation,chain:plan?{workflow:plan}:undefined,
             origin:item.origin,configure,adjust:item.adjust,sources:item.create?progressIndex(data).chains.flatMap(c=>
               !item.origin||c.key===item.origin.key?c.sources||[]:[]):[],
             onSaved:workflow=>pick({workflow}),manage,openSource:original}))
@@ -11825,7 +11996,11 @@ window.__ModuleLoader__.load({
         if(item.member)return offer(btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action'))
         if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return offer(h(SessionGrant143,{sid,data,denial:item.denial}))
         if(!p)return null
-        const failure=!item.command&&!item.approval&&(['failed','interrupted','blocked'].includes(p.status)||p.receipt?.state==='unconfirmed')
+        if(item.check)return box('at26-fields',error&&box('at9-error',error),
+          h(RecoveryDetails143,{sid,data,p}),
+          h(BlockedOptions143,{sid,data,p,answerRef,offer}),
+          p.sessionId&&btn('查看成员会话',()=>original(p),'at9-link'))
+        const failure=!item.command&&!item.approval&&(['failed','interrupted','blocked','cancelled','rejected'].includes(p.status)||p.receipt?.state==='unconfirmed')
         const hold=data.workControls?.find(c=>c.anchor===p.anchor||c.allRuns?.includes(p.run))
         return box('at26-fields',error&&box('at9-error',error),
           p.status==='approval'&&h(TaskView,{sid,data,offer,project:p,approvalOnly:true}),
@@ -11888,11 +12063,16 @@ window.__ModuleLoader__.load({
         return {seat,locate}
       }
 
-      function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit}){
+      function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit,resumeAction,continuation}){
         // This slot lives immediately above the native composer. Do not take
         // focus, trap the keyboard or block a user who is still writing.
         const answerRef=useRef(null),card=useRef(null)
         const {seat,locate}=useChatSeat143(sid,card,false,explicit)
+        onLayout(()=>{
+          if(!resumeAction)return
+          const frame=requestAnimationFrame(locate)
+          return ()=>cancelAnimationFrame(frame)
+        },[resumeAction])
         const [slot]=useState(()=>{
           const element=document.createElement('div')
           element.className='at143-options'
@@ -11921,7 +12101,7 @@ window.__ModuleLoader__.load({
             box('at9-row',h('strong',{className:'at9-fill'},item.title),item.label&&span('at9-subtle',item.label)),
             item.questions?h('ol',null,...item.questions.map(q=>h('li',{key:q.id},q.ask?.reason||q.clarify?.intent?.question||q.task))):
               !item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&box('at9-plain',item.ask?.reason||item.task),
-            h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done}),
+            h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done,continuation}),
             item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),seat),
           h('section',{ref:card,className:'at143-approval','aria-label':title,
           'data-warning':!!(item.alert||item.denial||item.summaryKey||item.deliveryKey||item.title==='执行即将超时'),
@@ -12292,7 +12472,9 @@ window.__ModuleLoader__.load({
         const op=form?.op,lock=useRef(false)
         const candidates=replacementMembers(data,p)
         const remaining=op==='remaining',review=r.recovery
+        const reuse=recovery&&p.workflow&&review?.allowed&&review.writes>0&&r.actions?.includes('remaining')
         const actions=(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&
+          (!reuse||!['retry','takeover','reassign'].includes(a))&&
           (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
         const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
         const available=data.canPost&&!!r.version&&!r.nextRun
@@ -14104,7 +14286,7 @@ window.__ModuleLoader__.load({
         }
         return lines.join('\n\n')+'\n'
       }
-      function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false,answerRef,done,offer=node=>node}){
+      function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false,continuation,answerRef,done,offer=node=>node}){
         const planCapacity=128
         const plans=data.workflows||[],templates=data.workflowTemplates||[]
         const [expandedSteps,setExpandedSteps]=useState(()=>new Set())
@@ -14771,7 +14953,7 @@ window.__ModuleLoader__.load({
                   onClick:()=>{askBack(token);showInChat('.at143-back-note')}},glyph('backStep'),'回退上一步'),
               choice||pendingOwner||!f.accepted||backToken===token||w.draft.length||w.held?null:
                 last?btn('完成并归档',()=>move('finishStep'),'at9-primary at143-finish',pending):
-                f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-primary',disabled:pending,
+                continuation||f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-primary',disabled:pending,
                   'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},dialog?(f.next.length===1?'推进下一步':'推进至 '+n.id):'推进至'+n.name)))),
             choice&&h(IncludeStepQuestion,{sid,data,w,offer,source:choice.source,decision:true,key:token+choice.source}),
             pendingOwner&&box('at9-subtle','请先在原消息下确认补充要求的归属。'),
@@ -15037,7 +15219,7 @@ window.__ModuleLoader__.load({
         const selectedPlan=w&&box('at26-fields at42-flow',
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
           unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
-            unclaimed.reason,offer(btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
+            unclaimed.reason,offer(continuation||btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
           legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
             h('strong',null,'请确认旧计划的推进方式'),
             box('at9-plain',w.policy.reason||'缺少旧计划的推进记录。确认前不会派发后续步骤。'),
@@ -17312,7 +17494,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.2',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.3',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

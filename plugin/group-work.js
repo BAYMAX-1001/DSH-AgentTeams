@@ -330,17 +330,17 @@ export class GroupWork{
       }
     }
   }
-  async wake(sid,choices){
+  async wake(sid,choices,only){
     this.control.wakeWaiting(sid)
     const group=this.room.group
     for(const {anchor} of choices)if(anchor.startsWith('r:'))group.plan.settle(anchor.slice(2))
     group.dispatch?.wake(sid)
-    await group.workflow?.wake(sid)
+    await group.workflow?.wake(sid,only)
   }
   after(p,abort){
     if(this.pending.get(p.sid)===p)this.pending.delete(p.sid)
     for(const controller of abort)controller.abort()
-    return this.wake(p.sid,p.choices).catch(()=>this.room.ctx.logger?.warn?.('工作控制已生效，等待重新调度'))
+    return this.wake(p.sid,p.choices,p.only).catch(()=>this.room.ctx.logger?.warn?.('工作控制已生效，等待重新调度'))
   }
   // Chat and panel both enter here under the same BEGIN IMMEDIATE as
   // workflow claims. Never infer permission from assistant replies.
@@ -492,7 +492,14 @@ export class GroupWork{
       }
       const target={anchor:field(p.anchor,256)}
       action.choices.push(target)
-      return this.change(action,target,abort)
+      const result=this.change(action,target,abort)
+      if(p.op==='release'&&p.resumePlanId!=null){
+        const flow=room.group.workflow,w=flow.read(field(p.resumePlanId,50))
+        need(w?.anchor===target.anchor&&w.session===sid&&w.team===team&&w.binding===binding,changed)
+        action.only={...flow.continuation(w),release:true}
+        flow.pendingPlan(sid,action.only)
+      }
+      return result
     })
     this.errors.delete(sid)
     await this.after(action,abort)

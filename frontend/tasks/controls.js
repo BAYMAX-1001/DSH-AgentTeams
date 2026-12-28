@@ -138,7 +138,9 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
   const op=form?.op,lock=useRef(false)
   const candidates=replacementMembers(data,p)
   const remaining=op==='remaining',review=r.recovery
+  const reuse=recovery&&p.workflow&&review?.allowed&&review.writes>0&&r.actions?.includes('remaining')
   const actions=(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&
+    (!reuse||!['retry','takeover','reassign'].includes(a))&&
     (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
   const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
   const available=data.canPost&&!!r.version&&!r.nextRun

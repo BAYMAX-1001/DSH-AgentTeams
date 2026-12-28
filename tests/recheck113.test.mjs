@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {planContinuations144,continueAction144} from '../frontend/composer/continue-plan.mjs'
 import {fixture} from './dispatch-fixture.mjs'
 import {agentPresetId} from '../plugin/presets.js'
 import {Notice} from '../plugin/store.js'
@@ -9,9 +10,17 @@ import {runInNewContext} from 'node:vm'
 import {toolEvents} from '../plugin/task-evidence.js'
 import {reportProgress} from '../plugin/group-progress.js'
 
-async function interrupted(t,{ambiguous=false,interruption='NETWORK'}={}){
+async function interrupted(t,{ambiguous=false,interruption='NETWORK',plan=false}={}){
   const f=fixture(t)
-  const job=await f.room.sessionPost('main',{text:'PRIVATE-ORIGINAL',target:f.a})
+  const scope={team:f.team,session:'main',bindingId:f.room.workspace.route('main').bindingId,confirmed:true}
+  let job
+  if(plan){
+    const wf=f.room.group.workflow
+    const draft=await wf.act({...scope,op:'draft',goal:'检查交付',tasks:[
+      {id:'A',task:'生成记录',member:f.a},{id:'B',task:'查看结果',after:['A'],member:f.b}]})
+    await wf.act({...scope,op:'confirm',...draft})
+    job=wf.runs(draft.id)[0]
+  }else job=await f.room.sessionPost('main',{text:'PRIVATE-ORIGINAL',target:f.a})
   await f.pending(1)
   const {task,branch,member,signal,request,output}=f.calls[0],root=f.db.detail(task.id).cwd
   const file='deliverables/PRIVATE-result.txt',path=join(root,file)
@@ -228,4 +237,28 @@ test('a late DSH workspace change notification is valid only for read-only revie
   events.pop()
   assert.equal((await submit()).verified,true)
   assert.equal(f.calls.length,1)
+})
+
+test('continue plan checks write evidence first and never treats verification as a delivery',async t=>{
+  for(const ambiguous of [true,false]){
+    const {f,p,path,submit}=await interrupted(t,{plan:true,ambiguous})
+    const data=()=>f.room.sessionInfo('main')
+    const [target]=planContinuations144(await data())
+    assert.equal(target.kind,'check')
+    assert.deepEqual(continueAction144(target,[]),{run:p.run,check:true})
+    assert.ok(!target.w.tasks[1].run)
+    const scope={team:f.team,session:'main',bindingId:f.room.workspace.route('main').bindingId,confirmed:true}
+    const flow=f.room.group.workflow
+    await assert.rejects(flow.act({...scope,op:'resumePending',id:target.w.id,version:target.w.version,pendingOnly:true}))
+    if(ambiguous)await assert.rejects(submit(),Notice)
+    else assert.equal((await submit()).verified,true)
+    const [after]=planContinuations144(await data())
+    assert.equal(after.kind,ambiguous?'check':'failed')
+    assert.equal(continueAction144(after,[]).api,undefined)
+    if(!ambiguous)assert.ok(after.p.receipt.actions.includes('remaining'))
+    assert.equal(after.w.tasks[0].run,p.run)
+    assert.ok(!after.w.tasks[1].run)
+    assert.equal(f.calls.length,1)
+    assert.equal(readFileSync(path,'utf8'),'verified')
+  }
 })
