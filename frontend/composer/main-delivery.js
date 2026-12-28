@@ -155,10 +155,10 @@ function MainDelivery96({sid,data,input,useAccess}){
 
 // The dock alone owns submit interception and model checks. A dialog shares
 // just the selected row's explicit actions, never a second composer guard.
-function DeliveryDecision143({sid,data,summaryKey,deliveryKey,onDone,useAccess}){
+function DeliveryDecision143({sid,data,summaryKey,deliveryKey,onDone,useAccess,offer=node=>node}){
   const canSend=useAccess?.('session/prompt')
   const [error,warn]=useState(''),[notice,tell]=useState('')
-  const {item,summary}=useDeliveryRows96({sid,data,field:facade(sid),canSend,warn,tell,onDone,dialog:true})
+  const {item,summary}=useDeliveryRows96({sid,data,offer,field:facade(sid),canSend,warn,tell,onDone,dialog:true})
   if(!!summaryKey===!!deliveryKey)return null
   const row=summaryKey?data.summaryAlerts?.find(r=>r.run===summaryKey):data.mainDelivery?.items?.find(r=>r.key===deliveryKey)
   if(!row)return null
@@ -168,7 +168,7 @@ function DeliveryDecision143({sid,data,summaryKey,deliveryKey,onDone,useAccess})
     notice&&h('div',{role:'status'},notice))
 }
 
-function useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection,onDone,dialog}){
+function useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection,onDone,dialog,offer=node=>node}){
   const [busy,setBusy]=useState(false),pending=useRef(null)
   onLayout(()=>()=>{pending.current=null},[sid,data.bindingId,data.leader])
   const act=async(row,op,isSummary=false)=>{
@@ -206,10 +206,10 @@ function useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection
     const target=data.group?.find(m=>m.key==='u:'+row.id&&!m.deleted)
     return h('div',{className:'at96-item',key:row.key},
       box('at9-row',h('strong',{className:'at9-fill'},new Date(row.time).toLocaleString()+' · '+row.label),
-        btn('忽略',()=>act(row,'dismiss'),'at9-link',busy)),
+        offer(btn('忽略',()=>act(row,'dismiss'),'at9-link',busy))),
       h('div',null,detail||(!row.admitted?'这条消息未进入执行，未自动重发。':'已进入执行，可能已产生更改。请先核对原消息和任务进度。')),
       row.files>0&&!row.admitted&&box('at9-subtle','原消息含 '+row.files+' 个附件，恢复文字后需重新添加。'),
-      !row.admitted&&row.hasText&&btn('恢复文字到草稿',()=>act(row,'restore'),'at9-link at96-restore',busy||!canSend||!field),
+      !row.admitted&&row.hasText&&offer(btn('恢复文字到草稿',()=>act(row,'restore'),'at9-link at96-restore',busy||!canSend||!field)),
       !dialog&&row.admitted&&target&&btn('查看原消息',()=>locate43(sid,data,target.key),'at9-link'))
   }
   const summary=row=>{
@@ -218,10 +218,10 @@ function useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection
     return h('div',{className:'at96-item',key:row.run},
       original&&box('at9-ell',roundExcerpt37(original.text||'')),
       h('div',null,row.reason),
-      box('at9-row',!dialog&&original&&btn('定位原问题',()=>locate43(sid,data,row.anchor),'at9-link'),
+      offer(box('at9-row',!dialog&&original&&btn('定位原问题',()=>locate43(sid,data,row.anchor),'at9-link'),
         !dialog&&project&&btn('查看交付',()=>openRun(sid,project),'at9-link'),
         row.retryable?btn('重新检查汇总',()=>act(row,'wake',true),'at9-link',busy||!canSend):
-          btn('忽略提醒',()=>act(row,'dismiss',true),'at9-link',busy)))
+          btn('忽略提醒',()=>act(row,'dismiss',true),'at9-link',busy))))
   }
   return {item,summary}
 }

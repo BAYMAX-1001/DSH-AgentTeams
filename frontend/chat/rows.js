@@ -6,6 +6,10 @@ function QuestionFilter142({sid,data,index,round,only}){
       value:only||'',onChange:e=>filter43(sid,data,e.target.value)},
       h('option',{value:''},'全部问题'),options))
 }
+function PlanSummary143({sid,root,children}){
+  const {seat}=useChatSeat143(sid,root,true,false)
+  return createPortal(children,seat)
+}
 function GroupRows({sid,root,data}){
   const [targets,render]=useState([])
   const {header}=useSeats(sid),view=useDisplay43(sid,data)
@@ -62,8 +66,8 @@ function GroupRows({sid,root,data}){
   const controls=header&&index?.rounds.size>0&&h(QuestionFilter142,{sid,data,index,round:selected||round,only:selected?.anchor||only})
   return h(React.Fragment,null,
     controls&&createPortal(controls,header),
-    view&&stepReminder(sid,data),
-    view&&!only&&standaloneStages101(sid,data,index),
+    view&&data.workflows?.length>0&&h(PlanSummary143,{sid,root},
+      stepReminder(sid,data),!only&&standaloneStages101(sid,data,index)),
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
       record&&!record.deleted&&(!preview.loading||index.rounds.size>400)?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
         h(React.Fragment,null,span('at9-ell',loading?'正在查找历史消息…'+

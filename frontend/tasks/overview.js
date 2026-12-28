@@ -66,7 +66,7 @@ function GroupOverview({sid,data,select,close,active=true,initial,scroll}){
       rows&&box('at9-links',offset>0&&btn('上一页',()=>change(Math.max(0,offset-20)),'at9-link',busy),
         rows.nextOffset!=null&&btn('下一页',()=>change(rows.nextOffset),'at9-link',busy))))
 }
-function TaskView({sid,data,project:p,approvalOnly=false}){
+function TaskView({sid,data,project:p,approvalOnly=false,offer=node=>node}){
   const [value,setValue]=useState(null),[issue,setIssue]=useState(''),[version,reload]=useState(0)
   const [busy,setBusy]=useState(false),[memo,setMemo]=useState('')
   const [extra,updateExtra]=useState(''),[stopping,confirmStop]=useState(false)
@@ -140,17 +140,19 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
         n.todo&&box('at9-small',n.todo),
         metrics(n)&&box('at9-subtle',metrics(n)),failureOf(n)&&box('at9-error',failureOf(n)))),
       !stages.length&&box('at9-subtle',statusName(d.status))),
+    approvalOnly&&d&&!waiting&&!mismatch&&box('at9-subtle','审批状态已变化，请刷新后核对。'),
+    approvalOnly&&(mismatch||issue||d&&!waiting)&&offer(btn('刷新审批',()=>{reload(v=>v+1);refresh(sid,true)},'at9-action')),
     waiting&&approvalOnly&&box('at9-approval at143-consent',
-      box('at143-summary',h('strong',null,waiting.title),choiceText143(waiting.details)),
+      box('at143-summary',h('strong',null,waiting.title),box('at9-plain',waiting.details)),
       waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),
-      data.canPost&&box('at143-choices',
+      data.canPost&&offer(box('at9-approval at143-consent at143-choices',
         note&&h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),
-        btn(grantVersion?'仅允许本次':'批准本次',()=>post(true),'at9-primary at143-option',busy||waiting.controlHeld),
+        btn(waiting.slot.startsWith('final')?'确认接受交付':grantVersion?'仅允许本次':'批准本次',()=>post(true),'at9-primary at143-option',busy||waiting.controlHeld),
         grantVersion&&!waiting.slot.startsWith('final')&&h('button',{type:'button',className:'at143-option at143-session',
           title:'允许本次及本会话后续同类委派，交付和单独要求的审批保持不变',
           disabled:busy||waiting.controlHeld,onClick:()=>post(true,true)},'本会话默认允许'),
         btn('拒绝本次',()=>post(false),'at9-action at143-option',busy),
-        !note&&btn('添加备注',()=>showNote(true),'at9-link at143-note',busy))),
+        !note&&btn('添加备注',()=>showNote(true),'at9-link at143-note',busy)))),
     waiting&&!approvalOnly&&box('at9-approval',
       h('strong',null,waiting.title),waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),box('at9-plain',waiting.details),
       data.canPost&&box('',h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),

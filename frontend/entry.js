@@ -224,7 +224,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.143.1',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.143.3',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
@@ -282,6 +282,8 @@ window.__ModuleLoader__.load({
         installTeamRoutes(register,enterNative,workspace)
         register('rowStatus',{name:'sidebar.session.row.trailing',id:'local-team-status',order:10},TeamStatusBadge)
         register('rowDetails',{name:'sidebar.session.row.hover',id:'local-team-details',order:10},TeamStatusHover)
+        register('followIcon',{name:'contextMenu.icon',key:'local-team-follow'},FollowIcon143)
+        try{registerFollow143(ctx)}catch(error){warn('follow',error)}
         try{ctx.effect(blankRows56,'teams.blank-rows')}catch(error){warn('blankRows',error)}
         register('sidebar',{name:'sidebar.panellist',id:panel,order:4,locale:ns,label:()=>t?.('title')||'智能体与团队'},Icon)
         register('settings',{name:'settings.section',id:'message-channels',order:7.1,label:'消息渠道'},ChannelSessions)

@@ -33,7 +33,7 @@ function GroupFeed({sid,data,anchor,direct,question}){
         onClick:toggle},(folded?'展开':'收起')+'分工记录 · '+round.projects.length+' 项分工')))
   }
   if(workflow&&!planCard)rows.push(h('button',{key:'workflow',type:'button',className:'at9-link',
-    onClick:()=>openPanel(sid,{workflow:workflow.id})},(workflow.draft.length?'查看并确认计划':'查看任务依赖')+' · '+workflow.goal.slice(0,56)))
+    onClick:()=>requestAction143(sid,data,{workflow:workflow.id})},(workflow.draft.length?'查看并确认计划':'查看任务依赖')+' · '+workflow.goal.slice(0,56)))
   const inspect=p=>btn(p.status==='approval'?'处理审批':'管理任务',()=>openRun(sid,p),'at9-link at18-execution')
   const original=p=>btn('查看原会话 ↗',()=>viewRun(sid,p),'at9-link at37-original')
   const trace=p=>p.execution?.monitor&&h(WorkerLog,{key:p.run,sid,data,p,chat:true,

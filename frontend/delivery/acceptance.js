@@ -1,4 +1,4 @@
-function DeliveryClose80({sid,data,round}){
+function DeliveryClose80({sid,data,round,offer=node=>node}){
   const [draft,setDraft]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
   const ack=round.prompt.delivery80
   if(!ack||!data.canPost||data.active===false||data.denied||data.archived)return null
@@ -30,9 +30,9 @@ function DeliveryClose80({sid,data,round}){
     text:draft?.text??(missing.length?'仅补交缺少的文件「'+missing.join('」、「')+'」，保留已有交付。':'')})
   return box('at80-close',box('at80-row',
     h('strong',null,question?'已答复':ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
-    ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
+    offer(box('at9-links',ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
       !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
-    (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
+    (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)))),
     !question&&ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
     ack.tests?.length>0&&h('details',{className:'at9-subtle','data-test-scope':true},
       h('summary',null,'验证范围 · '+ack.tests.reduce((n,t)=>n+t.count,0)+' 次执行 · '+
@@ -47,6 +47,6 @@ function DeliveryClose80({sid,data,round}){
         ...options.map((p,i)=>h('option',{key:p.run,value:p.run},(i+1)+' · '+p.name+' · '+(p.execution?.task||p.title||'本次交付').slice(0,48)))),
       h('textarea',{'aria-label':'修改意见',placeholder:'指出需要补充或调整的地方…',rows:3,maxLength:4000,value:draft.text,disabled:busy,onChange:e=>setDraft({...draft,text:e.target.value})}),
       box('at9-subtle','只返工所选分工，保留旧交付。请先核对已执行的操作，避免重复修改。'),
-      box('at80-row',btn('确认交原成员修订',()=>run('rework'),'at9-link',busy||!selected||!draft.text.trim()),btn('取消',()=>setDraft(null),'at9-link',busy))),
+      offer(box('at80-row',btn('确认交原成员修订',()=>run('rework'),'at9-link',busy||!selected||!draft.text.trim()),btn('取消',()=>setDraft(null),'at9-link',busy)))),
     error&&h('div',{className:'at9-error',role:'alert'},error))
 }

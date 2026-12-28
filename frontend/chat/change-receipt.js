@@ -63,15 +63,14 @@ function requirementNotices(sid,data,item){
     ...info?.updates.filter(()=>!info.choices.length).map(({w,c})=>{
       const {label,follow}=changeReceipt139(c,w)
       const steps=(c.impact||[]).map(id=>w.tasks.find(t=>phaseOf(t)===id)?.phaseTitle||id)
-      const open=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:c.phase,
-        team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
+      const open=()=>requestAction143(sid,data,{workflow:w.id})
       return h('div',{className:'at9 at62-follow at135-receipt',role:'status',key:JSON.stringify([w.id,c.seq])},
         h('strong',null,label),
         follow?span('at139-follow',follow):!!steps.length&&span('at9-ell','影响 '+steps.join('、')),
         btn('查看计划',open,'at9-link'))
     })||[])
 }
-function ResolveRequirement135({sid,data,q}){
+function ResolveRequirement135({sid,data,q,offer}){
   const [busy,wait]=useState(false),[error,report]=useState('')
   const lock=useRef(false)
   const resolve=async(target,decision)=>{
@@ -85,12 +84,16 @@ function ResolveRequirement135({sid,data,q}){
     }catch(e){report(e.message||'计划已变化，请刷新后核对。');refresh(sid,true)}
     finally{lock.current=false;wait(false)}
   }
+  const option=offer||(node=>node)
+  const targets=q.targets.filter(t=>!q.failure||!t.expired)
+  const label=t=>q.failure?'重试登记到「'+t.goal+'」· '+t.stage:t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage
   return h('div',{role:'status',className:'at9 at62-follow at134-decision at135-choice','data-attention':true},
     h('strong',null,q.failure||(q.applied?'已纳入 '+q.applied+' 项，':'')+'请确认这项要求的归属'),
     !!q.excerpt&&span('at9-plain',q.excerpt),
-    ...q.targets.filter(t=>!q.failure||!t.expired).map(t=>h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
-      disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
-      q.failure?'重试登记到「'+t.goal+'」· '+t.stage:t.expired?'原分项已更新，请忽略或重新说明':t.itemId?'修改「'+t.goal+'」· '+t.stage+' · '+t.itemId+' '+(t.itemText||''):'纳入「'+t.goal+'」· '+t.stage)),
-    btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy),
+    offer&&h('ol',null,...targets.map((t,i)=>h('li',{key:i},label(t)))),
+    ...targets.map((t,i)=>option(h('button',{type:'button',className:'at9-link',key:JSON.stringify([t.id,t.phase,t.itemId]),
+        disabled:busy||!!t.expired,onClick:()=>resolve(t,'new')},
+        offer?(q.failure?'重试登记':t.itemId?'修改':'纳入')+'第 '+(i+1)+' 项':label(t)))),
+    option(btn('忽略此项',()=>resolve(q.targets[0],'keep'),'at9-link',busy)),
     error&&span('at9-error',error))
 }

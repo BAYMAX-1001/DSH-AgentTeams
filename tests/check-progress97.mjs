@@ -202,7 +202,8 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   assert.equal((await data()).dispatchPolicy.stepwise,false)
   if(process.argv.includes('--unblock143')){
     const dialog="document.querySelector('.at-native-dock > .at143-approval')"
-    const box=s=>dialog+'?.querySelector('+JSON.stringify(s)+')'
+    const chat="document.querySelector('[data-chat-flow] .at143-chat-review')"
+    const box=s=>(/^\.at143-(view-|detail|log|checks|more|evidence-images)|^\.at31-/.test(s)?chat:dialog)+'?.querySelector('+JSON.stringify(s)+')'
     const picture=async name=>{
       if(process.argv.includes('--screenshots'))await writeFile('.sandbox/recover-'+name+'.png',
         Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
@@ -275,11 +276,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
         console.log('Failed plan moved to history by explicit stop only, no downstream run')
         continue
       }
-      const form='.at143-checks .at143-check '
+      assert.equal(await read(dialog+"?.querySelector('.at143-diagnosis,.at143-checks,.at63-plan,.at9-plain')===null"),true)
+      const form=''
       await until(box(form+'.at143-'+mode)+'?.clientWidth>0')
       await click(box(form+'.at143-'+mode))
       if(mode==='review'){
-        const field=box(form+'textarea')
+        const field=box('.at143-checks .at143-check textarea')
         await until(field+'?.clientWidth>0')
         await read(field+'.focus()')
         await send('Input.insertText',{text:'已核实页面列数等于七'})
@@ -402,10 +404,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       assert.match(await read(receipt+'[0].innerText'),/已更新/)
       assert.match(await read(receipt+'[2].innerText'),/撤销/)
       await click(receipt+"[2].querySelector('button')")
-      const history=pick('[data-requirement-history]')
+      const history="document.querySelector('[data-chat-flow] .at143-chat-review [data-requirement-history]')"
+      assert.equal(await read(pick('[data-requirement-history]')+'===null'),true)
       await until(history+'?.clientWidth>0')
       if(!await read(history+'.open'))await click(history+".querySelector('summary')")
-      const live=pick('[data-current-conditions="1"]')
+      const live=history+"?.querySelector('[data-current-conditions]')"
+      await until(live+"?.dataset.currentConditions==='1'")
       await until(live+'?.clientHeight>0')
       const value=await read(live+'.innerText')
       assert.match(value,/30天/)
@@ -439,7 +443,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       await wait(220)
       if(process.argv.includes('--screenshots'))await writeFile('.sandbox/change135.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
       await click(receipt+".querySelector('button')")
-      await until(pick('.at19-chain')+'?.clientWidth>0')
+      await until("document.querySelector('[data-chat-flow] .at143-chat-review [data-requirement-history]')?.clientWidth>0")
       console.log('Main conversation shows one two-item change receipt and a separate scoped operation notice')
     }finally{finishParallel65()}
     for(let i=0;i<100;i++){
@@ -490,8 +494,8 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   }
   assert.equal(await read(pick('[aria-label="整体计划逐步验收"]')+'===null'),true)
   await click("document.querySelector('.at-native-dock .at143-list')")
-  await click("document.querySelector('.at-native-dock .at64-policy summary')")
-  const manual="document.querySelector('.at-native-dock [aria-label=整体计划逐步验收]')"
+  await click("document.querySelector('.at143-chat-review .at64-policy summary')")
+  const manual="document.querySelector('.at143-chat-review [aria-label=整体计划逐步验收]')"
   await click(manual)
   await until(manual+'?.checked===true')
   assert.equal((await data()).dispatchPolicy.stepwise,true)
@@ -501,7 +505,9 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   }))})
   const current=async()=> (await data()).workflows.find(w=>w.id===draft.id)
   const modal="document.querySelector('.at-native-dock > .at143-approval')"
-  const inside=s=>modal+'?.querySelector('+JSON.stringify(s)+')'
+  const transcript="document.querySelector('[data-chat-flow] .at143-chat-review')"
+  const inside=s=>transcript+'?.querySelector('+JSON.stringify(s)+')'
+  const option=s=>modal+'?.querySelector('+JSON.stringify(s)+')'
   const action=label=>"[...("+modal+"?.querySelectorAll('button')||[])].find(e=>e.clientWidth&&!e.disabled&&e.innerText==="+JSON.stringify(label)+")"
   const stage=inside('.at97-stage')
   const graphOnly=async()=>{
@@ -514,7 +520,10 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   // room snapshot, then complete the review with the progress tab closed.
   await press('tools')
   await until(action('确认并启动')+'!=null')
-  assert.equal(await read(modal+"?.innerText.includes('订单筛选与导出')"),true)
+  assert.equal(await read(transcript+"?.innerText.includes('订单筛选与导出')"),true)
+  assert.equal(await read(modal+"?.textContent.includes('订单筛选与导出')"),false)
+  assert.equal(await read(option('.at63-plan,[data-requirement-history],.at-step-preview,.at9-plain')+'===null'),true)
+  await capture('draft')
   assert.equal((await current()).tasks.length,0)
   await graphOnly()
   await click(action('确认并启动'))
@@ -536,16 +545,26 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.equal((await current()).focus.accepted,false)
   }
   const verify=async()=>{
-    const accept=inside('.at-step-review [data-step-accept]')
-    assert.equal(await read(accept+'?.disabled'),true)
-    await click(inside('.at-step-review [data-step-review] summary'))
+    const accept=option('[data-step-accept]')
+    assert.equal(await read(accept+'===null'),true)
+    await until(option('.at143-open-review')+'?.disabled===false')
+    await click(option('.at143-open-review'))
     await until(inside('[data-step-review][open] .at-step-preview')+'?.clientWidth>0')
     await until(accept+'?.disabled===false')
+    assert.equal(await read(option('[data-step-review],.at-step-preview,.at63-plan')+'===null'),true)
+    assert.ok(await read(accept+'.getBoundingClientRect().top>0&&'+accept+'.getBoundingClientRect().bottom<innerHeight'))
+    const back=option('.at143-step-back')
+    if(await read(back+'!=null')){
+      const layout=await read('(()=>{const a='+accept+'.getBoundingClientRect(),b='+back+'.getBoundingClientRect(),p='+modal+'.getBoundingClientRect();return {aligned:Math.abs(a.top-b.top)<2,separated:Math.abs(a.left-b.right-8)<1,compact:p.height<82}})()')
+      assert.deepEqual(layout,{aligned:true,separated:true,compact:true})
+    }
+    assert.equal(await read("document.querySelector('.at-native-dock :is(.at101-standalone,.at-step-focus)')===null"),true)
+    await capture('review')
     await click(accept)
   }
   await ready('需求确认')
   await badge('review','待验收 1/2')
-  await click(inside('.at143-later'))
+  await click(option('.at143-later'))
   await until('!'+modal)
   await press('calls')
   await graphOnly()
@@ -562,14 +581,30 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await until(stage+"?.textContent.includes('待推进')")
   await badge('advance','待推进 1/2')
   await capture('advance')
-  await click(inside('.at97-stage [data-step-next]'))
+  await click(option('[data-step-next]'))
   await ready('开发验证')
   const runs=(await current()).tasks.map(t=>t.run)
-  await click(action('回退至需求确认'))
-  await read(stage+".scrollIntoView({block:'center'})")
+  await click(action('回退上一步'))
+  const confirmBack=option('.at143-confirm-back')
+  await until(confirmBack+'?.disabled===false')
+  const style=await read('(()=>{const s=getComputedStyle('+confirmBack+');return [s.backgroundColor,s.opacity,s.cursor]})()')
+  assert.notEqual(style[0],'rgba(0, 0, 0, 0)')
+  assert.deepEqual(style.slice(1),['1','pointer'])
+  assert.equal(await read(option('.at143-reply textarea')+'?.offsetHeight||0'),0)
+  await wait(150)
+  const spacing=await read('(()=>{const a='+confirmBack+'.getBoundingClientRect(),b='+action('取消')+'.getBoundingClientRect(),p='+modal+'.getBoundingClientRect(),card=document.querySelector("[data-composer-card]").getBoundingClientRect();return {width:p.width,height:p.height,buttonGap:a.left-b.right,delta:a.y+a.height/2-b.y-b.height/2,editorGap:card.top-p.bottom}})()')
+  console.log('Back confirmation layout',spacing)
+  assert.ok(Math.abs(spacing.buttonGap-8)<1&&Math.abs(spacing.delta)<1&&spacing.height<82,JSON.stringify(spacing))
   await capture('back')
+  await click(action('取消'))
+  await until(confirmBack+'===null&&'+option('.at143-step-back')+'?.disabled===false')
+  assert.equal((await current()).focus.phase,'P1')
+  assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
+  await click(action('回退上一步'))
   await click(action('确认回退'))
   await ready('需求确认')
+  assert.equal((await current()).focus.phase,'P0')
+  assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
   if(process.argv.includes('--changes109')){
     const type=async(label,value)=>{
       const el=inside('[aria-label="'+label+'"]')
@@ -578,7 +613,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       await until(el+'.value==='+JSON.stringify(value))
     }
     const change='订单筛选增加空值边界，仅复核影响，保留原输出'
-    await click(action('登记变更'))
+    await click("[..."+transcript+".querySelectorAll('button')].find(e=>e.innerText==='登记变更')")
     await type('变更内容与原因',change)
     await click(action('保存变更'))
     const impact=state=>inside('[data-change-impact] [data-change-phase="P1"][data-change-state="'+state+'"]')
@@ -603,7 +638,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     console.log('Stage change and explicit reuse preserved across reload, no replay OK')
   }
   await verify()
-  await click(inside('.at97-stage [data-step-next]'))
+  await click(option('[data-step-next]'))
   await ready('开发验证')
   if(process.argv.includes('--stage121')){
     const history=(await current()).requirements
@@ -623,7 +658,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await until(stage+"?.textContent.includes('待归档')")
   await badge('archive','待归档 2/2')
   await click(action('完成并归档'))
-  await until('!'+modal)
+  await until('!'+modal+'&&!'+transcript)
   await graphOnly()
   assert.equal((await current()).focus.notice,'已归档')
   console.log('Question rounds, step review, manual advance, return, no replay and archive OK')

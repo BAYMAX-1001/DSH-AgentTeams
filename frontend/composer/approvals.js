@@ -70,14 +70,17 @@ function dispatchRequests(data){
     if(card.ready&&round)add(['delivery',anchor,round.prompt.delivery80.version],'确认交付或提出修改',
       {delivery:round,task:round.prompt.text,silent:!!data.inboxArchive?.[anchor]?.readReply})
   }
+  // A generated plan has its own versioned confirmation. Do not queue a
+  // second clarification prompt for that same source message.
+  const drafts=new Set((data.workflows||[]).filter(w=>!w.archived&&w.draft?.length).map(w=>w.anchor))
   for(const m of data.group){
     if(m.mine&&!m.deleted&&!m.edited&&m.instruction?.scope==='choose'&&!archived(m.key)){
       add(['member',m.key,m.version],'请明确执行成员',{label:m.instruction.message,member:m})
       continue
     }
-    if(!(m.intent?.requiresConfirmation||m.intent?.state==='confirm'||m.scheduler?.state==='blocked')||archived(m.key))continue
+    if(drafts.has(m.key)||!(m.intent?.requiresConfirmation||m.intent?.state==='confirm'||m.scheduler?.state==='blocked')||archived(m.key))continue
     const action=contract93(data,m)
-    if(action?.clarify)add(['clarify',m.key,m.intent?.updatedAt],'确认任务范围',{clarify:m,task:action.reason})
+    if(action?.clarify)add(['clarify',m.key,m.intent?.updatedAt],'请补充任务范围',{clarify:m,task:action.reason})
   }
   return items
 }
@@ -139,12 +142,12 @@ function DispatchApprovals({sid,data,useAccess}){
       data.sessionGrant&&h(SessionGrant143,{sid,data}))
   }
   const position=items.indexOf(item)
-  return h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,
+  return h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,explicit:!!context.action143,
     next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
     count:items.length,index:position+1,configure:()=>configure(true)})
 }
 
-function ActionBody143({sid,data,item,later,pick,useAccess,answerRef}){
+function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done}){
   const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
   const [error,report]=useState('')
   const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
@@ -162,30 +165,30 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef}){
   }
   if(item.create||plan)return box('at26-fields',
     error&&box('at9-error',error),
-    h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,chain:plan?{workflow:plan}:undefined,
+    h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,offer,done,chain:plan?{workflow:plan}:undefined,
       sources:item.create?progressIndex(data,'plan').chains.flatMap(c=>c.sources||[]):[],
       onSaved:workflow=>pick({workflow}),manage,openSource:original}))
-  if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,summaryKey:item.summaryKey,
+  if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,offer,summaryKey:item.summaryKey,
     deliveryKey:item.deliveryKey,useAccess,onDone:later})
-  if(work)return h(WorkControls,{sid,data,anchor:work.anchor,inline:work.confirmation&&work.scope==='writes'})
-  if(choice)return h(ResolveRequirement135,{sid,data,q:choice})
-  if(notice)return h(WorkNotice1201,{sid,data,source:notice})
+  if(work)return h(WorkControls,{sid,data,offer,anchor:work.anchor,inline:work.confirmation&&work.scope==='writes'})
+  if(choice)return h(ResolveRequirement135,{sid,data,offer,q:choice})
+  if(notice)return h(WorkNotice1201,{sid,data,offer,source:notice})
   if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
-  if(follow)return h(Followup62,{sid,data,index:teamRounds37(data),item:follow})
+  if(follow)return h(Followup62,{sid,data,offer,index:teamRounds37(data),item:follow})
   if(delivery)return box('at26-fields',
     delivery.summary&&box('at9-plain',teamRounds37(data).messages.get(delivery.summary)?.text),
-    h(DeliveryClose80,{sid,data,round:delivery}))
-  if(item.member)return btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action')
-  if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return h(SessionGrant143,{sid,data,denial:item.denial})
+    h(DeliveryClose80,{sid,data,offer,round:delivery}))
+  if(item.member)return offer(btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action'))
+  if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return offer(h(SessionGrant143,{sid,data,denial:item.denial}))
   if(!p)return null
   const failure=!item.command&&!item.approval&&(['failed','interrupted','blocked'].includes(p.status)||p.receipt?.state==='unconfirmed')
   const hold=data.workControls?.find(c=>c.anchor===p.anchor||c.allRuns?.includes(p.run))
   return box('at26-fields',error&&box('at9-error',error),
-    p.status==='approval'&&h(TaskView,{sid,data,project:p,approvalOnly:true}),
-    failure&&h(ExecutionRecovery143,{sid,data,p,later,answerRef}),
-    !failure&&p.quality&&h(QualityReview,{sid,data,p}),
-    !failure&&(!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,p,command:item.command}),
-    hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,anchor:hold.anchor}),
+    p.status==='approval'&&h(TaskView,{sid,data,offer,project:p,approvalOnly:true}),
+    failure&&h(ExecutionRecovery143,{sid,data,offer,p,later,answerRef}),
+    !failure&&p.quality&&h(QualityReview,{sid,data,offer,p}),
+    !failure&&(!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,offer,p,command:item.command}),
+    hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,offer,anchor:hold.anchor}),
     !failure&&item.id==='manage:'+p.run&&p.execution?.monitor&&h(WorkerLog,{sid,data,p}),
     item.id==='manage:'+p.run&&h(ProjectReferences,{sid,data,run:p.run}),
     !item.approval&&p.compact?.allowed&&h(ExecutionDetails,{sid,data,p}),
@@ -193,21 +196,92 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef}){
     !item.approval&&p.workflow&&btn('处理所属计划',()=>pick({workflow:p.workflow}),'at9-link'))
 }
 
-function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure}){
+function useChatSeat143(sid,card,summary,explicit){
+  const [seat]=useState(()=>document.createElement('div'))
+  const locate=()=>seat.scrollIntoView({block:'start',behavior:'instant'})
+  // Mount the reading surface in this room's transcript only. A native
+  // history refresh may replace the flow without remounting the composer.
+  onLayout(()=>{
+    const host=card.current?.closest('[data-conversation-content]')
+    const port=card.current?.closest('[data-conversation-scroll]')||host?.querySelector('[data-conversation-scroll]')
+    if(!host||!port)return
+    let column
+    const attach=()=>{
+      if(host.dataset.conversationSession!==sid){seat.remove();return}
+      const flow=port.querySelector('[data-chat-flow]')
+      const composer=card.current?.closest('[data-composer-seat]')
+      if(flow&&flow.closest('[data-conversation-content]')===host){
+        if(column!==flow){
+          observer.disconnect()
+          observer.observe(port,{childList:true})
+          observer.observe(flow,{childList:true})
+          column=flow
+        }
+        // Normal messages can be appended while a decision is pending.
+        // Preserve a stable order without monitoring message text changes.
+        const before=summary?flow.querySelector(':scope > .at143-transcript'):null
+        if(seat.parentNode!==flow||seat.nextElementSibling!==before)flow.insertBefore(seat,before)
+      }else if(composer?.parentNode===port){
+        const before=summary&&composer.previousElementSibling?.classList.contains('at143-transcript')?composer.previousElementSibling:composer
+        if(seat.nextSibling!==before)port.insertBefore(seat,before)
+      }
+    }
+    seat.className=summary?'at9 at143-plan-summary notranslate':'at143-transcript'
+    const observer=new MutationObserver(attach)
+    observer.observe(port,{childList:true})
+    attach()
+    // DSH overlays its sticky composer on the scroll area. Account for
+    // the actual covered height on narrow windows and with pasted images.
+    const footer=card.current?.closest('[data-composer-seat]')
+    const resize=footer&&typeof ResizeObserver!=='undefined'?new ResizeObserver(()=>{
+      const height=Math.max(0,port.getBoundingClientRect().bottom-footer.getBoundingClientRect().top)
+      seat.style.setProperty('--at143-covered',Math.ceil(height)+'px')
+    }):null
+    resize?.observe(footer)
+    const frame=explicit?requestAnimationFrame(locate):0
+    return ()=>{cancelAnimationFrame(frame);resize?.disconnect();observer.disconnect();seat.remove()}
+  },[sid,seat,summary])
+  return {seat,locate}
+}
+
+function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit}){
   // This slot lives immediately above the native composer. Do not take
   // focus, trap the keyboard or block a user who is still writing.
-  const answerRef=useRef(null)
+  const answerRef=useRef(null),card=useRef(null)
+  const {seat,locate}=useChatSeat143(sid,card,false,explicit)
+  const [slot]=useState(()=>{
+    const element=document.createElement('div')
+    element.className='at143-options'
+    return element
+  })
+  // The same versioned handlers own both surfaces. Only actual decisions
+  // are portalled back into the composer, never a report or an editor.
+  const offer=node=>node?createPortal(node,slot):null
+  const done=()=>pick(null)
+  const focus=item.plan?.focus
+  const step=focus?.following&&!item.plan.draft.length&&!item.plan.held
+  const title=item.create||item.list?'计划操作':item.choice?'请选择归属':!item.plan?item.title:
+    item.plan.draft.length?'确认分工':step&&focus.accepted?(focus.next?.length?'推进步骤':'完成计划'):
+    step&&focus.ready?'验收交付':'处理步骤'
   const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
-  return h('section',{className:'at143-approval','aria-label':item.title,
+  return h(React.Fragment,null,
+    createPortal(h('article',{className:'at9 at143-chat-review at26-fields notranslate',lang:'zh-CN',translate:'no','aria-label':item.title},
+      box('at9-row',h('strong',{className:'at9-fill'},item.title),item.label&&span('at9-subtle',item.label)),
+      !item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&box('at9-plain',item.task),
+      h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done}),
+      item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),seat),
+    h('section',{ref:card,className:'at143-approval','aria-label':title,
     'data-warning':!!(item.alert||item.denial||item.summaryKey||item.deliveryKey||item.title==='执行即将超时'),
-    'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
+    'data-step-choice':step||undefined,'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
     onKeyDown:e=>{
       if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing&&e.target.tagName!=='SELECT'&&!e.target.closest('dialog')){
         e.stopPropagation();e.preventDefault();later()
       }
     }},
     box('at143-head',
-      h('strong',{className:'at9-fill','aria-live':'polite',title:item.title},item.title),
+      h('strong',{className:'at9-fill','aria-live':'polite'},
+        span('at143-title',title),step&&span('at143-back-title','回退到上一步？')),
+      btn('查看详情',locate,'at9-link at143-locate'),
       next&&btn((index?index+' / '+count+' · 下一项':'待处理 · '+count),next,'at9-link at143-next'),
       grant&&btn('团队设置',configure,'at9-link at143-settings'),
       btn('稍后处理',later,'at9-link at143-later')),
@@ -216,18 +290,9 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
         onChange:e=>e.target.value&&pick({id:e.target.value})},
         !index&&h('option',{value:''},'选择待处理事项'),
         ...items.map((entry,i)=>h('option',{key:entry.id,value:entry.id},
-          [i+1,entry.title,entry.label,entry.task?.slice(0,36)].filter(Boolean).join(' · ')))),
-      !item.approval&&item.label&&h('strong',null,item.label),
-      !item.approval&&!item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&choiceText143(item.task),
-      h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef}),
-      item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),
-    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project)&&h(RecoveryFooter143,{sid,data,item,later,answerRef}))
-}
-function choiceText143(text){
-  if(!text)return null
-  const brief=text.replace(/\s+/g,' ').trim()
-  return brief.length<=54&&brief===text?box('at143-text',text):
-    h('details',{className:'at143-text'},h('summary',null,brief.slice(0,54)+(brief.length>54?'…':'')+' · 展开'),box('at9-plain',text))
+          [i+1,entry.plan?'计划处理':entry.title,entry.project?.name].filter(Boolean).join(' · ')))),
+      h('div',{ref:node=>{if(node&&slot.parentNode!==node)node.appendChild(slot)}})),
+    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify)&&h(RecoveryFooter143,{sid,data,item,later,answerRef})))
 }
 
 // A denied tool call has no approval slot to consume. Save a preference

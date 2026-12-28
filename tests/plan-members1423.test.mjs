@@ -26,7 +26,7 @@ test('单步多人协作 · 前端人数限制',()=>{
  const code=[lines(source('shared/controls'),['btn','box','opts']),lines(source('workflow/rounds'),['phaseOf']),
   lines(plan,['planCapacity','kinds']),part('const people=data.members','const clear=()=>'),part('const blank=used','const step=(t,draft=false)'),
   'form={prior:[],tasks:[{...blank([]),task:"核对订单",members:[],duties:[]}],goal:"核对导出"}',';({editor})'].join(String.fromCharCode(10))
- const env={plans:[],pending:false,data:{members:Array.from({length:19},(_,i)=>({name:'成员'+i,id:'m'+i,enabled:true,model:'test'}))},
+ const env={offer:node=>node,plans:[],pending:false,data:{members:Array.from({length:19},(_,i)=>({name:'成员'+i,id:'m'+i,enabled:true,model:'test'}))},
    edit:v=>{env.form=v},h:(type,props,...children)=>({type,props,children})}
  const {editor}=runInNewContext(code,env)
  const all=x=>Array.isArray(x)?x.flatMap(all):x?.type?[x,...x.children.flatMap(all)]:[]

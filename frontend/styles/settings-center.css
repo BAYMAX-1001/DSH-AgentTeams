@@ -180,3 +180,44 @@ dialog.at90-center[open]{display:flex;flex-direction:column}
 .at143-thumbs .at143-zoom,.at143-thumbs .at143-zoom button.at9-link{width:100%}
 .at143-thumbs .at143-zoom img{width:100%;height:auto}
 .at9 .at143-thumbs .at143-remove{position:absolute;right:0;top:0;width:18px;height:18px;border:0;border-radius:50%;background:#000b;color:white;padding:0;line-height:16px;cursor:pointer}
+
+/* The transcript owns all reading and editing. The sticky area is for answers. */
+.at143-transcript{order:999;flex:none;min-width:0;width:100%;scroll-margin-block:12px;overflow-wrap:anywhere}
+.at143-transcript .at143-chat-review{box-sizing:border-box;width:100%;min-width:0;margin:16px auto 12px;
+  padding:12px 16px;border:1px solid var(--at9-border);border-inline-start:3px solid var(--at9-accent,#168471);
+  border-radius:10px;background:light-dark(#fff,#242424);color:light-dark(#202020,#eee);line-height:1.6}
+.at143-chat-review :is(.at63-plan,.at26-fields,.at9-plain,.at9-row,.at143-checks,.at143-check){min-width:0;overflow-wrap:anywhere}
+.at143-chat-review .at-step-preview{max-height:none;overflow:visible}
+.at143-chat-review [data-step-review]{scroll-margin-block:8px}
+.at143-chat-review .at143-reason{white-space:normal;overflow:visible;-webkit-line-clamp:unset}
+.at143-chat-review textarea{width:100%;box-sizing:border-box}
+.at143-options,.at143-step-options{display:grid;gap:4px;min-width:0}
+.at143-options .at9-links{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.at143-options:empty,.at143-body:not(:has(button,select,input)){display:none}
+.at143-approval:has(.at143-submit,.at143-open-review,[data-step-accept],[data-step-next])>.at143-reply{display:none}
+.at143-options>button{justify-self:start}
+.at143-options .at143-consent{background:transparent;padding:0;border:0}
+
+.at143-transcript :is(textarea,input,button,summary,select,[data-step-review]){scroll-margin-block-end:calc(var(--at143-covered,0px) + 12px)}
+/* Keep the two decisions together. Wrap the pair as a unit when the
+   composer is narrow, without splitting them across opposite edges. */
+.at143-approval[data-step-choice]{padding:6px 10px;margin:2px auto 0;flex-flow:row wrap;align-items:center;
+  gap:4px 10px;border-width:1px;box-shadow:0 0 0 1px light-dark(#13786121,#8ad5c32b),0 2px 6px #00000008}
+.at143-approval[data-step-choice] .at143-head{flex:1 1 auto;margin:0;gap:3px 8px}
+.at143-approval[data-step-choice] .at143-head strong{min-width:max-content;font-size:13px}
+.at9 .at143-approval[data-step-choice] .at143-head .at143-locate{color:var(--at9-sea)}
+.at9 .at143-approval[data-step-choice] .at143-head .at143-later{border-inline-start:1px solid var(--at9-border);border-radius:0;padding-inline-start:8px}
+.at143-approval[data-step-choice] .at143-body{min-width:0;max-width:100%;margin-inline-start:auto}
+.at143-approval[data-step-choice] .at143-body:has(select),.at143-approval[data-step-choice] .at143-reply{flex-basis:100%}
+.at143-options:has(>.at143-stage-actions),.at143-options>.at143-confirm-row{display:flex;align-items:center;
+  flex-wrap:wrap;justify-content:flex-end;gap:4px 8px;margin:0}
+.at143-approval .at143-options>.at143-stage-actions{display:contents}
+.at143-approval .at143-options :is(.at143-step-back,.at143-open-review,[data-step-accept],[data-step-next],.at143-finish,.at143-confirm-back){
+  gap:5px;min-height:31px;padding:5px 10px;border-radius:8px;font-size:13px;white-space:nowrap}
+.at143-approval .at143-options .at143-step-back{order:-1;color:var(--at9-sea);border:1px solid light-dark(#8bbdb2,#458779);background:transparent}
+.at143-head .at143-back-title,.at143-approval:has(.at143-confirm-back) .at143-title{display:none}
+.at143-approval:has(.at143-confirm-back) .at143-back-title{display:inline}
+.at143-options .at143-confirm-row button.at9-action:enabled{background:var(--at9-sea);color:light-dark(#fff,#172523)}
+.at143-options .at143-confirm-row .at143-confirm-back{min-width:76px;justify-content:center}
+.at143-approval .at143-options .at143-step-back:hover:enabled{background:var(--at9-wash)}
+.at143-approval:has(.at143-confirm-row,.at143-finish)>.at143-reply{display:none}

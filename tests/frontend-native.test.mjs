@@ -537,7 +537,8 @@ test('only the current step review can be accepted, and the main conversation sh
     return panel.scope.nodes.find(n=>n.type==='native-markdown').props.text
   }
   assert.equal(panel.find('at65-stage').props['data-stage'],'C')
-  assert.equal(accept().props.disabled,true)
+  assert.equal(accept(),undefined)
+  assert.equal(panel.find('at143-open-review').props.disabled,false)
   assert.equal(panel.scope.nodes.find(n=>n.type?.name==='DeliveryFiles').props.item.key,'m:1')
   const text=preview()
   assert.match(text,/步骤验收单.*明确范围.*要求 C.*交付清单.*scope.md.*补充导出范围.*核对完成/s)
@@ -546,12 +547,14 @@ test('only the current step review can be accepted, and the main conversation sh
   f.feed.group[2].text='更新了导出说明'
   f.w.focus={...f.w.focus,stamp:'latest'}
   panel.render()
-  assert.equal(accept().props.disabled,true)
+  assert.equal(accept(),undefined)
+  assert.equal(panel.find('at143-open-review').props.disabled,false)
   panel.clickAttr('data-flow-history')
   panel.clickAttr('data-round-open',1)
   assert.equal(accept(),undefined)
   panel.clickAttr('data-flow-live')
-  assert.equal(accept().props.disabled,true)
+  assert.equal(accept(),undefined)
+  assert.equal(panel.find('at143-open-review').props.disabled,false)
   assert.match(preview(),/更新了导出说明/)
   f.replies.groupWorkflow=()=>{
     f.w.focus={...f.w.focus,accepted:true,revision:4}
@@ -2638,6 +2641,24 @@ test('a deep link to an older run opens its history page without mixing in newer
   assert.match(tree.find('at19-pages').label,/2 \/ 3/)
 })
 
+test('143.3 generated plans own the only confirmation for their source and keep the brief outside the choice card',async t=>{
+  const f=workspaceFixture(t)
+  const goal='主会话正文专用内容'.repeat(100)
+  const prompt={key:'u:plan',mine:true,text:goal,time:1000,intent:{state:'confirm',requiresConfirmation:true,plan:'draft'}}
+  const w={id:'draft',goal,version:1,anchor:prompt.key,state:'draft',tasks:[],draft:[{id:'A',member:'writer',task:goal,acceptance:[],after:[],tools:[],kind:'general'}]}
+  Object.assign(f.feed,{group:[prompt],projects:[],workflows:[w],groupDelegate:true})
+  const dialog=childView(f,await dockActions143(f),'DispatchDialog')
+  assert.equal(dialog.find('at143-choose'),undefined)
+  assert.equal(dialog.find('at143-approval').props['aria-label'],'确认分工')
+  assert.doesNotMatch(dialog.find('at143-approval').label,/主会话正文|确认任务范围/)
+  const panel=childView(f,childView(f,dialog,'ActionBody143'),'WorkflowPanel')
+  assert.match(panel.scope.text,/主会话正文/)
+  const run=panel.scope.nodes.filter(x=>x.type==='button'&&x.label==='确认并启动')
+  assert.equal(run.length,1)
+  assert.equal(run[0].props.disabled,false)
+  assert.ok(!f.calls.some(c=>c.action==='groupWorkflow'))
+})
+
 test('143 simultaneous approvals remain selectable, defer together, ignore archived plans and reject a stale slot',async t=>{
   const f=workspaceFixture(t)
   const projects=Array.from({length:128},(_,i)=>({
@@ -2651,11 +2672,11 @@ test('143 simultaneous approvals remain selectable, defer together, ignore archi
   const prompts=childView(f,dock,'DispatchApprovals')
   const get=()=>childView(f,prompts,'DispatchDialog')
   const first=get()
-  assert.equal(first.scope.tree.props['aria-label'],'是否允许负责人委派？')
+  assert.equal(first.find('at143-approval').props['aria-label'],'是否允许负责人委派？')
   assert.equal(first.scope.nodes.filter(n=>n.type==='option').length,128)
   await press(first,'at143-next');prompts.render()
   const second=get()
-  assert.equal(second.scope.tree.props['aria-label'],'是否接受成员交付？')
+  assert.equal(second.find('at143-approval').props['aria-label'],'是否接受成员交付？')
   fill(second,'选择待处理事项',second.scope.nodes.filter(n=>n.type==='option').at(-1).props.value)
   prompts.render()
   const last=get()
@@ -2671,7 +2692,7 @@ test('143 simultaneous approvals remain selectable, defer together, ignore archi
   assert.match(prompts.find('at143-reopen').label,/128/)
   assert.ok(!prompts.scope.nodes.some(n=>n.type?.name==='DispatchDialog'))
   await press(prompts,'at143-reopen');prompts.render()
-  assert.equal(get().scope.tree.props['aria-label'],'是否允许负责人委派？')
+  assert.equal(get().find('at143-approval').props['aria-label'],'是否允许负责人委派？')
 })
 
 test('143 only a writable main conversation mounts a choice card, including across host navigation',async t=>{
@@ -2683,7 +2704,9 @@ test('143 only a writable main conversation mounts a choice card, including acro
   await flush();dock.render();await flush()
   assert.equal(visible(),true)
   const surface=childView(f,childView(f,dock,'DispatchApprovals'),'DispatchDialog')
-  assert.equal(surface.scope.tree.type,'section')
+  assert.equal(surface.find('at143-approval').type,'section')
+  assert.equal(surface.find('at143-chat-review').type,'article')
+  assert.equal(surface.scope.nodes.filter(n=>n.type==='portal').length,1)
   assert.equal(surface.scope.nodes.some(n=>n.type==='dialog'||n.props.autoFocus),false)
   current.subagent=true
   assert.equal(visible(),false)

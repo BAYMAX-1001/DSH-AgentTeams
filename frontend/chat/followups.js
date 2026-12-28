@@ -1,4 +1,4 @@
-function Followup62({sid,data,index,item}){
+function Followup62({sid,data,index,item,offer=node=>node}){
   const f=item.followup,root=index.rounds.get(f.anchor)
   const [error,report]=useState(''),[busy,lock]=useState(false)
   const act=async(op,anchor)=>{
@@ -46,17 +46,17 @@ function Followup62({sid,data,index,item}){
     f.supersededBy&&task?.receipt?.accepted&&span('','成员已接单，请核对已执行的操作'),
     recipient&&span('','执行成员 · '+recipient),repair&&f.question&&!cancelled&&span('',answer?'追问 · 查看回复':'追问 · 待核实'),
     f.blockedReason&&span('',f.blockedReason),
-    choosing&&!!f.choices?.length&&h('select',{'aria-label':'选择原问题',disabled:busy,value:'',onChange:e=>{if(e.target.value)act('select',e.target.value)}},
+    choosing&&!!f.choices?.length&&offer(h('select',{'aria-label':'选择原问题',disabled:busy,value:'',onChange:e=>{if(e.target.value)act('select',e.target.value)}},
       h('option',{value:''},'选择原问题…'),...f.choices.map(a=>{
         const m=index.messages.get(a)
         return m&&h('option',{key:a,value:a},roundExcerpt37(m.text)+' · '+tick(m.time)+' · '+m.issueCode)
-      })),
+      }))),
     root&&btn('原问题 · '+roundExcerpt37(root.prompt.text),()=>locate43(sid,data,root.anchor),'at9-link at9-ell'),
     answer&&btn('查看回复',()=>locate43(sid,data,answer.key),'at9-link'),
     task&&btn(task.status==='approval'?'处理审批':'查看进度',()=>openRun(sid,task),'at9-link'),
     test&&btn(test.status==='approval'?'处理回归审批':'查看回归',()=>openRun(sid,test),'at9-link'),
-    f.restorable&&btn('恢复接续',()=>act('restore'),'at9-link',busy),
-    f.canCancelRegression&&btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy),
-    (choosing||canWithdraw)&&btn(choosing?'不追加':repair?'撤销自动修复':f.impact?'撤销自动追查':'撤销追加',()=>act('cancel'),'at9-link',busy),
+    f.restorable&&offer(btn('恢复接续',()=>act('restore'),'at9-link',busy)),
+    f.canCancelRegression&&offer(btn('撤销后续回归',()=>act('cancelRegression'),'at9-link',busy)),
+    (choosing||canWithdraw)&&offer(btn(choosing?'不追加':repair?'撤销自动修复':f.impact?'撤销自动追查':'撤销追加',()=>act('cancel'),'at9-link',busy)),
     error&&span('at9-error',error))
 }

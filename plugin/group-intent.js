@@ -187,7 +187,7 @@ export class GroupIntent{
     // state with real receipts, including a plan awaiting manual approval.
     if(!row.attached&&!row.cancelled&&(row.sent||row.plan)){
       state=row.sent||row.plan==='active'?'started':row.plan==='done'?'done':'confirm'
-      reason=state==='confirm'?'计划已生成，请在调用链中审阅后确认。':undefined
+      reason=state==='confirm'?'计划已生成，请在主会话核对分工后选择「确认并启动」。':undefined
     }
     if(row.attached&&(state==='pending'||state==='started')){
       const last=this.db.get('SELECT d.state,d.run,r.action FROM group_dispatches d LEFT JOIN group_leader_reviews r ON r.run=d.run '+

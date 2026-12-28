@@ -14,7 +14,8 @@ export async function checkTimeout143({home,api,send,click,read,until,session,ch
   const scope={session,bindingId:child.bindingId,team:child.team}
   const data=()=>api('sessionInfo',{session})
   const dialog="document.querySelector('.at-native-dock > .at143-approval')"
-  const pick=s=>dialog+'?.querySelector('+JSON.stringify(s)+')'
+  const chat="document.querySelector('[data-chat-flow] .at143-chat-review')"
+  const pick=s=>(s.startsWith('.at143-view-')||s.startsWith('.at143-log')?chat:dialog)+'?.querySelector('+JSON.stringify(s)+')'
   try{
     const query=selector=>'document.querySelector('+JSON.stringify(selector)+')'
     const probe=query('.at10-space .at17-probe')

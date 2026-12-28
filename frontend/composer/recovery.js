@@ -118,25 +118,26 @@ function RecoveryDetails143({sid,data,p,t}){
 // An open-ended response is not proof of acceptance. Route it through
 // DSH's normal compose/send path with the original scope visible to the user.
 function RecoveryFooter143({sid,data,item,later,answerRef}){
-  const {plan,project}=item
+  const {plan,project,clarify}=item
   const [target,choose]=useState('')
   const tasks=plan?.tasks.filter(t=>recoverableQuality(t)||failedExecution(t))||[]
-  if(plan?!tasks.length:!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
+  if(plan&&!tasks.length&&!plan.progress?.blocked&&!(plan.focus?.following&&stepDecision(plan)))return null
+  if(!clarify&&!plan&&!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
   const t=tasks.find(t=>t.run===target)||tasks[0]
   const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
     (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
-  return h(RecoveryReply143,{sid,data,p,t,plan,tasks,choose,later,answerRef})
+  return h(RecoveryReply143,{sid,data,p,t,plan,clarify,tasks,choose,later,answerRef})
 }
 
-function RecoveryReply143({sid,data,p,t,plan,tasks,choose,later,answerRef}){
+function RecoveryReply143({sid,data,p,t,plan,clarify,tasks,choose,later,answerRef}){
   const [text,write]=useState(''),[error,report]=useState('')
   const [images,attach]=useState([]),[busy,setBusy]=useState(false)
   const field=useRef(null),lock=useRef(false),origin=useRef(null)
   const step=t?.stageId||t?.id
-  const title=plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
+  const title=clarify?'问题「'+roundExcerpt37(clarify.text||'')+'」':plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
     '分工「'+roundExcerpt37(p?.execution?.task||p?.title||p?.name||'')+'」'
   const ticket=JSON.stringify([sid,data.bindingId,data.team,data.leader,p?.run,p?.thread,p?.receipt?.version,
-    plan?.id,plan?.version,t?.run,t?.quality?.version])
+    clarify?.key,clarify?.intent?.updatedAt,plan?.id,plan?.version,t?.run,t?.quality?.version])
   const change=(next,pictures)=>{
     if(!next&&!pictures.length)origin.current=null
     else if(!origin.current)origin.current=ticket
@@ -160,13 +161,15 @@ function RecoveryReply143({sid,data,p,t,plan,tasks,choose,later,answerRef}){
       if(!live?.canPost||live.leader!==data.leader||live.bindingId!==data.bindingId||live.team!==data.team)
         throw Error('会话已变化，请重新核对。')
       if(origin.current&&origin.current!==ticket)throw Error('分工已更新，请清空后重新核对。')
-      if(plan&&!live.workflows?.some(w=>w.id===plan.id&&w.version===plan.version&&w.tasks.some(a=>
-        a.run===t.run&&!a.supersededBy&&a.quality?.version===t.quality?.version)))throw Error('计划已更新，请重新核对。')
+      if(clarify&&!live.group.some(m=>m.key===clarify.key&&!m.deleted&&!m.edited&&m.version===clarify.version&&
+          m.intent?.updatedAt===clarify.intent?.updatedAt&&contract93(live,m)?.clarify))throw Error('问题已更新，请重新核对。')
+      if(plan&&!live.workflows?.some(w=>w.id===plan.id&&w.version===plan.version&&(!t||w.tasks.some(a=>
+        a.run===t.run&&!a.supersededBy&&a.quality?.version===t.quality?.version))))throw Error('计划已更新，请重新核对。')
       if(p&&!live.projects.some(x=>x.run===p.run&&x.thread===p.thread&&x.receipt?.version===p.receipt?.version&&!x.receipt?.nextRun))
         throw Error('分工已更新，请重新核对。')
       if(state?.phase!=='plain'||state.draft||state.occurrences?.length||state.attachmentIds?.length||
         input.draftSnapshot?.quotes?.length||input.editor?.isComposing?.())throw Error('请先处理主会话中已有的草稿或附件。这里的回答已保留。')
-      const anchor=plan?.anchor||p?.anchor
+      const anchor=clarify?.key||plan?.anchor||p?.anchor
       const linked=anchor&&topics79(sid,live).some(item=>item.key===anchor)
       const message='关于'+title+'，我的补充是\n'+(text.trim()||'请查看附图。')
       const files=images.map(({data,mediaType},i)=>new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],
@@ -209,7 +212,7 @@ function RecoveryReply143({sid,data,p,t,plan,tasks,choose,later,answerRef}){
   }
   return box('at143-reply',
     tasks.length>1&&h('select',{'aria-label':'回答对应步骤',value:t.run,disabled:busy||!!text||images.length>0,
-      onChange:e=>choose(e.target.value)},...tasks.map(a=>h('option',{key:a.run,value:a.run},'步骤 '+(a.stageId||a.id)+' · '+roundExcerpt37(a.task||a.duty||'')))),
+      onChange:e=>choose(e.target.value)},...tasks.map(a=>h('option',{key:a.run,value:a.run},'步骤 '+(a.stageId||a.id)+' · '+(data.members.find(m=>m.id===a.member)?.name||a.id)))),
     box('at143-input',
       h(EvidenceImages143,{compact:true,images,onChange:next=>change(field.current?.value??text,next),onBusy:setBusy}),
       h('textarea',{ref:field,rows:1,maxLength:4000,value:text,'aria-label':'自定义回答',placeholder:'请输入回答',
@@ -225,7 +228,7 @@ function RecoveryReply143({sid,data,p,t,plan,tasks,choose,later,answerRef}){
 }
 // When replay is unsafe, give the owner concrete ways to resolve the
 // reminder without manufacturing a new task or changing the failed receipt.
-function BlockedOptions143({sid,data,p,t,plan,later,answerRef}){
+function BlockedOptions143({sid,data,p,t,plan,later,answerRef,offer=node=>node}){
   const [choice,select]=useState(null),[error,report]=useState(''),[busy,setBusy]=useState(false)
   const lock=useRef(false)
   if(!data.canPost)return box('at9-subtle','当前会话只读，请由有权限的用户处理。')
@@ -262,21 +265,21 @@ function BlockedOptions143({sid,data,p,t,plan,later,answerRef}){
       box('',dismiss?'将收起这个问题下的所有待办。保留失败记录，不会标记成功、停止执行或重试。可在「已归档」恢复。':
         '原成员只读核对本次交付目录的文件快照，可能产生模型费用。不会执行命令或重试写入，外部结果仍需另行核实。'),
       error&&h('div',{className:'at9-error',role:'alert'},error),
-      box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':dismiss?'确认归档':'确认只读核对',submit,'at9-primary at143-resolve',busy)))
+      offer(box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':dismiss?'确认归档':'确认只读核对',submit,'at9-primary at143-resolve',busy))))
   }
   return box('at26-fields',
-    box('at143-choices',
+    offer(box('at143-choices',
       r?.mayVerify&&r.version&&btn('只读核对交付文件',()=>begin('verify'),'at143-option at143-verify'),
       btn('请负责人核对现有记录',()=>answerRef.current?.(t?.run||p?.run),'at143-option at143-ask'),
-      archive&&btn('不再跟进，归档待办',()=>begin('archive'),'at143-option at143-archive')),
+      archive&&btn('不再跟进，归档待办',()=>begin('archive'),'at143-option at143-archive'))),
     r?.mayRecheckWrites&&r.request&&h(RecheckWrites113,{sid,data,p,key:p.run+':'+r.request}))
 }
 
-function ExecutionRecovery143({sid,data,p,t,plan,later,answerRef}){
-  const fallback=h(BlockedOptions143,{sid,data,p,t,plan,later,answerRef})
+function ExecutionRecovery143({sid,data,p,t,plan,later,answerRef,offer=node=>node}){
+  const fallback=h(BlockedOptions143,{sid,data,offer,p,t,plan,later,answerRef})
   return box('at26-fields',
     h(RecoveryDetails143,{sid,data,p,t}),
-    p?.receipt?h(GroupControls,{sid,data,p,recovery:true,fallback}):fallback)
+    p?.receipt?h(GroupControls,{sid,data,offer,p,recovery:true,fallback}):fallback)
 }
 function FullHistoryToggle143({sid,data,p}){
   const [open,toggle]=useState(false)

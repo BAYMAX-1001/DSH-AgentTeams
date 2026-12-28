@@ -88,8 +88,11 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     }
     await click(chat+'.querySelector(".at55-toggle")')
     await until(chat+'?.innerText.includes("开始计时")')
-    const draft='document.querySelector(".at19-info .at26-controls textarea")'
-    await click('document.querySelector(".at19-info .at26-supplement")')
+    // From v0.143.0 the graph routes intervention to the main chat.
+    assert.equal(await read('document.querySelector(".at19-info .at26-supplement")'),null)
+    await click('document.querySelector(".at19-info .at143-manage")')
+    const draft='document.querySelector(".at143-chat-review .at26-controls textarea")'
+    await click('document.querySelector(".at143-approval .at26-supplement")')
     await click(draft)
     await send('Input.insertText',{text:'待确认的补充说明'})
     await click(calls)
@@ -98,13 +101,21 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     assert.ok(await read(folded(calls)))
     await click(calls)
     assert.equal(await read(draft+'?.value'),'待确认的补充说明')
-    await click('document.querySelector(".at19-info .at26-controls .at9-link")')
+    await click('Array.from(document.querySelectorAll(".at143-approval .at143-options .at9-link")).find(b=>b.innerText==="取消")')
     await until(badge('alert'))
     await until(chat+'?.dataset.level==="danger"')
     await until(chat+'?.innerText.includes("未自动续跑")')
     await until(badge('failed'))
     await click(tree+'.querySelector(".at55-toggle")')
-    const history=await read(tree+'.innerText')
+    // The sidebar keeps only the last two events, the full log belongs
+    // to the same run in the chat, including warnings and checkpoints.
+    const brief=await read(tree+'.innerText')
+    assert.match(brief,/无进展超时/)
+    assert.doesNotMatch(brief,/执行检查点|QUEUE-HOLD|等待用户指定资料/)
+    if(await read(chat+'.querySelector(".at55-toggle").getAttribute("aria-expanded")==="false"'))
+      await click(chat+'.querySelector(".at55-toggle")')
+    await until(chat+'?.querySelector(".at84-checkpoint")!=null')
+    const history=await read(chat+'.innerText')
     assert.match(history,/执行检查点/)
     assert.match(history,/续跑额度剩余 0 次/)
     for(const expected of ['无进展超时','时限的 75%','时限的 90%','未自动续跑'])assert.ok(history.includes(expected),history)
@@ -112,11 +123,23 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     const alerts='document.querySelector(".at9-side .at16-head")'
     if(process.argv.includes('--screenshots')){
       const {writeFile}=await import('node:fs/promises')
-      await until(tree+'?.querySelector(".at84-checkpoint")!=null')
-      await read(tree+'.querySelector(".at84-checkpoint").scrollIntoView({block:"center",behavior:"instant"})')
+      await read(chat+'.querySelector(".at84-checkpoint").scrollIntoView({block:"center",behavior:"instant"})')
       const detail=await send('Page.captureScreenshot',{format:'png'})
       await writeFile('.sandbox/checkpoint84.png',Buffer.from(detail.data,'base64'))
     }
+    // A first @mention has no native trailing slot. Its title must be
+    // markable without clearing the timeout or creating a new prompt.
+    const blank='document.querySelector("[data-row-key][data-at56-status=failed]")'
+    const follow=async label=>{
+      const point=await read("(()=>{const r="+blank+".getBoundingClientRect();return {x:r.left+45,y:r.top+r.height/2}})()")
+      for(const type of ['mousePressed','mouseReleased'])
+        await send('Input.dispatchMouseEvent',{type,button:'right',clickCount:1,...point})
+      await click("Array.from(document.querySelectorAll('[role=menuitem]')).find(b=>b.innerText.trim()==="+JSON.stringify(label)+")")
+      await until(blank+'?.hasAttribute("data-at143-follow")==='+(label==='持续关注'))
+      assert.equal(await read(chat+'.dataset.logRun'),run)
+    }
+    await until(blank+'!=null')
+    await follow('持续关注')
     await click(home)
     await until(folded(members))
     await until(alerts+'?.innerText.includes("1 项分工需关注")')
@@ -143,6 +166,8 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until(chat+'?.dataset.level==="danger"')
     await until(badge('failed'))
     assert.equal(await read(chat+'.dataset.logRun'),run)
+    await until(blank+'?.hasAttribute("data-at143-follow")')
+    await follow('取消关注')
     assert.equal(await read('document.querySelectorAll(".at18-feed .at55-log").length'),1)
     await click("document.querySelector('.at18-feed .at59-summary summary')")
     await until('document.querySelector(".at59-worker .at59-warn")?.innerText.length>0')

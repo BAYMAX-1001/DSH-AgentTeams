@@ -21,9 +21,9 @@
 .at101-follow,.at101-history>summary,.at101-result summary{margin-top:4px;color:var(--at9-dim);font-size:13px}
 .at101-stages summary,.at101-standalone summary{cursor:pointer;width:fit-content}
 .at101-history[open]>.at101-stage{border-top:1px solid var(--at9-border);padding-block-start:7px}
-.at9.at-native-dock:has(>.at101-standalone){flex-wrap:wrap;background:light-dark(#fff,#1d1e20);border-radius:9px}
-.at9.at-native-dock>.at101-standalone{flex:0 0 100%;box-sizing:border-box;max-height:min(30dvh,260px);overflow:auto;
-  overscroll-behavior:contain;scrollbar-width:thin;margin-block:4px;padding:5px 9px;background:var(--at9-wash);border-radius:9px}
+.at143-plan-summary{order:998;flex:none;min-width:0;width:100%;box-sizing:border-box}
+.at143-plan-summary:empty{display:none}
+.at143-plan-summary>.at101-standalone{box-sizing:border-box;margin-block:8px;padding:8px 12px;background:var(--at9-wash);border-radius:9px}
 .at9 .at86-card{margin:7px 0;border-radius:10px}
 .at9 .at86-card :is(.at61-progress,.at58-state,.at78-head){padding:8px 12px;border-radius:9px;gap:4px 10px}
 .at86-card .at61-phase strong{font-size:14px}

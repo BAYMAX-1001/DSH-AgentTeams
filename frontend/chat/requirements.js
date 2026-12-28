@@ -145,7 +145,7 @@ function StepReceiptAction({sid,data,w,source,target}){
 function stepDecision(w,source){
   return w.turns?.find(q=>q.decision&&q.proposal&&q.phase===w.focus.phase&&(!source||q.source===source))
 }
-function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false}){
+function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false,offer=node=>node}){
   const [busy,wait]=useState(false),[error,report]=useState('')
   const {phase,revision,stamp,stage}=w.focus
   const lock=useRef(false)
@@ -167,8 +167,8 @@ function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false}){
     return h('div',{className:'at9 at62-follow'+(chat?' at134-decision':''),role:'status'},
       h('strong',null,'「'+stage+'」改动对象待确认'),text&&span('at9-plain',text),
       span('','选择新要求后需重新验收，暂不派发。'),
-      btn(name,()=>include('new'),'at9-action',busy),
-      btn('沿用已验收版本',()=>include('keep'),'at9-link',busy),error&&span('at9-error',error))
+      offer(btn(name,()=>include('new'),'at9-action',busy)),
+      offer(btn('沿用已验收版本',()=>include('keep'),'at9-link',busy)),error&&span('at9-error',error))
   }
   return h('div',{className:'at9 at62-follow',role:'status'},
     h('strong',null,'当前计划保持原范围'),span('','纳入后需重新验收「'+stage+'」。'),

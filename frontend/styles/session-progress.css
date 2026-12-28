@@ -1,32 +1,11 @@
-/* DSH session rows are mounted even before the first team room opens. */
-/* DSH normally swaps the entire trailing strip for Archive, Pin and More.
-   Flatten this strip so the marker sits beside the leading status dot.
-   The title stays in the middle, and native actions keep the right end. */
-[role=treeitem][data-row-key^="session:"]>span:has(>[data-slot="sidebar.session.row.trailing"] .at143-progress-trigger){
-  display:contents!important}
-[role=treeitem][data-row-key^="session:"]:has(.at143-progress-trigger)>span:first-child{order:-2}
-@media(hover:hover){
-  [role=treeitem][data-row-key^="session:"]:is(:hover,:focus-within)>span:has(>[data-slot="sidebar.session.row.trailing"] .at143-progress-trigger)>span:first-child{display:none}
+/* Keep DSH's original title, time, trailing status and hover actions in
+   their native positions. Blank sessions have no trailing slot. */
+[role=treeitem][data-row-key^="session:"]:is([data-at143-follow],:has([data-slot="sidebar.session.row.trailing"] [data-at143-follow]))>span:nth-child(2),
+.at143-followed{
+  color:light-dark(#6940bc,#c3a7ff);
+  font-weight:600;
 }
-button.at143-progress-trigger{display:inline-flex;align-items:center;flex:none;gap:2px;cursor:pointer;pointer-events:auto;
-  order:-1;background:transparent;border:0;box-shadow:none;color:inherit;margin:0 0 0 3px;padding:2px 0;border-radius:6px}
-.at143-progress-label,.at143-progress-trigger>span{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:550;line-height:18px;
-  white-space:nowrap;border-radius:6px;padding:0 5px;font-variant-numeric:tabular-nums;background:color-mix(in srgb,currentColor 9%,transparent)}
-.at143-progress-trigger>span::after{content:"";width:4px;height:4px;margin:0 1px 2px 1px;transform:rotate(45deg);
-  border-right:1.5px solid;border-bottom:1.5px solid;opacity:.7}
-.at143-progress-trigger:hover>span,.at143-progress-trigger[aria-expanded=true]>span{background:color-mix(in srgb,currentColor 16%,transparent)}
-.at143-progress-trigger:focus-visible,.at143-progress-menu button:focus-visible{outline:2px solid currentColor;outline-offset:1px}
-.at143-progress-menu{position:fixed;inset:auto;z-index:10000;box-sizing:border-box;max-height:calc(100dvh - 16px);width:min(235px,100vw - 16px);
-  overflow:auto;overscroll-behavior:contain;margin:0;padding:6px;border-radius:13px;background:light-dark(#fff,#262626);
-  color:light-dark(#262626,#eee);border:1px solid light-dark(#e4e4e4,#464646);box-shadow:0 6px 24px #0002;
-  font:inherit;font-size:13px;line-height:1.4;text-align:start}
-.at143-progress-menu strong{display:block;font-size:13px;font-weight:600;padding:5px 9px 3px}
-.at143-progress-menu p{font-size:12px;line-height:1.5;color:light-dark(#686868,#b9b9b9);margin:3px 9px 6px;white-space:normal}
-.at143-progress-menu p[role=alert]{color:light-dark(#b72c35,#ff9c9c)}
-.at143-progress-menu button{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:32px;
-  padding:5px 9px;border:0;border-radius:7px;text-align:start;font:inherit;color:inherit;background:transparent;cursor:pointer}
-.at143-progress-menu button:is(:hover,:focus-visible){background:light-dark(#f0f0f0,#3a3a3a)}
-.at143-progress-menu button[aria-checked=true]::after{content:"✓";margin-inline-start:auto}
-@media(pointer:coarse){.at143-progress-menu button{min-height:42px}.at143-progress-trigger>span{line-height:24px}}
-.at143-progress-trigger>span[data-at143-compact=true]{white-space:pre;text-align:start;line-height:13px;min-height:18px;padding-block:1px}
-.at143-progress-trigger>span[data-at143-compact=true]>svg{display:none}
+[data-at56-blank]::after{
+  content:attr(data-at56-blank);color:var(--at56-tone);font-size:11px;line-height:18px;font-weight:550;
+  white-space:nowrap;border-radius:6px;padding:0 5px;background:color-mix(in srgb,currentColor 9%,transparent)
+}
