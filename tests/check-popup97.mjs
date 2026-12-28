@@ -68,7 +68,7 @@ export async function checkPopup97({click,until,read,send,data,session,api,child
   }
   await send('Performance.enable',{})
   const baseline=await stats()
-  const open=async(project)=>{
+  const open=async(project,blocked=false)=>{
     await read(choose(team)+'.click()')
     const list="document.querySelector('.at19-history')"
     await until(list+'?.clientWidth>0')
@@ -82,6 +82,12 @@ export async function checkPopup97({click,until,read,send,data,session,api,child
     const action="[...document.querySelectorAll('.at75-choice')].find(e=>e.innerText.trim()==='打开成员会话')"
     await until(action+'?.clientWidth>0')
     await read(action+'.click()')
+    if(blocked){
+      await until("!!document.querySelector('.at-member-limit')")
+      assert.equal(await read(tabs+'.length'),6)
+      assert.equal(await read(selected),team)
+      return
+    }
     await until(mounted(project.sessionId))
     await until(main)
     return read(selected)
@@ -101,19 +107,41 @@ export async function checkPopup97({click,until,read,send,data,session,api,child
     // External fixture posts do not pass through the composer. Refresh the
     // idle panel just like returning to a visible DSH window.
     await read("document.dispatchEvent(new Event('visibilitychange'))")
+    if(entries.length===5){
+      await open({...item,text},true)
+      assert.equal(await open({run,sessionId:worker,text:'测试打开成员会话并返回'}),entries[0][0])
+      const [discard]=entries.pop()
+      await read(choose(discard)+'.click()')
+      const close=choose(discard)+".querySelector('[data-dockkit-tab-close]')"
+      await until(close+'!=null')
+      await read(close+'.click()')
+      await until(choose(discard)+'==null')
+    }
     const tab=await open({...item,text})
     entries.push([tab,item.sessionId])
-    assert.equal(await read(tabs+'.length'),i+2)
+    assert.equal(await read(tabs+'.length'),entries.length+1)
   }
   if(count>1){
     const projects=(await api('sessionInfo',{session})).projects
     assert.equal(new Set(projects.filter(p=>entries.some(([,id])=>p.sessionId===id)).map(p=>p.member)).size,workers.length)
     await shot('many')
     const opened=await stats()
-    const switches=await read('(async()=>{const ids='+JSON.stringify(entries)+';const times=[];for(let i=0;i<ids.length*10;i++){'+
+    const cycles=Number(process.env.MEMBER_TAB_BATCHES||1)
+    assert.ok(Number.isInteger(cycles)&&cycles>=1&&cycles<=150)
+    const switches=[]
+    for(let round=1;round<=cycles;round++){
+      const times=await read('(async()=>{const ids='+JSON.stringify(entries)+';const times=[];for(let i=0;i<ids.length*40;i++){'+
       'const [tab,sid]=ids[i%ids.length],t=performance.now();'+tabs+'.find(e=>e.dataset.dockkitTab===tab).click();'+
       'do{await new Promise(ok=>requestAnimationFrame(ok));if(performance.now()-t>5000)throw Error("switch timeout")}while(![...document.querySelectorAll("[data-sidebar-chat] [data-conversation-session]")].some(e=>e.clientWidth&&e.dataset.conversationSession===sid));'+
       'if(!('+main+'))throw Error("main lost");times.push(Math.round(performance.now()-t))}return times})()')
+      switches.push(...times)
+      if(cycles>1&&round%5===0){
+        const sample=await stats()
+        assert.equal(sample.chats,1)
+        assert.ok(sample.Nodes<opened.Nodes+500&&sample.JSEventListeners<opened.JSEventListeners+200)
+        console.log('Tab sample',JSON.stringify({round,n:switches.length,...sample}))
+      }
+    }
     switches.sort((a,b)=>a-b)
     const after=await stats()
     assert.equal(after.chats,1)
@@ -133,6 +161,8 @@ export async function checkPopup97({click,until,read,send,data,session,api,child
   await until(tabs+'.length===1')
   await until(empty)
   await until("!document.querySelector('[data-sidebar-chat] [data-conversation-session]')")
-  console.log('After closing',JSON.stringify(await stats()))
+  const closed=await stats()
+  assert.equal(closed.chats,0)
+  console.log('After closing',JSON.stringify(closed))
   await shot('returned')
 }

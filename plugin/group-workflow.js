@@ -190,7 +190,23 @@ export class GroupWorkflow{
         if(task&&row.current)for(const parent of task.after)dependents.get(workflow).add(parent)
       }
     }
-    this.projection={sid,team,plans,byId,history,owners,steps,dependents,inputs,
+    // These indexes exist only during render(). Do not reuse them across
+    // requests, calls to the scheduler or user actions.
+    let lookup
+    if(data.projects.length>=12){
+      lookup=new Map()
+      for(const row of this.db.all(`SELECT t.run,wr.workflow,p.run previous,s.run step,
+        coalesce(g.anchor,'r:'||s.root,'r:'||t.run) anchor,m.run required,b.id baseline
+        FROM team_session_runs t LEFT JOIN group_workflow_runs wr ON wr.run=t.run
+        LEFT JOIN group_replacements p ON p.run=t.run LEFT JOIN group_steps s ON s.run=t.run
+        LEFT JOIN group_jobs g ON g.run=t.run AND g.session=t.session
+        LEFT JOIN group_required_runs m ON m.run=t.run LEFT JOIN group_repo_base b ON b.id=t.run
+        WHERE t.session=? AND t.team=?`,sid,team)){
+        lookup.set(row.run,row)
+        if(!row.workflow)steps.set(row.run,undefined)
+      }
+    }
+    this.projection={sid,team,lookup,plans,byId,history,owners,steps,dependents,inputs,
       verified:new Map(),gates:new Map(),answers:new Map(),verdicts:new Map(),holds:new Map(),effective:new Map()}
     try{return render()}finally{this.projection=prior}
   }
@@ -1033,13 +1049,13 @@ export class GroupWorkflow{
     })
   }
   timeline(sid,items,snap){
-    const map=new Map(this.db.all("SELECT r.run,w.anchor FROM group_workflow_runs r JOIN group_workflows w ON r.workflow=w.id "+
-      "WHERE w.session=? AND w.team=?",sid,snap.id).map(r=>[r.run,r.anchor]))
+    const map=new Map(this.db.all("SELECT r.run,w.anchor,p.run replaced FROM group_workflow_runs r JOIN group_workflows w ON r.workflow=w.id LEFT JOIN group_replacements p ON p.run=r.run "+
+      "WHERE w.session=? AND w.team=?",sid,snap.id).map(r=>[r.run,r]))
     for(const m of items){
-      const anchor=map.get(m.run)
+      const {anchor,replaced}=map.get(m.run)||{}
       if(!anchor)continue
       m.anchor=anchor
-      if(m.kind==='user'&&anchor.startsWith('u:')&&!this.db.get('SELECT 1 FROM group_replacements WHERE run=?',m.run)){
+      if(m.kind==='user'&&anchor.startsWith('u:')&&!replaced){
         m.mine=false
         m.agent=snap.leader
         m.name=snap.agents.find(a=>a.id===snap.leader)?.name||'负责人'

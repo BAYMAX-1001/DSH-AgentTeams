@@ -29,7 +29,7 @@ const cancelSuffix=/^(.+?)(?:暂时|暂且|先|就)?(?:砍掉|算了|不做|不�
 export const numberedWithdrawal=/^(?:请|先|把|将)?(?:(?:撤销|撤回|取消|砍掉)(?:刚才|之前)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列]|R\d+)(?:要求|需求)?|(?:刚才|之前|刚刚)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列个]|R\d+)(?:要求|需求)?(?:暂时|暂且|先|就)?(?:砍掉|算了|不用做|不做|不再做|撤销|撤回|取消|删掉|去掉|不加|作废))(?:了|吧)?$/iu
 // Match a complete clause only. Do not consume a request to stop work,
 // withdraw authorization, or pause a separate clause in the same message.
-export const localUndo=/^(?:请|先|把|将)*(?:撤销|撤回|取消)(?:(?:刚才|刚刚|上一条|上一次|本次|这次)(?:的)?(?:修改|改动|变更|改名|重命名)|上一条|刚才那条|改名|重命名)(?:了|吧)?$/u
+export const localUndo=/^(?:(?:不用|不要|不必|无需|不再|不)改名|(?:请|先|把|将)*(?:撤销|撤回|取消)(?:(?:刚才|刚刚|上一条|上一次|本次|这次)(?:的)?(?:修改|改动|变更|改名|重命名)|上一条|刚才那条|改名|重命名))(?:了|吧)?$/u
 // A short reply is only actionable with an existing range in this phase.
 // Keep months as months. There is no fixed conversion to a number of days.
 const shortWindow=/^(?:(?:范围|时间范围|日期范围|导出范围)(?:缩小到|缩短到|扩大到|放宽到)|(?:还是|就)?(?:按|用|恢复到)(?:原来|之前|最初)的?|就(?:按|用|要|留)?|改回)(?:最近|近|过去)?\s*(\d+|[一二三四五六七八九十百两]+)\s*(天|日|周|个?月|年|小时)(?:来|即可|就行|就好|好了|吧)?$/u
@@ -71,7 +71,6 @@ export function requirementAction(raw){
   const policy=access.exec(first)
   if(policy)return {kind:'limit',name:clean(policy[2]||policy[3]||''),role:true,audience:first.match(audience)?.[0],tail}
   if(exception.test(first)&&!/(?:列|字段)(?:隐藏|不再显示)$/u.test(first))return {kind:'limit'}
-  if(/^(?:不用|不要|不必|无需|不再|不)改名(?:了|吧)?$/u.test(first))return {kind:'cancel',rename:true}
   const cancel=cancelPrefix.exec(first)||cancelSuffix.exec(first)
   if(cancel)return {kind:'cancel',...reference(cancel[1]),recent:/刚才|刚刚/u.test(text),column:/[这那]一?列/u.test(first)}
   const omit=/^(?:不要|别|不再)(?:导出|显示|列出|包含)(.+)$/u.exec(first)
@@ -123,9 +122,9 @@ export function itemTargets(action,items){
   // chooser disambiguate a last turn that amended several items.
   if(action.last){
     const history=edits.get(items)??items
-    const eligible=action.rename?history.filter(item=>item.renamed||item.action.kind==='rename'):history
-    const latest=eligible.reduce((v,item)=>Math.max(v,item.edit??item.version),0)
-    return eligible.filter(item=>(item.edit??item.version)===latest)
+    const position=item=>action.rename?item.renameAt??(item.action.kind==='rename'?item.version:0):item.edit??item.version
+    const latest=history.reduce((v,item)=>Math.max(v,position(item)),0)
+    return latest?history.filter(item=>position(item)===latest):[]
   }
   if(action.pointer)return items.filter(isField)
   if(action.rename)return items.filter(item=>item.action.kind==='rename')
@@ -201,7 +200,7 @@ export function bindItems(parts,current,last,selected){
     // Pin undo to a revision. If its source becomes unavailable the
     // command must never revoke another revision with the same stable id.
     const undo=op==='revoke'&&action.last&&prior.version
-    operations.push(undo?{id,op:'undo',version:undo}:{id,op})
+    operations.push(undo?{id,op:'undo',version:undo,...action.rename&&prior.renameAt&&{renameAt:prior.renameAt}}:{id,op})
     if(op==='duplicate')continue
     if(prior){
       const index=items.findIndex(item=>item.id===prior.id)
@@ -212,6 +211,28 @@ export function bindItems(parts,current,last,selected){
     items.push({id,text:effective,action:requirementAction(effective)})
   }
   return {operations,last}
+}
+
+// Rebase later restrictions on the pre-rename revision. These are private
+// projection entries only, never rewrite the original ledger or its spans.
+function withoutRename(prior,seq){
+  const pending=[]
+  let edit=prior
+  while(edit&&edit.edit!==seq){
+    pending.push(edit)
+    edit=edit.previous
+  }
+  let base=edit?.previous
+  if(!edit||!base)return base
+  for(const row of pending.reverse()){
+    const source=row.amendment
+    const from=edit.action.name||edit.action.value
+    const to=base.action.name||base.action.value
+    const raw=from&&to?source.replaceAll(from,()=>to):source
+    const text=revisedText(raw,requirementAction(raw),base)
+    base={...row,text,amendment:raw,action:requirementAction(text),previous:base,renameAt:base.renameAt}
+  }
+  return base
 }
 
 // Reconstruct the execution view without changing the original note, spans,
@@ -234,7 +255,8 @@ export function effectiveChanges(changes,decorate=false){
       const undo=op==='undo'
       if(undo){
         if(prior?.version!==operation.version)continue
-        restored=prior.previous
+        if(operation.renameAt&&prior.renameAt!==operation.renameAt)continue
+        restored=operation.renameAt?withoutRename(prior,operation.renameAt):prior.previous
         op=restored?'replace':'revoke'
       }
       const duplicate=op==='duplicate'&&prior
@@ -252,7 +274,8 @@ export function effectiveChanges(changes,decorate=false){
       // its own sequence so source edits cannot redirect a later undo.
       entry.previous=undo?restored?.previous:prior?.op==='revoke'?undefined:prior
       entry.edit=undo?restored?.edit:version
-      entry.renamed=undo?restored?.renamed:action.kind==='rename'
+      entry.amendment=undo?restored?.amendment:source.text
+      entry.renameAt=undo?restored?.renameAt:action.kind==='rename'?version:op==='extend'?prior?.renameAt:undefined
       active.set(id,entry)
       parts.push(entry)
     }
@@ -273,7 +296,7 @@ export function effectiveChanges(changes,decorate=false){
     if(!entry.edit||withdrawn&&!entry.previous)continue
     const source=withdrawn?entry.previous:entry
     history.push({...entry.item,text:source.text,action:source.action,withdrawn,
-      edit:entry.edit,renamed:entry.renamed})
+      edit:entry.edit,renameAt:entry.renameAt})
   }
   edits.set(result,history)
   return result

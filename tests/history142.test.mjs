@@ -338,7 +338,7 @@ test('142 phases keep cold and warm quantiles separate and omit invalid or faile
   assert.doesNotMatch(JSON.stringify(jump),/private/)
 })
 
-test('1000 and 1450 turn jumps defer heavy host load until the reader requests full context',async()=>{
+test('1000 and 1450 turn jumps keep full context paged without inflating the host transcript',async()=>{
   for(const count of [1000,1450]){
     const f=history(count)
     f.choose(1)
@@ -347,12 +347,10 @@ test('1000 and 1450 turn jumps defer heavy host load until the reader requests f
     const full=flat(f.render().find(x=>x.type==='record').props.actions).find(x=>x.props?.className?.includes('at142-full'))
     assert.ok(full)
     full.props.onClick()
-    f.ui.jump43(f.host,sid,f.data,f.view().jump)
-    f.frame()
-    assert.deepEqual(f.loads(),[10])
-    f.row(1)
-    await f.complete(0)
-    f.frame()
-    assert.equal(f.scrolled[0],'u:1')
+    assert.equal(f.view().flowPreview.context,true)
+    const back=flat(f.render().find(x=>x.type==='record').props.actions).find(x=>x.props?.className?.includes('at142-full'))
+    back.props.onClick()
+    assert.equal(f.view().flowPreview.context,false)
+    assert.deepEqual(f.loads(),[])
   }
 })

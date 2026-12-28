@@ -216,11 +216,20 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     }
     await wait(1800)
     assert.equal((await room()).dispatchPolicy.progress,'plan')
-    if(volume===1000){
+    if(volume>=1000){
       await read('(()=>{const el='+choice+';el.value='+JSON.stringify(prompt.key)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
       await until(shown+'?.innerText.includes("ASK41-B")')
       await click(q('.at142-full'))
-      await until(original+'?.clientHeight>0')
+      const hit=q('[data-history-state="context"] [data-history-target]')
+      await until(hit+'?.innerText.includes("ASK41-B")')
+      assert.ok(await read('document.querySelectorAll(".at142-history .at142-text").length<=24'))
+      assert.equal(await read(original+'==null'),true)
+      await click(q('.at142-next'))
+      await until(hit+'==null')
+      await click(q('.at142-target'))
+      await until(hit+'?.innerText.includes("ASK41-B")')
+      await click(q('.at142-full'))
+      await until(shown+'?.innerText.includes("ASK41-B")')
       await click(close)
       await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
     }

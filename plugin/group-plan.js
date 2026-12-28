@@ -207,7 +207,8 @@ export class GroupPlan {
       .filter(Boolean).join('\n')
   }
   canReplace(run,memberId){
-    const old=this.db.get('SELECT * FROM group_steps WHERE run=?',run)
+    const entry=this.room.group.workflow?.projection?.lookup?.get(run)
+    const old=(!entry||entry.step)&&this.db.get('SELECT * FROM group_steps WHERE run=?',run)
     if(!old)return this.room.group.workflow?.canReplace(run,memberId)
     const rows=this.rows(old.root)
     need(old.current&&rows.some(r=>r.run===run),'本步骤已有新的接手人')

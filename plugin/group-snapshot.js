@@ -66,3 +66,56 @@ export function roomSnapshot(env,data,request){
   }
   return {format:'delta',revision,base:request.revision,rest,delta}
 }
+
+// Unchanged polls still authorize the route and read current DSH state.
+// A proof lives with its bounded delta entry, never with a session object.
+// SQLite's total_changes covers our own writes and data_version other
+// connections. A write during a read disqualifies that entire sample.
+function databaseVersion(room){
+  if(room.db.db.isTransaction)return
+  const row=room.db.get("SELECT total_changes() n,(SELECT data_version FROM pragma_data_version) v")
+  return row.n+'/'+row.v
+}
+function indicators(flow,sid,data){
+  if(data.kind!=='team'||!data.active||data.denied||data.pending)return
+  if(flow.attention)data.unread=flow.attention.badge(sid)
+  if(flow.health&&data.canPost)data.health=flow.health.roster(sid,data.bindingId)
+}
+function idleProof(room,data,p,version){
+  const sid=data.sessionId
+  if(!version||data.kind!=='team'||!data.active||!data.canPost||data.archived||data.pending||data.denied||
+    !sid||!data.bindingId||!data.team||data.projects.length<32||room.group.control.work.pending.has(sid)||
+    data.members.some(m=>m.state!=='idle')||data.projects.some(r=>r.status!=='done'||room.flow.active.has(r.thread)))return
+  const session=room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
+  if(!session?.snapshotEvents)return
+  if(room.group.current(sid,data.bindingId).team!==data.team)return
+  const external=room.db.get(`SELECT 1 FROM group_workflows WHERE session=? AND state IN ('active','draft')
+    UNION ALL SELECT 1 FROM team_session_runs s JOIN group_required_runs m ON m.run=s.run WHERE s.session=?
+    UNION ALL SELECT 1 FROM group_repo_base WHERE session=? LIMIT 1`,sid,sid,sid)
+  if(external)return
+  try{return digest([version,p.indexSections===true,p.messageRows===true,data,session.snapshotEvents()])}
+  catch{return undefined}
+}
+export async function sessionPacket(env,flow,sid,run,p){
+  const room=env.team
+  if(run||p.protocol!==1||p.reviewWorkspace||!room.decorateInfo){
+    const data=await room.sessionInfo(sid,run,p.reviewWorkspace)
+    indicators(flow,sid,data)
+    return roomSnapshot(env,data,p)
+  }
+  const version=databaseVersion(room)
+  const data=await room.sessions.info(sid)
+  indicators(flow,sid,data)
+  const proof=idleProof(room,data,p,version)
+  const prior=states.get(env)?.get(p.revision)
+  if(proof&&prior?.proof===proof&&performance.now()<prior.until&&version===databaseVersion(room))
+    return {format:'same',revision:p.revision}
+  await room.decorateInfo(data)
+  const packet=roomSnapshot(env,data,p)
+  const entry=packet.revision&&states.get(env)?.get(packet.revision)
+  if(entry&&proof&&version===databaseVersion(room)){
+    entry.proof=proof
+    entry.until=performance.now()+45000
+  }
+  return packet
+}

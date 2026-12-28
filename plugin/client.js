@@ -3213,7 +3213,8 @@ window.__ModuleLoader__.load({
       .at75-linked .at9-ell{max-width:9em}
       .at75-linked summary{cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
       .at75-back .at75-return{margin-inline-start:auto}
-      .at142-history .at142-body{max-height:30vh;overflow:auto;overscroll-behavior:contain}
+      .at142-history [data-history-target] .at142-text{box-shadow:inset 3px 0 var(--at9-sea)}
+      .at142-history .at142-body{position:relative;max-height:30vh;overflow:auto;overscroll-behavior:contain}
       .at142-history .at142-text{padding:6px 8px;background:var(--at9-bg);border-radius:6px;margin:4px 0;overflow-wrap:anywhere}
       .at142-history summary{padding:5px 0;font-weight:600}
       .at9.at55-leader{flex:1 0 100%;min-width:0;width:100%;box-sizing:border-box;margin:6px 0 3px;font:400 13px/1.6 system-ui;text-align:left;color:light-dark(#526068,#bdc8ca)}
@@ -3363,6 +3364,7 @@ window.__ModuleLoader__.load({
       .at9-step .at9-small{font-size:12px;overflow-wrap:anywhere;margin:3px 0}
       .at9-dot{display:block;width:7px;height:7px;border-radius:50%;background:var(--at9-border)}
       .at9-dot.done{background:var(--at9-sea)}.at9-dot.running{background:#5a97d1}.at9-dot.failed{background:var(--at9-warn)}
+      .at9.at-member-limit{position:fixed;z-index:2147483646;bottom:24px;right:24px;max-width:calc(100vw - 48px);pointer-events:none;background:var(--at9-bg);color:var(--at9-text);border:1px solid var(--at9-border);border-radius:10px;padding:12px 16px;box-shadow:0 4px 18px #0002}
       .at10-tabs,.at10-actions,.at10-taskFoot,.at10-summaryRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px}
       .at10-tabs{background:var(--at9-wash);border-radius:10px;padding:3px}
       .at10-tabs button.at9-link{flex:1;color:var(--at9-dim);text-align:center;padding:5px 3px;white-space:nowrap}
@@ -4918,11 +4920,34 @@ window.__ModuleLoader__.load({
       // Use DSH's conversation resource, as when dropping a session onto the right
       // dock. Its address is stable across runs in the same member conversation.
       // DSH owns the tab lifetime and releases its session reference on close.
+      const memberTabLimit=5
+      function memberTabAvailable(sid,address){
+        // DSH publishes saved layouts for every session. Only count this dock.
+        const tabs=right.openTabs?.getSnapshot?.()
+        if(!Array.isArray(tabs))return true
+        let count=0
+        for(const tab of tabs){
+          if(tab.sessionId!==sid||tab.kind!=='subagentchat')continue
+          if(tab.contentId===address)return true
+          count++
+        }
+        if(count<memberTabLimit)return true
+        if(!document.querySelector('.at-member-limit')){
+          const note=document.createElement('div')
+          note.className='at9 at-member-limit'
+          note.setAttribute('role','status')
+          note.textContent='当前主会话最多打开 '+memberTabLimit+' 个成员会话，请先关闭一个页签。'
+          document.body.append(note)
+          setTimeout(()=>note.remove(),3500)
+        }
+        return false
+      }
       const viewRun=async(sid,p)=>{
         if(right&&right.mounted.getSnapshot()!==sid)return
         if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
           try{
             const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
+            if(!memberTabAvailable(sid,address))return
             await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
             return
           }catch{
@@ -8668,7 +8693,7 @@ window.__ModuleLoader__.load({
         change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
       }
       const jumpNow142=()=>globalThis.performance?.now?.()??Date.now()
-      function locate43(sid,data,key,fromFlow=false,{filter,note,original=false,full=false}={}){
+      function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
         const start=jumpNow142()
         const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
         const view=display43(sid,data),index=teamRounds37(data)
@@ -8687,7 +8712,7 @@ window.__ModuleLoader__.load({
         // its own prompt has a real, measurable row.
         const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
         const only=mounted?filter:round?.anchor===view.only?view.only:null
-        const jump={key,fromFlow,filter,note,original,full,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
+        const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
         change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})
       }
       // DSH prepends history to one session. A newer request can await an
@@ -8739,7 +8764,7 @@ window.__ModuleLoader__.load({
           // action slots. A deep read can stall the renderer for minutes. Keep
           // the actual record and its verified replies in a bounded chat window.
           const index=teamRounds37(live)
-          if(!read&&!jump.full&&state.hasMore&&index.rounds.size>=400){
+          if(!read&&state.hasMore&&index.rounds.size>=400){
             const owner=index.owners.get(key)
             const far=known&&Number.isSafeInteger(first)?first-seq>4800:
               owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-600
@@ -9774,6 +9799,38 @@ window.__ModuleLoader__.load({
               btn('已读',dismiss,'at9-link'))
           }))
       }
+      // Deep history is already in the authorized group snapshot. Mount just one
+      // page and keep the host transcript, its scroll position and draft intact.
+      function HistoryContext142({data,record,content}){
+        const size=24,body=React.useRef(null)
+        const [first,choose]=useState(null)
+        const {items,positions}=React.useMemo(()=>{
+          const index=teamRounds37(data),items=[],positions=new Map()
+          for(const item of data.group){
+            if(!item.key||item.deleted||index.messages.get(item.key)!==item)continue
+            positions.set(item.key,items.length)
+            items.push(item)
+          }
+          return {items,positions}
+        },[data])
+        const target=positions.get(record.key)??0
+        const start=positions.get(first)??target
+        const page=Math.floor(start/size),pages=Math.ceil(items.length/size)
+        const go=n=>choose(items[n*size]?.key??null)
+        onLayout(()=>{
+          const el=body.current,mark=el?.querySelector('[data-history-target]')
+          if(el)el.scrollTop=mark?mark.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop:0
+        },[page,record.key,first,target])
+        return h(React.Fragment,null,
+          box('at9-row',
+            h('button',{type:'button',className:'at9-link at142-prev',disabled:page===0,onClick:()=>go(page-1)},'上一页'),
+            h('select',{'aria-label':'历史消息页码',value:page,onChange:e=>go(Number(e.target.value))},
+              Array.from({length:pages},(_,n)=>h('option',{key:n,value:n},(n+1)+' / '+pages))),
+            h('button',{type:'button',className:'at9-link at142-next',disabled:page+1>=pages,onClick:()=>go(page+1)},'下一页'),
+            btn('回到定位消息',()=>{choose(null);if(first===null&&body.current)body.current.scrollTop=body.current.querySelector('[data-history-target]')?.offsetTop||0},'at9-link at142-target')),
+          h('div',{className:'at142-body',ref:body},items.slice(page*size,page*size+size).map(item=>
+            h('div',{key:item.key,'data-history-target':item===record?'':undefined},content(item)))))
+      }
       function FlowRecord75({sid,data,record,preview,actions}){
         const [marked,mark]=useState(true)
         useEffect(()=>{
@@ -9795,6 +9852,10 @@ window.__ModuleLoader__.load({
           const content=m=>h('div',{className:'at142-text',key:m.key},
             box('at9-subtle',m.name|| (m.mine?'我':'团队成员'),m.time?' · '+format(m.time):''),
             box('at9-plain',messageText(m)),m.media?.length?h(DeliveryFiles,{sid,data,item:m}):null)
+          if(preview.context)return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
+            'data-history-state':'context'},box('at9-row',h('strong',null,'历史原文 · 完整上下文'),
+              h(GroupMenu,{sid,data,native:true,item:record}),actions),
+            h(HistoryContext142,{key:record.key,data,record,content}))
           return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
             'data-history-state':preview.loading?'loading':'window'},
             box('at9-row',h('strong',null,preview.loading?'正在定位原位置 · 历史原文':'历史原文 · 单轮查看'),
@@ -9948,7 +10009,7 @@ window.__ModuleLoader__.load({
         const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
         const loading=preview?.loading
         const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
-          record&&!record.deleted&&preview.windowed&&btn('查看完整上下文',()=>locate43(sid,data,record.key,true,{...view.jump,full:true,filter:null}),'at9-link at142-full'),
+          record&&!record.deleted&&preview.windowed&&btn(preview.context?'返回单轮':'查看完整上下文',()=>change43(sid,data,{flowPreview:{...preview,context:!preview.context}}),'at9-link at142-full'),
           record&&!record.deleted&&!preview.loading&&!preview.sidebar&&!preview.windowed&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
           view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
           h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
@@ -15273,7 +15334,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.4',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

@@ -46,3 +46,4 @@
 .at9-step .at9-small{font-size:12px;overflow-wrap:anywhere;margin:3px 0}
 .at9-dot{display:block;width:7px;height:7px;border-radius:50%;background:var(--at9-border)}
 .at9-dot.done{background:var(--at9-sea)}.at9-dot.running{background:#5a97d1}.at9-dot.failed{background:var(--at9-warn)}
+.at9.at-member-limit{position:fixed;z-index:2147483646;bottom:24px;right:24px;max-width:calc(100vw - 48px);pointer-events:none;background:var(--at9-bg);color:var(--at9-text);border:1px solid var(--at9-border);border-radius:10px;padding:12px 16px;box-shadow:0 4px 18px #0002}

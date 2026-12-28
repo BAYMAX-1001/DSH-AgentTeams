@@ -1,3 +1,35 @@
+// Deep history is already in the authorized group snapshot. Mount just one
+// page and keep the host transcript, its scroll position and draft intact.
+function HistoryContext142({data,record,content}){
+  const size=24,body=React.useRef(null)
+  const [first,choose]=useState(null)
+  const {items,positions}=React.useMemo(()=>{
+    const index=teamRounds37(data),items=[],positions=new Map()
+    for(const item of data.group){
+      if(!item.key||item.deleted||index.messages.get(item.key)!==item)continue
+      positions.set(item.key,items.length)
+      items.push(item)
+    }
+    return {items,positions}
+  },[data])
+  const target=positions.get(record.key)??0
+  const start=positions.get(first)??target
+  const page=Math.floor(start/size),pages=Math.ceil(items.length/size)
+  const go=n=>choose(items[n*size]?.key??null)
+  onLayout(()=>{
+    const el=body.current,mark=el?.querySelector('[data-history-target]')
+    if(el)el.scrollTop=mark?mark.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop:0
+  },[page,record.key,first,target])
+  return h(React.Fragment,null,
+    box('at9-row',
+      h('button',{type:'button',className:'at9-link at142-prev',disabled:page===0,onClick:()=>go(page-1)},'上一页'),
+      h('select',{'aria-label':'历史消息页码',value:page,onChange:e=>go(Number(e.target.value))},
+        Array.from({length:pages},(_,n)=>h('option',{key:n,value:n},(n+1)+' / '+pages))),
+      h('button',{type:'button',className:'at9-link at142-next',disabled:page+1>=pages,onClick:()=>go(page+1)},'下一页'),
+      btn('回到定位消息',()=>{choose(null);if(first===null&&body.current)body.current.scrollTop=body.current.querySelector('[data-history-target]')?.offsetTop||0},'at9-link at142-target')),
+    h('div',{className:'at142-body',ref:body},items.slice(page*size,page*size+size).map(item=>
+      h('div',{key:item.key,'data-history-target':item===record?'':undefined},content(item)))))
+}
 function FlowRecord75({sid,data,record,preview,actions}){
   const [marked,mark]=useState(true)
   useEffect(()=>{
@@ -19,6 +51,10 @@ function FlowRecord75({sid,data,record,preview,actions}){
     const content=m=>h('div',{className:'at142-text',key:m.key},
       box('at9-subtle',m.name|| (m.mine?'我':'团队成员'),m.time?' · '+format(m.time):''),
       box('at9-plain',messageText(m)),m.media?.length?h(DeliveryFiles,{sid,data,item:m}):null)
+    if(preview.context)return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
+      'data-history-state':'context'},box('at9-row',h('strong',null,'历史原文 · 完整上下文'),
+        h(GroupMenu,{sid,data,native:true,item:record}),actions),
+      h(HistoryContext142,{key:record.key,data,record,content}))
     return h('section',{className:'at75-linked at142-history','data-history-key':record.key,
       'data-history-state':preview.loading?'loading':'window'},
       box('at9-row',h('strong',null,preview.loading?'正在定位原位置 · 历史原文':'历史原文 · 单轮查看'),

@@ -182,7 +182,7 @@ function returnFlow75(sid,data){
   change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
 }
 const jumpNow142=()=>globalThis.performance?.now?.()??Date.now()
-function locate43(sid,data,key,fromFlow=false,{filter,note,original=false,full=false}={}){
+function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
   const start=jumpNow142()
   const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
   const view=display43(sid,data),index=teamRounds37(data)
@@ -201,7 +201,7 @@ function locate43(sid,data,key,fromFlow=false,{filter,note,original=false,full=f
   // its own prompt has a real, measurable row.
   const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
   const only=mounted?filter:round?.anchor===view.only?view.only:null
-  const jump={key,fromFlow,filter,note,original,full,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
+  const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
   change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})
 }
 // DSH prepends history to one session. A newer request can await an
@@ -253,7 +253,7 @@ function jump43(host,sid,data,jump){
     // action slots. A deep read can stall the renderer for minutes. Keep
     // the actual record and its verified replies in a bounded chat window.
     const index=teamRounds37(live)
-    if(!read&&!jump.full&&state.hasMore&&index.rounds.size>=400){
+    if(!read&&state.hasMore&&index.rounds.size>=400){
       const owner=index.owners.get(key)
       const far=known&&Number.isSafeInteger(first)?first-seq>4800:
         owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-600

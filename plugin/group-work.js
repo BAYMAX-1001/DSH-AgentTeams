@@ -44,6 +44,9 @@ export class GroupWork{
   key(session,run){
     const planned=this.room.group?.workflow?.step(run)
     if(planned?.session===session)return planned.anchor
+    const view=this.room.group?.workflow?.projection
+    const entry=view?.sid===session&&view.lookup?.get(run)
+    if(entry&&!entry.previous)return entry.anchor
     const row=this.db.get(`WITH RECURSIVE original(run) AS (
       SELECT ? UNION SELECT r.previousRun FROM group_replacements r JOIN original o ON o.run=r.run)
       SELECT coalesce(g.anchor,'r:'||s.root,'r:'||t.run) anchor FROM original o
@@ -56,6 +59,10 @@ export class GroupWork{
   state(session,anchor){
     const view=this.room.group?.workflow?.projection
     if(view?.sid!==session)return this.readState(session,anchor)
+    if(view.lookup){
+      view.holdKeys??=new Set(this.db.all('SELECT anchor FROM group_holds WHERE session=?',session).map(r=>r.anchor))
+      if(!view.holdKeys.has(anchor))return
+    }
     const cache=view.holds
     if(!cache.has(anchor))cache.set(anchor,this.readState(session,anchor))
     return cache.get(anchor)
@@ -85,7 +92,10 @@ export class GroupWork{
     if(row?.mode==='halt')return row
     const claim=this.pending.get(session)
     const temporary=claim&&!['release','scope'].includes(claim.op)&&claim.choices.some(c=>c.anchor===anchor)
-    const ambiguous=this.db.get(`SELECT 1 FROM group_work_events e JOIN json_each(e.choices) c
+    const view=this.room.group?.workflow?.projection
+    if(view?.sid===session&&view.lookup)view.ambiguous??=new Set(this.db.all(`SELECT json_extract(c.value,'$.anchor') anchor
+      FROM group_work_events e JOIN json_each(e.choices) c WHERE e.session=? AND e.state='choose' AND e.op NOT IN ('release','scope')`,session).map(r=>r.anchor))
+    const ambiguous=view?.sid===session&&view.ambiguous?view.ambiguous.has(anchor):this.db.get(`SELECT 1 FROM group_work_events e JOIN json_each(e.choices) c
       WHERE e.session=? AND e.state='choose' AND e.op NOT IN ('release','scope') AND json_extract(c.value,'$.anchor')=?`,session,anchor)
     if(!temporary&&!ambiguous)return row
     const known=temporary&&!claim.choose&&claim.choices.length===1
@@ -170,7 +180,10 @@ export class GroupWork{
     const hold=this.state(session,anchor)
     const running=rows.filter(r=>active.has(r.status)&&!r.stopped)
     const released=JSON.parse(hold?.released||'[]')
-    const workflow=this.room.group.workflow&&this.db.get("SELECT id,version,state FROM group_workflows WHERE session=? AND anchor=? AND state IN ('active','draft')",session,anchor)
+    const view=this.room.group.workflow?.projection
+    if(view?.sid===session&&view.lookup)view.activeAnchors??=new Set(this.db.all("SELECT anchor FROM group_workflows WHERE session=? AND state IN ('active','draft')",session).map(r=>r.anchor))
+    const workflow=view?.sid===session&&view.activeAnchors&&!view.activeAnchors.has(anchor)?undefined:
+      this.room.group.workflow&&this.db.get("SELECT id,version,state FROM group_workflows WHERE session=? AND anchor=? AND state IN ('active','draft')",session,anchor)
     const calls=hold?.mode==='hold'||hold?.mode==='halt'?rows.filter(r=>r.status==='running'&&
       !released.includes(r.run)&&this.inFlight(r.run)):[]
     const inFlight=calls.filter(r=>writeTask(this.task(r.run))).length

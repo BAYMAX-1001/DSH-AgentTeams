@@ -33,11 +33,13 @@ export class TeamRoom {
   openTeam(teamId,session){return this.sessions.open(teamId,session)}
   async sessionInfo(session,run,reviewWorkspace,estimate=false){
     const result=await this.sessions.info(session,run)
-    if(!run){
-      const stamp=activityRevision(this,result)
-      await this.group.decorate(result,reviewWorkspace,estimate)
-      if(stamp)rememberActivity(this,result,stamp)
-    }
+    if(run)return result
+    return this.decorateInfo(result,reviewWorkspace,estimate)
+  }
+  async decorateInfo(result,reviewWorkspace,estimate=false){
+    const stamp=activityRevision(this,result)
+    await this.group.decorate(result,reviewWorkspace,estimate)
+    if(stamp)rememberActivity(this,result,stamp)
     return result
   }
   sessionPost(session,p){return this.sessions.post(session,p)}

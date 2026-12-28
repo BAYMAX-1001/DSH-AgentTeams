@@ -285,7 +285,9 @@ export class GroupChat{
       }
       attachCalls(this.db,data,runs)
       for(const p of data.projects){
-        const required=this.workflow.materials.required?.(p.run),baseline=this.baseline.summary(p.run)
+        const entry=this.workflow.projection.lookup?.get(p.run)
+        const required=(!entry||entry.required)&&this.workflow.materials.required?.(p.run)
+        const baseline=(!entry||entry.baseline)&&this.baseline.summary(p.run)
         if(required)p.required=required
         if(baseline)p.baseline=baseline
       }

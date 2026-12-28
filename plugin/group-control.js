@@ -18,6 +18,41 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 const retryable=new Set(['interrupted','blocked','cancelled'])
 const priorities={high:1,normal:0,low:-1}
 
+// Batch only the visible runs of one synchronous projection. Individual
+// action checks still read live rows and must produce identical signatures.
+const stageFields=`s.request,s.attempt,s.state,
+      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.calledTools') END calledTools,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
+      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
+      FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
+      LEFT JOIN group_deliveries d ON d.run=s.run AND d.request=s.request`
+const inputFields=`m.seq,json_extract(m.data,'$.kind') kind,k.version,k.data mark`
+const receiptKind=agent=>`(json_extract(m.data,'$.kind')='user' OR (json_extract(m.data,'$.kind')='reply'
+        AND json_extract(m.data,'$.agentId')=${agent} AND length(trim(json_extract(m.data,'$.text')))>0))`
+function receiptBatch(db,rows,session){
+  if(rows.size<12)return
+  const keys=[]
+  for(const row of rows.values()){
+    keys.push([row.run,row.thread,row.member])
+    row.batch={stages:[],inputs:[],supplements:[],toolCount:0}
+  }
+  const ids=JSON.stringify(keys)
+  const scope=`WITH batch AS MATERIALIZED (
+    SELECT json_extract(value,'$[0]') run,json_extract(value,'$[1]') thread,json_extract(value,'$[2]') member FROM json_each(?)
+  ) `
+  for(const {run,...stage} of db.all(scope+`SELECT s.run,${stageFields}
+    JOIN batch b ON s.run=b.run AND s.agent=b.member ORDER BY s.seq`,ids))
+    rows.get(run).batch.stages.push(stage)
+  for(const {run,...input} of db.all(scope+`SELECT b.run,${inputFields}
+    FROM batch b JOIN messages m ON m.thread=b.thread AND json_extract(m.data,'$.run')=b.run
+    LEFT JOIN group_marks k ON k.session=? AND k.item='m:'||m.seq
+    WHERE ${receiptKind('b.member')} ORDER BY m.seq`,ids,session))
+    rows.get(run).batch.inputs.push(input)
+  for(const {run,n} of db.all(scope+`SELECT b.run,count(*) n FROM batch b JOIN events e
+    ON e.thread=b.thread AND e.action='调用工具' GROUP BY b.run`,ids))rows.get(run).batch.toolCount=n
+  for(const {run,...note} of db.all(scope+`SELECT b.run,n.id,n.body text,n.status FROM batch b
+    JOIN group_notes n ON n.run=b.run ORDER BY n.rowid`,ids))rows.get(run).batch.supplements.push(note)
+}
+
 // The new worker has a fresh directory. Expose only a bounded snapshot of
 // visible deliverables, never the source checkout or other tasks' folders.
 function snapshotForCheck(db,task,original){
@@ -187,18 +222,13 @@ export class GroupControl{
     const next=summary?summary.next:db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
     const main=summary?summary.main:db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
     const prev=summary?summary.prev:db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
-    const stages=db.all(`SELECT s.request,s.attempt,s.state,
-      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.calledTools') END calledTools,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
-      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
-      FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
-      LEFT JOIN group_deliveries d ON d.run=s.run AND d.request=s.request
+    const stages=summary?.stages??db.all(`SELECT ${stageFields}
       WHERE s.run=? AND s.agent=? ORDER BY s.seq`,run,member)
     const last=stages.at(-1)
-    const inputs=db.all(`SELECT m.seq,json_extract(m.data,'$.kind') kind,k.version,k.data mark
+    const inputs=summary?.inputs??db.all(`SELECT ${inputFields}
       FROM messages m LEFT JOIN group_marks k ON k.session=? AND k.item='m:'||m.seq
       WHERE m.thread=? AND json_extract(m.data,'$.run')=? AND
-      (json_extract(m.data,'$.kind')='user' OR (json_extract(m.data,'$.kind')='reply'
-        AND json_extract(m.data,'$.agentId')=? AND length(trim(json_extract(m.data,'$.text')))>0)) ORDER BY m.seq`,
+      ${receiptKind("?")} ORDER BY m.seq`,
       session,thread,run,member)
     const reply=inputs.findLast(i=>i.kind==='reply')
     // Older stored replies can predate delivery tracking. Preserve the reply,
@@ -209,8 +239,8 @@ export class GroupControl{
     const acceptedAt=resumed?db.get('SELECT min(accepted) ts FROM group_deliveries WHERE run=?',run).ts:stages.find(s=>s.accepted!=null)?.accepted
     const accepted=last?.accepted!=null||!!resumed&&acceptedAt!=null
     const latestReply=!!reply&&last?.state==='done'&&(last.sent==null||last.accepted!=null)
-    const toolCount=db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",thread).n
-    const supplements=db.all('SELECT id,body text,status FROM group_notes WHERE run=? ORDER BY rowid',run)
+    const toolCount=summary?.toolCount??db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",thread).n
+    const supplements=summary?.supplements??db.all('SELECT id,body text,status FROM group_notes WHERE run=? ORDER BY rowid',run)
     const state={state:'preparing',label:'准备发送',detail:'尚未确认成员接收',advice:'',code:'',actions:[]}
     const set=(key,label,detail='',advice='')=>Object.assign(state,{state:key,label,detail,advice})
     const approval=row.waiting&&JSON.parse(row.waiting).slot
@@ -314,12 +344,13 @@ export class GroupControl{
       LEFT JOIN group_main_handoffs m ON m.run=r.run
       LEFT JOIN group_replacements v ON v.run=r.run`+visibleRows+' AND r.session=? AND r.team=?',
       data.sessionId,data.team).map(row=>[row.run,row]))
+    receiptBatch(this.db,rows,data.sessionId)
     for(const project of data.projects){
       const row=rows.get(project.run)
       if(!row||row.team!==data.team||row.thread!==project.thread)continue
       const {run,revision,paused,stopped,previousRun,op,sent}=row
       // Preserve the exact receipt signature used for fresh action checks.
-      project.receipt=this.receipt(row,snap,{
+      project.receipt=this.receipt(row,snap,{...row.batch,
         ctrl:row.control?{run,revision,paused,stopped}:undefined,priority:row.level||'normal',
         next:row.next?{run:row.next}:undefined,main:sent==null?undefined:{sent},
         prev:previousRun?{previousRun,op}:undefined

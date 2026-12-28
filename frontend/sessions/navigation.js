@@ -30,11 +30,34 @@ const openRun=(sid,p)=>openPanel(sid,{thread:p.thread,run:p.run})
 // Use DSH's conversation resource, as when dropping a session onto the right
 // dock. Its address is stable across runs in the same member conversation.
 // DSH owns the tab lifetime and releases its session reference on close.
+const memberTabLimit=5
+function memberTabAvailable(sid,address){
+  // DSH publishes saved layouts for every session. Only count this dock.
+  const tabs=right.openTabs?.getSnapshot?.()
+  if(!Array.isArray(tabs))return true
+  let count=0
+  for(const tab of tabs){
+    if(tab.sessionId!==sid||tab.kind!=='subagentchat')continue
+    if(tab.contentId===address)return true
+    count++
+  }
+  if(count<memberTabLimit)return true
+  if(!document.querySelector('.at-member-limit')){
+    const note=document.createElement('div')
+    note.className='at9 at-member-limit'
+    note.setAttribute('role','status')
+    note.textContent='当前主会话最多打开 '+memberTabLimit+' 个成员会话，请先关闭一个页签。'
+    document.body.append(note)
+    setTimeout(()=>note.remove(),3500)
+  }
+  return false
+}
 const viewRun=async(sid,p)=>{
   if(right&&right.mounted.getSnapshot()!==sid)return
   if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
     try{
       const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
+      if(!memberTabAvailable(sid,address))return
       await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
       return
     }catch{

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {setImmediate as tick} from 'node:timers/promises'
+import {sessionPacket} from '../plugin/group-snapshot.js'
 import {fixture,item,parse} from './dispatch-fixture.mjs'
 
 const sizes=(process.env.PLAN_PRESSURE||'17').split(',').map(Number)
@@ -122,7 +123,7 @@ for(const n of sizes)for(const shape of ['join','chain',...Array.from({length:gr
 
 test('refresh shares plan reads only within a single view and preserves fresh receipt checks',async t=>{
   const f=fixture(t),flow=f.room.group.workflow,ctrl=f.room.group.control
-  const count=Number(process.env.REFRESH_PLANS||4)
+  const count=Number(process.env.REFRESH_PLANS||16)
   assert.ok(Number.isInteger(count)&&count>=2&&count<=128)
   for(let i=0;i<count;i++){
     f.user('loop'+i,'核对订单'+i)
@@ -167,4 +168,54 @@ test('refresh shares plan reads only within a single view and preserves fresh re
   const updated=receipt(await f.room.sessionInfo('main'))
   assert.notEqual(updated.version,receipt(data).version)
   assert.equal(updated.version,ctrl.receipt(ctrl.row('main',run),snap).version)
+})
+
+test('idle polls recheck authority, events, pending decisions, binding, protocol and SQLite changes',async t=>{
+  const f=fixture(t),env={team:f.room},room=f.room
+  for(let i=1;i<=32;i++){
+    f.user('poll'+i,'核对导出字段'+i)
+    const [task]=await f.send([item('核对字段'+i,'甲')])
+    await f.pending(i)
+    await f.deliver(task,'结果'+i)
+    await f.end('已安排')
+    await f.dispatch.wake('main')
+    await tick()
+    if(f.main.status==='running')await f.end('通过')
+  }
+  let reads=0,projections=0,revision
+  const base=room.sessions.info.bind(room.sessions),decorate=room.decorateInfo.bind(room)
+  room.sessions.info=async(...a)=>{reads++;return base(...a)}
+  room.decorateInfo=async(...a)=>{projections++;return decorate(...a)}
+  const poll=async(options={})=>{
+    const packet=await sessionPacket(env,room.flow,'main',undefined,{protocol:1,indexSections:true,messageRows:true,revision,...options})
+    revision=packet.revision
+    return packet
+  }
+  const full=await poll()
+  assert.equal(full.format,'full')
+  for(let i=0;i<8;i++)assert.equal((await poll()).format,'same')
+  assert.equal(reads,9)
+  assert.equal(projections,1)
+  const run=full.data.projects.at(-1).run
+  const ctrl=room.group.control
+  assert.equal(full.data.projects.at(-1).receipt.version,ctrl.receipt(ctrl.row('main',run),f.db.snapshot(f.team)).version)
+  f.db.sql('INSERT OR REPLACE INTO group_priorities VALUES(?,?)',run,'high')
+  const delta=await poll()
+  assert.equal(delta.format,'delta')
+  assert.equal(delta.delta.projects.at(-1).receipt.priority,'high')
+  assert.equal(projections,2)
+  await poll({messageRows:false})
+  assert.equal(projections,3)
+  await poll()
+  assert.equal(projections,4)
+  room.group.control.work.pending.set('main',{op:'hold',choices:[]})
+  try{await poll()}finally{room.group.control.work.pending.delete('main')}
+  assert.equal(projections,5)
+  f.user('next','补一句')
+  assert.notEqual((await poll()).format,'same')
+  assert.equal(projections,6)
+  room.sessions.info=async(...a)=>({...await base(...a),canPost:false,denied:true})
+  const denied=await poll()
+  assert.equal(denied.denied,true)
+  assert.equal(denied.format,undefined)
 })

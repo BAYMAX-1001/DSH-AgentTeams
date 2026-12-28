@@ -21,7 +21,7 @@ import {files,upload,download} from './files.js'
 import {QQ} from './qq.js'
 import {qqSessions,qqStatus,watchQQRoutes,qqRouteStatus} from './qq-sessions.js'
 import {channelSessions} from './channels.js'
-import {roomSnapshot} from './group-snapshot.js'
+import {sessionPacket} from './group-snapshot.js'
 import {Presets,personaPrefix} from './presets.js'
 import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
@@ -176,14 +176,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'createTask': case 'followTask': return flow.windows[p.action](p,await runtime.catalog())
     case 'identity': return env.team.identity(field(p.session,128))
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
-    case 'sessionInfo': {
-      const data=await env.team.sessionInfo(field(p.session,128),p.run?field(p.run,128):undefined,p.reviewWorkspace)
-      if(flow.attention&&data.active&&!data.denied&&!data.pending&&data.kind==='team')
-        data.unread=flow.attention.badge(p.session)
-      if(flow.health&&data.kind==='team'&&data.canPost&&data.active&&!data.denied&&!data.pending)
-        data.health=flow.health.roster(p.session,data.bindingId)
-      return roomSnapshot(env,data,p)
-    }
+    case 'sessionInfo': return sessionPacket(env,flow,field(p.session,128),p.run?field(p.run,128):undefined,p)
     case 'sessionPost': return env.team.sessionPost(field(p.session,128),p)
     case 'team': {
       const room=await env.team.info(field(p.id,50))

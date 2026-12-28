@@ -301,6 +301,8 @@ const cases=[
 ['撤销上一条改名对照',[add,rename,back],['支付渠道','管理员'],['付款渠道']],
 ['撤销刚才的改名',[add,rename,'撤销刚才的改名。'],['支付渠道','管理员'],['付款渠道']],
 ['取消改名',[add,rename,'取消改名。'],['支付渠道','管理员'],['付款渠道']],
+...['取消改名。','不用改名了。','撤销刚才的改名。'].map(undo=>['改名后独立修改可见范围 '+undo,
+  [add,rename,'付款渠道列改成仅财务可见。',undo],['支付渠道','财务'],['付款渠道','管理员']]),
 ]
 for(const manual of [false,true])for(const [label,lines,want,avoid] of cases)test((manual?'逐步验收':'自动推进')+' '+label,async t=>{
   const {post,read,info,handoff}=await scenario(t,{manual})
@@ -311,3 +313,21 @@ for(const manual of [false,true])for(const [label,lines,want,avoid] of cases)tes
   for(const text of want)assert.ok(prompt.includes(text),'should contain '+text)
   for(const text of avoid)assert.ok(!prompt.includes(text),'should omit '+text)
 })
+
+for(const manual of [false,true])for(const mixed of [false,true])for(const verb of ['暂停','停止'])
+  for(const word of ['','同时','并','然后','并且','顺便','请','先','现在','立即']){
+    const text=(mixed?'撤销刚才的修改，':'')+word+verb+'整个计划。'
+    test((manual?'逐步验收':'自动推进')+' '+text,async t=>{
+      const {f,read,post}=await scenario(t,{manual})
+      await post(initial)
+      await post(to30)
+      await post(text)
+      const w=await read()
+      const events=f.db.all("SELECT op FROM group_work_events WHERE session='main' AND state='applied'")
+      assert.deepEqual(events.map(e=>e.op),[verb==='暂停'?'hold':'halt'])
+      assert.ok(w.held)
+      assert.equal(w.tasks[1].status,'queued')
+      await f.room.group.workflow.wake('main')
+      assert.equal(f.calls.length,1)
+    })
+  }

@@ -104,6 +104,9 @@ function restriction(text){
         if(meta.test(part)||/转发|转贴|转载/u.test(part))break
         if(!part||asking.test(part)||negated.test(part)||/^(?:请问|假设|可以请问)/u.test(part))continue
         if(/[“”「」『』‘’"'〈〉《》\x60]|^(?:请)?(?:帮我)?(?:排查|调查|核查|分析|定位|检查|查看|查询|复现|解决|测试)(?:一下)?(?:暂停|停止|取消|撤回|撤销)/u.test(part))continue
+        // Adverbs in front of an explicit stop are not names of tasks.
+        // Keep topic qualifiers intact (including names starting with 并/先).
+        part=part.replace(/^(?:请|现在|同时|并且|并|然后|顺便|立即|马上|立刻|先)+(?=暂停|停止)/u,'')
         parts.push(part.replace(/^(?:请)?(?:等等|等一下|等一等|稍等一下|稍等)$/u,'先等等'))
       }
     }
