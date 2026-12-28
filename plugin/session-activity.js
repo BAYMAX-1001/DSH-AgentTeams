@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
+import {taskSnapshot} from './task-snapshot.js'
 
 // A user label is independent of receipts, approvals and scheduler state.
 // Recheck the live binding under the write lock after reading the host header.
@@ -41,15 +42,9 @@ export function pendingActivity(data){
     if(key&&!rounds.has(key))rounds.set(key,{anchor:key,prompt:m})
   }
   const {pending}=leaderInbox80(data,{messages,runs,rounds},activeStatus)
-  // At most one plan follows the conversation. Cache the boolean only,
-  // after the room checked the exact version and original message.
-  const decision=data.workflows?.some(w=>w.focus?.following&&!w.held&&
-    w.turns?.some(t=>t.phase===w.focus.phase&&t.decision))
-  // One ambiguous source can have several possible plans. Count it once,
-  // without duplicating an existing review card or caching its contents.
-  const choices=data.requirementChoices||[]
-  const planned=new Set(pending.flatMap(card=>card.plans.map(row=>row.plan.id)))
-  const additional=choices.filter(q=>!q.targets.some(t=>planned.has(t.id))).length
+  const decisions=new Set((data.workflows||[]).filter(w=>w.focus?.following&&!w.held&&
+    w.turns?.some(t=>t.phase===w.focus.phase&&t.decision)).map(w=>w.id))
+  const choices=pending.flatMap(card=>card.choices||[])
   const kinds=new Set()
   if(choices.length)kinds.add('decision')
   for(const card of pending){
@@ -60,17 +55,17 @@ export function pendingActivity(data){
       kinds.add(p.status==='approval'?'approval':p.execution?.leaderReview?.action==='ask'?'input':
         row.alert?'alert':p.dispatchState==='failed'||['failed','interrupted','rejected'].includes(p.status)?'failed':'attention')
     }
-    for(const {plan,reason} of card.plans){
+    for(const {plan,reason,todo} of card.plans){
       if(!reason)continue
       const f=plan.focus
-      kinds.add(plan.draft?.length?'approval':f?.following&&decision?'decision':f?.following&&f.ready?
+      kinds.add(todo?badgeKind(todo.kind):plan.draft?.length?'approval':decisions.has(plan.id)?'decision':f?.following&&f.ready?
         !f.accepted?'review':plan.state==='done'&&!f.returning&&!f.next?.length?'archive':'advance':'attention')
     }
     if(card.follow.length)kinds.add('attention')
   }
   const checks=data.workflows?.filter(w=>w.progress?.blocked&&!w.held&&w.focus?.notice!=='已归档'&&
     !w.focus?.ready).map(w=>w.id)
-  return {pending:pending.length+additional,...decision&&{decision:true},...choices.length&&{requirements:choices.length},
+  return {pending:pending.length,...decisions.size&&{decision:true},...choices.length&&{requirements:choices.length},
     ...checks?.length&&{checks},
     kind:kinds.size===1?[...kinds][0]:'attention'}
 }
@@ -78,12 +73,14 @@ export function pendingActivity(data){
 // All fields come from the plugin's indices. Changes to another room or to
 // elapsed-time counters must not force the loading of historical messages.
 const revisionSQL=`SELECT
-  (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun))
+  (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun,
+     (SELECT max(version) FROM group_verdicts WHERE run=s.run)))
      FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
      LEFT JOIN group_controls c ON c.run=s.run LEFT JOIN group_dispatches d ON d.run=s.run
      LEFT JOIN group_leader_reviews v ON v.run=s.run
      WHERE s.session=?1 AND s.team=?2) runs,
   (SELECT json_group_array(json_array(w.id,w.state,w.version,f.revision,
+     (SELECT max(rowid) FROM group_workflow_wait WHERE workflow=w.id),
      (SELECT max(seq) FROM group_stage_changes WHERE workflow=w.id),
      (SELECT count(*) FROM group_change_reviews WHERE workflow=w.id AND state='kept')))
      FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
@@ -115,25 +112,40 @@ export function rememberActivity(room,data,stamp){
   if(stamp!==current)return
   const cache=activityCache(room)
   if(cache.size>=512&&!cache.has(sessionId))cache.delete(cache.keys().next().value)
-  cache.set(sessionId,{stamp:current,...pendingActivity(data)})
+  const plans=new Map(),hidden=new Set()
+  for(const w of data.workflows||[]){
+    if(!w.snapshot||w.archived||w.snapshot.state==='done')continue
+    plans.set(w.id,planBadge(w.snapshot))
+  }
+  const failures=new Set()
+  for(const p of data.projects){
+    const key=p.anchor||'r:'+p.run
+    if(!p.workflow&&data.inboxArchive?.[key]?.archived&&
+      (p.status!=='done'||p.dispatchState==='failed'||p.receipt?.state==='unconfirmed'))failures.add(key)
+  }
+  // Archive an entire question's reminder. Neither its failure nor a
+  // successful sibling should become a new session result.
+  for(const p of data.projects)if(!p.workflow&&failures.has(p.anchor||'r:'+p.run))hidden.add(p.run)
+  cache.set(sessionId,{stamp:current,...pendingActivity(data),plans,hidden})
 }
 
 // Keep all unfinished delegations, including older parallel turns. When idle
 // only show the last assignment and its siblings, never a prior failed run.
 // Do not read transcripts, tools, prompts or snapshots of historical jobs.
 const runs=`WITH work AS MATERIALIZED (
-  SELECT s.rowid seq,s.run,s.member,t.status,d.state dispatch,
+  SELECT s.rowid seq,s.run,s.member,t.status,d.state dispatch,wr.workflow,
     coalesce(w.anchor,g.anchor,'r:'||p.root,'r:'||s.run) anchor,
     t.status IN ('queued','running','recovering','approval') live
   FROM team_session_runs s
   JOIN threads t ON t.id=s.thread AND t.run=s.run AND t.owner=s.team
   JOIN jobs j ON j.run=s.run AND j.thread=s.thread AND j.origin IS NULL
   LEFT JOIN group_jobs g ON g.run=s.run AND g.session=s.session
-  LEFT JOIN group_dispatches d ON d.run=s.run AND d.session=s.session
+  LEFT JOIN group_dispatches d ON d.run=s.run AND d.session=s.session AND d.binding=?3
   LEFT JOIN group_steps p ON p.run=s.run
   LEFT JOIN group_workflow_runs wr ON wr.run=s.run
-  LEFT JOIN group_workflows w ON w.id=wr.workflow AND w.session=s.session
-  WHERE s.session=? AND s.team=? AND (s.kind='mention' OR s.kind='group' AND g.run IS NOT NULL)
+  LEFT JOIN group_workflows w ON w.id=wr.workflow AND w.session=s.session AND w.team=s.team AND w.binding=?3
+  WHERE s.session=?1 AND s.team=?2 AND (s.kind='mention' OR s.kind='group' AND g.run IS NOT NULL)
+    AND (wr.workflow IS NULL OR w.state!='discarded')
     AND coalesce(wr.current,1)=1 AND coalesce(p.current,1)=1 AND coalesce(p.skipped,0)=0
     AND NOT EXISTS(SELECT 1 FROM group_replacements WHERE previousRun=s.run)
 ), open AS (
@@ -156,25 +168,57 @@ WHERE a.anchor IN (SELECT anchor FROM open) OR
   (NOT EXISTS(SELECT 1 FROM open) AND a.anchor=(SELECT anchor FROM work ORDER BY seq DESC LIMIT 1))
 ORDER BY a.seq DESC`
 
-// Read phase IDs and execution flags only. In particular, a finished run
-// is not a finished plan while the user still owns a phase gate.
-const plans=`SELECT w.id,w.anchor,json_array_length(w.draft) draft,w.state,h.mode,
-  json_array_length(w.tasks)-(SELECT count(*) FROM group_workflow_runs wr WHERE wr.workflow=w.id AND wr.current=1) remaining,
-  f.phase,f.following,f.accepted IS NOT NULL accepted,f.notice='已归档' archived,
+// Cold plan lists need only the current attempt and the gates. No transcript,
+// file, prompt, old verdict or historical version is opened by this query.
+const plans=`SELECT w.id,w.anchor,w.version,json_array_length(w.draft) draft,w.state,h.mode,
+  f.phase,f.following,f.accepted IS NOT NULL accepted,f.notice='已归档' focusArchived,
+  (SELECT json_extract(p.policy,'$.stepwise') FROM group_workflow_policy p
+    WHERE p.workflow=w.id AND p.version<=w.version ORDER BY p.version DESC LIMIT 1) stepwise,
+  EXISTS(SELECT 1 FROM group_step_cursor c WHERE c.workflow=w.id) cursor,
   EXISTS(SELECT 1 FROM group_step_returns r WHERE r.workflow=w.id) returningStep,
-  CASE WHEN f.phase IS NOT NULL OR w.state='active' THEN (
-    SELECT json_group_array(json_array(coalesce(json_extract(n.value,'$.phase'),json_extract(n.value,'$.stageId'),json_extract(n.value,'$.id')),t.status,wr.run))
+  EXISTS(SELECT 1 FROM group_step_questions q WHERE q.workflow=w.id AND q.phase=f.phase
+    AND q.session=w.session AND q.binding=w.binding AND q.team=w.team AND q.needsReview=1
+    AND NOT EXISTS(SELECT 1 FROM group_workflow_turns l
+      WHERE l.session=q.session AND l.binding=q.binding AND l.team=q.team AND l.source=q.source)) decision,
+  (SELECT json_group_array(DISTINCT q.source) FROM group_requirement_choices q
+    WHERE q.workflow=w.id AND q.session=w.session AND q.binding=w.binding AND q.team=w.team) choices,
+  (SELECT json_group_array(json_array(coalesce(json_extract(n.value,'$.phase'),json_extract(n.value,'$.stageId'),
+      json_extract(n.value,'$.id')),t.status,wr.run,json_extract(n.value,'$.id'),
+      CASE WHEN wr.run IS NULL THEN wait.reason END,
+      (SELECT json_extract(v.report,'$.status') FROM group_verdicts v WHERE v.run=wr.run ORDER BY v.version DESC LIMIT 1),
+      json_extract(n.value,'$.automatic')))
     FROM json_each(w.tasks) n
     LEFT JOIN group_workflow_runs wr ON wr.workflow=w.id AND wr.node=json_extract(n.value,'$.id') AND wr.current=1
+    LEFT JOIN group_workflow_wait wait ON wait.workflow=w.id AND wait.node=json_extract(n.value,'$.id')
     LEFT JOIN team_session_runs sr ON sr.run=wr.run AND sr.team=w.team AND sr.session=w.session
-    LEFT JOIN threads t ON t.id=sr.thread AND t.run=wr.run
-  ) END stages
+    LEFT JOIN threads t ON t.id=sr.thread AND t.run=wr.run AND t.owner=w.team
+    WHERE json_extract(n.value,'$.supersededBy') IS NULL
+  ) stages
   FROM group_workflows w LEFT JOIN group_holds h ON h.session=w.session AND h.anchor=w.anchor
   LEFT JOIN group_workflow_focus f ON f.workflow=w.id AND f.session=w.session AND f.team=w.team AND f.binding=w.binding
   WHERE w.session=? AND w.team=? AND w.binding=? AND w.state!='discarded'
-    AND (w.state='active' OR w.draft!='[]' OR f.phase IS NOT NULL AND f.notice!='已归档')`
+    AND (w.state='active' OR w.draft!='[]' OR f.phase IS NOT NULL AND f.notice!='已归档'
+      OR EXISTS(SELECT 1 FROM group_requirement_choices q WHERE q.workflow=w.id))`
 
-const order=['approval','alert','running','summary','input','paused','decision','review','advance','archive','attention','waiting','failed','stopped','done']
+const badgeKind=kind=>kind==='failed'?'attention':kind==='draft'?'approval':kind
+function planBadge(snapshot){
+  const {state,step,todos}=snapshot
+  return {state,step,kind:todos[0]?.kind}
+}
+function coldPlan(w,tasks,choices){
+  const current=tasks.filter(t=>t.phase===w.phase)
+  const ready=current.length>0&&current.every(t=>t.status==='done'&&(!t.quality||t.quality.status==='passed'))
+  const unknown=w.stepwise===null&&!w.phase&&!w.cursor&&w.state==='active'&&tasks.length&&!tasks.some(t=>t.automatic)
+  const focus=w.phase&&{phase:w.phase,following:!!w.following,ready,accepted:!!w.accepted,
+    returning:w.returningStep,next:w.returningStep||w.state!=='done'?[{}]:[],notice:w.focusArchived?'已归档':''}
+  return planBadge(taskSnapshot({...w,tasks,focus,policy:{stepwise:w.stepwise,unknown},draft:w.draft?[{}]:[],
+    turns:w.decision?[{phase:w.phase,decision:true}]:[]},
+    {hold:{mode:w.mode},choices:choices.map(source=>({source,target:{phase:w.phase}})),canPost:false}))
+}
+const badgeDetails={approval:'等待审批',decision:'等待确认变更',input:'等待你补充',attention:'交付待核对',
+  failed:'当前步骤需处理',review:'核对当前交付',advance:'等待推进下一步',archive:'最后一步已验收'}
+const order=['approval','decision','input','attention','review','advance','archive','alert','running','summary',
+  'waiting','paused','draft','failed','stopped','done']
 function memberState(r){
   if(r.stopped||r.status==='cancelled')return ['stopped',r.live?'正在停止':'已停止']
   if(r.paused)return ['paused','已暂停后续步骤']
@@ -198,68 +242,64 @@ function memberState(r){
 }
 
 export function summarizeActivity(rows,workflows,leader,inbox){
-  const items=[]
-  const add=(name,state,detail)=>items.push({name,state,detail})
-  if(inbox?.requirements)add('多步计划','decision','等待确认补充要求')
+  if(inbox?.hidden?.size)rows=rows.filter(r=>r.live||!inbox.hidden.has(r.run))
+  const items=[],drafts=new Set(),planned=new Map(),pendingPlans=new Set(),decisions=new Set()
+  const add=(name,state,detail,step)=>{
+    const item={name,state,detail,...step&&{step}}
+    items.push(item)
+    return item
+  }
+  for(const w of workflows){
+    const tasks=JSON.parse(w.stages||'[]').map(([phase,status,run,id,reason,quality,automatic])=>
+      ({phase,status:status||'queued',run,id,reason,automatic,...quality&&{quality:{status:quality}}}))
+    const choices=JSON.parse(w.choices||'[]')
+    const badge=inbox?.plans?.get(w.id)||coldPlan(w,tasks,choices)
+    const phases=[...new Set(tasks.map(t=>t.phase))]
+    const steps=new Map(tasks.map(t=>[t.run,(phases.indexOf(t.phase)+1)+'/'+phases.length]))
+    planned.set(w.id,{...badge,steps,draft:w.draft})
+    if(!inbox&&badge.kind){
+      if(choices.length&&badge.kind==='decision')for(const key of choices)decisions.add(key)
+      else pendingPlans.add(w.id)
+    }
+  }
+  // A committed plan can become stale when a later check invalidates its
+  // evidence. The room knows that even before the scheduler runs again.
+  for(const [id,badge] of inbox?.plans||[])if(!planned.has(id))planned.set(id,badge)
   const active=new Set(rows.filter(r=>r.live).map(r=>r.anchor))
   const ready=rows.filter(r=>['pending','sent'].includes(r.dispatch)&&!r.live&&!r.stopped&&!active.has(r.anchor))
   const pending=ready.some(r=>!r.held)
-  const failed=rows.some(r=>r.dispatch==='failed')
   if(leader==='summary'||pending)add('负责人','summary',leader==='summary'?'正在汇总结果':'等待汇总回执')
   else if(leader==='running')add('负责人','running','正在处理')
   if(ready.some(r=>r.held))add('负责人','paused','已暂停汇总')
-  if(failed)add('负责人','failed','汇总失败')
-  const liveItems=new Map()
+  const livePlans=new Set()
   for(const r of rows){
-    add(r.name||'团队成员',...memberState(inbox&&r.needsInput?{...r,needsInput:false}:r))
-    if(r.live)liveItems.set(r,items.at(-1))
+    const badge=planned.get(r.workflow)
+    // A historical attempt never outranks the current result or its gate.
+    if(badge&&(!r.live||badge.state==='paused'||badge.state==='stopped'||r.status==='approval'))continue
+    if(r.dispatch==='failed')add('负责人','failed','汇总失败')
+    const member=memberState(inbox&&r.needsInput?{...r,needsInput:false}:r)
+    add(r.name||'团队成员',...member,badge?.steps?.get(r.run)||badge?.step)
+    if(badge&&r.live)livePlans.add(r.workflow)
   }
-  for(const w of workflows){
-    if(w.draft)add('多步计划','approval',w.draft+' 步待确认')
-    if(w.mode==='halt'){add('多步计划','stopped','已停止');continue}
-    if(inbox?.checks?.includes(w.id)&&w.mode!=='hold'&&(!w.phase||w.following)){
-      add('负责人','waiting','等待核对变更交付')
-      if(w.phase)continue
-    }
-    if(w.phase&&!w.archived&&!w.draft){
-      const nodes=JSON.parse(w.stages),ids=[...new Set(nodes.map(n=>n[0]))]
-      const stage=nodes.filter(n=>n[0]===w.phase)
-      const step=(ids.indexOf(w.phase)+1)+'/'+ids.length
-      const mark=(state,detail)=>items.push({state,detail,step,name:'整体计划 · '+step})
-      if(!w.following||w.mode==='hold')mark('paused','已暂停')
-      else if(!stage.length)mark('alert','步骤已变化')
-      else if(stage.some(([,s])=>['failed','interrupted','rejected','cancelled'].includes(s)))mark('alert','当前步骤需处理')
-      else if(stage.every(([,s])=>s==='done')){
-        if(inbox?.decision)mark('decision','等待确认本步变更')
-        else if(!w.accepted)mark('review','核对当前交付')
-        else if(w.state==='done'&&!w.returningStep)mark('archive','最后一步已验收')
-        else mark('advance','等待推进下一步')
-      }else if(!rows.some(r=>r.anchor===w.anchor&&r.live))mark('waiting','等待当前步骤执行')
-      else for(const [r,item] of liveItems)if(r.anchor===w.anchor)item.step=step
-      continue
-    }
-    if(w.state!=='active')continue
-    // There is no single focus for an automatic plan. Label each live run
-    // with its own phase, including when independent phases run in parallel.
-    if(!w.phase&&w.stages){
-      const nodes=JSON.parse(w.stages),ids=[...new Set(nodes.map(n=>n[0]))]
-      for(const [r,item] of liveItems)if(r.anchor===w.anchor){
-        const node=nodes.find(n=>n[2]===r.run)
-        if(node)item.step=(ids.indexOf(node[0])+1)+'/'+ids.length
-      }
-    }
-    if(w.mode==='hold')add('多步计划','paused','已暂停后续步骤')
-    else if(w.remaining>0&&!rows.some(r=>r.anchor===w.anchor&&!r.live&&r.status!=='done'))
-      add('多步计划','waiting',w.remaining+' 步等待执行')
-    else if(w.remaining===0&&!active.has(w.anchor)&&!inbox?.checks?.includes(w.id)&&
-      !rows.some(r=>r.anchor===w.anchor&&r.status!=='done'))add('多步计划','waiting','等待核对交付')
+  for(const [id,{state,kind,step,draft}] of planned){
+    const name=step?'整体计划 · '+step:'多步计划'
+    if(kind==='draft')drafts.add(add(name,'approval',(draft||1)+' 步待确认'))
+    else if(kind)add(name,badgeKind(kind),badgeDetails[kind],step)
+    else if(state==='paused')add(name,'paused','已暂停',step)
+    else if(state==='stopped')add(name,'stopped','已停止',step)
+    else if(state==='done')add(name,'done','已完成',step)
+    else if(!livePlans.has(id))add(name,'waiting',inbox?.checks?.includes(id)?'等待核对变更交付':'等待调度或核对交付',step)
   }
-  if(inbox?.checks?.some(id=>!workflows.some(w=>w.id===id)))add('负责人','waiting','等待核对变更交付')
-  if(!items.length&&!inbox?.pending)return
-  items.sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state))
+  const waiting=inbox?.pending??pendingPlans.size+decisions.size
+  if(inbox?.requirements&&!items.some(i=>i.state==='decision'))add('多步计划','decision','等待确认补充要求')
+  if(!items.length&&!waiting)return
+  // Preserve single-assignment pause semantics. Across plans, normal queue
+  // and dependency waits are execution, ahead of a paused plan and drafts.
+  const rank=i=>!planned.size&&i.state==='waiting'?order.indexOf('paused')+1:
+    order.indexOf(drafts.has(i)?'draft':i.state)
+  items.sort((a,b)=>rank(a)-rank(b))
   const first=items[0]
-  const waiting=inbox?.pending||0
-  const state=waiting&&(!first||first.state==='done')?inbox.kind:first.state
+  const state=waiting&&(!first||['done','stopped'].includes(first.state))?inbox.kind:first.state
   return {state,...first?.step?{step:first.step}:{},...waiting?{pending:waiting}:{},
     count:items.filter(i=>i.state===state).length||waiting,total:items.length,
     done:items.filter(i=>i.state==='done').length,items:items.slice(0,8)}
@@ -336,7 +376,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     try{route=group.current(session,bindingId)}catch{continue}
     if(route.team!==team)continue
     const scope={session,bindingId,team,...manualProgress&&{manualProgress}}
-    const rows=db.all(runs,session,route.team)
+    const rows=db.all(runs,{'?1':session,'?2':team,'?3':bindingId})
     for(const row of rows){
       if(row.live){
         const flags=group.control.flags(session,row.run)
@@ -353,12 +393,16 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
     const summary=summarizeActivity(rows,workflows,leader,inbox)
     if(inbox?.unavailable&&summary?.state==='done')summary.state='alert'
-    if(!inbox&&missing&&(rows.length||workflows.length||stored?.pending)){
+    // A plan's current gates are in SQLite. Rebuild the legacy projection
+    // only for conversational deliveries that depend on a host reply.
+    if(!inbox&&missing&&!workflows.length&&rows.some(r=>!r.workflow)){
       missing.push({session,stamp})
       if(summary?.state==='done')summary.state='checking'
     }
     if(summary)entries.push({...scope,...summary})
-    else if(!rows.length&&!workflows.length){
+    else if(rows.length&&inbox?.hidden?.size){
+      if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
+    }else if(!rows.length&&!workflows.length){
       const live=agent?.session||room.ctx.sessions?.get?.(session)
       const saved=terminalCache(room).get(session)
       let state

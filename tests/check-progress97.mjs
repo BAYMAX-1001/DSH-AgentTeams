@@ -126,6 +126,81 @@ export async function checkSession143({api,send,click,read,until,from,to,parent,
   console.log('Session grant survived navigation, isolated sibling, preserved final approvals and asked again after revocation')
 }
 
+export async function openPlan144({click,until}){
+  await click("document.querySelector('button[aria-label=添加文件或调用指令]')")
+  const option="[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes('制定计划'))"
+  await click(option)
+  await until("document.querySelector('.at143-chat-review .at63-plan')?.clientWidth>0")
+}
+export async function checkPlanSettings({api,send,click,read,until,session,edit58}){
+  const before=await api('sessionInfo',{session})
+  const text=await read(edit58+'.innerText')
+  assert.equal(await read("document.querySelector('.at144-author,.at143-approval,.at143-transcript,.at143-controls')===null"),true)
+  if(process.argv.includes('--screenshots'))await writeFile('.sandbox/plan144-empty.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+  await click("document.querySelector('button[aria-label=添加文件或调用指令]')")
+  await until("document.querySelector('[role=option]')?.clientWidth>0")
+  assert.equal(await read("[...document.querySelectorAll('[role=option]')].some(e=>e.textContent.includes('制定计划'))"),false)
+  if(process.argv.includes('--screenshots'))await writeFile('.sandbox/plan144-plus.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+  for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+  await until("!document.querySelector('[role=option]')")
+  assert.equal(await read(edit58+'.innerText'),text)
+  const after=await api('sessionInfo',{session})
+  assert.deepEqual(after.dispatchPolicy,before.dispatchPolicy)
+  assert.deepEqual(after.workflows,before.workflows)
+  console.log('Native plus command: draft text preserved, no writes, no persistent controls')
+}
+export async function checkPlanConversion({api,send,click,read,until,session}){
+  const before=await api('sessionInfo',{session})
+  await openPlan144({click,until})
+  await click("document.querySelector('.at144-close')")
+  await until("document.querySelector('.at144-author,.at143-approval,.at143-transcript,.at143-controls')===null")
+  assert.deepEqual((await api('sessionInfo',{session})).workflows,before.workflows)
+  await click("document.querySelector('[data-group-message^=\"u:\"] .at18-more')")
+  await click("[...document.querySelectorAll('.at18-menu [role=menuitem]')].find(e=>e.textContent.includes('转为计划'))")
+  await until("document.querySelector('.at143-chat-review .at63-plan')?.clientWidth>0")
+  const pick=selector=>'document.querySelector('+JSON.stringify('.at144-author '+selector)+')'
+  const goal=pick('[aria-label="本次总目标"]'),step=pick('[aria-label="T1 要求"]')
+  const prompt=before.group.find(row=>row.mine&&row.key.startsWith('u:'))
+  assert.equal(await read(goal+'.value'),prompt.text)
+  await click(step)
+  await send('Input.insertText',{text:'核对页面状态，记录操作结果'})
+  if(await read(pick('.at144-grant')+'!=null')){
+    await click(pick('.at144-grant'))
+    const field=s=>"document.querySelector('dialog.at90-center[open] "+s+"')"
+    await click(field('[data-setting=sessionGrant]'))
+    await until(field('.at90-save')+'?.disabled===false')
+    await click(field('.at90-save'))
+    await click(field('.at95-grant'))
+    await until(field('.at90-save')+'?.disabled===true&&'+field('.at90-save')+".closest('dialog').innerText.includes('已保存')")
+    await click(field('[aria-label=关闭配置中心]'))
+    await until(pick('.at144-grant')+'===null')
+  }
+  assert.equal(await read(step+'.value'),'核对页面状态，记录操作结果')
+  const save=pick('.at144-foot .at9-primary')
+  await until(save+"?.innerText==='保存草案'&&"+save+".disabled===false")
+  for(const width of [1258,720]){
+    await send('Emulation.setDeviceMetricsOverride',{width,height:802,deviceScaleFactor:1,mobile:false})
+    await wait(400)
+    await read(goal+".closest('article').scrollIntoView({block:'center',behavior:'instant'})")
+    await wait(150)
+    assert.equal(await read("document.querySelectorAll('.at144-author').length===1&&!document.querySelector('.at143-approval')"),true)
+    assert.ok(await read("Array.from(document.querySelectorAll('.at144-author,.at144-editor,.at144-foot,.at144-assignment')).every(e=>e.scrollWidth<=e.clientWidth+1)"))
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/plan144-'+(width===720?'narrow':'convert')+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+  }
+  await click(save)
+  await until("document.querySelector('.at143-approval')?.innerText.includes('确认并启动')")
+  const after=await api('sessionInfo',{session})
+  assert.equal(after.workflows.length,before.workflows.length+1)
+  const created=after.workflows.find(w=>w.anchor===prompt.key)
+  assert.equal(created.goal,prompt.text)
+  assert.equal(created.draft[0].task,'核对页面状态，记录操作结果')
+  assert.equal(created.tasks.length,0)
+  assert.equal(after.projects.length,before.projects.length)
+  assert.equal(after.dispatchPolicy.mode,before.dispatchPolicy.mode)
+  console.log('Native composer clean until first message; converted, authorized and saved an anchored draft without dispatch')
+
+}
+
 export async function checkProgress97({api,send,click,read,until,session,child,target,lead,button}){
   const pane="document.querySelector('.at10-space')"
   const pick=s=>pane+'.querySelector('+JSON.stringify(s)+')'
@@ -173,18 +248,15 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   const scope={session,bindingId:child.bindingId,team:child.team}
   const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
   const data=()=>api('sessionInfo',{session})
-  const set=async mode=>{
-    assert.equal(await read(pick('[data-progress-mode],.at64-policy,.at143-list')+'===null'),true)
-    const button="document.querySelector('.at-native-dock [data-progress-mode="+mode+"]')"
-    await click(button)
-    await until(button+"?.getAttribute('aria-pressed')==='true'&&!"+button+".disabled")
-    assert.equal((await data()).dispatchPolicy.progress,mode)
-  }
+  const originalPolicy=(await data()).dispatchPolicy
   await press('calls')
-  await set('qa')
+  assert.equal(await read("document.querySelector('[data-progress-mode],.at64-policy,.at143-list')===null"),true)
   assert.equal(await read(button('新建计划')+'!=null'),false)
   await api('sessionPost',{...scope,target,text:'核对本轮交付清单',requestId:'qa97'})
   await until("document.querySelector('.at19-history .at9-count')?.textContent==='2'")
+  assert.equal(await read(pick('.at19-tree > .at26-sectionHead')+'===null'),true)
+  await until(pick('.at19-active')+'?.clientWidth>0&&'+pick('.at19-history')+'?.clientWidth>0')
+  await shot('groups')
   await click("document.querySelector('.at19-history')")
   const latest="[...document.querySelectorAll('.at19-history-list .at19-root')].find(n=>n.textContent.includes('核对本轮交付清单'))"
   await until(latest+'?.clientWidth>0')
@@ -198,7 +270,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await press('calls')
   await until(pick('.at19-history')+'?.clientWidth>0')
   await click(pick('.at19-history'))
-  await set('plan')
+  assert.deepEqual((await data()).dispatchPolicy,originalPolicy)
   assert.equal((await data()).dispatchPolicy.stepwise,false)
   if(process.argv.includes('--unblock143')){
     const dialog="document.querySelector('.at-native-dock > .at143-approval')"
@@ -493,14 +565,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     return
   }
   assert.equal(await read(pick('[aria-label="整体计划逐步验收"]')+'===null'),true)
-  await click("document.querySelector('.at-native-dock .at143-list')")
-  await click("document.querySelector('.at143-chat-review .at64-policy summary')")
-  const manual="document.querySelector('.at143-chat-review [aria-label=整体计划逐步验收]')"
-  await click(manual)
-  await until(manual+'?.checked===true')
-  assert.equal((await data()).dispatchPolicy.stepwise,true)
-  await click("document.querySelector('.at-native-dock .at143-later')")
-  const draft=await act('draft',{goal:'订单筛选与导出',tasks:['需求确认','开发验证'].map((title,i)=>({
+  const draft=await act('draft',{stepwise:true,goal:'订单筛选与导出',tasks:['需求确认','开发验证'].map((title,i)=>({
     id:'Task'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Task0']:[]
   }))})
   const current=async()=> (await data()).workflows.find(w=>w.id===draft.id)
@@ -544,7 +609,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     await graphOnly()
     assert.equal((await current()).focus.accepted,false)
   }
-  const verify=async()=>{
+  const verify=async(only=false)=>{
     const accept=option('[data-step-accept]')
     assert.equal(await read(accept+'===null'),true)
     await until(option('.at143-open-review')+'?.disabled===false')
@@ -560,7 +625,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     }
     assert.equal(await read("document.querySelector('.at-native-dock :is(.at101-standalone,.at-step-focus)')===null"),true)
     await capture('review')
-    await click(accept)
+    await click(only?option('[data-step-only]'):accept)
   }
   await ready('需求确认')
   await badge('review','待验收 1/2')
@@ -577,7 +642,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   await click("document.querySelector('.at143-reopen')")
   await ready('需求确认')
   assert.ok(!(await current()).tasks[1].run)
-  await verify()
+  await verify(true)
   await until(stage+"?.textContent.includes('待推进')")
   await badge('advance','待推进 1/2')
   await capture('advance')
@@ -638,7 +703,6 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     console.log('Stage change and explicit reuse preserved across reload, no replay OK')
   }
   await verify()
-  await click(option('[data-step-next]'))
   await ready('开发验证')
   if(process.argv.includes('--stage121')){
     const history=(await current()).requirements
@@ -654,10 +718,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     console.log('Stage signoffs retain the execution that was accepted OK')
   }
   assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
-  await verify()
-  await until(stage+"?.textContent.includes('待归档')")
-  await badge('archive','待归档 2/2')
-  await click(action('完成并归档'))
+  if(process.argv.includes('--separate-finish')){
+    await verify(true)
+    await until(stage+"?.textContent.includes('待归档')")
+    await badge('archive','待归档 2/2')
+    await click(action('完成并归档'))
+  }else await verify()
   await until('!'+modal+'&&!'+transcript)
   await graphOnly()
   assert.equal((await current()).focus.notice,'已归档')

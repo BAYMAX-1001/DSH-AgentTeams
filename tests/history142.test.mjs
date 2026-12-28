@@ -32,9 +32,9 @@ function history(count=3){
   function row(id,hidden=false){
     const attrs=new Set()
     const r={dataset:{chatFlowKind:'user',chatTurn:String(id)},closest:sel=>sel==='[data-chat-flow-kind]'?r:host,
-      setAttribute:k=>attrs.add(k),removeAttribute:k=>attrs.delete(k),attrs,
+      setAttribute:k=>attrs.add(k),removeAttribute:k=>attrs.delete(k),hasAttribute:k=>attrs.has(k),attrs,
       querySelector:sel=>sel.includes('.at18-native')?r.slot:null,querySelectorAll:()=>[r.slot]}
-    r.slot={dataset:{groupMessage:'u:'+id},classList:{contains:()=>false},closest:()=>host,
+    r.slot={dataset:{groupMessage:'u:'+id},classList:{contains:()=>false},closest:r.closest,
       getBoundingClientRect:()=>{measured++;return {top:20,bottom:40,height:!hidden&&!attrs.has('data-at43c-skip')?20:0}},
       scrollIntoView:()=>{now+=2;scrolled.push(r.slot.dataset.groupMessage)},setAttribute:noop,removeAttribute:noop}
     rows.push(r)
@@ -212,6 +212,36 @@ test('142 key index and filter ownership survive 30 warm selections and refresh 
   assert.equal(f.ui.findMessage75(f.host,'u:1000'),first.slot)
   assert.equal(f.ui.findMessage75(f.host,'u:0'),undefined)
   stop()
+})
+
+test('144 warm filters measure only their own prompt and restore masks on hidden, recycled or missing rows',()=>{
+  const f=history(5),a=f.row(0),b=f.row(1),hidden=f.row(2,true)
+  const rows=[a,b,hidden],mask='data-at43c-skip'
+  f.view().flowHost=f.host
+  const watch=f.ui.watchFilter43(f.host,sid,f.data,'u:0',null)
+  const state=()=>rows.map(r=>r.attrs.has(mask))
+  assert.deepEqual(state(),[false,true,true])
+  const probe=(key,owner)=>f.ui.findMessage75(f.host,key,false,owner)
+  assert.equal(probe('u:1','u:2'),undefined)
+  assert.equal(probe('u:2','u:2'),undefined)
+  assert.equal(probe('u:4','u:4'),undefined)
+  assert.equal(probe('u:1','u:1'),b.slot)
+  assert.deepEqual(state(),[false,true,true])
+  f.ui.filter43(sid,f.data,'u:1')
+  assert.equal(f.view().only,'u:1')
+  watch.update(f.data,f.view().only,null)
+  assert.deepEqual(state(),[true,false,true])
+  a.slot.dataset.groupMessage='u:3'
+  f.commit()
+  assert.equal(probe('u:0','u:0'),undefined)
+  assert.equal(probe('u:3','u:3'),a.slot)
+  watch.update(f.data,'u:3',null)
+  assert.deepEqual(state(),[false,true,true])
+  watch.update(f.data,null,null)
+  assert.deepEqual(state(),[false,false,false])
+  watch.update(f.data,'u:1',null)
+  watch()
+  assert.deepEqual(state(),[false,false,false])
 })
 
 test('10,000 loaded turns keep a single progress subscription across 300 changes of question',()=>{

@@ -9,11 +9,12 @@ import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
 import {WorkflowMaterials} from './workflow-materials.js'
 import {WorkflowProgress} from './workflow-progress.js'
-import {resolveDispatch} from './team-settings.js'
+import {initPlanning,resolveDispatch} from './team-settings.js'
+import {draftRequest,explicitPlan,taskPolicy} from './workflow-policy.js'
 import {mainModel} from './group-model.js'
 import {heldNode} from './work-intent.js'
-import {withoutPublicationControl} from './publication.js'
-import {dispatchConfirmation} from './delegation-scope.js'
+import {userInput} from './group-followups.js'
+import {userInstruction} from './delegation-scope.js'
 import {scopeSchema,writerWait} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
@@ -103,18 +104,13 @@ function stepSpecs(nodes,prior=[]){
     return {...step,task:n.task,members:group.map(t=>t.member),duties:group.map(t=>t.duty)}
   })
 }
-// "先拟一份修复计划" and similar requests are previews even in direct mode.
-function draftRequest(input){
-  if(dispatchConfirmation(input))return true
-  const text=withoutPublicationControl((input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
-    .replace(/(?:不(?:用|必|需要)|无需)等我确认/gu,'')
-    // A hold on modifications is applied by GroupWork. It does not
-    // require approval of a preceding inspection or of the whole plan.
-    .replace(/((?:排查|核实|分析|查明|定位)[^。！？\n]{0,60}?)(?:未经我(?:同意|批准|确认)不能动手|(?:修复|修改|改代码)等我确认|等我确认(?=再(?:改|修|动手)))/gu,'$1')
-  return /先给我看|仅起草|(?:拟定?|起草|制定|只(?:要|做|出|写|生成|给我)?)(?:一份|一个)?[^。！？\n]{0,12}(?:计划|方案|草案)\s*[。！？! ]*$/.test(text)||
-    /(?:暂不|先不|不要|别|禁止|无需|先别|不能)(?:立即|直接|自动|开始|实际)?(?:执行|启动|开工|动手)|等我确认|确认后再|先确认|draft only|do not (?:run|execute)/i.test(text)
-}
-const decode=row=>row&&({...row,tasks:JSON.parse(row.tasks),draft:JSON.parse(row.draft),autoRepair:!!row.autoRepair})
+// A control action may advance the plan version without editing its rules.
+// Keep the last decision at or before this version, including after rollback.
+const readPlans=`SELECT w.*,(SELECT policy FROM group_workflow_policy p
+  WHERE p.workflow=w.id AND p.version<=w.version ORDER BY p.version DESC LIMIT 1) policy
+  FROM group_workflows w WHERE `
+const decode=row=>row&&({...row,tasks:JSON.parse(row.tasks),draft:JSON.parse(row.draft),autoRepair:!!row.autoRepair,
+  policy:row.policy&&JSON.parse(row.policy)})
 const toolProps={
   op:{type:'string',enum:['list','draft','edit','append','use']},
   id:{type:'string',description:'编辑或追加时必须使用 list 返回的本群计划 id'},
@@ -160,6 +156,13 @@ export class GroupWorkflow{
       'CREATE TABLE IF NOT EXISTS group_workflow_basis(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
       'run TEXT NOT NULL REFERENCES team_session_runs(run),stamp TEXT NOT NULL);')
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_progress_mode(session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL)')
+    initPlanning(this.db)
+    this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_workflow_policy(
+      workflow TEXT NOT NULL REFERENCES group_workflows(id),version INTEGER NOT NULL,
+      policy TEXT NOT NULL,PRIMARY KEY(workflow,version));
+      CREATE TABLE IF NOT EXISTS group_workflow_sources(
+      workflow TEXT NOT NULL REFERENCES group_workflows(id),run TEXT NOT NULL REFERENCES team_session_runs(run),
+      stamp TEXT NOT NULL,PRIMARY KEY(workflow,run))`)
     this.pendingCatalog=new Map()
     this.replay=new GroupReplay(this)
     this.revisions=new WorkflowRevisions(this,stepSpecs)
@@ -173,7 +176,7 @@ export class GroupWorkflow{
   project(data,render){
     const prior=this.projection
     const {sessionId:sid,team}=data
-    const plans=this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",sid,team).map(decode)
+    const plans=this.db.all(readPlans+"session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",sid,team).map(decode)
     const byId=new Map(plans.map(w=>[w.id,w]))
     const history=new Map(plans.map(w=>[w.id,[]])),steps=new Map()
     const dependents=new Map(plans.map(w=>[w.id,new Set()]))
@@ -228,29 +231,33 @@ export class GroupWorkflow{
       verified:new Map(),gates:new Map(),answers:new Map(),verdicts,holds:new Map(),effective:new Map()}
     try{return render()}finally{this.projection=prior}
   }
-  read(id){return this.projection?.byId.get(id)??decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
-  policy(sid,binding,snap){
-    const policy=resolveDispatch(this,sid,binding,snap).policy
-    const row=this.db.get('SELECT mode FROM group_progress_mode WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
-    // Both plan variants use the same display. An existing workflow's focus,
-    // including a suspended one, is independent of this new-plan preference.
-    if(row?.mode==='qa')policy.progress='qa'
-    else if(row){
-      policy.progress='plan'
-      policy.stepwise=row.mode==='stepwise'
-    }
+  read(id){return this.projection?.byId.get(id)??decode(this.db.get(readPlans+'id=?',id))}
+  policy(sid,binding,snap){return resolveDispatch(this,sid,binding,snap).policy}
+  rules(w){
+    if(w.policy)return w.policy
+    // Old drafts never started. Only those may inherit today's defaults.
+    if(!w.tasks.length)return taskPolicy(this.policy(w.session,w.binding,this.db.snapshot(w.team,w.session,w.binding)))
+    const focus=this.focus.get(w)
+    const auto=w.tasks.some(t=>t.automatic)
+    const policy={source:'legacy',mode:auto?'direct':'confirm',stepwise:!!focus}
+    if(!focus&&!auto&&w.state==='active'&&!this.db.get('SELECT 1 FROM group_step_cursor WHERE workflow=?',w.id))
+      return {...policy,unknown:true,reason:'缺少旧计划的推进记录，请选择每步验收或自动推进后继续。'}
     return policy
   }
   setPolicy(sid,binding,snap,p){
     const prior=this.policy(sid,binding,snap)
     need(p.version===prior.version,'委派设置已有变化，请刷新后重新选择')
     need(['direct','confirm','inherit'].includes(p.mode)&&(p.mode==='inherit'||typeof p.autoPlan==='boolean'),'请选择有效的委派设置')
+    need(p.stepwise===undefined||typeof p.stepwise==='boolean','请选择有效的验收方式')
     this.db.sql('INSERT INTO group_dispatch_options VALUES(?,?,?,?,?,1) ON CONFLICT(session) DO UPDATE SET '+
       'binding=excluded.binding,team=excluded.team,mode=excluded.mode,autoPlan=excluded.autoPlan,revision=revision+1',
       sid,binding,snap.id,p.mode,Number(p.autoPlan===true))
     // The session preset and the progress selector share the same revision.
     // A later explicit preset replaces the selector, never a running plan.
     this.db.sql('DELETE FROM group_progress_mode WHERE session=?',sid)
+    this.db.sql('DELETE FROM session_plan_options WHERE session=?',sid)
+    if(p.mode!=='inherit'&&p.stepwise!==undefined)this.db.sql(`INSERT INTO session_plan_options
+      SELECT session,binding,team,revision,? FROM group_dispatch_options WHERE session=?`,Number(p.stepwise),sid)
     audit(this.db,'','用户','修改会话委派设置',sid+' '+p.mode)
     return this.policy(sid,binding,snap)
   }
@@ -397,7 +404,29 @@ export class GroupWorkflow{
     if(!pin)return
     const ref=this.delivery(w.session,w.team,w.binding,pin.run)
     need(ref.stamp===pin.stamp&&ref.anchor===w.anchor,'原交付已变化，请重新核对')
+    const others=this.db.all('SELECT run,stamp FROM group_workflow_sources WHERE workflow=? ORDER BY rowid',w.id)
+    if(others.length)ref.others=others.map(({run,stamp})=>{
+      const prior=this.delivery(w.session,w.team,w.binding,run)
+      need(prior.stamp===stamp&&prior.anchor===w.anchor,'原交付已变化，请重新核对')
+      return prior
+    })
     return ref
+  }
+  question(session,binding,team,key,version){
+    const sid=session.id,anchor=field(key,242)
+    const message=session.snapshotEvents().find(e=>e.type==='user/message'&&userInput(e.data)&&'u:'+e.data.id===anchor)?.data
+    need(message&&this.replay.unchanged(sid,anchor)&&!soloRequest(session,anchor),'原问题已变化或不支持委派，请重新选择')
+    if(version!=null)need(version===(this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sid,anchor)?.version||0),stale)
+    need(!this.focus.otherTask({session:sid,binding},anchor)&&!this.focus.notice(sid,binding,team,anchor)&&
+      !this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND source=? AND workflow IS NOT NULL',sid,anchor),
+    '原问题已归入其他任务，请核对后再选择。')
+    return {anchor,text:userInstruction(message)}
+  }
+  // Converting a whole question includes its completed deliveries, while
+  // an explicit fromRun continues to reference only the delivery selected.
+  questionResults(sid,binding,team,anchor){
+    const jobs=this.db.all('SELECT run FROM group_jobs WHERE session=? AND anchor=? AND parent IS NULL ORDER BY rowid',sid,anchor)
+    return jobs.map(({run})=>this.delivery(sid,team,binding,run))
   }
   deliveries(sid,team,binding){
     const options=[]
@@ -431,7 +460,6 @@ export class GroupWorkflow{
         const plan=p.progress==='plan'
         need(p.stepwise===undefined||typeof p.stepwise==='boolean'&&(plan||!p.stepwise),stale)
         need(p.mode===undefined||plan&&['direct','confirm'].includes(p.mode),stale)
-        if(!plan)need(!this.focus.active(sid),'请先暂停当前计划的步骤归入，已启动的任务会继续执行。')
         this.setPolicy(sid,binding,snap,{version:p.version,mode:p.mode??policy.mode,autoPlan:plan})
         this.db.sql('INSERT INTO group_progress_mode VALUES(?,?,?,?)',sid,binding,team,p.stepwise?'stepwise':p.progress)
         return this.policy(sid,binding,snap)
@@ -439,12 +467,20 @@ export class GroupWorkflow{
       const now=source?.check()
       if(source){
         need(p.op==='list'||!this.group.control?.work?.reserved(sid,source.anchor),'控制消息不能用来创建或变更计划。')
-        need(now.sid===sid&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&now.direct&&!now.notice&&
+        need(now.sid===sid&&now.binding===binding&&now.snap.id===team&&now.actor.id===snap.leader&&now.anchor===source.anchor&&!now.parent&&now.direct&&!now.notice&&
           !veto(leader,'group_plan',{})&&['list','draft','edit','append','use'].includes(p.op),denied)
-        need(p.op==='list'||policy.autoPlan,'本会话已关闭自动多步计划，请直接用 group_mention 把完整任务交给一位成员')
+        if(p.op!=='list'){
+          const decision=this.focus.notice(sid,binding,team,source.anchor,now.userText)
+          need(!decision,decision)
+          need(policy.autoPlan||explicitPlan(now.userText),'本会话已关闭自动多步计划。用户明确要求制定计划时才可提交草案。')
+        }
       }
-      if(p.op==='list')return {workflows:this.list(sid,team),templates:this.templates(team),policy,
-        deliveries:source&&!veto(leader,'group_history',{})?this.deliveries(sid,team,binding):[]}
+      if(p.op==='list'){
+        const ids=new Set(this.db.all("SELECT id FROM group_workflows WHERE session=? AND binding=? AND team=? AND state!='discarded'",
+          sid,binding,team).map(w=>w.id))
+        return {workflows:this.list(sid,team,ids),templates:this.templates(team),policy,
+          deliveries:source&&!veto(leader,'group_history',{})?this.deliveries(sid,team,binding):[]}
+      }
       if(!source&&p.op==='basis'){
         const ref=this.delivery(sid,team,binding,p.run)
         return {run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt,stamp:ref.stamp}
@@ -456,7 +492,11 @@ export class GroupWorkflow{
       const fresh=['draft','use'].includes(p.op)
       need(p.fromRun==null||fresh,stale)
       if(source&&p.fromRun!=null)need(!veto(leader,'group_history',{}),denied)
-      const basis=p.fromRun!=null?this.delivery(sid,team,binding,p.fromRun):null
+      const question=!source&&fresh&&p.anchor!=null?this.question(session,binding,team,p.anchor,p.anchorVersion):null
+      const refs=p.fromRun!=null?[this.delivery(sid,team,binding,p.fromRun)]:
+        question?this.questionResults(sid,binding,team,question.anchor):[]
+      const basis=refs[0]
+      if(basis&&question)need(basis.anchor===question.anchor,stale)
       if(basis&&p.stamp!=null)need(basis.stamp===p.stamp,'所选交付已变化，请重新选择')
       const id=fresh?randomUUID():field(p.id,50)
       const old=fresh?null:this.read(id)
@@ -474,18 +514,13 @@ export class GroupWorkflow{
       if(!source&&['linkTurn','unlinkTurn'].includes(p.op))return this.turns.update(old,p,session,snap)
       if(!source&&p.op==='resolveRequirement')return this.focus.requirements.resolve(old,p,session)
       if(!source&&['stageReport','stageChange','stageCheck','includeStepQuestion','followStep','pauseStep','acceptStep','advanceStep','backStep','finishStep'].includes(p.op)){
-        need(policy.progress!=='qa'||p.op==='pauseStep','请先将当前会话切换到整体计划。')
-        const action=this.focus.act(old,p,session)
-        if(p.op==='acceptStep')this.progress.sign(old,p.phase)
-        return action
+        return this.focus.act(old,p,session)
       }
-      if(policy.progress==='qa'&&(fresh||p.op==='confirm'))throw new Notice('问答轮次不启动多步计划，请先切换到整体计划。')
-      if(policy.progress==='plan'&&fresh)need(!this.focus.active(sid),'请在当前步骤补充，或编辑已有整体计划。')
       if(!source&&p.op==='applyRevision')return this.revisions.apply(old,p,catalog)
-      const anchor=old?.anchor||basis?.anchor||source?.anchor||'w:'+id
+      const anchor=old?.anchor||basis?.anchor||question?.anchor||source?.anchor||'w:'+id
       if(fresh){
         // A discarded, never-confirmed draft must not permanently occupy the request.
-        this.db.sql("UPDATE group_workflows SET anchor='discarded:'||id WHERE session=? AND anchor=? AND state='discarded'",sid,anchor)
+        this.db.sql("UPDATE group_workflows SET anchor='discarded:'||id WHERE session=? AND binding=? AND team=? AND anchor=? AND state='discarded'",sid,binding,team,anchor)
         need(!this.db.get('SELECT 1 FROM group_workflows WHERE session=? AND anchor=?',sid,anchor),'本次请求已有计划，请查看原计划并编辑')
       }
       if(p.op==='saveTemplate'){
@@ -500,7 +535,16 @@ export class GroupWorkflow{
       }
       const w=old||{id,session:sid,team,binding,anchor,version:0,state:'draft',tasks:[],draft:[]}
       const firstConfirmation=p.op==='confirm'&&!w.tasks.length
-      if(firstConfirmation)need(p.stepwise==null||typeof p.stepwise==='boolean',stale)
+      const reopen=p.op==='confirm'&&!firstConfirmation&&this.focus.get(w)?.notice==='已归档'
+        ?new Set(w.draft.map(t=>t.phase||t.stageId||t.id)):null
+      if(fresh){
+        w.policy=taskPolicy(policy,now?.userText??question?.text)
+        if(question)w.policy.fromQuestion=true
+      }else w.policy=this.rules(w)
+      if(!source&&!w.tasks.length&&(firstConfirmation||fresh||p.op==='edit')&&p.stepwise!=null){
+        need(typeof p.stepwise==='boolean',stale)
+        w.policy={...w.policy,stepwise:p.stepwise,stepwiseSource:'task'}
+      }
       if(['previewRerun','rerun'].includes(p.op)){
         need(!source,denied)
         return this.replay.act(w,p,this.verify(w),catalog)
@@ -512,6 +556,14 @@ export class GroupWorkflow{
       }else if(p.op==='resumePending'){
         need(w.state==='active'&&!this.hold(w),stale)
         this.verify(w)
+        if(w.policy.unknown){
+          need(p.confirmed===true&&typeof p.stepwise==='boolean',w.policy.reason)
+          w.policy={mode:'confirm',source:'task',stepwise:p.stepwise,stepwiseSource:'task'}
+          this.save(w)
+          if(p.stepwise)need(this.focus.initial(w),stale)
+          else this.focus.pin(w,session)
+          audit(this.db,'','用户','确认旧计划推进方式',w.id+' v'+w.version)
+        }
         return {id,version:w.version,state:w.state}
       }else{
         need(!veto(leader,'team_dispatch',{})&&!gate(this.db,snap,leader,mainModel(this.room,sid,leader)),denied)
@@ -520,6 +572,8 @@ export class GroupWorkflow{
         if(p.op==='confirm'){
           need(this.group.control?.work?.effective(sid,anchor)?.mode!=='hold',stale)
           need(p.confirmed===true&&w.draft.length&&w.leader===digest(snap,leader),stale)
+          if(w.policy.fromQuestion)this.question(session,binding,team,anchor)
+          need(this.replay.unchanged(sid,anchor),'原请求已编辑或撤回，请重新核对要求')
           const checked=this.prepare(snap,stepSpecs(w.draft,w.tasks),w.tasks,catalog,false)
           need(hash(checked)===hash(w.draft),stale)
           w.tasks.push(...checked)
@@ -550,6 +604,7 @@ export class GroupWorkflow{
       // release a saved draft through an edit or a change of preference.
       const automatic=!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
         (p.draftOnly==null||p.draftOnly===false)&&!draftRequest(now.userText)
+      if(fresh&&!automatic)Object.assign(w.policy,{mode:'confirm',...policy.mode!=='confirm'&&{modeSource:'task'}})
       if(automatic){
         this.group.intents.assertReady(now,session)
         need(!this.group.followups.reserved(sid,binding,now.anchor)&&this.replay.unchanged(sid,now.anchor),stale)
@@ -566,12 +621,20 @@ export class GroupWorkflow{
       }
       // Only the user can opt into per-phase sign-off. A tool proposal can
       // neither enable it based on phase labels nor override a user's choice.
-      const manual=firstConfirmation?p.stepwise??policy.stepwise:policy.stepwise
-      const stepwise=(automatic||firstConfirmation)&&manual===true&&this.focus.initial(w)
+      const stepwise=(automatic||firstConfirmation)&&w.policy.stepwise===true&&this.focus.initial(w)
       if((automatic||firstConfirmation)&&!stepwise)this.focus.pin(w,session)
+      // Keep the signed history. Only a confirmed addition can reopen an
+      // archived review, and its first listed phase may itself have prerequisites.
+      if(reopen){
+        const [plan]=this.list(sid,team,new Set([id]))
+        const target=this.focus.targets(plan,{phase:null}).find(phase=>reopen.has(phase))
+        need(target,'追加步骤的前置交付不可用，请核对后重新确认。')
+        this.focus.start(w,target)
+      }
       if(basis)this.db.sql('INSERT INTO group_workflow_basis VALUES(?,?,?)',id,basis.run,basis.stamp)
+      for(const ref of refs.slice(1))this.db.sql('INSERT INTO group_workflow_sources VALUES(?,?,?)',id,ref.run,ref.stamp)
       audit(this.db,'',source?leader.name:'用户','群聊计划 '+p.op,id+' v'+w.version)
-      return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise?{stepwise:true}:{}}
+      return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise||reopen?{stepwise:true}:{}}
     })
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
@@ -588,10 +651,11 @@ export class GroupWorkflow{
       'leader=excluded.leader,autoRepair=excluded.autoRepair,updated=excluded.updated',
       w.id,w.session,w.team,w.binding,w.anchor,w.goal,w.state,++w.version,JSON.stringify(w.tasks),JSON.stringify(w.draft),
       w.leader,Number(w.autoRepair),w.updated)
+    if(w.policy)this.db.sql('INSERT INTO group_workflow_policy VALUES(?,?,?)',w.id,w.version,JSON.stringify(w.policy))
     this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
-    add('group_plan','只处理复杂目标。list 查看 policy、草案、编号版本和模板。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时直接用 group_mention。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。用户临时要求逐步验收且未开启时，先用 draftOnly=true 让用户勾选。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
+    add('group_plan','针对单个任务制定计划。list 查看 policy、草案、编号版本和模板。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时仅按用户明确要求拟草案。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
         // A model can propose a full DAG for a single conditional bug fix.
@@ -599,7 +663,7 @@ export class GroupWorkflow{
         // transaction. Later work needs fresh evidence on the same anchor.
         const follow=this.group.followups,policy=this.policy(sid,scope.binding,snap)
         if(args.op==='draft'&&args.fromRun==null&&!args.draftOnly&&!args.autoRepair&&
-          policy.autoPlan&&policy.mode==='direct'&&follow.cycle(agent.session,anchor)){
+          policy.autoPlan&&policy.mode==='direct'&&!draftRequest(scope.userText)&&!explicitPlan(scope.userText)&&follow.cycle(agent.session,anchor)){
           const nodes=this.prepare(snap,args.tasks,[],null,true)
           const roots=nodes.filter(n=>!n.after.length),first=roots[0]
           const owner=snap.agents.find(a=>a.id===first?.member)
@@ -612,17 +676,18 @@ export class GroupWorkflow{
         }
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
-        if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'已保存到团队面板 → 任务进度。请用户在原问题下确认，尚未派发新步骤。'})
+        if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'草案已保存，尚未派发新步骤。请用户在主会话核对草案，使用输入框上方的确认按钮。'})
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
         const {mode,autoPlan,progress,stepwise}=result.policy
-        const workflows=result.workflows.map(({editTasks,progress,...w})=>{
+        const workflows=result.workflows.map(({editTasks,progress,basis,...w})=>{
           const focus=w.tasks.length&&this.focus.get({id:w.id,session:sid,binding:scope.binding,team:snap.id})
-          const changeImpact=focus&&!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})&&
+          const history=!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})
+          const changeImpact=focus&&history&&
             this.focus.stage.coordination(w,focus,{sid,binding:scope.binding,team:snap.id,anchor})
-          const follow=progress?.blocked&&!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})&&
+          const follow=progress?.blocked&&history&&
             {message:progress.message,issues:progress.issues.map(({node,id,state})=>({node,id,state}))}
-          return {...w,...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},...follow&&{progress:follow},
+          return {...w,...basis&&history&&{basis},...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},...follow&&{progress:follow},
             tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
         })
         return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,
@@ -717,8 +782,11 @@ export class GroupWorkflow{
       else seen.set(answer.text,answer.id)
     }
     const prior=!node.after.length&&this.basis(w)
-    if(prior)answers.unshift({from:prior.reply.name,source:'m:'+prior.reply.seq,role:'已完成的原分工，沿用交付，无需重跑',
-      ...prerequisite(prior.reply,1,canRead)})
+    if(prior){
+      const inputs=[prior,...prior.others||[]]
+      answers.unshift(...inputs.map(ref=>({from:ref.reply.name,source:'m:'+ref.reply.seq,role:'已完成的原分工，沿用交付，无需重跑',
+        ...prerequisite(ref.reply,inputs.length,canRead)})))
+    }
     return [(node.automatic?'这是按委派设置自动启动的多步计划。':'这是用户已确认的多步计划。')+'只完成当前步骤，直接提交真实结果，不要自行转派。总目标仅供理解本步范围。',
       '总目标：'+w.goal,node.phase&&'本步目标：'+node.phaseTitle,'当前动作：'+step.node+' · '+step.kind,
       node.stageId&&'多人协作步骤 '+node.stageId+'，各自交付。'+(node.duty?'只执行你的分工：'+node.duty:'独立处理共同要求，避免与其他成员重复写入。'),
@@ -829,6 +897,9 @@ export class GroupWorkflow{
     if(!node||rows.some(r=>r.node===nodeId&&r.current))return
     if(rows.some(r=>r.node===nodeId))need(node.replay,stale)
     const focus=this.focus.get(w)
+    const policy=this.rules(w)
+    need(!policy.unknown,policy.reason)
+    need(!policy.stepwise||focus,'缺少当前验收步骤，请核对计划后继续。')
     need(!focus||focus.phase===(node.phase||node.stageId||node.id),'等待用户确认当前步骤交付并明确推进')
     need(!this.focus.requirements.pending(w,node.phase||node.stageId||node.id),'等待用户在原消息下确认变更')
     const held=this.hold(w,node)
@@ -856,7 +927,9 @@ export class GroupWorkflow{
     const replay=node.replay
     const text=replay?this.replay.instruction(node,rows.find(r=>r.run===(replay.revise?replay.source:replay.previous))):
       node.duty?node.duty+'\n共同目标：'+node.task:node.task
-    this.room.flow.start({owner:snap.id,target:actor.id,targetName:actor.name,text,approval:this.basis(w)?.approval||replay?.approval},catalog,null,{
+    const basis=this.basis(w)
+    this.room.flow.start({owner:snap.id,target:actor.id,targetName:actor.name,text,
+      approval:basis?.approval||basis?.others?.some(ref=>ref.approval)||replay?.approval},catalog,null,{
       parentSession:w.session,groupTarget:true,defer:true,onBegin:t=>{
         task={...t,title:(node.duty||node.task).slice(0,60)}
         const request=['workflow',id,nodeId]
@@ -903,7 +976,7 @@ export class GroupWorkflow{
   async wake(sid){
     const {room,db}=this
     if(!sid||room.closing||room.flow.closing)return
-    const active=()=>db.all("SELECT * FROM group_workflows WHERE session=? AND state='active' ORDER BY rowid",sid).map(decode)
+    const active=()=>db.all(readPlans+"session=? AND state='active' ORDER BY rowid",sid).map(decode)
     // Share only the pre-snapshot wait. After the catalog resolves every
     // workflow is read afresh. A wake caused by a launch/repair gets its own pass.
     const pending=this.pendingCatalog.get(sid)
@@ -923,16 +996,26 @@ export class GroupWorkflow{
     this.pendingCatalog.set(sid,pass)
     return pass
   }
+  complete(w,current=this.runs(w.id).filter(r=>r.current),excluded=this.excluded(w,current),progress=this.progress.inspect(w,current)){
+    const finished=t=>{
+      const row=current.find(r=>r.node===t.id)
+      if(row?.status!=='done')return false
+      const answer=this.group.plan.answer(row)
+      return !!answer?.text?.trim()&&!answer.deleted&&(t.supersededBy||!this.group.quality||this.group.quality.passed(row.run))
+    }
+    if(!w.tasks.every(t=>excluded.has(t.id)||finished(t)))return false
+    const mark=()=>!progress.blocked&&!this.hold(w)&&!this.focus.requirements.pending(w)&&
+      !!this.db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=? AND state='active'",Date.now(),w.id,w.version).changes
+    if(!(this.db.db.isTransaction?mark():this.db.tx(mark)))return false
+    w.state='done'
+    return true
+  }
   schedule(sid,active,catalog){
     const {room,db}=this
     for(let w of active){
       const current=this.runs(w.id).filter(r=>r.current)
-      const finished=t=>{
-        const row=current.find(r=>r.node===t.id)
-        if(row?.status!=='done')return false
-        const answer=this.group.plan.answer(row)
-        return !!answer?.text?.trim()&&!answer.deleted&&(t.supersededBy||!this.group.quality||this.group.quality.passed(row.run))
-      }
+      const policy=this.rules(w)
+      if(policy.unknown||policy.stepwise&&!this.focus.get(w))continue
       if(w.autoRepair&&!w.tasks.some(t=>t.repairOf)){
         for(const row of current){
           const result=this.group.quality?.result(row.run)
@@ -948,12 +1031,7 @@ export class GroupWorkflow{
         // approval before starting them or any still-independent work.
         return this.wake(sid)
       }
-      if(w.tasks.every(t=>excluded.has(t.id)||finished(t))){
-        db.tx(()=>{
-          if(!progress.blocked&&!this.hold(w)&&!this.focus.requirements.pending(w))db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=?",Date.now(),w.id,w.version)
-        })
-        continue
-      }
+      if(this.complete(w,current,excluded,progress))continue
       // Named assignments get first choice. Each claim rechecks membership,
       // busy actors and edge results under BEGIN IMMEDIATE before launching.
       // Prefer a ready successor of an explicitly prioritised delivery.
@@ -1021,9 +1099,12 @@ export class GroupWorkflow{
   async recover(){
     for(const {session} of this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'"))await this.wake(session)
   }
-  list(sid,team){
-    const plans=this.projection?.sid===sid&&this.projection.team===team?this.projection.plans:
-      this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",sid,team).map(decode)
+  list(sid,team,ids){
+    const view=this.projection?.sid===sid&&this.projection.team===team?this.projection.plans:null
+    const plans=view?(ids?view.filter(w=>ids.has(w.id)):view):
+      this.db.all(readPlans+"session=? AND team=? AND state!='discarded' "+
+        (ids?'AND id IN (SELECT value FROM json_each(?)) ':'')+'ORDER BY updated DESC,rowid DESC',
+        sid,team,...ids?[JSON.stringify([...ids])]:[]).map(decode)
     return plans.map(w=>{
       const history=this.runs(w.id)
       const rounds=this.revisions.rounds(w,history)
@@ -1055,10 +1136,11 @@ export class GroupWorkflow{
       let basis
       try{
         const ref=this.basis(w)
-        if(ref)basis={run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt}
+        if(ref)basis={run:ref.run,member:ref.member,task:ref.task,excerpt:ref.excerpt,
+          ...ref.others&&{others:ref.others.map(({run,member,task,excerpt})=>({run,member,task,excerpt}))}}
       }catch(e){if(!(e instanceof Notice))throw e;basis={error:e.message}}
       return {id:w.id,anchor:w.anchor,version:w.version,state:stale?'active':w.state,goal:w.goal,autoRepair:w.autoRepair,
-        updated:w.updated,...basis?{basis}:{},...progress.seq&&{progress},
+        updated:w.updated,policy:this.rules(w),...basis?{basis}:{},...progress.seq&&{progress},
         held,...held&&this.group.control.work.effective(w.session,w.anchor)?.scope==='writes'?
           {holdMessage:'已暂停后续写入，排查结果可查看。恢复后按原计划继续。'}:{},tasks,draft:w.draft.map(t=>{
             const reason=this.group.instructions.block(draftRules,t)?.message
@@ -1088,10 +1170,11 @@ export class GroupWorkflow{
     const current=new Set(this.db.all('SELECT id FROM group_workflows WHERE session=? AND team=? AND binding=?',
       data.sessionId,data.team,data.bindingId||'').map(w=>w.id))
     for(const w of data.workflows){
-      if(!w.tasks.length&&data.dispatchPolicy?.stepwise)w.stepwiseDefault=true
+      if(!current.has(w.id)){w.archived=true;continue}
+      if(!w.tasks.length&&w.policy.stepwise)w.stepwiseDefault=true
       const focus=this.focus.get({...w,session:data.sessionId,binding:data.bindingId||'',team:data.team})
       if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[])
-      const requirements=current.has(w.id)&&this.focus.stage.history(w,data.group||[])
+      const requirements=this.focus.stage.history(w,data.group||[])
       if(requirements){
         this.progress.history(w,requirements)
         w.requirements=requirements

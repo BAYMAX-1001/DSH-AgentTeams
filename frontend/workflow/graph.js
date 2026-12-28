@@ -126,6 +126,32 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
       files.map(item=>h(DeliveryFiles,{key:item.key,item,sid,data})))
   return createPortal(panel||h(React.Fragment,null,popup,extra),layer)
 }
+// Resolve a sidebar click against the latest room. An old graph can keep
+// its own highlight, but must never jump to another attempt by the member.
+function locatePlanNode144(flow,t){
+  if(!flow?.brief||t.hidden||t.boundary)return false
+  const {sid,data,anchor,workflow}=flow
+  const live=activeFlow75(sid,data)
+  if(!live)return false
+  // A phase can cover several runs or be waiting for its first assignment.
+  // Only its original question is unambiguous in that case.
+  if(!t.run){
+    const plan=workflow&&live.workflows?.find(w=>w.id===workflow&&w.anchor===anchor)
+    if(!plan||![...plan.tasks||[],...plan.draft||[]].some(n=>phaseOf(n)===t.id||n.id===t.id))return false
+    const index=teamRounds37(live),prompt=index.rounds.get(anchor)?.prompt
+    if(!prompt||prompt.deleted||index.messages.get(prompt.key)!==prompt)return false
+    locate43(sid,live,prompt.key,true)
+    return true
+  }
+  const p=flowIndex75(live).runs.get(t.run)
+  if(!p||t.thread&&t.thread!==p.thread||workflow&&p.anchor!==anchor||p.execution?.task===null)return false
+  const entries=flowMessages75(live,{run:t.run,anchor,workflow,node:t.sourceNode||t.id})
+  const target=entries.findLast(({m})=>m.run===t.run&&m.kind==='reply')||
+    entries.find(({m})=>m.run===t.run&&m.kind==='user')||entries[0]
+  if(!target)return false
+  locate43(sid,live,target.m.key,true)
+  return true
+}
 function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='计划总图',mode='plan',openSource,dispatchTools,openStep,flowContext}){
   const short=v=>flowContext?.brief&&v?roundExcerpt37(v):v
   const [width,size]=useState(320),surface=useRef(null),dialog=useRef(null),viewport=useRef(null)
@@ -330,7 +356,13 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       'data-current':mode==='plan'&&!replaying&&(t.current||row.state[0]==='running')||undefined,
       ...job?{'data-call-run':t.run,'data-call-state':t.status,'aria-expanded':expanded}:{},
       ...t.boundary?{'data-boundary':t.id}:{},
-      ...!t.boundary||source?{'aria-pressed':expanded,onClick:()=>pick(t.id,wide)}:{},
+      ...!t.boundary||source?{'aria-pressed':expanded,onClick:()=>{
+        pick(t.id,wide)
+        if(!replaying&&(mode==='step'||mode==='plan'&&!wide)){
+          const located=locatePlanNode144(flowContext,t)
+          if(wide&&located)close()
+        }
+      }}:{},
       ...interactive?{onContextMenu:display,onKeyDown:e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')display(e)}}:{}},
       span('at50-id',span('at9-ell',code),status(row.state)),
       span('at50-title',short(t.duty||t.task)),

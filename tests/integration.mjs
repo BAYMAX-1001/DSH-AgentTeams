@@ -74,7 +74,7 @@ try {
     ...(process.argv.includes('--delivery-search')||process.argv.includes('--delivery99'))&&name==='看图'&&{policy:'custom',tools:['read','write']},
     ...process.argv.includes('--picker')&&name==='看图'&&{policy:'read'}})
   const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
-  const team=await save({kind:'team',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
+  const team=await save({kind:'team',dispatchMode:'direct',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
   const caps=(await api('list')).native
   console.log('caps',caps)
   assert.equal(caps.available,true)
@@ -126,7 +126,7 @@ try {
   const group=await api('sessionPost',{session,mode:'work',text:'协作检查',requestId:'project-once'})
   assert.equal((await finish(group.thread)).status,'done')
   assert.equal((await api('sessionInfo',{session})).projects.length,2)
-  const alt=(await save({kind:'team',name:'另一组',leader:lead,members:[lead,b].map(id=>({id}))}))
+  const alt=(await save({kind:'team',dispatchMode:'direct',name:'另一组',leader:lead,members:[lead,b].map(id=>({id}))}))
   const other=(await api('openTeam',{id:alt})).sessionId
   assert.notEqual(other,session)
   await assert.rejects(api('openTeam',{id:alt,session}))

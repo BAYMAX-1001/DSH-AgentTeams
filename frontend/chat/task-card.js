@@ -215,7 +215,9 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
   const problem=w.tasks.some(t=>!t.supersededBy&&workflowState(t)[0]==='error')||
     projects.some(p=>p.receipt?.state==='unconfirmed')
   const active=projects.filter(p=>['queued','running','recovering'].includes(p.status))
-  const status=projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
+  const status=w.snapshot?(w.focus?.notice==='已归档'?'已归档':
+    w.snapshot.state==='pending'?w.snapshot.reason:w.snapshot.label):
+    projects.some(p=>p.status==='approval')?'等待你的审批':w.held||(w.draft.length?'计划待确认':problem?'需要处理':
     w.focus?.following&&w.turns?.some(t=>t.decision&&t.phase===w.focus.phase)?'变更待确认':
     w.focus?.notice==='已归档'?'已归档':
     w.progress?.blocked?(w.progress.owner==='member'?'成员核对中':'负责人待核对'):
@@ -228,7 +230,7 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
   const finals=round.answers58?.filter(m=>m.replyTo===anchor&&!m.deleted&&index.owners.get(m.key)===round)||[]
   return h('div',{className:'at9 at9-message at18-feed at58-turn notranslate','data-at43c-anchor':anchor,
     'aria-label':'本次分步计划'},
-    h('div',{className:'at78-card at86-card','data-active':!['已完成','已归档'].includes(status)},
+    h('div',{className:'at78-card at86-card','data-active':!['已完成','已归档','已终止'].includes(status)},
       box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
         span('at9-role',status)),
       h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display}),

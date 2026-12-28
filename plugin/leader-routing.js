@@ -1,6 +1,8 @@
 import {delegation,instruction} from './delegation-scope.js'
+import {draftRequest,explicitPlan} from './workflow-policy.js'
+import {explanatoryQuestion,progressQuestion} from './workflow-subject.js'
 const denied=/不要|不用|不必|无需|不许|不能|不得|禁止|先别|暂不|请勿|(?<!分)别(?:让|修|改|动)|不让|不允许|不需要|不准|\b(?:do not|don['’]t|never|without)\b/iu
-const read=/排查|核查|调查|核实|查明|查一下|查查|查找|查阅|查看|查询|核对|检索|定位|复核|检查|审查|阅读|诊断|比对|查(?:资料|日志|数据|原因)|\b(?:investigate|checks?|inspect|verify|reviews?|look up|search|find|research|audit|diagnose|read)\b/iu
+const read=/排查|核查|调查|核实|查明|查一下|查查|查找|查阅|查看|查询|核对|检索|定位|复核|检查|审查|阅读|诊断|比对|查(?:资料|日志|数据|原因|接口|页面)|\b(?:investigate|checks?|inspect|verify|reviews?|look up|search|find|research|audit|diagnose|read)\b/iu
 const change=/(?:更改|编写|修复|更新|实现|写入|执行|发布|提交|修改|开发|创建|部署|删除|修正|修好)(?!的)|\b(?:write|fix|implement|modify|change|edit|update|create|deploy|release|delete|commit|build)\b/iu
 const work=s=>read.test(s)||change.test(s)||/测试|回归|验证|开发|设计|分析|评审|交付|验收|汇总|撰写|整理|负责|处理|\b(?:test|validate|design|analy[sz]e|deliver|summari[sz]e|prepare)\b/iu.test(s)
 const discuss=/^(?:请|麻烦|帮我|你|给我|先|分别|直接|想知道|我想知道)*(?:介绍|解释|说明一下|讲讲|说说|告诉我|举个例子|比较|对比|请问|为什么|如何|怎么|什么是|是否需要|要不要)|^(?:please )?(?:what|why|how|which|when|who|should|explain|describe|compare|tell me)\b/iu
@@ -38,7 +40,7 @@ function namedTeam(source,names){
 
 function depends(source){
   if(/分步计划|分阶段|整体计划|按依赖|依赖关系|依赖于|前置任务|\b(?:DAG|phased plan|depends on|workflow plan)\b/iu.test(source))return true
-  const steps=source.split(/然后|之后|接着|随后|再|(?<=完成|完|通过|排查|修复|开发|测试|验收|确认|核对)后(?!端|台)|→|->|\b(?:then|afterwards|before|followed by|once complete)\b/iu)
+  const steps=source.split(/然后|之后|接着|随后|再|(?<=完成|完|通过|排查|修复|开发|测试|验收|确认|核对|查明原因|定位原因|查明根因|查明问题)后(?!端|台)|→|->|\b(?:then|afterwards|before|followed by|once complete)\b/iu)
   return steps.filter(work).length>1
 }
 
@@ -52,13 +54,17 @@ export function leaderRoute(text,{policy={},canSend=true,hasWork=false,names=[]}
   if(hasWork)return {mode:'follow',hint:'已有分工。核对原分工和回执，只处理本次追加或追问，已有结果不要重复派发。'+(solo?'本次由负责人回答，不转派。':'')}
   if(solo)return {mode:'answer',hint:'由负责人本人回答，不转派。'}
   if(limit?.scope==='choose'||limit?.excludeOnly)return {mode:'answer',hint:limit.message}
+  const answer={mode:'answer',hint:'普通问答可直接给出结论，不必建计划或派工。'}
+  if(progressQuestion(input))return {mode:'answer',hint:'仅根据已有任务进度和回执回答，不派单、不推进、不改动计划。'}
+  if(explanatoryQuestion(input)||discuss.test(input)||question.test(input)&&!imperative.test(input))return answer
+  if(policy.autoPlan&&policy.progress!=='qa'&&explicitPlan(input))
+    return {mode:'plan',hint:(draftRequest(input)?'只提交草案，等待用户确认，不得派发。':'按用户要求拟定计划并跟进。')+(limit?.message||'')}
   if(limit?.members?.length)return {mode:limit.scope==='read'?'lookup':limit.members.length>1?'collaborate':
     policy.progress==='plan'?'plan':'collaborate',hint:limit.message+'。严格按限定成员和动作派发。'}
   // A prohibition on one step or actor is not an instruction to assign it.
   const source=input.split(/[，,。；;\n]|但是?|\bbut\b/iu).map(s=>s.trim()).filter(s=>s&&!denied.test(s)).join('，')
   if(!source)return {mode:'answer',hint:'遵守本次限制，不新增分工。'}
   if(policy.progress==='plan')return {mode:'plan',hint:'本会话按整体计划推进。先核对当前步骤和已有结果，遵守当前阶段与确认条件。'}
-  const answer={mode:'answer',hint:'普通问答可直接给出结论，不必建计划或派工。'}
   if(discuss.test(source)||question.test(source)&&!imperative.test(source))return answer
   const staged=depends(source)
   if(staged&&policy.autoPlan&&policy.progress!=='qa')

@@ -8,6 +8,14 @@ export async function checkSettings95({api,send,click,read,until,session,child,f
   const inside=s=>dialog+'.querySelector('+JSON.stringify(s)+')'
   const scope=s=>inside('[data-scope="'+s+'"]')
   const field=s=>inside('[data-setting="'+s+'"]')
+  const unsaved=inside('dialog.at95-unsaved[open]')
+  const checkPrompt=async title=>{
+    await until(unsaved+'?.matches(":modal")')
+    assert.equal(await read(unsaved+'.getAttribute("aria-label")'),title)
+    assert.equal(await read(inside('.at95-back')+'===document.activeElement'),true)
+    assert.ok(await read("(()=>{const d="+unsaved+";const r=d.getBoundingClientRect();return Math.abs(r.top+r.height/2-innerHeight/2)<2&&Math.abs(r.left+r.width/2-innerWidth/2)<2&&d.scrollWidth<=d.clientWidth+1})()"))
+    assert.equal(await read(inside('.at95-confirm')+'===null'),true)
+  }
   const shot=async id=>{
     if(!process.argv.includes('--screenshots'))return
     await wait(230)
@@ -35,10 +43,12 @@ export async function checkSettings95({api,send,click,read,until,session,child,f
   await shot('session')
   await click(inside('[data-answer="'+alternate+'"]'))
   await click(scope('workspace'))
-  await until(inside('.at95-back')+'!=null')
+  await checkPrompt('要切换到「工作区默认」吗？')
   await click(inside('.at95-back'))
+  await until(unsaved+'===null')
+  assert.equal(await read(inside('[data-answer="'+alternate+'"]')+'.getAttribute("aria-pressed")'),'true')
   assert.equal((await info()).answer,before.answer)
-  await click(inside('[data-preset="simple"]'))
+  await click(inside('[data-setting="autoPlan"]'))
   const local=await save()
   assert.equal(local.answer,alternate)
   assert.equal(local.session,'simple')
@@ -54,6 +64,18 @@ export async function checkSettings95({api,send,click,read,until,session,child,f
   assert.equal((await api('sessionInfo',{session:from})).leanContext,shared.lean)
 
   await click(scope('team'))
+  await click(field('approval'))
+  await click(scope('session'))
+  await checkPrompt('要切换到「本会话」吗？')
+  await shot('unsaved')
+  for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+  await until(unsaved+'===null&&'+dialog+'?.open')
+  assert.equal(await read(field('approval')+'.checked'),!before.approval)
+  await click(inside('.at90-refresh'))
+  await checkPrompt('要刷新配置吗？')
+  await click(inside('.at95-discard'))
+  await until(unsaved+'===null&&'+field('approval')+'?.disabled===false')
+  assert.equal(await read(field('approval')+'.checked'),before.approval)
   await click(field('approval'))
   await shot('team')
   const group=await save(!!before.approval)
@@ -71,6 +93,13 @@ export async function checkSettings95({api,send,click,read,until,session,child,f
     await until(dialog+'?.clientWidth>0')
     assert.ok(await read('[...'+dialog+'.querySelectorAll(".at90-body,.at90-tabs,.at90-foot")].every(e=>e.clientWidth&&e.scrollWidth<=e.clientWidth+1)'))
     await shot('narrow')
+    await click(field('lean'))
+    await click(inside('[aria-label=关闭配置中心]'))
+    await checkPrompt('要关闭配置中心吗？')
+    await shot('unsaved-narrow')
+    await click(inside('.at95-discard'))
+    await until(dialog+'===null')
+    assert.equal((await info()).lean,shared.lean)
   }finally{await send('Emulation.clearDeviceMetricsOverride')}
   console.log('Settings center in-place edits, preview, explicit grants, real profile and workspace scopes, narrow layout OK')
 }

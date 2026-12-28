@@ -8,6 +8,7 @@ const key=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex'
 const labels={
   approval:['待审批','核对分工或交付内容，再作出审批决定。'],
   blocked:['受阻','查看失败步骤和授权状态，排除问题后再恢复。'],
+  failed:['执行失败','核对失败原因和实际结果，再决定是否继续。'],
   rejected:['已驳回','根据审批意见修改要求，再发起下一轮。'],
   interrupted:['已中断','核对已写入的文件，再恢复未完成的步骤。'],
   stopped:['成员已停止','核对该成员的产物，再重试或改派。'],
@@ -18,7 +19,7 @@ const labels={
   verification:['验证未通过','查看失败阶段与测试输出，核对变更后修正或重新验证。'],
   code:['待核对代码','预览差异，在副本中验证后决定是否合入。']
 }
-const rank=['approval','blocked','verification','stalled','stopped','unclaimed','slow','interrupted','rejected','code','done']
+const rank=['approval','blocked','failed','verification','stalled','stopped','unclaimed','slow','interrupted','rejected','code','done']
 const rootSQL=`SELECT r.session,r.binding,r.kind FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding
  WHERE r.current=1 AND r.kind='team' AND r.state='ready' AND b.active IN (1,2)`
 const jobs=`SELECT w.thread,w.title,w.session,w.ready,w.fallback,w.archived,w.created,w.revision,t.run,t.status,t.updated,
@@ -75,7 +76,7 @@ export class Attention{
   reason(row,now,settings,copyTable){
     const {thread,run,status}=row
     if(status==='approval')return ['approval',row.waiting]
-    if(['blocked','interrupted','rejected'].includes(status))return [status,row.updated]
+    if(['blocked','failed','interrupted','rejected'].includes(status))return [status,row.updated]
     if(status==='done'){
       if(row.code&&copyTable){
         const copy=this.db.get('SELECT state,generation FROM source_copies WHERE thread=?',thread)
@@ -178,8 +179,12 @@ export class Attention{
     const settings=this.settings(session)
     if(!settings.interval)return 0
     return this.db.get(`SELECT count(*) n FROM workspace_alerts a JOIN workspace_tasks w ON w.thread=a.thread AND w.source=a.source
-      JOIN threads t ON t.id=a.thread AND t.run=a.run WHERE w.archived=0 AND a.source=? AND a.seen IS NULL
-      AND ((a.kind IN ('approval','blocked','interrupted','rejected') AND a.kind=t.status)
+      JOIN threads t ON t.id=a.thread AND t.run=a.run
+      JOIN conversation_routes r ON r.session=a.source AND r.binding=w.binding AND r.current=1
+        AND r.kind='team' AND r.state='ready'
+      JOIN workspace_bindings b ON b.id=r.binding AND b.active IN (1,2) AND b.team=t.owner
+      WHERE w.archived=0 AND a.source=? AND a.seen IS NULL
+      AND ((a.kind IN ('approval','blocked','failed','interrupted','rejected') AND a.kind=t.status)
         OR (a.kind IN ('done','code','verification') AND t.status='done') OR (a.kind IN ('slow','stalled','stopped','unclaimed') AND t.status IN ('running','recovering')))`,session).n
   }
   summary(session,valid,days){
@@ -209,7 +214,7 @@ export class Attention{
     const paused=running.filter(r=>!this.windows.flow.queueState(r.thread).queued&&(this.windows.flow.queueState(r.thread).paused||r.paused)).length
     return {session,settings:this.settings(session),alerts,daily,unread:alerts.filter(a=>!a.seen).length,
       counts:{active:running.length-queued-paused,queued,paused,approval:rows.filter(r=>r.status==='approval').length},
-      next:alerts.find(a=>!a.seen)?.suggestion||alerts.find(a=>!['done'].includes(a.kind))?.suggestion||
+      next:alerts.find(a=>a.kind!=='done')?.suggestion||alerts.find(a=>!a.seen)?.suggestion||
         (running.length?'等待当前任务提交，完成后核对交付。':'暂无待处理事项。')}
   }
   async handle(p){

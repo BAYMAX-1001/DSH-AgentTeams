@@ -461,6 +461,24 @@ test('attention separates roots, persists reads, and never passes private text i
   await assert.rejects(call())
 })
 
+test('workspace failures take precedence over completed reminders and retired bindings lose their badge',async t=>{
+  const f=await fixture(t)
+  const failed=await f.create(f.one,'needs review',{target:f.worker})
+  const done=await f.create(f.one,'finished',{target:f.worker})
+  await Promise.all([f.finish(failed.id),f.finish(done.id)])
+  f.db.sql("UPDATE threads SET status='failed' WHERE id=?",failed.id)
+  const monitor=new Attention(f.windows)
+  const call=p=>monitor.handle({session:f.one,action:'attention',...p})
+  const {alerts}=await call()
+  assert.equal(alerts[0].kind,'failed')
+  const {thread,run,token}=alerts[0]
+  const after=await call({action:'attentionRead',thread,run,token})
+  assert.equal(after.next,alerts[0].suggestion)
+  assert.equal(monitor.badge(f.one),1)
+  f.db.sql('UPDATE workspace_bindings SET active=0 WHERE id=?',failed.task.bindingId)
+  assert.equal(monitor.badge(f.one),0)
+})
+
 test('scheduled scans catch slow requests and stale heartbeats but ignore queues, honour settings and roll over daily',async t=>{
   const f=await fixture(t)
   const done=await f.create(f.one,'work',{target:f.worker})

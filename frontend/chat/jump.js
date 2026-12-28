@@ -83,12 +83,25 @@ function messageSlots142(host,key){
   }
   return cache.slots.get(key)||[]
 }
-function findMessage75(host,key,original=false){
+function findMessage75(host,key,original=false,filter){
   for(const slot of messageSlots142(host,key)){
     if(original&&!slot.classList.contains('at18-native'))continue
     if(slot.dataset.groupMessage!==key||slot.closest('[data-conversation-content]')!==host||slot.classList.contains('at75-linked'))continue
     const el=messageBox75(slot)
     if(el.getBoundingClientRect().height>0)return el
+    // A previous question filter can hide a mounted prompt. Measure just
+    // this owned row before deciding to reveal the entire transcript.
+    if(filter){
+      const row=slot.closest('[data-chat-flow-kind]'),cache=flowSlots142.get(host)
+      if(cache?.sid===host.dataset.conversationSession&&cache?.masked?.(row,filter)&&row.hasAttribute('data-at43c-skip')){
+        row.removeAttribute('data-at43c-skip')
+        try{
+          const visible=messageBox75(slot)
+          if(visible.getBoundingClientRect().height>0)return visible
+        }
+        finally{row.setAttribute('data-at43c-skip','')}
+      }
+    }
   }
 }
 function flowPort75(host){
@@ -199,7 +212,7 @@ function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
   if(round&&(filter||key!==round.prompt.key&&!item.replyTo))view.folds.set(round.anchor,false)
   // Do not narrow the chat to an unloaded question. Apply the filter once
   // its own prompt has a real, measurable row.
-  const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
+  const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original,filter))
   const only=mounted?filter:round?.anchor===view.only?view.only:null
   const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
   change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})

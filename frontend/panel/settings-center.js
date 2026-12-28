@@ -3,17 +3,40 @@ const scopeNames90={team:'团队默认',workspace:'工作区默认',session:'本
 const scopeHints95={session:'委派与回答',workspace:'验收与上下文',team:'审批与执行'}
 const scopeInfo95={
   session:'只影响本会话。已有计划保持不变。',
-  workspace:'验收与上下文由本工作区内的团队共享。委派预设仅适用于当前团队。',
-  team:'适用于本团队的所有工作区。委派预设可在工作区和会话中单独设置。'
+  workspace:'验收与上下文由本工作区内的团队共享。计划规则仅适用于当前团队。',
+  team:'适用于本团队的所有工作区。计划规则可在工作区和会话中单独设置。'
 }
 const limits95={timeout:'单步超时',idleTimeout:'无进展超时',totalTimeout:'分工总时限',retries:'重试与安全续跑次数'}
-const field95=(v,key,scope)=>key==='preset'?v[scope]:v[key]
+const planningFields144={autoPlan:'复杂任务自动拟计划',confirmStart:'启动前需要我确认',stepwise:'每步都要我验收'}
+function field95(v,key,scope){
+  if(key==='preset')return v[scope]
+  if(!Object.hasOwn(planningFields144,key))return v[key]
+  const plans=v.planning,rule=plans[scope]||(scope==='session'&&plans.workspace)||plans.team
+  return key==='confirmStart'?rule.mode==='confirm':rule[key]
+}
 function proposal95(draft){
   const patch={}
   for(const [key,value] of Object.entries(draft)){
     if(key!=='preset')patch[key]=value
   }
   return {...draft.preset&&{preset:draft.preset},...Object.keys(patch).length&&{patch}}
+}
+
+function UnsavedSettings95({scope,target,count,pending,back,discard}){
+  const modal=useRef(null)
+  const action=target==='close'?'关闭配置中心':target==='refresh'?'刷新配置':'切换到「'+scopeNames90[target]+'」'
+  const title='要'+action+'吗？'
+  onLayout(()=>{
+    const el=modal.current
+    el.showModal()
+    return ()=>el.close()
+  },[])
+  return h('dialog',{ref:modal,className:'at95-unsaved',role:'alertdialog','aria-label':title,
+    onCancel:e=>{e.preventDefault();e.stopPropagation();back()}},
+    h('strong',null,title),
+    h('div',{role:'alert'},scopeNames90[scope]+'有 '+count+' 项更改尚未保存。'),
+    box('at9-row',btn('继续编辑',back,'at9-link at95-back'),
+      btn('放弃更改并'+({close:'关闭',refresh:'刷新'}[target]||'切换范围'),discard,'at9-primary at95-discard',pending)))
 }
 
 function SettingsCenter90({sid,data,close,initialScope='session'}){
@@ -60,7 +83,7 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
           for(const [id,st] of streams){
             const room=st.view.data
             if(id===sid||layer==='team'&&room?.team===team||
-              layer==='workspace'&&room?.workspaceId===workspaceId&&(room.team===team||params.patch))
+              layer==='workspace'&&room?.workspaceId===workspaceId&&(room.team===team||Object.keys(params.patch||{}).some(key=>!Object.hasOwn(planningFields144,key))))
               refresh(id,true)
           }
         }
@@ -94,7 +117,14 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
       request.current.abort();request.current=null;wait('')
     }
     const next={...base,[key]:value}
-    if(value===field95(current,key,layer))delete next[key]
+    if(key==='preset')for(const name of Object.keys(planningFields144))delete next[name]
+    // Editing after reset starts with inherited values, including the two
+    // fields the user did not click. Preserve edits to unrelated settings.
+    if(Object.hasOwn(planningFields144,key)&&next.preset){
+      delete next.preset
+      for(const name of Object.keys(planningFields144))if(name!==key)next[name]=field95(shown,name,layer)
+    }
+    for(const name of Object.keys(next))if(next[name]===field95(current,name,layer))delete next[name]
     setDraft(next);setPreview(null);confirm('');report('');tell('')
     for(const [name,v] of Object.entries(next)){
       if(name==='retries'&&(!Number.isInteger(v)||v<0||v>3))return report('重试与安全续跑次数应为 0 至 3 的整数。')
@@ -115,7 +145,7 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
   }
   const directory=directoryName(data)
   const name=directory&&directory!==data.name?directory+' · '+data.name:data.name
-  const disabled=!!pending||!!ask
+  const disabled=!!pending||ask==='grant'
   const stop=()=>ask?confirm(''):move('close')
   const save=()=>preview?.confirmation&&ask!=='grant'?confirm('grant'):run('save')
   return h('dialog',{className:'at90-center',ref:dialog,'aria-label':'配置中心',
@@ -143,18 +173,18 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
         h(MainModel95,{sid,data,disabled:disabled||!!count,onSaved:()=>{if(!dirty.current)run('status')}})),
       scope==='team'&&h(TeamControls95,{shown,draft,edit,disabled,numericDisabled:saving||!!ask}),
       scope==='workspace'&&h(WorkspaceControls95,{shown,draft,edit,disabled}),
-      h(DispatchControls95,{shown,current,scope,disabled,edit,preview}),
+      h(DispatchControls95,{shown,current,scope,disabled,edit,preview,draft}),
       shown.warnings?.length>0&&h('div',{className:'at90-warnings',role:'status'},
         box('at9-row',glyph('info'),h('strong',null,'冲突与提醒')),
         h('ul',null,...shown.warnings.map(message=>h('li',{key:message},message))))),
     shown&&error&&h('div',{className:'at9-error at95-error',role:'alert'},error),
-    shown&&(ask?box('at95-confirm',
-      h('div',{role:'alert'},h('strong',null,ask==='grant'?'请确认'+scopeNames90[scope]+'的权限与自动执行变更':
-        scopeNames90[scope]+'有 '+count+' 项更改尚未保存。'),
-        ask==='grant'&&h('ul',null,...preview.risks.map(message=>h('li',{key:message},message)))),
+    shown&&ask&&ask!=='grant'&&h(UnsavedSettings95,{scope,target:ask,count,pending:!!pending,
+      back:()=>confirm(''),discard:()=>move(ask,true)}),
+    shown&&(ask==='grant'?box('at95-confirm',
+      h('div',{role:'alert'},h('strong',null,'请确认'+scopeNames90[scope]+'的权限与自动执行变更'),
+        h('ul',null,...preview.risks.map(message=>h('li',{key:message},message)))),
       box('at9-row',btn('继续编辑',()=>confirm(''),'at9-link at95-back',saving),
-        ask==='grant'?btn(saving?'保存中…':'确认并保存',save,'at9-primary at95-grant',saving):
-          btn('放弃更改并'+({close:'关闭',refresh:'刷新'}[ask]||'切换范围'),()=>move(ask,true),'at9-primary at95-discard',!!pending))):
+        btn(saving?'保存中…':'确认并保存',save,'at9-primary at95-grant',saving))):
     box('at90-foot',h('div',{className:'at9-fill',role:'status'},pending==='preview'?'正在预览…':
       pending==='status'?'正在刷新…':notice||(count?'尚未保存 · '+count+' 项更改':scopeNames90[scope]+' · 已同步')),
       count>0&&btn('撤销更改',reset,'at9-link at95-undo',!!pending),
@@ -162,26 +192,25 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
         'at9-primary at90-save',!!pending||!preview))))
 }
 
-function DispatchControls95({shown,current,scope,disabled,edit,preview}){
-  const options=[
-    ['simple','按普通任务分工，可手动建计划。'],
-    ['auto','有依赖的任务按计划自动执行。'],
-    ['confirm','多步计划等你确认后再启动。']
-  ]
-  if(scope!=='team')options.push(['inherit',scope==='workspace'?'使用团队默认设置。':'优先使用工作区默认，再跟随团队。'])
-  const effective=v=>presetNames90[v.effective]+' · 来自'+scopeNames90[v.source]
-  const changed=preview&&current[scope]!==preview[scope]
+function DispatchControls95({shown,current,scope,disabled,edit,preview,draft}){
+  const label=rule=>!rule?'跟随上级':[
+    rule.autoPlan?'按需拟定':'手动拟定',rule.mode==='confirm'?'确认启动':'直接启动',rule.stepwise?'逐步验收':'自动推进'].join(' · ')
+  const effective=v=>label(v.planning.effective)+' · 来自'+scopeNames90[v.source]
+  const changed=preview&&JSON.stringify(current.planning[scope])!==JSON.stringify(preview.planning[scope])
+  const inherit=scope!=='team'&&!shown.planning[scope]
   return box('at95-fields',
-    h('strong',null,'委派预设'),
-    h('div',{className:'at90-presets',role:'group','aria-label':'委派预设'},...options.map(([key,hint])=>
-      h('button',{type:'button',key,'data-preset':key,'aria-pressed':shown[scope]===key,disabled,
-        onClick:()=>shown[scope]!==key&&edit('preset',key)},box('at9-row',h('strong',{className:'at9-fill'},presetNames90[key]),
-        shown[scope]===key&&glyph('check')),span('at9-subtle',hint)))),
+    box('at9-row',h('strong',{className:'at9-fill'},'新任务的计划规则'),
+      scope!=='team'&&h('button',{type:'button',className:'at9-link','data-preset':'inherit',
+        disabled:disabled||inherit,onClick:()=>edit('preset','inherit')},inherit?'已跟随上级':'恢复跟随上级')),
+    ...Object.entries(planningFields144).map(([key,title])=>h('label',{key,className:'at95-field'},
+      span('at9-fill',title),h('input',{type:'checkbox',role:'switch','aria-label':title,'data-setting':key,
+        checked:draft[key]??field95(shown,key,scope),disabled,onChange:e=>edit(key,e.target.checked)}))),
+    box('at9-subtle','只影响新任务。手动制定的计划先保存为草案。团队审批和工具授权仍然有效。'),
     h('div',{className:'at90-effective','aria-live':'polite'},
       box('at9-row',span('',changed?'保存后生效':'当前生效'),h('strong',null,effective(shown))),
       changed&&box('at9-subtle','当前生效　'+effective(current)),
-      box('at90-layers',...Object.entries(scopeNames90).map(([key,label])=>
-        h('div',{key,'data-active':shown.source===key},span('at9-subtle',label),h('b',null,presetNames90[shown[key]]))))))
+      box('at90-layers',...Object.entries(scopeNames90).map(([key,name])=>
+        h('div',{key,'data-active':shown.source===key},span('at9-subtle',name),h('b',null,label(shown.planning[key])))))))
 }
 
 function settingsFields95({shown,draft,edit,disabled}){

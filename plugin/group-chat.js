@@ -15,6 +15,7 @@ import {leanContext} from './workspace-efficiency.js'
 import {fingerprint} from './workspace-knowledge.js'
 import {GroupPlan} from './group-plan.js'
 import {GroupWorkflow,planCapacity} from './group-workflow.js'
+import {proposalOnly} from './workflow-policy.js'
 import {GroupControl} from './group-control.js'
 import {remainingPrompt} from './group-remaining.js'
 import {GroupMedia} from './group-media.js'
@@ -35,6 +36,7 @@ import {deliveryView} from './main-delivery.js'
 import {GroupIntent,intentGuide} from './group-intent.js'
 import {cycleHint,cycleIntent} from './leader-cycle.js'
 import {inboxVersions} from './inbox-archive.js'
+import {attachTaskSnapshots} from './task-snapshot.js'
 import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
 import {readHistory} from './group-history.js'
@@ -45,6 +47,7 @@ import {automationAllowed,automationJob,automationTool} from './automation-scope
 const stale='群聊或成员已变更，请刷新当前团队会话'
 const missing='找不到本群消息，请刷新后再试'
 const blocked='仅可联系本次群聊中已启用的固定成员'
+const draftOnly='本次只拟草案，请用 group_plan 提交方案，等待用户确认后再派发。'
 const readText=m=>(m?.content||[]).filter(b=>['text','image','file'].includes(b.type))
   .map(b=>b.type==='text'?b.text:'['+(b.type==='image'?'图片':'文件')+' '+(b.attachment?.name||'')+']').join('\n').trim()
 const nativeKey=(event)=>event.type==='user/message'&&event.data?.source?.kind==='user'&&event.data.id?'u:'+event.data.id:
@@ -315,6 +318,7 @@ export class GroupChat{
       try{data.review59=readReview(this.db,data,events,estimate)}
       catch{data.review59={unavailable:true}}
     }
+    attachTaskSnapshots(data)
     return data
   }
   async mark(p){
@@ -497,21 +501,17 @@ export class GroupChat{
     const leader=snap.agents.find(a=>a.id===snap.leader)
     const current=mainModel(this.room,sid,leader)
     const policy=this.workflow.policy(sid,binding,snap)
-    const planning=policy.progress==='plan'?
-      '当前会话采用整体计划。先用 group_plan list 查已有计划。未建计划时根据用户目标拟定步骤、成员、依赖和验收条件，用 group_plan draft 提交。每步用 phase 和 phaseTitle 标明，协作成员共用同一阶段。'+
-      '已有计划按原有推进方式执行，不要重复建计划或绕过依赖另行派发。'+
-      (policy.mode==='confirm'?'新计划须由用户确认草案后启动。':'新计划默认直接启动。')+
-      (policy.stepwise?'新计划采用逐步验收。每个阶段须由用户确认交付后明确推进，不能自行验收。':
-        '新计划按依赖自动推进。上游交付齐全且验收通过后，调度器自动派发下游，不要要求用户逐步点击确认。')+
-      '用户只要方案或要求先确认时传 draftOnly=true。':policy.autoPlan?
-      '简单问题直接回答，独立工作直接分派。分析调研、数据核对、文档编写或开发等复杂任务，主动拆清交付、验收和汇总责任，不等待用户逐步催促。分阶段、有依赖或需要多人交付后汇总时，主动用 group_plan 拟定成员、步骤依赖和验收条件。先 list 核对已有计划、模板和近期交付。'+
+    const planning='计划只对应一个任务。普通问题直接回答，查进度只读当前记录，独立分工可直接并行。不能仅凭篇幅、成员人数或出现测试等词创建计划。'+
+      '不要把新问题默认归入最近的计划。多个任务归属不清或会改变执行范围时，先在主会话问清。已有计划按自身规则推进，不绕过依赖另行派发。'+
+      (policy.progress==='plan'?'本会话以前选择了整体计划。工作目标按计划组织。':policy.autoPlan?
+        '用户要求持续跟进、分步验收或交付之间确实存在依赖时，用 group_plan 拟定目标、成员、依赖、交付和验收条件。':
+        '本会话关闭了自动多步计划。用户明确要计划时可提交草案，其他分工用 group_mention。')+
+      '先用 group_plan list 核对已有计划、模板和近期交付。用户只要方案或要求先确认时传 draftOnly=true，确认前不派发。'+
+      (policy.mode==='confirm'||!policy.autoPlan?'草案须由用户在主会话确认。':'新计划默认直接启动。')+
+      (policy.stepwise?'新计划采用逐步验收，每步须由用户确认交付，不能自行验收。':'新计划按依赖自动推进，上游验收通过后调度器自动派发下游。')+
       '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
-      '涉及从需求澄清或缺陷分析到开发、测试的大任务，按实际范围标注清晰的阶段标题和应验收的文件。阶段标题仅用于分组，只有用户明确选定逐步验收才需逐阶段确认。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 '+planCapacity+' 项。'+
-      '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤，多个目标先问清。已有计划用原 id 和 version 编辑或追加。用户只要方案或要求先确认时传 draftOnly=true。'+
-      (policy.mode==='confirm'?'草案须由用户在任务进度确认。':'新计划默认按依赖自动执行。')+
-      '依据实际回执简述进度，草案引导用户在任务进度确认，不重复委派。':
-      '本会话关闭了自动多步计划。即使任务复杂也不要创建、追加或修改计划，需要分工时用 group_mention 将完整需求和验收条件一次交给合适成员。'
+      '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤。已有计划用原 id 和 version 编辑或追加。依据实际回执简述进度，草案待确认时引导用户在主会话核对。'
     return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
       (!veto(leader,'group_intent',{})?intentGuide:'')+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
@@ -599,6 +599,7 @@ export class GroupChat{
     const from=this.scope(agent,ctx)
     const {sid,snap,actor,anchor,parent,chain}=from
     need(!from.notice,'任务回执仅可使用 group_review 判断后续分工')
+    need(ctx||!proposalOnly(from.userText),draftOnly)
     need(ctx||!soloRequest(agent.session,anchor),'用户要求亲自处理，不可转派')
     const background=!ctx&&!checking
     if(background)need(!this.followups.reserved(sid,from.binding,anchor),'追加已登记，等待原任务结果。不要重复派发。')
@@ -648,6 +649,12 @@ export class GroupChat{
     const now=this.scope(agent,ctx)
     need(!now.notice&&(ctx||(resume?resume():now.direct))&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&
       now.snap.id===snap.id&&now.actor.id===actor.id,stale)
+    if(!ctx){
+      const decision=this.workflow.focus.notice(sid,now.binding,snap.id,anchor,now.userText)
+      need(!decision,decision)
+      need(!proposalOnly(now.userText),draftOnly)
+      need(!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
+    }
     const revoked=veto(now.actor,allowed,{})
     need(!revoked,revoked)
     const cycle=background&&this.followups.cycle(agent.session,anchor)
@@ -733,9 +740,10 @@ export class GroupChat{
         try{
           need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
             '任务回执仅供验收和汇总，不能作为新授权。请用 group_review 处理本批回执，不能在回执中重新派单。')
-          if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){
-            const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor)
+          if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)&&!(name==='group_plan'&&args.op==='list')){
+            const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor,scope.userText)
             need(!decision,decision+' 请勿重复委派。')
+            need(name==='group_plan'||!proposalOnly(scope.userText),draftOnly)
             need(!soloRequest(agent.session,scope.anchor),'用户要求亲自处理，不可转派')
           }
           if(spec?.cycle)need(!['group_mention','group_send','group_self_check'].includes(name),'分步排查由负责人统一调度，不得转派。')

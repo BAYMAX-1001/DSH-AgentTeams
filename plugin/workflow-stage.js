@@ -264,9 +264,8 @@ export class WorkflowStage{
       w.binding===p.bindingId&&w.version===p.version&&!w.draft.length&&!this.flow.hold(w)&&
       room.sessions.current(room.sessions.binding(w.session),session),stale)
     const snap=this.flow.verify(w),focus=this.flow.focus.get(w)
-    need(focus?.following&&focus.phase===p.phase&&focus.revision===p.revision&&
-      this.flow.policy(w.session,w.binding,snap).progress!=='qa',stale)
-    const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+    need(focus?.following&&focus.phase===p.phase&&focus.revision===p.revision,stale)
+    const [plan]=this.flow.list(w.session,w.team,new Set([w.id]))
     const view=this.flow.focus.snapshot(plan,focus,group.timeline(w.session,snap,session.snapshotEvents()))
     const row=plan.tasks.find(t=>t.run===p.run&&t.id===p.node&&t.member===p.member&&t.thread===p.thread)
     const impact=view.changeImpact.find(t=>t.seq===p.seq&&t.id===p.node&&t.run===p.run)

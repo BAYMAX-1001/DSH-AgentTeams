@@ -26,6 +26,16 @@ function inboxRun81(p,currentRun){
   if(p.summaryReview&&p.summaryGap)return entry('结论待核对',p.summaryGap,'查看交付',false)
 }
 function inboxPlan81(plan){
+  // The server has already checked the current runs, phase receipts and
+  // plan version. Keep the legacy path below for older room snapshots.
+  if(plan.snapshot){
+    const {state,reason,done,total,todos}=plan.snapshot
+    if(state==='done'||state==='stopped')return
+    // One ambiguous message can be linked to several plans. Its separate
+    // choice prompt belongs to the message, not to every candidate plan.
+    const todo=todos.find(t=>!t.choice)
+    return {plan,reason:todo?.reason,waiting:reason,done,count:total,todo}
+  }
   const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy)
   // Ordinary dependency and capacity waits have no user action. Keep
   // them visible without claiming the plan needs confirmation.
@@ -46,10 +56,12 @@ function leaderInbox80(data,index,currentRun){
   if(cached&&cached.index===index&&cached.currentRun===currentRun)return cached.result
   const cards=new Map(),follow=[],ready=[],issues=[]
   const hidden=new Set((data.workControls||[]).filter(w=>w.mode==='halt').map(w=>w.anchor))
-  const planRuns=new Map(),visibleRuns=new Set(),inactivePlans=new Set()
+  const planRuns=new Map(),visibleRuns=new Set(),inactivePlans=new Set(),snapshots=new Map()
   for(const w of data.workflows||[]){
     if(!w.id||!w.anchor)continue
-    if(w.archived||w.focus?.notice==='已归档'||w.held==='本次工作已停止')inactivePlans.add(w.id)
+    if(w.archived||w.focus?.notice==='已归档'&&!w.draft?.length||w.held==='本次工作已停止'||
+      ['done','stopped'].includes(w.snapshot?.state))inactivePlans.add(w.id)
+    if(w.snapshot)snapshots.set(w.id,w.snapshot)
     planRuns.set(w.id,new Set((w.tasks||[]).filter(t=>!t.supersededBy&&t.run).map(t=>t.run)))
   }
   const get=anchor=>{
@@ -83,6 +95,13 @@ function leaderInbox80(data,index,currentRun){
     if(p.status==='done'&&r?.state!=='unconfirmed'&&(!p.quality||p.quality.status==='passed'))card.done++
     const row=inboxRun81(p,currentRun)
     if(!row)continue
+    // A paused branch remains visible. Its old failure or approval is not
+    // a second decision while a plan-level hold blocks those actions.
+    const snapshot=snapshots.get(p.workflow)
+    if(snapshot&&(snapshot.state==='paused'||r?.paused||r?.state==='paused')){
+      row.attention=false
+      row.alert=false
+    }
     if(row.alert||p.status==='approval')issues.push(p)
     if(row.attention)card.attention=true
     card.rows.push(row)
@@ -124,6 +143,14 @@ function leaderInbox80(data,index,currentRun){
     if(decision||f.state==='pending'&&!card.awaiting)card.attention=true
     follow.push(item)
     card.follow.push(item)
+  }
+  // The same source may be offered to several plans. Keep one actionable
+  // prompt on its source instead of raising an alert for each candidate.
+  for(const q of data.requirementChoices||[]){
+    const card=get(q.source)
+    if(!card||!q.targets?.length)continue
+    ;(card.choices??=[]).push(q)
+    card.attention=true
   }
   const pending=[],tracking=[],archived=[]
   for(const card of cards.values()){

@@ -12,21 +12,40 @@ const presets={
   confirm:{mode:'confirm',autoPlan:true}
 }
 const name=policy=>!policy.autoPlan?'simple':policy.mode==='confirm'?'confirm':'auto'
+const samePlan=(a,b)=>a?.mode===b?.mode&&a?.autoPlan===b?.autoPlan&&a?.stepwise===b?.stepwise
 const stale='工作区、团队或设置已变化，请刷新后核对。'
+// Preserve both older tables and their positional INSERTs for rollback.
+// A write by an older version increments the parent revision, invalidating
+// the corresponding extension without changing the original preset.
+export function initPlanning(db){
+  db.db.exec(`CREATE TABLE IF NOT EXISTS workspace_plan_options(
+    home TEXT NOT NULL,team TEXT NOT NULL,revision INTEGER NOT NULL,mode TEXT NOT NULL,stepwise INTEGER NOT NULL,
+    PRIMARY KEY(home,team));
+    CREATE TABLE IF NOT EXISTS session_plan_options(
+    session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,revision INTEGER NOT NULL,stepwise INTEGER NOT NULL)`)
+}
 export function resolveDispatch(workflow,sid,binding,snap){
   const {db,room}=workflow
-  const row=sid&&binding&&db.get('SELECT mode,autoPlan,revision FROM group_dispatch_options WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
+  const row=sid&&binding&&db.get(`SELECT o.mode,o.autoPlan,o.revision,x.stepwise,m.mode AS progress
+    FROM group_dispatch_options o LEFT JOIN session_plan_options x USING(session,binding,team,revision)
+    LEFT JOIN group_progress_mode m USING(session,binding,team)
+    WHERE o.session=? AND o.binding=? AND o.team=?`,sid,binding,snap.id)
   const r=sid&&binding&&room.workspace.route(sid)
   const key=r?.workspaceId&&r.workspace&&r.team===snap.id&&r.bindingId===binding?homeKey(r):null
-  const ws=key&&db.get('SELECT preset,revision FROM workspace_dispatch_options WHERE home=? AND team=?',key,snap.id)
+  const ws=key&&db.get(`SELECT preset,revision,mode,stepwise FROM workspace_dispatch_options
+    LEFT JOIN workspace_plan_options USING(home,team,revision) WHERE home=? AND team=?`,key,snap.id)
   const workspace=ws?.preset||'inherit'
   const local=!!row&&row.mode!=='inherit'
-  const team={mode:snap.dispatchMode||'direct',autoPlan:snap.autoPlan!==false}
-  const chosen=local?{mode:row.mode,autoPlan:!!row.autoPlan}:workspace==='inherit'?team:presets[workspace]
-  need(chosen,'工作区委派设置无效，请检查配置')
+  need(workspace==='inherit'||Object.hasOwn(presets,workspace),'工作区委派设置无效，请检查配置')
+  const team={mode:snap.dispatchMode||'direct',autoPlan:snap.autoPlan!==false,stepwise:snap.stepwise===true}
+  const home=workspace==='inherit'?null:{...presets[workspace],mode:ws.mode??presets[workspace].mode,stepwise:!!ws.stepwise}
+  const session=local?{mode:row.mode,autoPlan:!!row.autoPlan,stepwise:row.progress?row.progress==='stepwise':!!row.stepwise}:null
+  const chosen=session||home||team
+  const planning={team,workspace:home,session,effective:chosen}
+  const progress=local&&row.progress?(row.progress==='qa'?'qa':'plan'):undefined
   const version=[snap.revision,row?.revision||0,ws?.revision||0].join('.')
-  return {team:name(team),workspace,session:local?name(chosen):'inherit',
-    policy:{local,...chosen,version,workspaceOverride:workspace!=='inherit'}}
+  return {team:name(team),workspace,session:local?name(chosen):'inherit',planning,
+    policy:{local,...chosen,version,workspaceOverride:!!home,...progress&&{progress}}}
 }
 
 // Only these fields can be edited at each layer. Never accept complete team
@@ -36,6 +55,7 @@ const editable={
   workspace:['lean'],
   session:['answer','sessionGrant']
 }
+const planningKeys=['autoPlan','confirmStart','stepwise']
 function validate(p){
   const {scope,preset,patch={}}=p
   need(['preview','save'].includes(p.op)&&Object.hasOwn(editable,scope)&&typeof scope==='string'&&
@@ -43,7 +63,7 @@ function validate(p){
   need(preset===undefined?Object.keys(patch).length:
     typeof preset==='string'&&(preset==='inherit'&&scope!=='team'||Object.hasOwn(presets,preset)),'请选择有效的预设或修改项')
   for(const [key,value] of Object.entries(patch)){
-    need(editable[scope].includes(key),'当前范围不支持此设置')
+    need(editable[scope].includes(key)||planningKeys.includes(key)&&preset===undefined,'当前范围不支持此设置')
     if(key==='answer')need(['fast','auto','deep'].includes(value),'请选择有效的回答模式')
     else if(key==='retries')need(Number.isInteger(value)&&value>=0&&value<=3,'重试次数应为 0 至 3 的整数')
     else if(['timeout','idleTimeout','totalTimeout'].includes(key))
@@ -63,11 +83,11 @@ function summarize(value,scope){
   if(scope==='team'&&source!=='team')warnings.push('本会话优先使用会话或工作区委派预设，团队默认值不会覆盖它。')
   if(!delegated)warnings.push(value.canGrant?'负责人未获委派权限。可在团队默认设置中授权。':'负责人处于仅对话模式。请先在智能体设置中调整工具权限。')
   if(approval)warnings.push(value.sessionGrant?'本会话的普通委派已默认允许，最终交付仍须审批。':'团队审批已开启。即使选择自动推进，分工与交付仍要经过审批。')
-  return {...value,source,effective:value[source],warnings}
+  return {...value,source,effective:value[source],planning:{...value.planning,effective:value.planning[source]},warnings}
 }
 
 function describe(room,r,snap){
-  const {team,workspace,session,policy}=resolveDispatch(room.group.workflow,r.session,r.bindingId,snap)
+  const {team,workspace,session,planning,policy}=resolveDispatch(room.group.workflow,r.session,r.bindingId,snap)
   const leader=snap.agents.find(a=>a.id===snap.leader)
   const answer=room.group.answer.view(r,leader)
   const model=mainModel(room,r.session,leader)
@@ -76,7 +96,7 @@ function describe(room,r,snap){
   const version=fingerprint([r.session,r.bindingId,homeKey(r),r.team,policy.version,lean,answer,
     model.provider,model.model,model.reasoningEffort,snap.agents.map(a=>[a.id,a.revision]),snap.sessionGrantRevision])
   const {timeout,totalTimeout,idleTimeout,retries}=snap
-  return summarize({team,workspace,session,version,approval:!!snap.approval,delegated,lean,
+  return summarize({team,workspace,session,planning,progress:policy.progress,version,approval:!!snap.approval,delegated,lean,
     leaderGrant:!!leader?.teamGrant,leaderName:leader?.name,canGrant:!!leader?.enabled&&leader.policy!=='none',
     sessionGrant:!!leader?.sessionGrant,
     profileDelegates:!!leader?.enabled&&!veto({...leader,teamGrant:false,sessionGrant:false},'team_dispatch',{}),
@@ -84,11 +104,22 @@ function describe(room,r,snap){
 }
 
 function propose(before,{scope,preset},patch){
+  const planning={...before.planning}
+  const {confirmStart,stepwise,autoPlan,...other}=patch
+  if(preset==='inherit')planning[scope]=null
+  else if(preset||planningKeys.some(k=>Object.hasOwn(patch,k))){
+    const base=planning[scope]||(scope==='session'&&planning.workspace)||planning.team
+    planning[scope]=preset?{...presets[preset],stepwise:base.stepwise}:{
+      mode:confirmStart===undefined?base.mode:confirmStart?'confirm':'direct',
+      autoPlan:autoPlan??base.autoPlan,stepwise:stepwise??base.stepwise}
+  }
+  const changed=!samePlan(planning[scope],before.planning[scope])
   const grant=patch.leaderGrant??before.leaderGrant
-  const teamChange=scope==='team'&&(preset&&preset!==before.team||Object.keys(patch).some(k=>patch[k]!==before[k]))
+  const teamChange=scope==='team'&&(changed||Object.keys(other).some(k=>other[k]!==before[k]))
   const sessionGrant=!teamChange&&(patch.sessionGrant??before.sessionGrant)
   need(!(grant||sessionGrant)||before.canGrant,'请先在负责人档案中退出仅对话模式。')
-  const proposal=summarize({...before,...patch,sessionGrant,delegated:before.profileDelegates||grant||sessionGrant,...preset&&{[scope]:preset}},scope)
+  const proposal=summarize({...before,...other,sessionGrant,delegated:before.profileDelegates||grant||sessionGrant,planning,
+    ...changed&&{[scope]:planning[scope]?name(planning[scope]):'inherit'},...scope==='session'&&changed&&{progress:undefined}},scope)
   const risks=[]
   if(!before.sessionGrant&&sessionGrant)risks.push('仅本会话默认允许「'+before.leaderName+'」向固定成员派单。保留交付审批、单独确认和 DSH 工具权限，不重放已拒绝的操作。')
   if(teamChange&&before.sessionGrant)proposal.warnings.push('更改团队配置后，本会话的默认委派授权将失效。')
@@ -101,7 +132,10 @@ function propose(before,{scope,preset},patch){
 
 function teamPatch(before,next){
   const patch={}
-  if(before.team!==next.team)Object.assign(patch,{dispatchMode:presets[next.team].mode,autoPlan:presets[next.team].autoPlan})
+  if(!samePlan(before.planning.team,next.planning.team)){
+    const {mode,autoPlan,stepwise}=next.planning.team
+    Object.assign(patch,{dispatchMode:mode,autoPlan,stepwise})
+  }
   for(const key of ['approval','timeout','idleTimeout','totalTimeout','retries'])if(before[key]!==next[key])patch[key]=next[key]
   return patch
 }
@@ -146,13 +180,18 @@ export async function teamSettings(room,p,afterSave){
   const catalog=patch.answer?await room.runtime.catalog():[]
   return db.tx(()=>{
     const {r,snap,before,next}=preview()
-    if(before.session!==next.session){
+    if(!samePlan(before.planning.session,next.planning.session)){
       const wf=group.workflow
-      wf.setPolicy(sid,binding,snap,{...presets[next.session]||{mode:'inherit'},version:wf.policy(sid,binding,snap).version})
+      wf.setPolicy(sid,binding,snap,{...next.planning.session||{mode:'inherit'},version:wf.policy(sid,binding,snap).version})
     }
-    if(before.workspace!==next.workspace){
+    if(!samePlan(before.planning.workspace,next.planning.workspace)){
       db.sql('INSERT INTO workspace_dispatch_options VALUES(?,?,?,1) ON CONFLICT(home,team) DO UPDATE SET '+
         'preset=excluded.preset,revision=revision+1',homeKey(r),team,next.workspace)
+      const options=next.planning.workspace
+      if(options)db.sql(`INSERT OR REPLACE INTO workspace_plan_options
+        SELECT home,team,revision,?,? FROM workspace_dispatch_options WHERE home=? AND team=?`,
+        options.mode,Number(options.stepwise),homeKey(r),team)
+      else db.sql('DELETE FROM workspace_plan_options WHERE home=? AND team=?',homeKey(r),team)
       audit(db,'','用户','修改工作区委派设置',homeKey(r)+' '+team+' '+next.workspace)
     }
     if(before.lean!==next.lean)

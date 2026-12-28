@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-import {roundExcerpt37} from '../frontend/chat/round-index.mjs'
+import {roundExcerpt37,teamRounds37} from '../frontend/chat/round-index.mjs'
 
 const code=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 function part(start,end){
@@ -28,7 +28,7 @@ function fixture(){
     part('function workflowRelations(','function WorkflowPanel(')+
     part('function ProjectReferences(','function QaDeliveries(')+
     part('function sectionHeading(','function WorkspacePane(')+';({WorkerLog,GroupFeed,CallTree})',{
-      ...helpers,useState:initial=>[typeof initial==='function'?initial():initial,noop],
+      ...helpers,teamRounds37,useState:initial=>[typeof initial==='function'?initial():initial,noop],
       useRef:()=>({}),useEffect:noop,onLayout:noop,currentRun:s=>s==='running',statusName:String,elapsed:String,memberTokens:String,
       portraits:{},SelfAvatar:noop,GroupMenu:noop,DeliveryFiles:noop,TeamRound37:noop,dutyOf:noop,useDisplay43:noop,collapsed43:noop,
       runBars:noop,MarkdownText:null,scope43:()=>true,locate43:(sid,data,key)=>route.push([sid,key]),

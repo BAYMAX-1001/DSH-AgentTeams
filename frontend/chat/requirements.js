@@ -88,15 +88,19 @@ function advanceHint(w,brief=false){
   if(brief&&next.length>1)return '有 '+next.length+' 个可选步骤，请查看步骤并选择下一项。'
   return '在主会话说「'+commands.join('」或「')+'」。'
 }
-const followHint='补充会自动归入本步骤的下一轮。询问进度不影响验收。临时另问可用「新问题：」开头。'
+const followHint='补充要求时请指明任务。询问进度不会重新执行。'
 // Only the last real answer to this exact question owns the action. Never
 // choose the nearest question when a late receipt arrives on another turn.
 function questionAction(sid,data,item,origin){
   if(!origin||origin.deleted||origin.edited||origin.followup||item.deleted||item.edited||
     item.originKey!==origin.key||item.replyTo||teamRounds37(data).tails.get(item.key)?.tail!==item.key)return null
-  const w=data.workflows?.find(followingStep),f=w?.focus
-  if(!f||!data.canPost||!data.bindingId||data.sessionId!==sid)return null
   const source=origin.key
+  const matches=data.workflows?.filter(w=>followingStep(w)&&(
+    w.focus.feedback?.source===source||
+    w.focus.changes?.some(c=>c.from===w.focus.phase&&c.sourceKey===source)||
+    w.turns?.some(q=>q.phase===w.focus.phase&&q.source===source&&q.proposal)))
+  if(matches?.length!==1||!data.canPost||!data.bindingId||data.sessionId!==sid)return null
+  const [w]=matches,f=w.focus
   const included=f.changes?.find(c=>c.from===f.phase&&c.sourceKey===source)
   const feedback=f.feedback?.source===source?f.feedback:null
   const active=!w.held&&!w.draft?.length
@@ -174,9 +178,17 @@ function IncludeStepQuestion({sid,data,w,source,decision=false,chat=false,offer=
     h('strong',null,'当前计划保持原范围'),span('','纳入后需重新验收「'+stage+'」。'),
     btn('纳入本步',include,'at9-link',busy),error&&span('at9-error',error))
 }
-function stepReminder(sid,data){
-  const w=data.workflows?.find(followingStep)
-  if(!w)return null
+function stepReminder(sid,data,only){
+  const plans=data.workflows?.filter(w=>followingStep(w)&&(!only||w.anchor===only))||[]
+  if(!plans.length)return null
+  if(plans.length===1)return singleReminder144(sid,data,plans[0])
+  return h('details',{className:'at144-tracking'},
+    h('summary',null,'正在跟进的计划 · '+plans.length),
+    ...plans.map(w=>h('button',{type:'button',className:'at9-link at9-row',key:w.id,
+      onClick:()=>requestAction143(sid,data,{workflow:w.id})},
+      span('at9-fill at9-ell',roundExcerpt37(w.goal)),span('at9-ell',w.focus.stage),span('at9-role',w.snapshot?.label))))
+}
+function singleReminder144(sid,data,w){
   const f=w.focus,states=w.tasks.filter(t=>phaseOf(t)===f.phase).map(t=>workflowState(t))
   const state=['error','hold','running','wait'].map(key=>states.find(s=>s[0]===key)).find(Boolean)
   const choice=stepDecision(w)

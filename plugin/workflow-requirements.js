@@ -26,13 +26,13 @@ export class WorkflowRequirements{
   candidates(session,manual,notice){
     const sid=session.id,r=this.flow.room.workspace.route(sid)
     if(r?.kind!=='team'||!r.active||r.pending||r.denied||r.archived)return []
-    const candidates=manual&&(!notice||notice.anchor===manual.w.anchor)?[manual]:[]
+    const candidates=manual.filter(({w})=>!notice||notice.anchor===w.anchor)
     const plans=this.db.all("SELECT w.id FROM group_workflows w LEFT JOIN group_workflow_focus f ON w.id=f.workflow "+
       "WHERE w.session=? AND w.binding=? AND w.team=? AND w.state='active' AND f.workflow IS NULL",sid,r.bindingId,r.team)
     // The last worker may finish just before an amendment arrives. A
     // closed plan is eligible only via the immediately preceding user turn
     // on this binding, never by recency, matching keywords or plan title.
-    if(!plans.length&&!manual&&!notice){
+    if(!plans.length&&!manual.length&&!notice){
       const previous=session.snapshotEvents().filter(e=>e.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id).at(-2)
       const key=previous&&'u:'+previous.data.id
       if(key&&this.flow.replay.unchanged(sid,key)){
@@ -146,7 +146,7 @@ export class WorkflowRequirements{
       need(this.targets(row,w,group).some(item=>item.itemId===p.itemId),stale)
       const focus=this.flow.focus.get(w)||automatic(id)
       need(focus.phase===id&&(focus.automatic||focus.following)&&!w.draft.length,stale)
-      const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+      const [plan]=this.flow.list(w.session,w.team,new Set([w.id]))
       const prior=this.flow.focus.stage.entries(w,group).find(c=>c.sourceKey===source&&c.phase===id)
       const selection=JSON.parse(row.selection)
       const {text}=stepSource(msg)
@@ -171,7 +171,9 @@ export class WorkflowRequirements{
   route(candidates,text,media,events,msg,position){
     const parsed=candidates.map(({w,focus})=>({w,focus,intent:this.flow.focus.intent(text,w,focus,media,events)}))
     const manual=parsed.find(c=>!c.focus.automatic)
-    if(manual&&this.flow.focus.refersToStep(text)&&!manual.intent.choices?.length)return manual
+    // "This step" can refer to any of several parallel plans. Never use
+    // manual acceptance or display order as a tie-breaker for ownership.
+    if(parsed.length===1&&manual&&this.flow.focus.refersToStep(text)&&!manual.intent.choices?.length)return manual
     let matched=parsed.filter(c=>c.intent.kind==='change'||c.intent.decision)
     if(!matched.length)return parsed.length===1?manual:undefined
     const parallel=new Set(parsed.map(c=>c.w.id)).size>1

@@ -11,7 +11,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve))
 // persistent store, live user sessions, module loader or model is contacted.
 function fixture(t,localStorage,unavailable){
   const sid='team-root',remote=[],calls=[],slots=new Map(),disposers=[],opens=[],memberTabs=[],navigation=[]
-  const sessionContext={},input={phase:'plain',draft:'',occurrences:[],draftRev:2}
+  const sessionContext={sessionId:sid},input={phase:'plain',draft:'',occurrences:[],draftRev:2}
   const members=[
     {id:'lead',name:'小鲸',isLeader:true,enabled:true,model:'local'},
     {id:'writer',name:'小鱼',duty:'文案',enabled:true,model:'local'},
@@ -77,6 +77,7 @@ function fixture(t,localStorage,unavailable){
     {createPortal:(child,target)=>React.createElement('portal',{target},child)}:
     {MarkdownText:'native-markdown',MarkdownDelegateProvider:'native-delegate'})
   const ctx={
+    commandUi:{register(entry){this[entry.name]=entry;return ()=>delete this[entry.name]}},
     locale:{register:()=>()=>{},bind:()=>()=>''},
     layout:{selectPanel(){}},uiWorkspace:{openSession:id=>opens.push(id)},
     inject:(needs,install)=>{
@@ -239,7 +240,7 @@ test('native @ task selection keeps the draft editable, pins A despite B, and fa
 
 test('workflow panel edits one draft including dependencies, then confirms only the displayed version',async t=>{
   const f=workspaceFixture(t)
-  Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[],workflowTemplates:[]})
+  Object.assign(f.feed,{group:[{key:'u:1',mine:true,text:'复核页面'}],groupDelegate:true,workflows:[],workflowTemplates:[]})
   f.replies.groupWorkflow=p=>{
     if(p.op==='draft')f.feed.workflows=[{id:'same',anchor:'w:same',version:3,state:'draft',goal:p.goal,draft:p.tasks,tasks:[]}]
     return {id:'same'}
@@ -250,17 +251,21 @@ test('workflow panel edits one draft including dependencies, then confirms only 
     assert.ok(el&&!el.props.disabled,label+' missing in '+view.scope.text)
     await el.props.onClick();await flush();view.render()
   }
-  await click('新建计划')
+  const command=f.ctx.commandUi['team-plan']
+  assert.ok(command.available(f.sessionContext))
+  command.ui.run(f.sessionContext);view.render()
   assert.equal(view.scope.nodes.some(n=>n.type==='textarea'),false)
   view=childView(f,await mainAction143(f),'WorkflowPanel')
-  await click('手动编排')
   fill(view,'本次总目标','复核页面')
   fill(view,'T1 要求','检查样式')
+  await press(view,'at144-options')
   fill(view,'T1 任务类型','review')
   fill(view,'验收条件，每行一项','按钮可见\n可点按')
   await click('＋ 添加步骤')
   fill(view,'T2 要求','汇总')
   fill(view,'T2 执行成员','writer')
+  view.scope.nodes.filter(el=>el.props.className?.includes('at144-options'))[1].props.onClick()
+  view.render()
   view.scope.nodes.find(n=>n.type==='label'&&n.label.includes('T1 · 检查样式')).children[0].props.onChange({target:{checked:true}})
   view.render()
   await click('保存草案')
@@ -284,13 +289,12 @@ test('workflow panel edits one draft including dependencies, then confirms only 
 
 test('step editor binds duties to members and enables saving only after two people are selected',async t=>{
   const f=workspaceFixture(t)
-  Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[],workflowTemplates:[]})
+  Object.assign(f.feed,{group:[{key:'u:1',mine:true,text:'联合验收'}],groupDelegate:true,workflows:[],workflowTemplates:[]})
   f.replies.groupWorkflow=()=>({id:'edited'})
   let view=await dockActions143(f)
   const button=name=>view.scope.nodes.find(n=>n.type==='button'&&n.label===name)
-  button('新建计划').props.onClick();view.render()
+  f.ctx.commandUi['team-plan'].ui.run(f.sessionContext);view.render()
   view=childView(f,await mainAction143(f),'WorkflowPanel')
-  button('手动编排').props.onClick();view.render()
   fill(view,'本次总目标','联合验收')
   fill(view,'T1 执行成员','$group')
   fill(view,'T1 共同要求','核对结果')
@@ -408,8 +412,7 @@ function planFixture42(t){
     affected:(includeSource?['C','D','E']:['D','E']).map(id=>describe(id)),
     preserved:['X','A','Y','B',...includeSource?[]:['C']],approval:true,token:includeSource?'include':'keep'})
   const mount=async(options={})=>{
-    const tree=taskProgress(f,await f.side())
-    if(!tree.find('at19-root')){await press(tree,'at19-history');await press(tree,'at19-root')}
+    const tree=childView(f,await f.side({workflow:w.id}),'CallTree')
     const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
     assert.ok(panel,'workflow should be inside the chain')
     assert.equal(panel.props.graphOnly,true)
@@ -560,7 +563,7 @@ test('only the current step review can be accepted, and the main conversation sh
     f.w.focus={...f.w.focus,accepted:true,revision:4}
     return f.w
   }
-  await accept().props.onClick()
+  await byAttr('data-step-only').props.onClick()
   await flush();panel.render();rows.render()
   assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow'),[{action:'groupWorkflow',session:f.sid,team:'a',
     bindingId:'bind1',op:'acceptStep',id:'plan',version:4,phase:'C',revision:3,stamp:'latest',confirmed:true}])
@@ -2562,7 +2565,12 @@ test('overview only includes running plans, progress keeps actionable work and i
   assert.match(home.scope.text,/正在运行的计划1.*计划-执行/)
   assert.doesNotMatch(home.scope.text,/历史任务|计划-(审批|暂停|待验收|结束|失败|停止|撤销)/)
   assert.equal(home.scope.nodes.some(n=>n.type?.name==='SessionProgress97'),false)
+  await press(home,'at26-fold')
+  pane.render()
+  assert.equal(childView(f,pane,'CallTree').find('at19-chains').props.hidden,true)
   const tree=taskProgress(f,pane)
+  assert.equal(tree.find('at26-sectionHead'),undefined)
+  assert.equal(tree.find('at19-chains').props.hidden,false)
   assert.equal(tree.find('at19-active').label,'正在执行的任务4')
   assert.equal(tree.find('at19-history').label,'历史任务4')
   assert.equal(tree.find('at19-history').props['aria-expanded'],false)
@@ -2575,9 +2583,39 @@ test('overview only includes running plans, progress keeps actionable work and i
   assert.ok(tree.find('at19-history-list'))
   await press(tree,'at19-history')
   assert.equal(tree.find('at19-history-list'),undefined)
+  pane.scope.nodes.find(n=>n.props['data-action']==='home').props.onClick()
+  pane.render()
+  assert.equal(childView(f,pane,'CallTree').find('at26-fold').props['aria-expanded'],false)
 })
 
-test('large histories stay unmounted on mode changes, paginate and restore mode on rejection',async t=>{
+test('a blank team with a policy and unsent text keeps the composer free of plan controls',async t=>{
+  const f=workspaceFixture(t)
+  f.input.draft='还没有发送'
+  Object.assign(f.feed,{group:[],workflows:[],groupDelegate:true,dispatchPolicy:{mode:'direct',autoPlan:true,version:'1.0.0'}})
+  const actions=await dockActions143(f)
+  assert.equal(actions.scope.tree,null)
+  const command=f.ctx.commandUi['team-plan']
+  assert.ok(!command.available(f.sessionContext))
+  assert.ok(!command.available({sessionId:'other'}))
+  command.ui.run(f.sessionContext);actions.render()
+  assert.equal(actions.scope.tree,null)
+  assert.equal(f.input.draft,'还没有发送')
+  assert.equal(f.calls.filter(p=>p.action==='groupWorkflow').length,0)
+})
+
+test('a real pending approval survives an empty transcript and deferral does not reveal plan controls',async t=>{
+  const f=workspaceFixture(t)
+  Object.assign(f.feed,{group:[],workflows:[],groupDelegate:true,dispatchPolicy:{mode:'direct',autoPlan:true,version:'1.0.0'},
+    dispatchAlerts:[{tool:'group_plan',ts:Date.now(),reason:'缺少授权'}]})
+  const actions=await dockActions143(f)
+  await press(childView(f,actions,'DispatchDialog'),'at143-later')
+  actions.render()
+  assert.ok(actions.find('at143-reopen'))
+  assert.ok(!actions.scope.nodes.some(n=>['SessionProgress97','PlanMenu143'].includes(n.type?.name)))
+  assert.doesNotMatch(actions.scope.text,/新建计划/)
+})
+
+test('large histories stay unmounted and paginate without changing task or session policies',async t=>{
   const f=workspaceFixture(t),group=[]
   for(let i=1;i<=2000;i++)group.push({key:'u:'+i,mine:true,text:'历史问题 '+i,time:2*i},
     {key:'a:'+i,agent:'lead',replyTo:'u:'+i,text:'历史回答 '+i,time:2*i+1})
@@ -2587,20 +2625,10 @@ test('large histories stay unmounted on mode changes, paginate and restore mode 
   const tree=taskProgress(f,await f.side())
   const actions=await dockActions143(f)
   assert.ok(!tree.scope.nodes.some(n=>['SessionProgress97','DispatchOptions'].includes(n.type?.name)))
-  const switchMode=async key=>{
-    actions.render()
-    const picker=childView(f,actions,'SessionProgress97')
-    const click=picker.scope.nodes.find(n=>n.props['data-progress-mode']===key)
-    await click.props.onClick()
-    picker.render();tree.render()
-    return picker
-  }
   const rows=()=>tree.scope.nodes.filter(n=>n.props.className==='at19-root')
-  assert.equal(tree.find('at19-history').label,'历史任务100')
   assert.equal(rows().length,0)
+  assert.equal(actions.scope.tree,null)
   const before=f.calls.filter(c=>c.action==='sessionInfo').length
-  f.replies.groupWorkflow=p=>({version:'v2',progress:p.progress})
-  await switchMode('qa')
   assert.equal(tree.find('at19-history').label,'历史任务2100')
   assert.equal(rows().length,0)
   assert.equal(f.calls.filter(c=>c.action==='sessionInfo').length,before)
@@ -2615,15 +2643,8 @@ test('large histories stay unmounted on mode changes, paginate and restore mode 
   assert.match(tree.scope.text,/历史回答 1980/)
   await press(tree,'at19-history')
   assert.equal(rows().length,0)
-  f.replies.groupWorkflow=()=>{throw Error('委派设置已有变化')}
-  const rejected=await switchMode('plan')
-  assert.ok(rejected.scope.text.includes('委派设置已有变化'))
+  assert.equal(f.calls.filter(p=>p.action==='groupWorkflow').length,0)
   assert.equal(tree.find('at19-history').label,'历史任务2100')
-  assert.equal(f.calls.filter(p=>p.op==='progressMode').at(-1).version,'v2')
-  f.replies.groupWorkflow=()=>({progress:'plan',version:'v3'})
-  await switchMode('plan')
-  assert.equal(tree.find('at19-history').label,'历史任务100')
-  assert.equal(rows().length,0)
 })
 
 test('a deep link to an older run opens its history page without mixing in newer rounds',async t=>{
@@ -2659,7 +2680,7 @@ test('143.3 generated plans own the only confirmation for their source and keep 
   assert.ok(!f.calls.some(c=>c.action==='groupWorkflow'))
 })
 
-test('143 simultaneous approvals remain selectable, defer together, ignore archived plans and reject a stale slot',async t=>{
+test('143 simultaneous approvals remain selectable, defer independently, ignore archived plans and reject a stale slot',async t=>{
   const f=workspaceFixture(t)
   const projects=Array.from({length:128},(_,i)=>({
     run:'r'+i,thread:'t'+i,name:'成员'+i,member:'writer',status:'approval',anchor:'u:'+i,
@@ -2689,6 +2710,8 @@ test('143 simultaneous approvals remain selectable, defer together, ignore archi
   assert.ok(!f.calls.some(c=>c.action==='approve'))
   prompts.render()
   await press(get(),'at143-later');prompts.render()
+  assert.equal(get().scope.nodes.find(n=>n.type?.name==='ActionBody143').props.item.project.run,'r1')
+  for(let i=1;i<128;i++){await press(get(),'at143-later');prompts.render()}
   assert.match(prompts.find('at143-reopen').label,/128/)
   assert.ok(!prompts.scope.nodes.some(n=>n.type?.name==='DispatchDialog'))
   await press(prompts,'at143-reopen');prompts.render()

@@ -113,7 +113,7 @@ test('general read-only fallback uses the idle member, never grants edits, and h
   assert.equal(f.calls.length,3)
 })
 
-test('manual assignments, plans, focus, approvals, unclear orders and later instructions take priority',async t=>{
+test('an unrelated focus allows independent work while explicit plans, approval and later orders retain priority',async t=>{
   for(const op of ['sent','plan','focus','approval','unclear','question','later','stopped','cancel']){
     const f=fixture(t),g=f.room.group
     if(op==='focus')g.workflow.focus.active=()=>true
@@ -130,7 +130,7 @@ test('manual assignments, plans, focus, approvals, unclear orders and later inst
       if(op==='cancel')await g.intents.act({...scope(f),source:'u:A',op:'cancel',confirmed:true})
     }
     await f.end('收到',op==='stopped'?{kind:'aborted',reason:{kind:'user'}}:undefined)
-    assert.equal(f.calls.length,op==='sent'?1:0,op)
+    assert.equal(f.calls.length,op==='sent'||op==='focus'?1:0,op)
     if(op==='plan')assert.equal((await tasks(f)).state,'waiting')
     if(op==='sent')assert.equal((await tasks(f)).items[0].owner,'乙')
   }
@@ -160,7 +160,7 @@ test('multiple repeated addenda are reconciled with the same member and one live
   assert.deepEqual((await tasks(f)).items.map(i=>i.state),['done','done'])
 })
 
-test('a hold, revocation, focus switch or changed user input while waiting for models cannot start the second step',async t=>{
+test('holds, revocation and changing the input block the second step; an unrelated plan does not',async t=>{
   for(const op of ['hold','cancel','focus','withdraw','approval']){
     const f=fixture(t),a=await submit(f,check)
     await add(f)
@@ -178,8 +178,16 @@ test('a hold, revocation, focus switch or changed user input while waiting for m
       workflow.setPolicy('main',bindingId,snap,{...workflow.policy('main',bindingId,snap),mode:'confirm'})
     }
     catalog.resolve(f.models)
-    assert.deepEqual((await decision).receipts,[],op)
-    assert.equal(f.calls.length,1,op)
+    const {receipts}=await decision
+    if(op==='focus'){
+      assert.equal(receipts.length,1)
+      assert.equal(receipts[0].anchor,'u:A')
+      await f.pending(2)
+      assert.equal(f.calls.length,2)
+    }else{
+      assert.deepEqual(receipts,[],op)
+      assert.equal(f.calls.length,1,op)
+    }
   }
 })
 

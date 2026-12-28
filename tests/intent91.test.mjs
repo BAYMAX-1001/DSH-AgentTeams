@@ -147,7 +147,7 @@ test('explicit order uses verified evidence, with AI details excluded from the w
   assert.equal((await view(f)).state,'done')
 })
 
-test('a colloquial follow-up attaches to one investigation and cannot bypass focus or a changed dispatch policy',async t=>{
+test('a colloquial follow-up stays with its investigation across a separate review and respects changed dispatch policy',async t=>{
   for(const mode of ['direct','focus','confirm','cancel']){
     const f=fixture(t)
     f.user('A','排查订单导出缺失')
@@ -159,14 +159,20 @@ test('a colloquial follow-up attaches to one investigation and cannot bypass foc
     assert.equal(current(f,'u:B').anchor,'u:A')
     assert.equal(current(f,'u:B').state,'pending')
     const {workflow}=f.room.group
-    if(mode==='focus')workflow.focus.active=()=>true
+    if(mode==='focus'){
+      const act=(op,p)=>workflow.act({...who(f),op,confirmed:true,...p})
+      const draft=await act('draft',{goal:'核查发票',tasks:[{id:'invoice',task:'核查发票',member:f.b}]})
+      await act('confirm',{...draft,stepwise:true})
+      await f.pending(2)
+    }
     if(mode==='confirm'){
       const snap=f.db.snapshot(f.team),{bindingId}=who(f)
       workflow.setPolicy('main',bindingId,snap,{...workflow.policy('main',bindingId,snap),mode})
     }
     if(mode==='cancel')await cancel(f,{source:'u:B'})
     await f.deliver(r,'导出 100 条即终止，遗漏了第 101 条。')
-    assert.equal(!!parse(f.notices.at(-1)).repair?.eligible,mode==='direct')
-    assert.equal((await accept(f,r)).receipts.length,mode==='direct'?1:0)
+    const eligible=mode==='direct'||mode==='focus'
+    assert.equal(!!parse(f.notices.at(-1)).repair?.eligible,eligible)
+    assert.equal((await accept(f,r)).receipts.length,eligible?1:0)
   }
 })

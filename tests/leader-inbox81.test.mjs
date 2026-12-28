@@ -178,3 +178,40 @@ test('a question-level hold takes priority, while archive and restore only updat
   await hidden.click('恢复')
   assert.deepEqual(hidden.calls,[['archiveInbox','restore','u:a','v',6],['refresh','s']])
 })
+
+test('snapshot and assignment approvals share one action scoped to the current slot',()=>{
+  const data=room(),project={...job('check','approval'),workflow:'p',waiting:{slot:'latest'}}
+  const todo={kind:'approval',reason:'等待你的审批',run:project.run,slot:'latest'}
+  data.projects=[project]
+  data.workflows=[{id:'p',anchor:project.anchor,tasks:[project],snapshot:{state:'pending',todos:[todo],done:0,total:1}}]
+  const view=render(data,[{id:'prior',project:{...project,waiting:{slot:'prior'}}},{id:'current',project}])
+  assert.equal(view.nodes.filter(n=>n.children[0]==='在主会话处理').length,1)
+  view.click('在主会话处理')
+  assert.deepEqual(view.calls,[['s','main',{id:'current'}]])
+  data.workflows=[{...data.workflows[0],snapshot:{state:'paused',todos:[],reason:'已暂停'}}]
+  assert.doesNotMatch(render(data).text,/在主会话处理|等待你的审批/)
+})
+
+test('one ambiguous change has one source-owned action even when it names two plans',()=>{
+  const data=room()
+  data.group.push({key:'u:choice',text:'调整范围'})
+  const choice={source:'u:choice',targets:[{id:'a'},{id:'b'}]}
+  data.requirementChoices=[choice]
+  data.workflows=choice.targets.map(({id})=>({id,anchor:'u:'+id,tasks:[],snapshot:{state:'pending',
+    reason:'确认变更归属',todos:[{choice:true,source:choice.source,reason:'确认变更归属'}]}}))
+  assert.deepEqual(inspect(data).pending.map(c=>c.anchor),['u:choice'])
+  const view=render(data,[{id:'other',choice:{source:'u:a'}},{id:'right',choice}])
+  assert.equal(view.nodes.filter(n=>n.children[0]==='在主会话处理').length,1)
+  view.click('在主会话处理')
+  assert.deepEqual(view.calls,[['s','main',{id:'right'}]])
+})
+
+test('the inbox mounts only one page of pending questions',()=>{
+  const data=room()
+  data.group=Array.from({length:25},(_,i)=>({key:'u:'+i,text:'审批 '+i}))
+  data.projects=data.group.map(({key},i)=>job(String(i),'approval',key))
+  assert.equal(inspect(data).pending.length,25)
+  const view=render(data)
+  assert.equal(view.nodes.filter(n=>n.type==='section').length,20)
+  assert.match(view.text,/1 \/ 2/)
+})

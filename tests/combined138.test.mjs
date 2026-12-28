@@ -5,6 +5,7 @@ import {runInNewContext} from 'node:vm'
 import {fixture} from './dispatch-fixture.mjs'
 import {observeTeamInput} from '../plugin/group-input.js'
 import {sampleUi115,timings115} from '../frontend/manager/timings.mjs'
+import {teamRounds37} from '../frontend/chat/round-index.mjs'
 
 const read=file=>readFileSync(new URL('../frontend/chat/'+file+'.js',import.meta.url),'utf8')
 const report=runInNewContext(read('stage-results')+'\nclauseReport138')
@@ -138,17 +139,21 @@ test('142 disambiguation posts only the selected stable ID and never attaches to
   assert.equal(posts[0].itemId,'R2')
   assert.doesNotMatch(JSON.stringify(posts),/敏感内容/)
 })
-test('142 a delayed intermediate poll cannot undo a newer server-confirmed mode or cross a binding',()=>{
-  const file=readFileSync(new URL('../frontend/workflow/call-tree.js',import.meta.url),'utf8')
-  const pick=runInNewContext(file.slice(file.indexOf('function progressPolicy142('),file.indexOf('function CallTree('))+'\nprogressPolicy142')
-  const data={sessionId:'sid',team:'t',bindingId:'b'}
-  const policy={version:'4.10.3',progress:'qa'}
-  const confirmed={...data,policy,before:new Set(['4.8.3'])}
-  const base={version:'4.9.3',progress:'plan'}
-  assert.equal(pick(confirmed,base,data),policy)
-  for(const version of ['4.10.3','4.11.3','5.9.3','4.9.4']){
-    const snapshot={version}
-    assert.equal(pick(confirmed,snapshot,data),snapshot)
-  }
-  for(const field of Object.keys(data))assert.equal(pick(confirmed,base,{...data,[field]:'other'}),base)
+test('the same timeline survives delayed policy polls without crossing a team, session or binding',()=>{
+  const file=['dispatch','call-tree'].map(name=>
+    readFileSync(new URL('../frontend/workflow/'+name+'.js',import.meta.url),'utf8')).join('\n')
+  const index=runInNewContext(file+'\nprogressIndex',{teamRounds37})
+  const scope={sessionId:'sid',team:'t',bindingId:'b'}
+  const data={...scope,members:[],projects:[],group:[
+    {key:'u:a',mine:true,time:1,text:'首问'},{key:'a:1',replyTo:'u:a',text:'答复'},
+    {key:'u:b',mine:true,time:3,text:'转换为计划'},{key:'u:c',mine:true,time:5,text:'独立问题'}
+  ],workflows:[{id:'old',anchor:'w:old',updated:2,snapshot:{state:'done',label:'已完成'}},
+    {id:'converted',anchor:'u:b',updated:4,snapshot:{state:'done',label:'已完成'}}]}
+  const timeline=index(data)
+  assert.deepEqual(Array.from(timeline.past,c=>c.key),['u:c','u:b','w:old','u:a'])
+  assert.equal(timeline.past[1].created,3)
+  assert.equal(timeline.past[3].answer.key,'a:1')
+  for(const progress of ['plan','qa',undefined])
+    assert.equal(index({...data,dispatchPolicy:{progress}}),timeline)
+  for(const field of Object.keys(scope))assert.notEqual(index({...data,[field]:'other'}),timeline)
 })

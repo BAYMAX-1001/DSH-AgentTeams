@@ -67,7 +67,7 @@ function GroupRows({sid,root,data}){
   return h(React.Fragment,null,
     controls&&createPortal(controls,header),
     view&&data.workflows?.length>0&&h(PlanSummary143,{sid,root},
-      stepReminder(sid,data),!only&&standaloneStages101(sid,data,index)),
+      stepReminder(sid,data,only),!only&&standaloneStages101(sid,data,index)),
     navigation&&h('div',{className:'at9 at43c-only at75-back',role:'status'},
       record&&!record.deleted&&(!preview.loading||index.rounds.size>400)?h(FlowRecord75,{sid,data,record,preview,key:record.key,actions:navigation}):
         h(React.Fragment,null,span('at9-ell',loading?'正在查找历史消息…'+

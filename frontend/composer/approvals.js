@@ -3,6 +3,14 @@
 function requestAction143(sid,data,request){
   change43(sid,data,{action143:request})
 }
+// The native command catalog is shared. Only a mounted, writable main
+// conversation can contribute a plan. Never hold a room snapshot here.
+const planHosts144=new Map()
+const hasQuestion144=data=>data.group?.some(row=>row.mine&&!row.deleted&&!row.automation&&/^u:/.test(row.key))
+function planRoom144(sid){
+  const data=streams.get(sid)?.view.data
+  if(data&&planHosts144.has(sid)&&planHosts144.get(sid).scope===scope43(sid,data)&&hasQuestion144(data))return data
+}
 function dispatchRequests(data){
   const items=[],index=teamRounds37(data),held=new Set()
   const add=(key,title,values)=>items.push({id:JSON.stringify(key),title,...values})
@@ -35,13 +43,15 @@ function dispatchRequests(data){
     add(['notice',n.source,n.version],'处理分工指令',{notice:n.source})
   for(const w of data.workflows||[]){
     const f=w.focus
-    if(w.archived||f?.notice==='已归档'||w.held==='本次工作已停止'||held.has(w.anchor)||archived(w.anchor))continue
+    if(w.archived||(!w.draft.length&&f?.notice==='已归档')||w.held==='本次工作已停止'||held.has(w.anchor)||archived(w.anchor))continue
     const check=w.tasks.find(t=>recoverableQuality(t)||failedExecution(t))
     const reason=inboxPlan81(w)?.reason
-    const title=w.draft.length?'确认计划':w.held?'计划已暂停':
+    const todo=w.snapshot?.todos?.find(t=>!t.choice&&!(t.kind==='approval'&&items.some(it=>it.approval&&it.project.run===t.run)))
+    if(w.snapshot&&!todo&&!w.policy?.unknown)continue
+    const title=w.policy?.unknown?'确认推进方式':w.draft.length?'确认计划':w.held?'计划已暂停':
       check?(failedExecution(check)?'处理失败步骤':'处理计划验收'):
-      reason||w.progress?.blocked&&w.progress.owner!=='member'&&'核对计划交付'
-    if(title)add(['plan',w.id,w.version,title,f?.phase,f?.revision,check?.run,check?.quality?.version],
+      todo?.reason||reason||w.progress?.blocked&&w.progress.owner!=='member'&&'核对计划交付'
+    if(title)add(['plan',w.id,w.version,todo?.id,title,f?.phase,f?.revision,check?.run,check?.quality?.version],
       title,{plan:w,task:w.goal})
   }
   for(const p of data.projects){
@@ -88,11 +98,22 @@ function dispatchRequests(data){
 function selectedAction143(data,action,items){
   if(!action)return
   if(action.id)return items.find(it=>it.id===action.id)
-  if(action.create)return {id:'create',title:'新建计划',create:true}
-  if(action.list)return {id:'plans',title:'计划设置与操作',list:true}
+  if(action.create){
+    if(!hasQuestion144(data))return
+    if(!action.anchor)return {id:'create',title:'制定计划',create:true}
+    const index=teamRounds37(data),origin=index.messages.get(action.anchor)
+    if(!origin?.mine||origin.deleted||origin.version!==action.version||
+      index.owners.get(origin.key)?.prompt!==origin)return
+    const plan=data.workflows?.find(w=>w.anchor===origin.key)
+    if(plan)return selectedAction143(data,{workflow:plan.id},items)
+    return {id:'create:'+origin.key,title:'转为计划',create:true,origin}
+  }
   if(action.workflow){
     const plan=data.workflows?.find(w=>w.id===action.workflow)
-    if(plan)return items.find(i=>i.plan===plan)||{id:'plan:'+plan.id,title:'处理计划',plan,task:plan.goal}
+    if(plan){
+      const item=items.find(i=>i.plan===plan)||{id:'plan:'+plan.id,title:'处理计划',plan,task:plan.goal}
+      return action.adjust?{...item,adjust:true}:item
+    }
   }
   if(action.run){
     const queued=items.find(a=>a.approval&&a.project.run===action.run)
@@ -106,17 +127,11 @@ function DispatchApprovals({sid,data,useAccess}){
   const [settings,configure]=useState(false)
   const context=useDisplay43(sid,data)
   const items=React.useMemo(()=>dispatchRequests(data),[data])
-  // Share the acknowledged version with the read-only progress graph.
-  // Rapid switches do not require a full room fetch for every click.
-  const confirmed=context?.progress143,base=data.dispatchPolicy
-  const policy=progressPolicy142(confirmed,base,data)
-  const applied=next=>change43(sid,data,{progress143:{sessionId:sid,bindingId:data.bindingId,team:data.team,
-    before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next}})
-  useEffect(()=>{
-    if(!confirmed||policy===base)return
-    const timer=setTimeout(()=>refresh(sid,true),1200)
-    return ()=>clearTimeout(timer)
-  },[confirmed,sid,base?.version,policy===base])
+  onLayout(()=>{
+    if(!context)return
+    planHosts144.set(sid,context)
+    return ()=>{if(planHosts144.get(sid)===context)planHosts144.delete(sid)}
+  },[sid,context])
   if(!context)return null
   const pick=action=>requestAction143(sid,data,action)
   const seen=context.deferredApprovals??=new Set()
@@ -126,47 +141,36 @@ function DispatchApprovals({sid,data,useAccess}){
     items.find(it=>!it.silent&&!seen.has(it.id))
   context.auto143=item?.id
   const later=()=>{
-    for(const it of items)seen.add(it.id)
+    if(item&&active.has(item.id))seen.add(item.id)
     pick(null)
   }
-  if(settings)return h(SettingsCenter90,{sid,data,initialScope:'team',close:()=>configure(false)})
+  const editor=settings&&h(SettingsCenter90,{sid,data,initialScope:item?.create?'session':'team',close:()=>configure(false)})
+  if(settings&&!item?.create)return editor
   if(!item){
-    const plan=data.workflows?.some(w=>!w.archived&&w.focus?.notice!=='已归档'&&(w.state==='active'||w.draft.length||w.focus?.following))
-    const create=data.groupDelegate&&policy?.progress!=='qa'
-    if(!policy&&!items.length&&!plan&&!create&&!data.sessionGrant)return null
+    if(!items.length&&!data.sessionGrant)return null
     return box('at9-links at143-controls',
-      policy&&h(SessionProgress97,{sid,data,policy,applied}),
       items.length>0&&btn('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
-      create&&!plan&&btn('新建计划',()=>pick({create:true}),'at9-link'),
-      (plan||policy&&policy.progress!=='qa')&&btn(plan?'计划操作':'计划设置',()=>pick({list:true}),'at9-link at143-list'),
       data.sessionGrant&&h(SessionGrant143,{sid,data}))
   }
-  const position=items.indexOf(item)
-  return h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,explicit:!!context.action143,
+  const position=items.findIndex(entry=>entry.id===item.id)
+  const dialog=h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,explicit:!!context.action143,
     next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
     count:items.length,index:position+1,configure:()=>configure(true)})
+  return item.create?h(React.Fragment,null,dialog,editor):dialog
 }
 
-function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done}){
+function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,configure}){
   const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
   const [error,report]=useState('')
   const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
   const original=async row=>{
     try{await viewRun(sid,row);later()}catch{report('当前无法打开成员会话，请刷新后再试。')}
   }
-  if(item.list){
-    const policy=progressPolicy142(display43(sid,data)?.progress143,data.dispatchPolicy,data)
-    return box('at26-fields',
-    policy&&policy.progress!=='qa'&&h(DispatchOptions,{sid,data,policy}),
-    data.groupDelegate&&btn('＋ 新建计划',()=>pick({create:true}),'at9-link'),
-    ...(data.workflows||[]).filter(w=>!w.archived&&w.focus?.notice!=='已归档')
-    .map(w=>h('button',{key:w.id,type:'button',className:'at9-action at9-ell',onClick:()=>pick({workflow:w.id})},
-      (w.held||w.draft.length&&'待确认'||w.state==='done'&&'已交付'||'计划')+' · '+w.goal)))
-  }
   if(item.create||plan)return box('at26-fields',
     error&&box('at9-error',error),
     h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,offer,done,chain:plan?{workflow:plan}:undefined,
-      sources:item.create?progressIndex(data,'plan').chains.flatMap(c=>c.sources||[]):[],
+      origin:item.origin,configure,adjust:item.adjust,sources:item.create?progressIndex(data).chains.flatMap(c=>
+        !item.origin||c.key===item.origin.key?c.sources||[]:[]):[],
       onSaved:workflow=>pick({workflow}),manage,openSource:original}))
   if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,offer,summaryKey:item.summaryKey,
     deliveryKey:item.deliveryKey,useAccess,onDone:later})
@@ -260,10 +264,18 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
   const done=()=>pick(null)
   const focus=item.plan?.focus
   const step=focus?.following&&!item.plan.draft.length&&!item.plan.held
-  const title=item.create||item.list?'计划操作':item.choice?'请选择归属':!item.plan?item.title:
+  const title=item.create?item.title:item.choice?'请选择归属':!item.plan?item.title:
     item.plan.draft.length?'确认分工':step&&focus.accepted?(focus.next?.length?'推进步骤':'完成计划'):
     step&&focus.ready?'验收交付':'处理步骤'
   const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
+  if(item.create){
+    const author=h('article',{className:'at9 at143-chat-review at144-author at26-fields notranslate',
+      lang:'zh-CN',translate:'no','aria-label':title},
+      box('at9-row at144-title',h('strong',{className:'at9-fill'},title),
+        btn('取消',done,'at9-link at144-close')),
+      h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer:node=>node,done,configure}))
+    return h(React.Fragment,null,h('span',{ref:card,hidden:true}),createPortal(author,seat))
+  }
   return h(React.Fragment,null,
     createPortal(h('article',{className:'at9 at143-chat-review at26-fields notranslate',lang:'zh-CN',translate:'no','aria-label':item.title},
       box('at9-row',h('strong',{className:'at9-fill'},item.title),item.label&&span('at9-subtle',item.label)),
@@ -290,7 +302,7 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
         onChange:e=>e.target.value&&pick({id:e.target.value})},
         !index&&h('option',{value:''},'选择待处理事项'),
         ...items.map((entry,i)=>h('option',{key:entry.id,value:entry.id},
-          [i+1,entry.plan?'计划处理':entry.title,entry.project?.name].filter(Boolean).join(' · ')))),
+          [i+1,entry.plan?entry.title+' · '+entry.plan.goal.slice(0,30):entry.title,entry.project?.name].filter(Boolean).join(' · ')))),
       h('div',{ref:node=>{if(node&&slot.parentNode!==node)node.appendChild(slot)}})),
     data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify)&&h(RecoveryFooter143,{sid,data,item,later,answerRef})))
 }

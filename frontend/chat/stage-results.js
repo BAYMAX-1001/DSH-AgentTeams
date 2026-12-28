@@ -34,11 +34,13 @@ function completedStages101(index,w){
     const next=focus?focus.next?.map(t=>t.name||t.id)||[]:[...groups.values()]
       .filter(other=>other!==list&&other.some(t=>list.some(parent=>t.after?.includes(parent.id))))
       .map(other=>title(other))
-    const archived=w.focus?.notice==='已归档'
+    const archived=w.focus?.notice==='已归档'&&!w.draft?.length
     const issue=w.progress?.blocked&&w.progress.issues?.some(x=>list.some(t=>t.run&&t.run===x.run))
     const status=archived?'已归档':issue?'交付待核对':focus?.accepted?'已验收':focus?.ready?'待验收':focus?'待核对':'已交付'
     const work=w.held&&w.holdMessage
-    const follow=archived?'':work||w.held||(issue&&w.progress.message)||(!focus&&w.state==='done'&&!w.draft?.length?'计划已完成':
+    const complete=w.snapshot?w.snapshot.state==='done':w.state==='done'&&!w.draft?.length
+    const attention=w.snapshot&&['draft','pending','stopped','paused'].includes(w.snapshot.state)&&!focus
+    const follow=archived?'':work||w.held||(issue&&w.progress.message)||(attention?w.snapshot.reason:!focus&&complete?'计划已完成':
       next.length?(focus&&!focus.accepted?'验收后可进入':'后续步骤')+' · '+next.join('、'):
       focus?.accepted&&w.state==='done'?'可归档':focus?.ready&&w.state==='done'?'验收后可归档':'')
     result.push({w,phase,title:title(list),items,status,follow,number,

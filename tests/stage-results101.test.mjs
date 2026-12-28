@@ -65,6 +65,16 @@ function fixture(manual=false){
   return {data,w,tasks,finish}
 }
 
+test('a delivered stage cannot close a plan with outstanding decisions in its snapshot',()=>{
+  const {data,w,finish,tasks}=fixture()
+  finish(tasks[2],3,'回归验证结束')
+  w.state='done'
+  w.snapshot={state:'pending',reason:'等待你确认本步变更',todos:[]}
+  const result=text(by(render(data).feed(),'at101-stage')[0])
+  assert.match(result,/等待你确认本步变更/)
+  assert.doesNotMatch(result,/计划已完成/)
+})
+
 test('a completed parallel phase is visible below its plan, with each original delivery and next step',()=>{
   const {data}=fixture(),before=structuredClone(data)
   const view=render(data)

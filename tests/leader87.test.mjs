@@ -140,8 +140,8 @@ test('independent QA follows a verified revised fix only, not a failed first rev
   await f.end('独立回归通过')
   assert.equal((await info(f)).followup.regressionRun,qa.run)
 })
-test('cancellation, policy change, focus, withdrawal and changed host permissions prevent continuation',async t=>{
-  for(const op of ['cancel','stop','mode','manual','delete','permission']){
+test('cancellation, policy change, withdrawal and changed host permissions prevent continuation',async t=>{
+  for(const op of ['cancel','stop','mode','delete','permission']){
     const f=fixture(t),r=await start(f)
     if(op==='cancel')await f.room.group.followups.act({...where(f),op:'cancel',source:'u:A',confirmed:true})
     if(op==='stop'){
@@ -149,7 +149,6 @@ test('cancellation, policy change, focus, withdrawal and changed host permission
       await f.end('已停止')
     }
     if(op==='mode')options(f,'confirm')
-    if(op==='manual')f.room.group.workflow.focus.active=()=>true
     if(op==='delete')f.db.sql('INSERT INTO group_marks VALUES(?,?,?,?)','main','u:A',1,JSON.stringify({deleted:true}))
     if(op==='permission')f.ctx.get=()=>({current:()=>'changed'})
     await f.deliver(r,cause)
@@ -159,6 +158,20 @@ test('cancellation, policy change, focus, withdrawal and changed host permission
     }
     assert.equal(f.calls.length,1)
   }
+})
+test('a manual review on an unrelated plan cannot change an existing repair grant',async t=>{
+  const f=fixture(t),r=await start(f)
+  const act=(op,p)=>f.room.group.workflow.act({...where(f),op,confirmed:true,...p})
+  const draft=await act('draft',{goal:'核查发票',tasks:[{id:'invoice',task:'核查发票',member:f.b}]})
+  await act('confirm',{...draft,stepwise:true})
+  await f.pending(2)
+  await f.deliver(r,cause)
+  assert.equal(current(f).repair.eligible,true)
+  assert.equal((await review(f,r)).receipts.length,1)
+  await f.pending(3)
+  const w=(await f.room.sessionInfo('main')).workflows.find(w=>w.id===draft.id)
+  assert.ok(w.focus.following&&!w.focus.accepted)
+  assert.doesNotMatch(f.calls[2].prompt,/核查发票/)
 })
 test('draft approval and disabled plans never enroll a new autonomous repair',async t=>{
   const f=fixture(t)

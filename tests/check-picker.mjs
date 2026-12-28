@@ -5,7 +5,7 @@ import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,seedHistory}){
   const workers=process.argv.includes('--tabs1424=20')?[a,b,c]:[a]
-  await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,...workers].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
+  await save({kind:'team',dispatchMode:'direct',name:'界面测试组',leader:lead,members:[lead,...workers].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
   assert.ok((await api('workspacePairs')).pairs.some(p=>p.preset==='agentteams-team-'+team))
   await withChrome(async({send,listen})=>{
     await send('Runtime.enable')
@@ -36,7 +36,7 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/标准模式|data-step-review|data-step-accept|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at143-|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/标准模式|data-step-review|data-step-accept|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at143-|at144-|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -65,6 +65,12 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     const first=await read(ws+".innerText")
     const second=first==='工作组'?'界面测试组':'工作组'
     const edit58="document.querySelector('[data-composer-card] [contenteditable=true]')"
+    if(process.argv.includes('--plan-settings')){
+      await until("document.querySelector('.at-native-dock[data-at37-team]')!=null&&"+edit58+"?.clientWidth>0")
+      assert.equal((await read(edit58+'.innerText')).trim(),'')
+      assert.ok(await read("!document.querySelector('.at144-author,.at143-approval,.at143-transcript,.at143-controls,.at143-plan-menu')"))
+      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/plan144-new.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    }
     if(process.argv.includes('--conversation58')){
       // Chrome may still be replacing the initial editor when the workspace
       // picker appears. Type only after a real click has focused that editor.
@@ -121,6 +127,14 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       console.log('Image and text preserved through both workspace and preset changes OK')
       const sid='document.querySelector("[data-conversation-session]").dataset.conversationSession'
       const from=await read(sid)
+      if(process.argv.includes('--plan-settings')||process.argv.includes('--progress97')){
+        await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
+        assert.equal(await read("document.querySelector('.at143-controls,.at143-plan-menu')===null"),true,'unsent draft should not expose planning controls')
+      }
+      if(process.argv.includes('--plan-settings')){
+        const {checkPlanSettings}=await import('./check-progress97.mjs')
+        await checkPlanSettings({api,send,click,read,until,session:from,edit58})
+      }
       if(process.argv.includes('--delivery96')){
         const {checkDelivery96}=await import('./check-delivery96.mjs')
         return checkDelivery96({api,send,click,read,until,session:from,edit58,button})
@@ -129,6 +143,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await send('Input.insertText',{text:' 请确认收到'})
       for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       await until("document.querySelector('.at18-native[data-group-message^=\"a:\"]')!=null")
+      if(process.argv.includes('--plan-settings')){
+        const {checkPlanConversion}=await import('./check-progress97.mjs')
+        return checkPlanConversion({api,send,click,read,until,session:from})
+      }
       const fork="[...document.querySelectorAll('[data-actions-reveal] button')].find(b=>b.clientWidth&&!b.disabled&&/分支/.test(b.getAttribute('aria-label')||b.title))"
       await wait(600)
       await click(fork)
@@ -148,7 +166,9 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
         const key=JSON.stringify('agentteams.panel60.'+child.workspaceId)
         await read("localStorage.setItem("+key+",JSON.stringify({daily:false,pins:['plans','members']}))")
       }
-      await click("document.querySelector('button[aria-label=团队面板]')")
+      await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
+      if(!await read("document.querySelector('.at9-side .at88-quick')?.clientWidth>0"))
+        await click("document.querySelector('button[aria-label=团队面板]')")
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
       await until("document.querySelector('.at60-today')!=null")
       assert.equal(await read("document.querySelector('.at60-mode')==null"),true)
@@ -1352,7 +1372,7 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await until("!"+memberDetail)
       console.log('Single dispatch node, compact details, scoped worker log and explicit management OK')
       assert.ok(await read("!"+cmd63('＋ 安排后续')))
-      await click(button('＋ 新建计划'))
+      await (await import('./check-progress97.mjs')).openPlan144({click,until})
       await click("[...document.querySelectorAll('.at63-plan summary')].find(b=>b.innerText==='沿用已有交付')")
       await click("[...document.querySelectorAll('.at63-plan button')].find(b=>b.clientWidth&&b.innerText.includes('浏览器联调 63'))")
       await click(button('修复并验证'))
@@ -1394,20 +1414,23 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await until("document.querySelector('dialog.at50-dialog[open] .at50-player')!=null")
       await click("document.querySelector('dialog.at50-dialog [aria-label=关闭调用链]')")
       console.log('Plan inside original chain: draft, adjust, approve, verify, graph, no duplicate runs OK')
-      const settings="document.querySelector('.at64-policy')"
-      await until(settings+"?.querySelector('summary')?.clientWidth>0")
-      await click(settings+".querySelector('summary')")
-      const auto=settings+".querySelector('input')"
-      await click(settings+".querySelectorAll('.at64-options button')[1]")
-      await until(settings+"?.querySelector('summary')?.innerText.includes('委派前确认')")
-      await click(auto)
-      await until(settings+"&&!"+settings+".querySelector('.at64-options')")
-      assert.doesNotMatch(await read(settings+".innerText"),/计划委派方式|委派前确认|直接委派/)
-      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/off64.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-      await click(auto)
-      await until(settings+"?.querySelector('summary')?.innerText.includes('委派前确认')")
-      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/on64.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-      console.log('Plan mode is hidden when disabled and restored on re-enable OK')
+      await panelView('tools')
+      await click("document.querySelector('.at90-open')")
+      const center="document.querySelector('dialog.at90-center[open]')"
+      const rule=key=>center+"?.querySelector('[data-setting="+key+"]')"
+      await until(rule('confirmStart')+'?.disabled===false')
+      await click(rule('confirmStart'))
+      await until(rule('confirmStart')+'?.checked===true')
+      for(const expected of [false,true]){
+        await click(rule('autoPlan'))
+        await until(rule('autoPlan')+'?.checked==='+expected)
+        assert.ok(await read(rule('confirmStart')+'?.checked'))
+      }
+      await click(center+".querySelector('.at90-save')")
+      await until(center+".innerText.includes('已保存')")
+      await click(center+".querySelector('[aria-label=关闭配置中心]')")
+      await panelView('calls')
+      console.log('Independent drafting and approval rules OK')
       await click("document.querySelector('.at19-tree .at26-fold')")
       await issue('PLAN63 先定位再验证','leader63')
       const plan63="[...document.querySelectorAll('.at62-notice button')].find(e=>e.clientWidth&&e.innerText==='查看计划'&&e.closest('.at62-notice').innerText.includes('核对页面跳转'))"
@@ -1667,16 +1690,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await click('[...document.querySelectorAll("button,a,[role=button]")].find(e=>e.clientWidth&&e.innerText.trim()==="智能体与团队")')
       await click("[...document.querySelectorAll('.at-nav button')].find(e=>e.innerText.includes('我的团队'))")
       await click(button('＋ 新建团队'))
-      const teamToggle="[...document.querySelectorAll('.at-form label')].find(e=>e.innerText.trim()==='自动多步计划').querySelector('input')"
-      const teamMode="document.querySelector('.at-form select[aria-label=计划委派方式]')"
-      await until(teamMode+"?.value==='direct'")
-      await click(teamToggle)
-      await until("!"+teamMode)
-      assert.doesNotMatch(await read("document.querySelector('.at-form').innerText"),/计划委派方式|委派前确认/)
-      await click(teamToggle)
-      await until(teamMode+"?.value==='direct'")
+      await until("document.querySelector('.at-form')?.innerText.includes('配置中心')")
+      assert.doesNotMatch(await read("document.querySelector('.at-form').innerText"),/计划委派方式|自动多步计划/)
       await click(button('取消'))
-      console.log('Team editor hides plan-only controls in ordinary mode OK')
+      console.log('Plan rules are only edited in the configuration center OK')
       await click(button('用量与审计'))
       await click("document.querySelector('.at59-open')")
       const target="document.querySelector('.at59-review select')"

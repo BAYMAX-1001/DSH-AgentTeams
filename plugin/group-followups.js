@@ -4,6 +4,7 @@ import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
 import {userSpeech} from './user-instruction.js'
+import {draftRequest} from './workflow-policy.js'
 import {operationOrder} from './operation-scope.js'
 import {cycleIntent,cyclePlan,explicitRepair,publicationLimit,impactIntent,impactTitle,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
 
@@ -303,7 +304,7 @@ export class GroupFollowups{
   // tool arguments, the most recent unrelated message or a quoted handoff.
   cycle(session,anchor){
     const input=session.snapshotEvents().find(e=>human(e)&&'u:'+e.data.id===anchor)?.data
-    if(!userInput(input)||input.content.length!==1||input.content[0].type!=='text'||session.header?.origin)return
+    if(!userInput(input)||input.content.length!==1||input.content[0].type!=='text'||session.header?.origin||draftRequest(requestOf(input)))return
     const intent=cycleIntent(requestOf(input))||this.group.scheduler?.readClaim(session,anchor)
     if(intent){
       if(intent.impact&&this.reserved(session.id,this.group.room.workspace.route(session.id)?.bindingId,anchor))return
@@ -312,7 +313,7 @@ export class GroupFollowups{
   }
   automatic(sid,binding,snap){
     const {mode,autoPlan}=this.group.workflow.policy(sid,binding,snap)
-    return autoPlan&&mode==='direct'&&!this.group.workflow.focus.active(sid)
+    return autoPlan&&mode==='direct'
   }
   stage(from,tasks,intent){
     const {sid,binding,snap,anchor}=from
@@ -321,7 +322,6 @@ export class GroupFollowups{
     const {mode,autoPlan,stepwise}=this.group.workflow.policy(sid,binding,snap)
     if(!autoPlan)return
     need(mode==='direct','本会话要求委派前确认，请用 group_plan 提交计划草案。')
-    need(!this.group.workflow.focus.active(sid),'逐步验收正在进行，先确认当前步骤。')
     need(tasks.length===1&&!tasks[0].source,'只派一位成员只读排查原问题，核实后按授权接续。')
     const [task]=tasks
     // A conditional fix uses a read-only investigation instead of a workflow.

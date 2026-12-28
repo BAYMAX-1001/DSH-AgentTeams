@@ -44,7 +44,8 @@ async function center(t){
     return root
   }
   const find=(key,v)=>nodes(render()).find(n=>n.props[key]===v)
-  const preset=v=>find('data-preset',v).props.onClick()
+  const preset=v=>v==='inherit'?find('data-preset',v).props.onClick():
+    find('data-setting',v==='confirm'?'confirmStart':'autoPlan').props.onChange({target:{checked:v!=='simple'}})
   const scope=v=>find('data-scope',v).props.onClick()
   const save=()=>find('className','at9-primary at90-save')?.props
   const effective=()=>label(find('className','at90-effective'))
@@ -52,14 +53,14 @@ async function center(t){
   t.after(cleanup)
   await tick()
   assert.ok(dialog.open)
-  assert.ok(find('data-preset','inherit')?.props['aria-pressed'],label(render()))
+  assert.ok(find('data-preset','inherit')?.props.disabled,label(render()))
   return {room,streams,calls,refreshes,dialog,links,cleanup,render,preset,scope,save,effective,find}
 }
 
 test('settings center previews the server decision, saves once and restores inheritance without closing',async t=>{
   const ui=await center(t)
   const {calls,scope,preset,save,effective}=ui
-  assert.match(effective(),/当前生效自动推进 · 来自团队默认/)
+  assert.match(effective(),/当前生效按需拟定 · 直接启动 · 自动推进 · 来自团队默认/)
   assert.match(label(ui.render()),/回答模式快速智能深度/)
   assert.match(label(ui.render()),/团队审批已开启/)
   assert.ok(save().disabled)
@@ -68,7 +69,7 @@ test('settings center previews the server decision, saves once and restores inhe
   assert.ok(save().disabled)
   await pending
   assert.equal(calls.length,2)
-  assert.match(effective(),/保存后生效轻量分工 · 来自本会话/)
+  assert.match(effective(),/保存后生效手动拟定 · 直接启动 · 自动推进 · 来自本会话/)
   assert.equal((await ui.room.sessionInfo('main')).dispatchPolicy.local,false)
   const click=save().onClick
   await Promise.all([click(),click()])
@@ -78,10 +79,10 @@ test('settings center previews the server decision, saves once and restores inhe
   assert.equal(calls[1].confirmed,undefined)
   assert.equal(calls[2].confirmed,true)
   assert.deepEqual(ui.refreshes,['main'])
-  assert.match(effective(),/当前生效轻量分工 · 来自本会话/)
+  assert.match(effective(),/当前生效手动拟定 · 直接启动 · 自动推进 · 来自本会话/)
   scope('workspace')
   await preset('confirm')
-  assert.match(effective(),/保存后生效轻量分工 · 来自本会话/)
+  assert.match(effective(),/保存后生效手动拟定 · 直接启动 · 自动推进 · 来自本会话/)
   assert.match(label(ui.render()),/不会覆盖/)
   await save().onClick()
   assert.deepEqual(ui.refreshes,['main','main','other'])
@@ -89,7 +90,7 @@ test('settings center previews the server decision, saves once and restores inhe
   scope('session')
   await preset('inherit')
   await save().onClick()
-  assert.match(effective(),/当前生效计划先确认 · 来自工作区默认/)
+  assert.match(effective(),/当前生效按需拟定 · 确认启动 · 自动推进 · 来自工作区默认/)
   assert.ok(save().disabled&&ui.dialog.open)
   assert.match(label(ui.render()),/已保存本会话设置/)
 })
@@ -103,7 +104,7 @@ test('stale confirmation blocks resubmission until refresh and a new preview',as
   assert.match(label(ui.find('role','alert')),/刷新/)
   assert.equal(ui.save(),undefined)
   await ui.find('className','at9-link at90-refresh').props.onClick()
-  assert.match(ui.effective(),/轻量分工 · 来自工作区默认/)
+  assert.match(ui.effective(),/手动拟定 · 直接启动 · 自动推进 · 来自工作区默认/)
   assert.ok(ui.save().disabled)
   await ui.preset('auto')
   assert.notEqual(ui.calls.at(-1).version,version)
@@ -116,7 +117,7 @@ test('stale confirmation blocks resubmission until refresh and a new preview',as
 
 test('changed bindings and unmounted dialogs cannot apply old actions or consume late previews',async t=>{
   const ui=await center(t)
-  await ui.preset('auto')
+  await ui.preset('simple')
   const view=ui.streams.get('main').view
   view.data={...view.data,bindingId:'changed'}
   await ui.save().onClick()

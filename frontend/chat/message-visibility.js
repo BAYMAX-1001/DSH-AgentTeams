@@ -96,7 +96,8 @@ function watchFilter43(host,sid,data,only,original,chat){
   const selector='[data-chat-flow-kind]',cache={sid}
   flowSlots142.set(host,cache)
   const reading=watchReadInbox143(host,sid,chat)
-  let rows,index,owners,marked=new Set(),process=new Set(),merged=new Set()
+  let rows,index,owners,byAnchor,marked=new Set(),process=new Set(),merged=new Set()
+  cache.masked=(row,anchor)=>marked.has(row)&&owners?.get(row)===anchor
   const mark=(prev,next,attr)=>{
     for(const el of prev)if(!next.has(el))el.removeAttribute(attr)
     for(const el of next)if(!prev.has(el))el.setAttribute(attr,'')
@@ -109,15 +110,28 @@ function watchFilter43(host,sid,data,only,original,chat){
       rows=host.dataset.conversationSession!==sid?[]:Array.from(host.querySelectorAll(selector))
         .filter(row=>row.closest('[data-conversation-content]')===host)
     }
-    if(dirty)owners=null
+    if(dirty)owners=byAnchor=null
     if(dirty||nextOnly!==only){
-      if(nextOnly)owners??=filterOwners142(rows,nextIndex)
-      marked=mark(marked,excluded43(rows,nextIndex,nextOnly,owners),'data-at43c-skip')
+      if(!dirty&&byAnchor&&nextIndex.rounds.has(only)&&nextIndex.rounds.has(nextOnly)){
+        // Between two mounted questions only these two sets of rows change.
+        for(const row of byAnchor.get(only)||[]){marked.add(row);row.setAttribute('data-at43c-skip','')}
+        for(const row of byAnchor.get(nextOnly)||[]){row.removeAttribute('data-at43c-skip');marked.delete(row)}
+      }else{
+        if(!owners&&nextIndex.rounds.has(nextOnly)){
+          owners=filterOwners142(rows,nextIndex)
+          byAnchor=new Map()
+          for(const [row,anchor] of owners){
+            if(!byAnchor.has(anchor))byAnchor.set(anchor,[])
+            byAnchor.get(anchor).push(row)
+          }
+        }
+        marked=mark(marked,excluded43(rows,nextIndex,nextOnly,owners),'data-at43c-skip')
+      }
     }
     if(dirty||nextOriginal!==original)merged=mark(merged,mergedRows58(rows,nextIndex,nextOriginal),'data-at58-merged')
     if(dirty)process=mark(process,process43(rows,nextIndex,chat?.getSnapshot()?.nodes),'data-at43c-process')
     if(reading&&(dirty||data.inboxArchive!==nextData.inboxArchive||nextOnly!==only))
-      reading.update(nextData,nextIndex,rows,nextOnly)
+      reading.update(nextData,nextIndex,nextOnly&&byAnchor?byAnchor.get(nextOnly)||[]:rows,nextOnly)
     data=nextData;only=nextOnly;original=nextOriginal;index=nextIndex
   }catch{
     // On a host DOM change prefer a duplicate over a hidden message.

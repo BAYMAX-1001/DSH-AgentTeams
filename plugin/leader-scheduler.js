@@ -3,6 +3,7 @@ import {cycleIntent,readIntent} from './leader-cycle.js'
 import {attachLeaderTasks} from './leader-tasks.js'
 import {dshMode} from './group-dispatch.js'
 import {gate,soloRequest,veto} from './policy.js'
+import {draftRequest,explicitPlan} from './workflow-policy.js'
 
 // A promise in prose is neither an authorization nor a receipt. Only bridge a
 // short acknowledgement of an already authorised, unambiguous human cycle.
@@ -55,6 +56,7 @@ export class LeaderScheduler{
     if(session.header?.origin||!m.id||m.content?.length!==1||m.content[0]?.type!=='text')return
     const raw=m.content[0].text
     const text=m.source?.rpcId?.startsWith?.('leader-')?raw.trim().replace(/^@\S+\s+/,''):raw
+    if(draftRequest(text)||explicitPlan(text))return
     const check=!cycleIntent(text)
     if(check&&!readIntent(text))return
     const {room,ctx}=this.group,sid=session.id
@@ -112,6 +114,7 @@ export class LeaderScheduler{
     let from
     try{from=group.scope(agent,null)}catch{return false}
     return !from.notice&&from.anchor===anchor&&from.binding===binding&&from.sid===sid&&revision(from.snap)===stamp&&
+      !group.workflow.focus.notice(sid,binding,from.snap.id,anchor,from.userText)&&!draftRequest(from.userText)&&!explicitPlan(from.userText)&&
       !veto(from.actor,'team_dispatch',{})&&!veto(from.actor,'group_plan',{})&&group.followups.automatic(sid,binding,from.snap)&&
       !group.workflow.count(sid,anchor)&&!db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor)
   }

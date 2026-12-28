@@ -30,6 +30,11 @@ function phaseStatus(states){
 }
 function executionState140(plan,t,p){
   const state=workflowState(t,p,plan.draft.includes(t))
+  if(plan.snapshot&&!t.supersededBy){
+    const todo=plan.snapshot.todos?.find(item=>item.node===t.id&&item.run===t.run)
+    if(todo?.kind==='attention'&&state[0]!=='error')return ['error','需核对']
+    if(todo?.kind==='input')return ['hold','待补充']
+  }
   if(state[0]!=='done'||!t.run||!plan.progress?.blocked)return state
   return plan.progress.issues.some(x=>x.run===t.run)?['wait','交付待核对']:state
 }
@@ -45,6 +50,7 @@ function progressStates(plan,projects){
 }
 function planGraphs(tasks,plan,who,projectOf){
   const stages=groupPhases(tasks),ids=new Map(tasks.map(t=>[t.id,t]))
+  const ended=['done','stopped'].includes(plan?.snapshot?.state)
   const inputs=new Map((plan?.inputs||[]).map(i=>[i.id,i]))
   const phase=id=>ids.has(id)?phaseOf(ids.get(id)):inputs.get(id)?.phase||id
   const state=t=>executionState140(plan,t,projectOf(t,t.run))
@@ -54,10 +60,13 @@ function planGraphs(tasks,plan,who,projectOf){
     const states=list.map(state)
     const done=states.filter(s=>s[0]==='done'||s[0]==='review').length
     const key=phaseStatus(states)
-    const displayState=list.length===1?states[0]:[key,({error:'需处理',running:'执行中',hold:'待处理',draft:'待确认',wait:'等待中',done:'已完成'})[key]]
+    const gate=plan.snapshot?.todos?.find(v=>v.phase===id&&!v.node)
+    const gateLabel=gate&&({review:'待验收',advance:'待推进',decision:'待确认',archive:'待归档'})[gate.kind]
+    const displayState=gateLabel?['hold',gateLabel]:list.length===1?states[0]:
+      [key,({error:'需处理',running:'执行中',hold:'待处理',draft:'待确认',wait:'等待中',done:'已完成'})[key]]
     const after=[...new Set(list.flatMap(t=>t.after.map(phase)).filter(k=>k!==id))]
     const title=list.find(t=>t.phaseTitle)?.phaseTitle||list[0].task
-    const current=list.find(t=>state(t)[0]==='running')
+    const current=!ended&&list.find((t,i)=>states[i][0]==='running')
     const round=phaseRound(list),totalRounds=round+(linkedCounts.get(id)||0)
     const count=totalRounds?'共 '+totalRounds+' 轮':plan.archived?'未执行':'尚未开始'
     const base={id,after,task:title,displayState,current:!!current,phaseRound:round,totalRounds}
@@ -98,15 +107,15 @@ function planGraphs(tasks,plan,who,projectOf){
     const next=totals.filter(t=>t.after.includes(id)).map(t=>t.id)
     local.push({id:':out',boundary:true,caption:'步骤 '+id,after:output,task:total.task,
       name:next.length?'交付至 '+next.join('、'):'分工汇合',displayState:total.displayState[0]==='done'?['done','已完成']:
-        total.displayState[0]==='error'?['error','需处理']:['wait','待汇合']})
+        total.displayState[0]==='error'?['error','需处理']:total.displayState[0]==='hold'?total.displayState:['wait','待汇合']})
     return local
   }
   // Pick an active branch deterministically. For completed plans the last
   // sink is the handoff, even when steps aren't stored in topological order.
-  const active=totals.find(t=>t.id===plan.focus?.phase)||totals.find(t=>t.current)||totals.find(t=>['hold','error'].includes(t.displayState[0]))||
+  const active=totals.find(t=>t.id===(plan.snapshot?.phase||plan.focus?.phase))||totals.find(t=>t.current)||totals.find(t=>['hold','error'].includes(t.displayState[0]))||
     totals.find(t=>t.displayState[0]==='wait'&&t.after.every(id=>totals.some(p=>p.id===id&&['done','review'].includes(p.displayState[0]))))
-  if(active&&plan?.tasks?.length)active.current=true
-  const live=active||totals.findLast(t=>t.phaseRound&&!totals.some(next=>next.after.includes(t.id)&&next.phaseRound))||totals.at(-1)
+  if(!ended&&active&&plan?.tasks?.length)active.current=true
+  const live=!ended&&active||totals.findLast(t=>t.phaseRound&&!totals.some(next=>next.after.includes(t.id)&&next.phaseRound))||totals.at(-1)
   return {stages,totals,diagram,live}
 }
 // Keep the host message key stable when a user adds an earlier turn.

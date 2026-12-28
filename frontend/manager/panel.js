@@ -87,7 +87,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
     setBuilder({...builder,previous:{state:builder,draft}})
     setDraft(null);setError('')
   }
-  const create=kind=>edit(kind==='team'?{kind,name:'',members:[],leader:'',role:''}:{kind:'agent',name:'',role:'',provider:'',model:'',effort:'',enabled:true,channel:'web'})
+  const create=kind=>edit(kind==='team'?{kind,name:'',members:[],leader:'',role:'',autoPlan:true,dispatchMode:'confirm',stepwise:false}:{kind:'agent',name:'',role:'',provider:'',model:'',effort:'',enabled:true,channel:'web'})
   const change=patch=>setDraft(d=>({...d,...patch}))
   const newChat=p=>{
     reset()
@@ -290,10 +290,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
           led.length>0&&a.enabled&&!confirm&&hint('停用或删除时，需为每个负责的团队指定接任者。'),
           affected.length>0&&hint('所在团队：'+affected.map(p=>p.name).join('、'))),
       team?box('at-stack',
-        check('自动多步计划',a.autoPlan!==false,autoPlan=>change({autoPlan})),
-        a.autoPlan!==false&&field('计划委派方式',opts([['direct','直接委派'],['confirm','委派前确认']],a.dispatchMode||'direct',
-          dispatchMode=>change({dispatchMode}),'计划委派方式')),
-        hint('团队会话默认沿用这里的设置，可在任务进度单独切换。普通分工照常直接委派。'),
+        hint('多步计划的拟定、启动和验收规则可在团队面板的「工具 → 配置中心」调整。'),
         check('分工执行前和最终交付前由我审批',a.approval,approval=>change({approval})),
         a.approval&&hint('团队审批始终生效，直接委派也需要审批。')):grants(a),
       section(team?'团队长期记忆':'个人长期记忆',input(a.memory,memory=>change({memory}),team?'该团队所有新任务可用，适合存放团队规范':'个人独立对话共用，不自动带入团队',12000,true)),

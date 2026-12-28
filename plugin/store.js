@@ -191,10 +191,12 @@ export class Store {
         const lead=rows.find(a=>a.id===p.leader)
         need(lead?.enabled,'请选择已启用的成员担任负责人')
         if(old?.leader!==lead.id)route(lead,models)
-        const dispatchMode=p.dispatchMode??old?.dispatchMode??'direct'
+        // Older profiles without a stored mode used direct dispatch.
+        const dispatchMode=p.dispatchMode??old?.dispatchMode??(old?'direct':'confirm')
         const autoPlan=p.autoPlan??old?.autoPlan??true
-        need(['direct','confirm'].includes(dispatchMode)&&typeof autoPlan==='boolean','请选择有效的委派方式')
-        data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan}
+        const stepwise=p.stepwise??old?.stepwise??false
+        need(['direct','confirm'].includes(dispatchMode)&&typeof autoPlan==='boolean'&&typeof stepwise==='boolean','请选择有效的委派方式')
+        data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan,stepwise}
         // Never accept a grant from a generic profile import/save. Bind the
         // explicit team-settings confirmation to this exact leader revision.
         const prior=old?.leaderGrant
@@ -276,7 +278,7 @@ export class Store {
     if(leader?.enabled&&leader.policy!=='none'&&p.leaderGrant?.id===leader.id&&p.leaderGrant.revision===leader.revision)
       leader.teamGrant=true
     const snap={kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval,
-      dispatchMode:p.dispatchMode??'direct',autoPlan:p.autoPlan!==false,...limits}
+      dispatchMode:p.dispatchMode??'direct',autoPlan:p.autoPlan!==false,stepwise:p.stepwise===true,...limits}
     if(sid&&binding&&leader?.enabled&&leader.policy!=='none'){
       const grant=this.sessionGrant(sid,binding,snap,leader)
       if(grant?.enabled)leader.sessionGrant=true

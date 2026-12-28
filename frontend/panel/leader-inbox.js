@@ -1,3 +1,15 @@
+// The sidebar only selects the matching main-chat request. A direct run
+// approval is scoped to a particular attempt and approval slot.
+function openPlanRequest144(sid,data,plan){
+  const items=dispatchRequests(data),todo=plan.snapshot?.todos?.[0]
+  const request=items.find(i=>i.work?.anchor===plan.anchor)||
+    items.find(i=>todo?.choice&&i.choice?.source===todo.source||
+      todo?.run&&i.project?.run===todo.run&&(!todo.slot||i.project.waiting?.slot===todo.slot))||
+    items.find(i=>i.plan?.id===plan.id)
+  if(todo?.source&&!todo.choice)locate43(sid,data,todo.source,true)
+  requestAction143(sid,data,request?{id:request.id}:{workflow:plan.id})
+}
+
 function InboxQuestion81({sid,data,index,card}){
   const {anchor,round,rows,plans,follow,ready}=card
   const prompt=round?.prompt
@@ -18,7 +30,7 @@ function InboxQuestion81({sid,data,index,card}){
     finally{save(false)}
   }
   const title=brief(prompt?.text||plans[0]?.plan.goal||rows[0]?.p.execution?.task||'团队分工')
-  const jump=item=>scope43(sid,data)?locate43(sid,data,item.key):openPanel(sid,{message:item.key,run:item.run})
+  const jump=item=>scope43(sid,data)?locate43(sid,data,item.key,true):openPanel(sid,{message:item.key,run:item.run})
   const control=version&&h('button',{type:'button',className:'at9-link at97-archive',disabled:saving,onClick:archive,
     title:version.archived?'恢复到当前待办':'只收起本条待办，保留原会话，不会验收或停止任务'},version.archived?'恢复':'归档')
   const heading=box('at97-inbox-head',h('strong',{title},title),
@@ -54,18 +66,25 @@ function InboxQuestion81({sid,data,index,card}){
       status?btn('在主会话处理',()=>handle(i=>i.follow?.key===item.key),'at9-link'):
         btn('定位追加要求',()=>jump(item),'at9-link'))
   }
+  const projected=new Set(plans.filter(row=>row.plan.snapshot).map(row=>row.plan.id))
   return h('section',{className:'at80-item at81-question','data-at81-anchor':anchor,'aria-label':title},
     heading,
     error&&h('div',{className:'at9-error',role:'alert'},error),
     !plans.length&&card.count>0&&box('at80-row at9-subtle',
       span('','已完成 '+card.done+' / '+card.count+' 项分工'),
       answer&&!answer.deleted&&btn('查看汇总',()=>jump(answer),'at9-link')),
-    ...plans.map(({plan,reason,waiting,done,count})=>h('div',{key:plan.id,className:'at80-row at81-plan','data-attention':!!reason},
-      h('strong',null,brief(reason||waiting||'分步计划进行中')),
-      count>0&&span('at9-subtle',done+' / '+count),
-      btn(reason?'在主会话处理':'查看计划',()=>reason?handle(i=>i.plan?.id===plan.id,{workflow:plan.id}):
-        openPanel(sid,{workflow:plan.id}),'at9-link'))),
-    ...rows.map(renderRun),
+    ...plans.map(({plan,reason,waiting,done,count})=>{
+      const s=plan.snapshot
+      const tracking=s?.pending&&s.running?'待处理 '+s.pending+' 项，另有 '+s.running+' 项执行中':reason||waiting
+      return h('div',{key:plan.id,className:'at80-row at81-plan','data-attention':!!reason},
+        h('strong',null,brief(tracking||'分步计划进行中')),
+        count>0&&span('at9-subtle',done+' / '+count),
+        btn(reason?'在主会话处理':'查看计划',()=>reason?openPlanRequest144(sid,data,plan):
+          openPanel(sid,{workflow:plan.id}),'at9-link'))
+    }),
+    ...rows.filter(row=>!projected.has(row.p.workflow)||row.alert).map(renderRun),
+    ...(card.choices||[]).map(q=>h('div',{key:q.source,className:'at80-row at81-choice','data-attention':true},
+      h('strong',null,'确认变更归属'),btn('在主会话处理',()=>handle(i=>i.choice?.source===q.source),'at9-link'))),
     ...follow.map(renderFollow),
     ready&&(!version?.readReply||version.restored)&&btn('在主会话验收',()=>handle(i=>i.delivery?.anchor===anchor),'at9-link at81-delivery'))
 }
@@ -75,7 +94,12 @@ function LeaderInbox80({sid,data}){
   const {pending,tracking,archived}=leaderInbox80(data,index,currentRun)
   const count=pending.length+tracking.length
   const [folds,setFolds]=useState({pending:true,tracking:true,archived:false})
-  const section=(id,title,cards)=>cards.length>0&&h('details',{key:id,className:'at81-section at97-inbox-group'+(id==='archived'?' at97-archive-list':''),
+  const [pages,setPages]=useState({})
+  const section=(id,title,cards)=>{
+    if(!cards.length)return null
+    const pageCount=Math.ceil(cards.length/20),page=Math.min(pages[id]||0,pageCount-1)
+    const turn=n=>setPages(old=>({...old,[id]:n}))
+    return h('details',{key:id,className:'at81-section at97-inbox-group'+(id==='archived'?' at97-archive-list':''),
     'data-at81-list':id,open:folds[id],
     onToggle:e=>{
       if(e.target!==e.currentTarget)return
@@ -84,7 +108,10 @@ function LeaderInbox80({sid,data}){
     }},
     h('summary',null,title,span('at9-count',cards.length)),
     id==='archived'&&box('at9-subtle at97-archive-hint','归档仅收起待办。新交付、审批或告警会重新提醒。'),
-    ...cards.map(card=>h(InboxQuestion81,{key:card.anchor,sid,data,index,card})))
+    pageCount>1&&box('at9-row at19-pages',btn('上一页',()=>turn(page-1),'at9-link',!page),
+      span('at9-subtle',(page+1)+' / '+pageCount),btn('下一页',()=>turn(page+1),'at9-link',page+1===pageCount)),
+    ...(folds[id]||pageCount===1?cards.slice(page*20,(page+1)*20):[]).map(card=>h(InboxQuestion81,{key:card.anchor,sid,data,index,card})))
+  }
   return h('div',{className:'at18-board at80-inbox',hidden:!count&&!archived.length},
     toolHeading('clock','负责人待办',open,()=>toggle(!open),'',
       span('at9-count'+(pending.length?' at81-pending':''),pending.length?'待处理 '+pending.length:count?'跟踪 '+count:archived.length?'无待办':'0')),

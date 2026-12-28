@@ -156,6 +156,14 @@ window.__ModuleLoader__.load({
       // @part acceptance/references.js
       // @part panel/usage.js
       // @part panel/team.js
+      ctx.inject(['commandUi'],child=>child.effect(()=>child.commandUi?.register?.({
+        name:'team-plan',label:()=>'制定计划',description:()=>'为新任务拟定分工草案，确认后再启动',
+        available:({sessionId})=>!!planRoom144(sessionId),
+        ui:{kind:'action',run({sessionId:sid}){
+          const data=planRoom144(sid)
+          if(data)requestAction143(sid,data,{create:true})
+        }}
+      }),'teams.plan'))
       ctx.inject(['uiSession'],child=>child.effect(()=>{
         pendingActions55=child.uiSession?.pendingInteractions
         return ()=>{pendingActions55=undefined}
@@ -224,7 +232,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.143.3',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

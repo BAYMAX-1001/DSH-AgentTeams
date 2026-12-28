@@ -60,19 +60,18 @@ function largeRoom(){
 
 test('1,200 Q&A rounds with 4,800 assignments, eight workers and 150 historical plans keep replies on the right turn',()=>{
   const data=largeRoom()
-  const qa=median('QA cold index',()=>progressIndex({...data,group:data.group.slice()},'qa'))
-  assert.equal(qa.past.length,count+150)
-  assert.equal(qa.past[0].answer.text,'完成 '+count)
-  assert.equal(qa.past[count-1].answer.text,'完成 1')
-  const plans=median('plan cold index',()=>progressIndex({...data,group:data.group.slice()},'plan'))
-  assert.equal(plans.past.length,count+150)
-  assert.ok(plans.past[0].workflow)
-  const one=progressIndex(data,'qa'),two=progressIndex(data,'plan')
-  assert.equal(median('QA policy changes',()=>progressIndex({...data,dispatchPolicy:{progress:'qa'}},'qa')),one)
-  assert.equal(median('plan policy changes',()=>progressIndex({...data,dispatchPolicy:{progress:'plan'}},'plan')),two)
+  const history=median('mixed cold index',()=>progressIndex({...data,group:data.group.slice()}))
+  assert.equal(history.past.length,count+150)
+  const turns=history.past.filter(c=>c.turn)
+  assert.equal(turns[0].answer.text,'完成 '+count)
+  assert.equal(turns.at(-1).answer.text,'完成 1')
+  assert.equal(history.past.filter(c=>c.workflow).length,150)
+  const one=progressIndex(data)
+  assert.equal(median('legacy QA setting',()=>progressIndex({...data,dispatchPolicy:{progress:'qa'}})),one)
+  assert.equal(median('legacy plan setting',()=>progressIndex({...data,dispatchPolicy:{progress:'plan'}})),one)
   for(let n=0;n<50;n++){
-    assert.equal(progressIndex(data,'qa'),one)
-    assert.equal(progressIndex(data,'plan'),two)
+    assert.equal(progressIndex(data),one)
+    assert.equal(progressIndex(data,'overview').active.length,0)
   }
   assert.equal(progressIndex(data,'overview').active.length,0)
   const w=data.workflows[0]

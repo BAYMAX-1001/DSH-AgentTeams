@@ -131,6 +131,8 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition,initialMe
     close()
     openPanel(sid,{focusFlow:{...target,team:live.team,bindingId:live.bindingId,nonce:newMessageId()}})
   }
+  const originPlan=view&&parent?.prompt?.key===item.key&&item.mine&&!item.deleted&&/^u:/.test(item.key)&&
+    data.workflows?.find(w=>w.anchor===item.key)
   const menu=view&&h('div',{ref:popup,role:view==='menu'?'menu':'dialog','aria-label':title||'群消息操作',
     lang:'zh-CN',className:'at9 at18-menu notranslate'+(view==='menu'?'':' form'),
     onPointerOver:e=>{
@@ -146,6 +148,15 @@ function GroupMenu({sid,data,item,native=false,relayOnly=false,edition,initialMe
           return h('button',{key:e,type:'button',role:'menuitemcheckbox',disabled:busy,title:label,'aria-label':label,
             'aria-checked':item.emoji===e,onClick:()=>mark('emoji',{emoji:e})},e)
         })),h('hr'),
+      parent?.prompt.key===item.key&&item.mine&&!item.deleted&&!item.automation&&(originPlan||!item.edited)&&/^u:/.test(item.key)&&
+        line('plan',originPlan?'查看计划':'转为计划',()=>{
+          const live=planRoom144(sid)
+          if(!live||scope43(sid,live)!==scope||teamRounds37(live).messages.get(item.key)?.version!==item.version){
+            report('原问题已变化，请重新打开。');return
+          }
+          close()
+          requestAction143(sid,live,{create:true,anchor:item.key,version:item.version})
+        }),
       line('reply','引用追问',()=>select(branch?.op==='supplement'?'supplement':'reply')),
       branch?.op==='follow'&&line('follow','继续这项分工',()=>select('follow')),
       parent&&!parent.prompt.deleted&&parent.prompt.key!==item.key&&line('origin','定位原问题',()=>{close();locate43(sid,data,parent.prompt.key)}),

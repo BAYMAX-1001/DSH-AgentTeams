@@ -34,7 +34,7 @@ export async function checkSettings({api,send,click,read,until,session,child,fro
   const info=()=>api('teamSettings',{session,team:child.team,bindingId:child.bindingId,workspaceId:child.workspaceId,op:'status'})
   async function apply(layer,preset){
     await click(scope(layer))
-    await click(pick(preset))
+    await click(preset==='inherit'?pick(preset):inside('[data-setting='+(preset==='simple'?'autoPlan':'confirmStart')+']'))
     await until(save+'?.disabled===false')
     await click(save)
     for(let i=0;i<50;i++){

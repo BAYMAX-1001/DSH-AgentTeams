@@ -76,6 +76,18 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   }
   const sid=q('[data-conversation-session]')+'?.dataset.conversationSession'
   const sessionRow=id=>q('[data-row-key="session:'+id+'"]')
+  const stress=process.argv.includes('--plan-bench144')
+  if(stress){
+    assert.ok(seeded)
+    const member=first.projects.find(p=>p.run===run).member
+    for(let i=0;i<100;i++){
+      await api('groupWorkflow',{op:'draft',session,bindingId:child.bindingId,team:child.team,
+        stepwise:!!(i%2),goal:'隔离压测任务 '+i,tasks:[
+          {id:'A',member,task:'任务 '+i+' 核对原始清单',after:[]},
+          {id:'B',member,task:'任务 '+i+' 整理结论',after:['A']}]})
+    }
+    assert.equal((await room()).workflows.length,100)
+  }
   if(seeded){
     await wait(400)
     await seed(turns)
@@ -113,6 +125,18 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     await until(composer+'?.contains(document.activeElement)')
     await send('Input.insertText',{text:draft})
     await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
+  }
+  if(stress){
+    const before=await room()
+    assert.equal(before.workflows.length,100)
+    const {stressPlans144}=await import('./stress-plans-browser144.mjs')
+    await stressPlans144({click,read,until,send,tab,q,volume,cycles:1000})
+    const after=await room()
+    assert.deepEqual(after.dispatchPolicy,before.dispatchPolicy)
+    assert.deepEqual(after.workflows.map(w=>[w.id,w.version,w.tasks.length]),before.workflows.map(w=>[w.id,w.version,w.tasks.length]))
+    assert.equal(after.projects.length,before.projects.length)
+    assert.ok(await read(composer+'?.innerText.includes('+JSON.stringify(draft)+')'))
+    return
   }
   const prev=await read(bottom)
   await shot('before')
@@ -198,26 +222,10 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     await click(close)
     await until(q('.at142-body')+'==null')
     await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
-    const changeTimes={qa:[],plan:[]}
-    for(let i=0;i<30;i++){
-      for(const mode of ['qa','plan']){
-        const control=q('.at-native-dock [data-progress-mode="'+mode+'"]')
-        await until(control+'?.clientWidth>0&&!'+control+'.disabled')
-        const elapsed=await read('(async()=>{const el='+control+';if(el.getAttribute("aria-pressed")==="true")return null;'+
-          'const t=performance.now();el.click();while(performance.now()-t<10000){await new Promise(ok=>requestAnimationFrame(ok));'+
-          'const next='+control+';if(next?.getAttribute("aria-pressed")==="true"&&!next.disabled)return Math.round(performance.now()-t)}return -1})()')
-        if(elapsed===null)continue
-        assert.ok(elapsed>=0,'late mode switch '+mode)
-        changeTimes[mode].push(elapsed)
-      }
-    }
-    for(const [mode,times] of Object.entries(changeTimes)){
-      assert.ok(times.length>=29)
-      times.sort((a,b)=>a-b)
-      console.log('Mode switch ms',JSON.stringify({mode,turns:volume,n:times.length,median:times[Math.floor(times.length/2)],p95:times[Math.ceil(times.length*.95)-1],max:times.at(-1)}))
-    }
-    await wait(1800)
-    assert.equal((await room()).dispatchPolicy.progress,'plan')
+    const beforeSwitches=(await room()).dispatchPolicy
+    const {stressPlans144}=await import('./stress-plans-browser144.mjs')
+    await stressPlans144({click,read,until,send,tab,q,volume,cycles:60})
+    assert.deepEqual((await room()).dispatchPolicy,beforeSwitches)
     if(volume>=500){
       await read('(()=>{const el='+choice+';el.value='+JSON.stringify(prompt.key)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
       await until(shown+'?.innerText.includes("ASK41-B")')
@@ -394,23 +402,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     console.log('Retained historical attachment and draft across jumps, refresh and session switch')
   }
   if(process.argv.includes('--metrics115')){
-    // Both navigations and toggles must remain attributable when leaving
-    // the conversation and selecting the same binding in project review.
-    const mode=k=>q('.at-native-dock [data-progress-mode="'+k+'"]')
-    for(let i=0;i<(extra?12:5);i++){
-      for(const k of ['qa','plan']){
-        await until(mode(k)+'?.clientWidth>0&&!'+mode(k)+'.disabled')
-        if(await read(mode(k)+".getAttribute('aria-pressed')==='true'"))continue
-        await click(mode(k))
-        try{
-          await until(mode(k)+".getAttribute('aria-pressed')==='true'&&!"+mode(k)+".disabled")
-        }catch(e){
-          console.log('Failed switch',i,k,'confirmed server policy',(await room()).dispatchPolicy,
-            'switch state',await read(mode(k)+".closest('.at97-progress')?.innerText"))
-          throw e
-        }
-      }
-    }
+    // Only navigation timings remain. Changing views must not change a policy.
     const label=k=>"[...document.querySelectorAll('button,a,[role=button]')].find(e=>e.clientWidth&&e.innerText.trim()==="+JSON.stringify(k)+")"
     // Manager tabs are visible but disabled until the initial load finishes.
     const selectPage=async title=>{
@@ -445,13 +437,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
       assert.ok(interfaceMs.jump.history.loading?.n>=1)
       assert.ok(interfaceMs.jump.history.other.median>=0)
     }
-    for(const k of ['qa','plan','jump']){
-      assert.ok(interfaceMs[k]?.n>=(k==='jump'?2:extra?11:4),k)
-      assert.ok(interfaceMs[k].median>=0&&interfaceMs[k].p95>=interfaceMs[k].median,k)
-      if(volume&&k!=='jump'){
-        assert.equal(interfaceMs[k].request.n,interfaceMs[k].n)
-        assert.ok(interfaceMs[k].after.median>=0)
-      }
-    }
+    assert.ok(interfaceMs.jump.n>=2)
+    assert.ok(interfaceMs.jump.median>=0&&interfaceMs.jump.p95>=interfaceMs.jump.median)
   }
 }

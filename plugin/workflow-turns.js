@@ -68,15 +68,16 @@ export class WorkflowTurns{
       if(!manual.has(q.source))manual.set(q.source,{...q,discussion:true})
     }
     const ids=new Map(plans.map(w=>[w.id,w]))
-    const focus=this.db.get('SELECT workflow,phase,revision FROM group_workflow_focus WHERE session=? AND binding=? AND team=? AND following=1',
-      sid,binding,team)
+    const focuses=new Map(this.db.all('SELECT workflow,phase,revision FROM group_workflow_focus WHERE session=? AND binding=? AND team=? AND following=1',
+      sid,binding,team).map(f=>[f.workflow,f]))
     const links=new Map()
     for(const m of messages){
       if(!human(m))continue
       const stored=manual.get(m.key),w=ids.get(stored?.workflow),id=stored?.phase
       if(!w||w.anchor===m.key||!valid(w,id))continue
       if(stored.discussion&&m.edited)continue
-      const proposal=stored.proposal&&focus?.workflow===w.id&&focus.phase===id&&
+      const focus=focuses.get(w.id)
+      const proposal=stored.proposal&&focus?.phase===id&&
         this.flow.focus.proposal(w,id,m,focus.revision)===stored.proposal
       const {position,executionRound}=stored
       links.set(m.key,{workflow:w.id,phase:id,source:m.key,created:m.time,...position!=null&&{position,executionRound},
@@ -105,7 +106,7 @@ export class WorkflowTurns{
       // Never mutate past sign-offs, dispatch records, or work controls.
       if(!old.discussion&&this.db.get('SELECT 1 FROM group_workflow_turns WHERE workflow=? AND phase=? AND source=? AND receipt IS NOT NULL',w.id,id,source)){
         need(focus?.following&&focus.phase===id&&p.revision===focus.revision,'请先回到原步骤核对最新变更。')
-        const plan=this.flow.list(w.session,w.team).find(plan=>plan.id===w.id)
+        const [plan]=this.flow.list(w.session,w.team,new Set([w.id]))
         need(plan&&p.stamp===this.flow.focus.snapshot(plan,focus,messages).stamp,stale)
       }
     }else{
