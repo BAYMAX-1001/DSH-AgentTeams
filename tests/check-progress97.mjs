@@ -203,6 +203,10 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   if(process.argv.includes('--unblock143')){
     const dialog="document.querySelector('.at-native-dock > .at143-approval')"
     const box=s=>dialog+'?.querySelector('+JSON.stringify(s)+')'
+    const picture=async name=>{
+      if(process.argv.includes('--screenshots'))await writeFile('.sandbox/recover-'+name+'.png',
+        Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    }
     for(const mode of ['review','accept','stop']){
       const draft=await act('draft',{goal:'卡点恢复 '+mode,tasks:[
         {id:'A',task:'检查导出列数 FAIL143',member:target,kind:'verify',acceptance:['实际读到七列']},
@@ -219,6 +223,39 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       await until(dialog+'?.clientWidth>0')
       assert.equal(await read(pick('.at143-checks,.at31-halt,.at31-hold,.at97-stage,.at-step-review,.at63-plan textarea')+'===null'),true)
       if(mode==='review'){
+        const tab=name=>box('.at143-view-'+name)
+        await until(tab('log')+'?.clientWidth>0')
+        assert.equal(await read(pick('.at143-diagnosis,.at143-checks,.at143-submit')+'===null'),true)
+        await picture('choices')
+        await click(tab('cause'))
+        await until(box('.at143-detail')+"?.innerText.includes('缺少列数证据')")
+        assert.ok(await read(box('.at143-detail')+".innerText.includes('实际读到七列')"))
+        await click(tab('actual'))
+        await until(box('.at143-detail')+"?.innerText.includes('验收依据')")
+        await picture('actual')
+        await click(tab('advice'))
+        await until(box('.at143-detail')+"?.innerText.includes('补充并重验')")
+        await picture('advice')
+        await click(tab('log'))
+        await until(box('.at143-log [role=listitem]')+'?.clientWidth>0')
+        await picture('log')
+        assert.equal(await read("!!document.querySelector('dialog[open]')"),false)
+        await click(tab('log'))
+        const answer=box('.at143-reply textarea')
+        await until(answer+'?.clientWidth>0')
+        assert.equal(await read(answer+'.placeholder'),'请输入回答')
+        assert.equal(await read(dialog+".lastElementChild.classList.contains('at143-reply')"),true)
+        assert.equal(await read(box('.at143-custom')+'===null'),true)
+        const editor="document.querySelector('[data-composer-card] [contenteditable=true]')"
+        await click(editor)
+        await send('Input.insertText',{text:'请给我导出表头的数据来源'})
+        await until(editor+"?.innerText.includes('请给我导出表头的数据来源')")
+        await read(answer+'.focus()')
+        await send('Input.insertText',{text:'不要覆盖已有草稿'})
+        await click(box('.at143-send'))
+        await until(box('.at143-reply .at9-error')+'?.clientWidth>0')
+        assert.ok(await read(editor+".innerText.includes('请给我导出表头的数据来源')"))
+        assert.equal((await current()).tasks[0].quality.status,'failed')
         await click(box('.at143-later'))
         await until('!'+dialog)
         await click(alert)
@@ -246,6 +283,23 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
         await until(field+'?.clientWidth>0')
         await read(field+'.focus()')
         await send('Input.insertText',{text:'已核实页面列数等于七'})
+        await read(`(()=>{
+          const canvas=document.createElement('canvas'),dt=new DataTransfer()
+          canvas.width=380;canvas.height=88
+          const c=canvas.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,380,88)
+          c.font='18px sans-serif';c.fillStyle='#143a55';c.fillText('导出预览　7 列',10,30)
+          c.font='14px sans-serif';c.fillText('编号　品名　数量　单价　渠道　日期　备注',10,64)
+          dt.items.add(new File([Uint8Array.from(atob(canvas.toDataURL().split(',')[1]),v=>v.charCodeAt(0))],'proof.png',{type:'image/png'}))
+          return ${field}.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}))
+        })()`)
+        const img=box('.at143-evidence-images img')
+        await until(img+'?.naturalWidth>0')
+        await click(img)
+        await picture('proof')
+        await click(box('.at143-evidence-images img'))
+        await click(box('.at143-evidence-images img')+'.parentElement.nextElementSibling')
+        await until('!'+img)
+        assert.equal(await read(field+'.value'),'已核实页面列数等于七')
       }
       await until(box(form+'.at143-submit')+'?.disabled===false')
       if(process.argv.includes('--screenshots'))await writeFile('.sandbox/recover-'+mode+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
@@ -275,6 +329,10 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     const draft=await act('draft',{goal:'授权提醒',tasks:[{id:'A',member:target,task:'核对订单列数'}]})
     await act('confirm',{id:draft.id,version:draft.version,confirmed:true})
     await press('tools')
+    await until(pick('.at90-open')+'?.clientWidth>0')
+    assert.equal(await read(pick('.at88-tools')+".innerText.includes('负责人默认授权')"),false)
+    assert.equal(await read(pick('.at143-default')+'===null'),true)
+    await shot('tools')
     const modal="document.querySelector('.at-native-dock > .at143-approval')"
     const approve=modal+"?.querySelector('.at9-approval .at9-primary')"
     await until(approve+'?.clientWidth>0')
@@ -291,6 +349,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     await click(modal+".querySelector('.at143-settings')")
     const config="document.querySelector('dialog[aria-label=配置中心][open]')"
     await until(config+"?.querySelector('.at143-grant')?.clientWidth>0")
+    assert.ok(await read(config+".innerText.includes('负责人默认授权')"))
     await click(config+".querySelector('.at143-grant')")
     await until(config+"?.querySelector('.at90-save')?.disabled===false")
     await click(config+".querySelector('.at90-save')")

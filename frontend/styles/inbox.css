@@ -7,6 +7,7 @@
 .at80-inspect,.at80-feedback,.at80-confirm{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:8px}
 .at80-feedback select,.at80-feedback textarea{font:inherit;min-width:0;max-width:100%;padding:7px;border-radius:7px;border:1px solid var(--at9-border);background:var(--at9-bg);color:inherit;resize:vertical}
 .at80-confirm{border-top:1px solid var(--at9-border);padding-block-start:8px}
+.at80-inbox [data-at81-list=pending]>.at81-question{border:1px solid light-dark(#c38642,#d59e5e);border-inline-start-width:3px}
 .at80-inbox .at97-inbox-group{margin:0 2px 4px 14px;padding:6px 0 0 12px;border-left:1px solid var(--at9-border);font-size:13px;min-width:0}
 .at26-toolbox .at80-inbox details.at97-inbox-group>summary{position:relative;display:flex;align-items:center;gap:8px;width:fit-content;list-style:none;cursor:pointer;color:var(--at9-muted);background:transparent;padding:5px 7px;border-radius:6px;font-weight:500}
 .at26-toolbox .at80-inbox details.at97-inbox-group>summary:hover{background:var(--at9-wash);color:var(--at9-sea)}

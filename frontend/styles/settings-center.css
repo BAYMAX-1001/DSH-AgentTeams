@@ -86,9 +86,10 @@ dialog.at90-center[open]{display:flex;flex-direction:column}
 .at-native-dock>.at143-approval,.at-native-dock>.at143-controls{flex:0 0 100%;width:100%;min-width:0;box-sizing:border-box}
 .at143-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .at143-approval{display:flex;flex-direction:column;margin:4px auto 7px;overflow:hidden;
-  padding:9px 12px;border:1px solid var(--at9-border);border-radius:17px;
+  padding:9px 12px;border:2px solid light-dark(#358675,#5bb6a3);border-radius:14px;
   background:light-dark(#fff,#242424);color:light-dark(#202020,#eee);
   font-size:13px;line-height:1.45;box-shadow:0 2px 6px #00000008;overflow-wrap:anywhere}
+.at143-approval:has(.at143-diagnosis),.at143-approval[data-warning=true]{border-color:light-dark(#bb691c,#edac60)}
 .at143-head{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px;margin-bottom:4px}
 .at143-head strong{font-weight:600;font-size:14px;min-width:10ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .at9 .at143-head .at9-link,.at9 .at143-approval :is(.at143-note,.at143-more){font-size:12px;color:var(--at9-dim);padding:2px 0;justify-self:start}
@@ -133,3 +134,49 @@ dialog.at90-center[open]{display:flex;flex-direction:column}
 .at143-approval .at97-stage .at9-action{border-radius:12px}
 .at143-approval .at64-policy>summary{display:flex;gap:6px;align-items:center;flex-wrap:wrap;cursor:pointer}
 .at143-approval .at64-policy>summary>svg{margin-inline-start:auto}
+
+/* Keep actionable choices beside the input. Disclosure is local to a
+   single step and never resizes the sidebar or takes keyboard focus. */
+.at143-approval .at143-body:has(.at143-diagnosis){max-height:min(31dvh,240px)}
+.at143-approval .at143-body:has(.at143-diagnosis):has(textarea,.at143-detail,details[open],.at9-error){max-height:min(40dvh,372px)}
+.at143-diagnosis,.at143-facts,.at143-log{display:grid;min-width:0;gap:5px}
+.at143-reason{color:light-dark(#934313,#ffbd89);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.at143-views,.at143-log-nav{display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;min-width:0}
+.at9 .at143-views .at9-link{font:inherit;font-size:12px;padding:4px 6px;color:var(--at9-dim);border-radius:6px}
+.at9 .at143-views .at9-link[aria-pressed=true]{font-weight:600;color:inherit;background:var(--at9-wash)}
+.at9 .at143-views .at9-link:hover{background:var(--at9-wash)}
+.at143-detail{background:var(--at9-wash);border-radius:9px;padding:8px 10px;font-size:13px;line-height:1.5;min-width:0}
+.at143-detail ol{padding-inline-start:20px;margin:0}
+.at143-detail li+li{margin-top:5px}
+.at143-fact{display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:5px;white-space:pre-wrap}
+.at143-fact b{font-weight:500;color:var(--at9-dim)}
+.at143-log-nav{font-size:12px;gap:3px 9px}
+.at143-log-list{max-height:min(20dvh,178px);overflow-y:auto;scrollbar-gutter:stable;min-width:0}
+.at143-log-list>[role=listitem]{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:baseline;padding:5px 0;gap:6px;font-size:12px}
+.at143-log-list>[role=listitem]+[role=listitem]{border-top:1px solid var(--at9-border)}
+.at143-log-list time{color:var(--at9-dim);font-variant-numeric:tabular-nums}
+.at143-log-list [data-level=warning] b,.at143-log-list [data-level=danger] b{color:light-dark(#934313,#ffbd89)}
+.at143-approval textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;resize:vertical;font:inherit}
+.at143-approval .at143-reply{padding:3px 0}
+
+/* The reply is always the last row. A selected action gets its own
+   confirmation form without a second competing editor. */
+.at143-approval>.at143-reply{margin-top:6px;flex:none;min-width:0}
+.at143-approval:has(.at143-body :is(textarea,.at143-resolve,.at26-apply,.at31-confirm))>.at143-reply{display:none}
+.at143-reply select{max-width:100%;font:inherit;margin-bottom:4px}
+.at143-input{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:end;gap:5px;border-radius:13px;border:1px solid light-dark(#c9cdcf,#676a6c);padding:5px 6px}
+.at143-input:focus-within{border-color:var(--at9-sea)}
+.at143-upload{display:contents}
+.at9 .at143-input textarea{grid-column:2;grid-row:2;min-height:28px;max-height:min(12dvh,85px);field-sizing:content;padding:4px 2px;line-height:20px;font-size:14px;color:inherit;border:0;box-shadow:none;outline:none;resize:none;background:transparent}
+.at143-reply textarea::placeholder{color:light-dark(#92999f,#a9aeb4);opacity:1}
+.at9 .at143-input>.at143-send,.at9 .at143-upload>button{grid-row:2;display:grid;place-items:center;border:0;border-radius:50%;padding:0;width:28px;height:28px;cursor:pointer}
+.at9 .at143-input>.at143-send{grid-column:3;background:var(--at9-sea);color:light-dark(#fff,#142825)}
+.at9 .at143-upload>button{grid-column:1;color:var(--at9-dim)}
+.at9 .at143-input button:disabled{opacity:.45;cursor:default}
+.at143-thumbs{grid-row:1;grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;max-height:15dvh;overflow:auto;padding-top:3px}
+.at143-thumbs>div{position:relative;max-width:100%}
+.at9 .at143-thumbs .at9-link{padding:0}
+.at143-thumbs img{display:block;width:65px;height:45px;object-fit:contain;border:1px solid var(--at9-border);border-radius:7px}
+.at143-thumbs .at143-zoom,.at143-thumbs .at143-zoom button.at9-link{width:100%}
+.at143-thumbs .at143-zoom img{width:100%;height:auto}
+.at9 .at143-thumbs .at143-remove{position:absolute;right:0;top:0;width:18px;height:18px;border:0;border-radius:50%;background:#000b;color:white;padding:0;line-height:16px;cursor:pointer}

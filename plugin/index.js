@@ -22,6 +22,7 @@ import {QQ} from './qq.js'
 import {qqSessions,qqStatus,watchQQRoutes,qqRouteStatus} from './qq-sessions.js'
 import {channelSessions} from './channels.js'
 import {sessionPacket} from './group-snapshot.js'
+import {groupExecutionLog} from './execution-history.js'
 import {Presets,personaPrefix} from './presets.js'
 import {TeamRoom} from './teamroom.js'
 import {MemberHealth} from './member-health.js'
@@ -34,7 +35,7 @@ import {projectReferences} from './project-references.js'
 import {teamSettings} from './team-settings.js'
 import {deliveryAction} from './main-delivery.js'
 import {repositoryBinding} from './repository-binding.js'
-import {listActivity} from './session-activity.js'
+import {listActivity,setSessionProgress} from './session-activity.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -85,7 +86,8 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
     case 'repositoryBinding': return repositoryBinding(env.team,p)
-    case 'sessionActivity': return listActivity(env.team,p.sessions)
+    case 'sessionActivity': return listActivity(env.team,p.sessions,p.includeIdle===true)
+    case 'setSessionProgress': return setSessionProgress(env.team,p)
     case 'projectReview': return projectReview(env.team,p)
     case 'contextMode': return setContextMode(env.team,p)
     case 'teamDirectory': return {teams:db.profiles().filter(p=>p.kind==='team').map(({id,name})=>({id,name}))}
@@ -142,6 +144,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
+    case 'groupExecutionLog': return groupExecutionLog(env.team.group,p)
     case 'groupExtendDeadline': return env.team.group.monitor.extend(p)
     case 'groupAnswerMode': return env.team.group.answer.change(p)
     case 'groupModelCheck': return groupModelCheck(env.team,p,signal)

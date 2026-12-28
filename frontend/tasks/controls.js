@@ -78,7 +78,7 @@ function WorkControls({sid,data,anchor,inline=false}){
         btn('确认'+actions[form.op],submit,'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run))),
     error&&box('at9-error',error))
 }
-function QualityReview({sid,data,p,plan,disabled=false,compact=false}){
+function QualityReview({sid,data,p,plan,disabled=false,compact=false,recovery=false}){
   const q=p.quality
   const [draft,set]=useState(null),[busy,lock]=useState(false),[error,report]=useState('')
   const saving=useRef(false)
@@ -93,11 +93,12 @@ function QualityReview({sid,data,p,plan,disabled=false,compact=false}){
       evidence:q.criteria.map(r=>r.passed?r.evidence:'')})
   }
   const submit=async()=>{
-    if(saving.current||busy||!draft||changed||blocked)return
+    if(saving.current||busy||!draft||draft.loading||changed||blocked)return
     saving.current=true;lock(true)
     try{
       await api('groupQuality',{session:sid,bindingId:data.bindingId,team:data.team,run:p.run,
         version:draft.version,evidence:draft.evidence,confirmed:true,
+        ...draft.review&&draft.images?.length&&{images:draft.images},
         ...(manual||draft.review)&&{decision:draft.review?'recheck':'acceptFailed',workflow:w.id,planVersion:draft.planVersion}})
       set(null);report('')
     }catch(e){report(e.message||'提交失败，请核对后重试。')}
@@ -106,7 +107,7 @@ function QualityReview({sid,data,p,plan,disabled=false,compact=false}){
   return box('at26-fields at26-controls',
     !compact&&h('strong',null,'验收 · '+q.label),
     !compact&&box('at9-small',q.author+' · 通过 '+q.criteria.filter(r=>r.passed).length+' / '+q.criteria.length),
-    compact&&!draft&&missing.length>0&&choiceText143([q.label,missing[0].item,missing[0].evidence,missing.length>1&&'另有 '+(missing.length-1)+' 项'].filter(Boolean).join(' · ')),
+    !recovery&&compact&&!draft&&missing.length>0&&choiceText143([q.label,missing[0].item,missing[0].evidence,missing.length>1&&'另有 '+(missing.length-1)+' 项'].filter(Boolean).join(' · ')),
     ...(compact&&!draft?[]:q.criteria).map((r,i)=>h('div',{key:i},
       box('at9-small',(r.passed===null?'待核验':r.passed?'通过':'未通过')+' · '+r.item),
       r.evidence&&box('at9-subtle',r.evidence),
@@ -114,68 +115,82 @@ function QualityReview({sid,data,p,plan,disabled=false,compact=false}){
         value:draft.evidence[i]||'',disabled:busy,onChange:e=>{
           const evidence=draft.evidence.slice();evidence[i]=e.target.value;set({...draft,evidence})
         }}))),
-    q.status==='stale'&&box('at9-error',q.issues[0]),
+    draft?.review&&h(EvidenceImages143,{images:draft.images||[],disabled:busy||blocked||!!changed,
+      onChange:images=>set(d=>d?.review?{...d,images}:d),
+      onBusy:loading=>set(d=>d?.review?{...d,loading}:d)}),
+    q.status==='stale'&&!recovery&&box('at9-error',q.issues[0]),
     error&&box('at9-error',error),
     data.canPost&&(q.status==='pending'||manual&&w)&&missing.length>0&&(!draft?
-      box(compact?'at143-choices':'at9-links',
-        w&&btn('补充并重验',()=>begin(true),'at9-action at143-review'+(compact?' at143-option':''),busy||blocked),
-        btn(manual?'人工验收并继续':'补充验收依据',()=>begin(false),'at9-link at143-accept'+(compact?' at143-option':''),busy||blocked)):
+      box(compact||recovery?'at143-choices':'at9-links',
+        w&&btn('补充并重验',()=>begin(true),'at9-action at143-review'+(compact||recovery?' at143-option':''),busy||blocked),
+        btn(manual?'人工验收并继续':'补充验收依据',()=>begin(false),'at9-link at143-accept'+(compact||recovery?' at143-option':''),busy||blocked)):
       box('at26-fields',box('at9-subtle',draft.review?'负责人模型只核对以上补充依据，不调用工具或重跑步骤。全部通过后按计划继续。':
         manual?'你将接受当前交付并放行后续依赖。原失败记录会保留，其他审批仍然有效。':
         '确认后将记录为用户核验通过，并放行满足条件的后续任务。'),
         changed&&box('at9-error','计划或验收版本已变化，请取消后重新核对。'),
         box('at9-links',btn('取消',()=>{set(null);report('')},'at9-link',busy),
-        btn(draft.review?(busy?'正在复验…':'提交复验'):manual?'确认验收并继续':'确认逐项通过',submit,'at9-primary at143-submit',busy||blocked||changed||
+        btn(draft.review?(busy?'正在复验…':'提交复验'):manual?'确认验收并继续':'确认逐项通过',submit,'at9-primary at143-submit',busy||blocked||changed||draft.loading||
           (draft.review||!manual)&&draft.evidence.some((v,i)=>!q.criteria[i]?.passed&&!v?.trim()))))))
 }
-function GroupControls({sid,data,p,command}){
+function GroupControls({sid,data,p,command,recovery=false,fallback}){
   const r=p.receipt
   const [form,edit]=useState(null),[busy,working]=useState(false),[error,report]=useState('')
   const op=form?.op,lock=useRef(false)
   const candidates=replacementMembers(data,p)
   const remaining=op==='remaining',review=r.recovery
+  const actions=(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&
+    (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
+  const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
+  const available=data.canPost&&!!r.version&&!r.nextRun
+  const stale=form&&(!available||!actions.includes(op)||Object.keys(ticket).some(k=>ticket[k]!==form[k])||
+    form.target&&!(remaining&&form.target===p.member)&&!candidates.some(a=>a.id===form.target))
+  const invalid=busy||stale||op==='reassign'&&!form.target||remaining&&!form.reviewed||
+    ['supplement','rework','remaining'].includes(op)&&!form.text?.trim()
   const reportSteps=p.execution?.task!==null&&p.progress?.at(-1)?.steps||[]
   const pending=reportSteps.filter(s=>s.state!=='done')
   useEffect(()=>{
     if(!command||command.run!==p.run||!data.canPost||lock.current)return
-    if(command.version!==r.version||!r.actions?.includes(command.op)||!Object.hasOwn(groupOps,command.op)){
+    if(!available||command.version!==r.version||!actions.includes(command.op)){
       report('执行状态已变化，请重新选择操作。')
       return
     }
     // A menu opens a review form only. Never issue a mutation on mount.
     if(form?.text||form?.target){report('请先处理未提交的分工修改。');return}
     report('')
-    edit({op:command.op,version:command.version})
+    edit({...ticket,op:command.op})
   },[command])
   const run=async values=>{
-    if(lock.current)return
+    if(lock.current||!available||invalid)return
     lock.current=true;working(true);report('')
     try{
-      const result=await api('groupControl',{session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,
-        ...values,confirmed:true})
+      const result=await api('groupControl',{...values,confirmed:true})
       edit(null)
       await refresh(sid,true)
-      if(result?.run&&result.run!==p.run)openRun(sid,result)
+      if(!recovery&&result?.run&&result.run!==p.run)openRun(sid,result)
     }catch(e){report(e.message||'操作未确认，请核对任务进度。');refresh(sid,true)}
     finally{lock.current=false;working(false)}
   }
   const begin=op=>{
+    if(lock.current||!available||stale||!actions.includes(op))return
     report('')
-    if(['continue','pause'].includes(op))return run({op,version:r.version})
-    edit({op,version:r.version})
+    if(!recovery&&['continue','pause'].includes(op))return run({...ticket,op})
+    edit({...ticket,op})
   }
-  const stale=form&&(form.version!==r.version||remaining&&!review?.allowed)
-  return box('at26-fields at26-controls',
-    box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
-    r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
-    ...(r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
+  if(recovery&&fallback&&!op&&(!available||!actions.length))return fallback
+  const recipient=op==='takeover'?data.members?.find(a=>a.id===data.leader||a.isLeader)?.name||'负责人':
+    candidates.find(a=>a.id===form?.target)?.name||(op==='reassign'?'选择接手人':p.name)
+  return box(recovery?'at26-fields':'at26-fields at26-controls',
+    !recovery&&box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
+    !recovery&&r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
+    ...(recovery?[]:r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
     error&&box('at9-error',error),
-    !op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
-    !op&&deadlineAction(sid,data,p),
-    data.canPost&&!op&&box('at9-links',...(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&(a!=='reassign'||candidates.length)).map(a=>
-      h('button',{key:a,type:'button',className:'at9-action at26-'+a,disabled:busy,onClick:()=>begin(a)},groupOps[a]))),
+    !recovery&&!op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
+    !recovery&&!op&&deadlineAction(sid,data,p),
+    data.canPost&&!op&&box(recovery?'at143-choices':'at9-links',
+      ...(available?actions:[]).map(a=>h('button',{key:a,type:'button',className:'at9-action at26-'+a+(recovery?' at143-option':''),
+        disabled:busy,onClick:()=>begin(a)},groupOps[a]))),
     op&&box('at26-fields',
-      h('strong',null,groupOps[op]+' · '+p.name),
+      h('strong',null,groupOps[op]+' · '+(recovery?recipient:p.name)),
       remaining&&review&&box('at109-review',
         box('',h('b',null,'已确认'), ' · '+review.confirmed+' 次操作，其中读取文件 '+review.reads+' 次、写入 '+review.writes+' 次。'),
         workerWrites104(p.execution?.monitor?.checkpoint?.writes),
@@ -188,7 +203,7 @@ function GroupControls({sid,data,p,command}){
           target=>edit({...form,target,reviewed:false}),'继续执行的成员')),
       op==='reassign'&&opts([['','选择接手人'],...candidates.map(a=>[a.id,a.name+' · '+a.model])],form.target||'',
         target=>edit({...form,target}),'选择接手人'),
-      !['stop','pause','continue'].includes(op)&&h('textarea',{rows:3,maxLength:4000,value:form.text||'',disabled:busy,
+      !['stop','pause','continue'].includes(op)&&h('textarea',{rows:recovery?2:3,maxLength:4000,value:form.text||'',disabled:busy,
         'aria-label':groupOps[op],placeholder:remaining?'只填写尚未完成的工作及交付要求（必填）':op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
         onChange:e=>edit({...form,text:e.target.value,...remaining&&{reviewed:false}})}),
       op==='stop'?box('at9-subtle','停止此分支。已执行的工具操作和文件修改将保留。'):
@@ -201,9 +216,8 @@ function GroupControls({sid,data,p,command}){
             onChange:e=>edit({...form,reviewed:e.target.checked})}),'我已核对回执和文件，只继续上述剩余工作。')):
         box('at9-subtle',r.warning||'请先核对原会话。确认后会发起新的模型请求，并保留原分支。'),
       stale&&box('at9-error','执行状态已变化，请取消并重新选择。'),
-      box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
-        btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',busy||stale||
-          op==='reassign'&&!form.target||remaining&&!form.reviewed||['supplement','rework','remaining'].includes(op)&&!form.text?.trim()))))
+      box('at9-links',btn('取消',()=>{edit(null);report('')},'at9-link',busy),
+        btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',invalid))))
 }
 function ExecutionDetails({sid,data,p}){
   const [ask,confirm]=useState(null),[notice,report]=useState(''),[working,wait]=useState(false)

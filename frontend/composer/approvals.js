@@ -144,7 +144,7 @@ function DispatchApprovals({sid,data,useAccess}){
     count:items.length,index:position+1,configure:()=>configure(true)})
 }
 
-function ActionBody143({sid,data,item,later,pick,useAccess}){
+function ActionBody143({sid,data,item,later,pick,useAccess,answerRef}){
   const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
   const [error,report]=useState('')
   const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
@@ -162,7 +162,7 @@ function ActionBody143({sid,data,item,later,pick,useAccess}){
   }
   if(item.create||plan)return box('at26-fields',
     error&&box('at9-error',error),
-    h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,chain:plan?{workflow:plan}:undefined,
+    h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,chain:plan?{workflow:plan}:undefined,
       sources:item.create?progressIndex(data,'plan').chains.flatMap(c=>c.sources||[]):[],
       onSaved:workflow=>pick({workflow}),manage,openSource:original}))
   if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,summaryKey:item.summaryKey,
@@ -178,13 +178,15 @@ function ActionBody143({sid,data,item,later,pick,useAccess}){
   if(item.member)return btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action')
   if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return h(SessionGrant143,{sid,data,denial:item.denial})
   if(!p)return null
+  const failure=!item.command&&!item.approval&&(['failed','interrupted','blocked'].includes(p.status)||p.receipt?.state==='unconfirmed')
   const hold=data.workControls?.find(c=>c.anchor===p.anchor||c.allRuns?.includes(p.run))
   return box('at26-fields',error&&box('at9-error',error),
     p.status==='approval'&&h(TaskView,{sid,data,project:p,approvalOnly:true}),
-    p.quality&&h(QualityReview,{sid,data,p}),
-    (!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,p,command:item.command}),
+    failure&&h(ExecutionRecovery143,{sid,data,p,later,answerRef}),
+    !failure&&p.quality&&h(QualityReview,{sid,data,p}),
+    !failure&&(!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,p,command:item.command}),
     hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,anchor:hold.anchor}),
-    item.id==='manage:'+p.run&&p.execution?.monitor&&h(WorkerLog,{sid,data,p}),
+    !failure&&item.id==='manage:'+p.run&&p.execution?.monitor&&h(WorkerLog,{sid,data,p}),
     item.id==='manage:'+p.run&&h(ProjectReferences,{sid,data,run:p.run}),
     !item.approval&&p.compact?.allowed&&h(ExecutionDetails,{sid,data,p}),
     p.sessionId&&btn('查看成员会话',()=>original(p),'at9-link'),
@@ -194,8 +196,10 @@ function ActionBody143({sid,data,item,later,pick,useAccess}){
 function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure}){
   // This slot lives immediately above the native composer. Do not take
   // focus, trap the keyboard or block a user who is still writing.
+  const answerRef=useRef(null)
   const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
   return h('section',{className:'at143-approval','aria-label':item.title,
+    'data-warning':!!(item.alert||item.denial||item.summaryKey||item.deliveryKey||item.title==='执行即将超时'),
     'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
     onKeyDown:e=>{
       if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing&&e.target.tagName!=='SELECT'&&!e.target.closest('dialog')){
@@ -214,9 +218,10 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
         ...items.map((entry,i)=>h('option',{key:entry.id,value:entry.id},
           [i+1,entry.title,entry.label,entry.task?.slice(0,36)].filter(Boolean).join(' · ')))),
       !item.approval&&item.label&&h('strong',null,item.label),
-      !item.approval&&!item.plan&&item.task&&choiceText143(item.task),
-      h(ActionBody143,{sid,data,item,later,pick,useAccess}),
-      item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')))
+      !item.approval&&!item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&choiceText143(item.task),
+      h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef}),
+      item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),
+    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project)&&h(RecoveryFooter143,{sid,data,item,later,answerRef}))
 }
 function choiceText143(text){
   if(!text)return null

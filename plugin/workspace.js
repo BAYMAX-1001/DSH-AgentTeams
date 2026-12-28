@@ -31,6 +31,11 @@ export class TeamWorkspaces {
       'session TEXT PRIMARY KEY,binding TEXT NOT NULL REFERENCES workspace_bindings(id),'+
       'kind TEXT NOT NULL,leader TEXT NOT NULL,thread TEXT REFERENCES threads(id),source TEXT,title TEXT NOT NULL,'+
       'generation INTEGER NOT NULL,current INTEGER NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL);'+
+      'CREATE TABLE IF NOT EXISTS team_session_progress('+
+      'session TEXT NOT NULL REFERENCES conversation_routes(session) ON DELETE CASCADE,'+
+      'binding TEXT NOT NULL REFERENCES workspace_bindings(id) ON DELETE CASCADE,'+
+      'team TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,'+
+      "progress TEXT NOT NULL CHECK(progress IN ('ongoing','paused','done')),PRIMARY KEY(session,binding,team));"+
       "CREATE UNIQUE INDEX IF NOT EXISTS current_team_entry ON conversation_routes(binding,kind) WHERE current=1 AND kind<>'task';"+
       "CREATE UNIQUE INDEX IF NOT EXISTS task_window ON conversation_routes(thread) WHERE kind='task';")
     this.db.tx(()=>refreshTeamRoots(this.db))

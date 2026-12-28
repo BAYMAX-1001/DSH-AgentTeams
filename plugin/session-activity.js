@@ -1,6 +1,25 @@
 import {createHash} from 'node:crypto'
-import {need} from './store.js'
+import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
+
+// A user label is independent of receipts, approvals and scheduler state.
+// Recheck the live binding under the write lock after reading the host header.
+export async function setSessionProgress(room,p){
+  const sid=field(p.session,128),team=field(p.team,50),bindingId=field(p.bindingId,128)
+  const {progress}=p
+  need(['auto','ongoing','paused','done'].includes(progress),'请选择有效的主任务状态。')
+  const {session}=await room.sessions.check(sid,team)
+  return room.db.tx(()=>{
+    const root=room.group.current(sid,bindingId)
+    need(root.team===team&&room.sessions.current(room.sessions.binding(sid),session),'团队会话已变更，请刷新后再标记。')
+    if(progress==='auto')room.db.sql('DELETE FROM team_session_progress WHERE session=? AND binding=? AND team=?',
+      sid,bindingId,team)
+    else room.db.sql(`INSERT INTO team_session_progress(session,binding,team,progress) VALUES(?,?,?,?)
+      ON CONFLICT(session,binding,team) DO UPDATE SET progress=excluded.progress WHERE progress<>excluded.progress`,
+      sid,bindingId,team,progress)
+    return {session:sid,team,bindingId,manualProgress:progress}
+  })
+}
 
 // Retain only the badge counts and a metadata revision. Never expose task
 // text or archive keys to the sidebar. The normal room snapshot primes this
@@ -301,16 +320,22 @@ async function readTerminal(room,sid,stamp){
     if(!room.closing&&!room.ctx.agents?.get?.(sid))rememberTurn(room,sid,stamp,state)
   }finally{ob?.[Symbol.dispose]?.()}
 }
-export function sessionActivity(room,sessions,missing){
+export function sessionActivity(room,sessions,missing,includeIdle=false){
   need(Array.isArray(sessions)&&sessions.length<=80&&sessions.every(s=>typeof s==='string'&&s.length>0&&s.length<=128),'会话列表无效')
   const entries=[]
   if(!sessions.length||room.closing)return {entries}
   const {db,group}=room
-  const routes=db.all("SELECT session FROM conversation_routes WHERE kind='team' AND state='ready' AND session IN ("+
-    sessions.map(()=>'?').join(',')+')',...sessions)
-  for(const {session} of routes){
+  // Read labels in the batch lookup, outside the expensive inbox cache.
+  // A change is visible on the next poll without reloading any transcript.
+  const routes=db.all(`SELECT r.session,r.binding bindingId,w.team,p.progress manualProgress
+    FROM conversation_routes r JOIN workspace_bindings w ON w.id=r.binding
+    LEFT JOIN team_session_progress p ON p.session=r.session AND p.binding=r.binding AND p.team=w.team
+    WHERE r.kind='team' AND r.state='ready' AND r.session IN (${sessions.map(()=>'?').join(',')})`,...sessions)
+  for(const {session,bindingId,team,manualProgress} of routes){
     let route
-    try{route=group.current(session)}catch{continue}
+    try{route=group.current(session,bindingId)}catch{continue}
+    if(route.team!==team)continue
+    const scope={session,bindingId,team,...manualProgress&&{manualProgress}}
     const rows=db.all(runs,session,route.team)
     for(const row of rows){
       if(row.live){
@@ -332,7 +357,7 @@ export function sessionActivity(room,sessions,missing){
       missing.push({session,stamp})
       if(summary?.state==='done')summary.state='checking'
     }
-    if(summary)entries.push({session,...summary})
+    if(summary)entries.push({...scope,...summary})
     else if(!rows.length&&!workflows.length){
       const live=agent?.session||room.ctx.sessions?.get?.(session)
       const saved=terminalCache(room).get(session)
@@ -347,8 +372,8 @@ export function sessionActivity(room,sessions,missing){
       }
       if(state){
         const detail={done:'已完成',failed:'执行失败',stopped:'已停止'}[state]
-        entries.push({session,state,count:1,total:1,done:Number(state==='done'),items:[{state,name:'负责人',detail}]})
-      }
+        entries.push({...scope,state,count:1,total:1,done:Number(state==='done'),items:[{state,name:'负责人',detail}]})
+      }else if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
     }
     if(leader)terminalCache(room).delete(session)
   }
@@ -359,9 +384,9 @@ export function sessionActivity(room,sessions,missing){
 // Materialize only changed snapshots with owner access through the same
 // read-only path as the panel. Do not bind a room or wake a dormant agent.
 const reading=new WeakMap()
-export async function listActivity(room,sessions){
+export async function listActivity(room,sessions,includeIdle=false){
   const missing=[]
-  const first=sessionActivity(room,sessions,missing)
+  const first=sessionActivity(room,sessions,missing,includeIdle)
   if(!missing.length)return first
   if(!reading.has(room))reading.set(room,new Map())
   const loads=reading.get(room),waiting=[]
@@ -390,5 +415,5 @@ export async function listActivity(room,sessions){
     waiting.push(request)
   }
   await Promise.all(waiting)
-  return sessionActivity(room,sessions,[])
+  return sessionActivity(room,sessions,[],includeIdle)
 }

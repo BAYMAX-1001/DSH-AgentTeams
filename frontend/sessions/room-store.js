@@ -185,11 +185,14 @@ const invalidate=()=>{
 }
 ctx.effect(()=>{
   const visible=()=>{if(!document.hidden)for(const sid of streams.keys())refresh(sid)}
+  const progress=e=>refresh(e.detail,true)
+  changes.addEventListener('sessionProgress',progress)
   changes.addEventListener('profiles',invalidate)
   changes.addEventListener('entered',invalidate)
   document.addEventListener('visibilitychange',visible)
   return ()=>{
     disposed=true
+    changes.removeEventListener('sessionProgress',progress)
     changes.removeEventListener('profiles',invalidate)
     changes.removeEventListener('entered',invalidate)
     document.removeEventListener('visibilitychange',visible)

@@ -16,7 +16,7 @@ const port=39340+Number(lane)*2
 const cases={
   read143:'--read143',
   session143:'--session143',
-  step143:'--progress97',
+  step143:'--progress97',timeout143:'--progress97 --timeout143',answer143:'--progress97 --timeout143 --answer143',manual143:'--progress97 --manual143',
   incompatible:'--supplement99 --text-leader',
   cold1000:'--history97 --metrics115 --turns138=1000 --deep142 --cold-samples=30',
   ...Object.fromEntries([1000,3000,5000,10000].map(n=>['seed'+n,'--history97 --metrics115 --seed-history --turns138='+n+' --deep142 --cold-samples='+(n===10000?30:10)])),

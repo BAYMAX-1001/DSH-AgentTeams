@@ -313,6 +313,15 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
         const {checkProgress97}=await import('./check-progress97.mjs')
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        if(process.argv.includes('--manual143')){
+          const {checkManual143}=await import('./check-manual143.mjs')
+          return checkManual143({api,send,click,read,until,from,to,child,target:a,lead})
+        }
+        if(process.argv.includes('--timeout143')){
+          await save({...profiles.find(p=>p.id===a),idleTimeout:15,totalTimeout:60,retries:0})
+          const {checkTimeout143}=await import('./check-timeout143.mjs')
+          return checkTimeout143({home,api,send,click,read,until,session:to,child,target:a})
+        }
         return checkProgress97({api,send,click,read,until,session:to,child,target:a,lead,button})
       }
       if(process.argv.includes('--navigation97')){

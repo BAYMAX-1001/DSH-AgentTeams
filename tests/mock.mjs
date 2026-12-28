@@ -13,6 +13,7 @@ export const finishParallel65=()=>parallel65.resolve()
 export const finishLookup62=()=>lookup62.resolve()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
+export const answerCalls143=[]
 export const leaderTurns=[]
 export const supplements99=[]
 export const skillChecks=[]
@@ -34,9 +35,10 @@ export const mock=http.createServer(async(req,res)=>{
     await Promise.race([parallel65.promise,new Promise(r=>setTimeout(r,20000).unref())])
   }
   if(JSON.stringify(input.messages).includes('QUEUE-CANCEL-11'))cancelledDispatched=true
-  if(JSON.stringify(input.messages).includes('QUEUE-HOLD-11')){
+  if(JSON.stringify(input.messages).includes('QUEUE-HOLD-11')&&
+    !(process.argv.includes('--answer143')&&JSON.stringify(input.messages).includes('ANSWER143'))){
     waitingProjects++
-    await Promise.race([queueWaiter.promise,new Promise(r=>setTimeout(r,process.argv.includes('--extend77')?40000:15000).unref())])
+    await Promise.race([queueWaiter.promise,new Promise(r=>setTimeout(r,process.argv.includes('--timeout143')?60000:process.argv.includes('--extend77')?40000:15000).unref())])
     waitingProjects--
   }
   const recent=JSON.stringify(input.messages)
@@ -87,6 +89,7 @@ export const mock=http.createServer(async(req,res)=>{
     return
   }
   const image=input.messages.some(m=>Array.isArray(m.content)&&m.content.some(b=>b.type==='image_url'&&b.image_url?.url?.startsWith('data:image/')))
+  if(process.argv.includes('--answer143')&&recent.includes('ANSWER143'))answerCalls143.push(image)
   if(prompt.includes('两个成员配合')&&prompt.includes('你的任务：')){
     batch.add(model)
     if(batch.size===2)ready.resolve()
@@ -301,7 +304,7 @@ export const mock=http.createServer(async(req,res)=>{
   const cut=scenario===3
   const amendment=process.argv.includes('--change135')&&model==='vision'&&recent.match(/变更#(\d+) 共2项/)
   const clauseReply=amendment&&'变更#'+amendment[1]+'.1 | 通过 | 已核对交易号表头\n变更#'+amendment[1]+'.2 | 未验证 | 缺少渠道样本'
-  const check143=process.argv.includes('--unblock143')&&(recent.includes('只读复核每项补充依据')?
+  const check143=(process.argv.includes('--unblock143')||process.argv.includes('--manual143'))&&(recent.includes('只读复核每项补充依据')?
     JSON.stringify({items:[{id:1,passed:true,quote:'已核实页面列数等于七'}]}):
     model==='vision'&&recent.includes('FAIL143')?'验收1：未通过 | 缺少列数证据':'')
   const text = check143||clauseReply||(cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':

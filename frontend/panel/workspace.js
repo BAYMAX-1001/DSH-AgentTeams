@@ -40,7 +40,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
   const [overview,showOverview]=useState(false)
   const overviewVisible=available?active==='overview':overview
-  const [center,showCenter]=useState(null),[centerScope,setCenterScope]=useState('session')
+  const [center,showCenter]=useState(null)
   const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
   const quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
@@ -134,7 +134,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       ()=>{setProbe(false);toggleMembers();if(membersOpen)keep(v=>({...v,members:false}))},
       canManage&&data.health&&h('button',{type:'button',className:'at9-link at17-probe',disabled:busy,'aria-expanded':probe,
         onClick:()=>setProbe(!probe)},glyph('pulse'),probing?'检测中…':'测试响应')),
-    membersOpen&&probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。1 分钟内复用结果，不会发送群消息或联系 QQ。',
+    membersOpen&&probe&&canManage&&box('at9-approval','用固定短消息测试已启用成员的模型，可能产生费用。',
       box('at9-links',btn('确认检测',checkTeam,'at9-primary at17-test',busy),btn('取消',()=>setProbe(false),'at9-link',busy))),
     membersOpen&&(fullTeam?members:members.slice(0,previewCount)).map(person),
     membersOpen&&members.length>previewCount&&h('button',{type:'button',className:'at9-link at26-secondary at26-allMembers',
@@ -218,8 +218,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
       canManage&&quickAction('attention','clock','提醒与自动化'),
       hasUsage?quickAction('usage','chart','成员用量'):null,
-      extra('branch','配置中心',()=>{setCenterScope('session');showCenter(centerKey)},'at90-open'),
-      canManage&&extra('team','负责人默认授权',()=>{setCenterScope('team');showCenter(centerKey)},'at143-default')),
+      extra('branch','配置中心',()=>showCenter(centerKey),'at90-open')),
     !available&&groupTools&&extra('grid','全部团队任务',()=>openView('overview'),'at35-open'),
     window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
     (groupTools||available)&&section('会话偏好','at97-preferences',
@@ -248,7 +247,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       quickTools,
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
       !available&&directoryTools),
-    center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,initialScope:centerScope,close:leaveCenter}),
+    center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
     h('div',{className:'at9-scroll',ref:scroll,'data-at97-view':active},
       available&&directoryTools,
       inTools&&active!=='tools'&&h('button',{type:'button',className:'at9-link at97-back-tools',

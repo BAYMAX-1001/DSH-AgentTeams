@@ -223,8 +223,10 @@ export class SessionBridge {
     }):[]
     const legacy=b.scope==='room'&&!!room&&!!this.db.get('SELECT 1 FROM messages WHERE thread=?',room.thread)
     const windows=route&&session?.header&&!route.pending&&!route.denied&&this.room.flow?.windows?.listTasks({session:sessionId})
+    const manualProgress=canPost&&route?.kind==='team'&&route.active&&this.db.get(
+      'SELECT progress FROM team_session_progress WHERE session=? AND binding=? AND team=?',sessionId,route.bindingId,b.owner)?.progress
     return {...route,...windows,sessionId,team:b.owner,name:team?.name||'历史团队',leader:b.agent,thread:route?.thread||room?.thread,approval:!!team?.approval,
-      members,messages,projects,legacy,canPost}
+      members,messages,projects,legacy,canPost,...manualProgress&&{manualProgress}}
   }
 
   record(task,session,kind,member,request,fingerprint=null,write={}){

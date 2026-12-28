@@ -1,4 +1,4 @@
-function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false}){
+function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,manage,openSource,selectedRun,inactive=false,graphOnly=false,dialog=false,answerRef}){
   const planCapacity=128
   const plans=data.workflows||[],templates=data.workflowTemplates||[]
   const [open,expand]=useState(dialog&&!chain),[basis,choose]=useState(null)
@@ -818,9 +818,7 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         const p=projectOf(t,t.run)
         return h('div',{key:t.run,className:'at143-check'},
           h('strong',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),
-          box('at9-plain',t.duty||t.task),
-          p?.receipt?h(GroupControls,{sid,data,p}):box('at9-subtle',t.reason||'当前无法单独恢复，请核对分工记录。'),
-          p&&btn('查看分工记录',()=>openRun(sid,p),'at9-link'))
+          h(ExecutionRecovery143,{sid,data,p,t,plan:w,answerRef}))
       })),
     !previewing&&checks.length>0&&h('section',{className:'at143-checks','aria-label':'处理计划验收'},
       (!compact||checks.length>1)&&h('strong',null,'验收待处理 · '+checks.length),
@@ -832,7 +830,8 @@ function WorkflowPanel({sid,data,chain,sources=[],nav,focus,focusFlow,onSaved,ma
         return h('div',{key:t.run,className:'at143-check'},
           h('strong',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),
           !compact&&box('at9-plain',t.duty||t.task),
-          h(QualityReview,{sid,data,p:t,plan:w,compact,disabled:!canAct||pending}),
+          h(RecoveryDetails143,{sid,data,p:projectOf(t,t.run),t}),
+          h(QualityReview,{sid,data,p:t,plan:w,compact,disabled:!canAct||pending,recovery:true}),
           !compact&&canAct&&v?.available&&btn('重新执行本步',()=>preview(t,v,true,'',true),'at9-action',pending||!data.groupDelegate),
           (!v?.available||!data.groupDelegate)&&box('at9-subtle',!v?.available?'当前版本已无法读取，请先核对原交付。':'请先为负责人开启成员委派权限。'),
           replay?.recheck&&replay.node===t.id&&v&&rerunBox(t,v))

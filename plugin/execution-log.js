@@ -1,6 +1,7 @@
 import {currentDeadline} from './deadline.js'
 import {resumeReason} from './group-resume.js'
 import {writeCheckpoint,writeIssue} from './write-proof.js'
+import {need} from './notice.js'
 
 // Replayable owner-facing diagnostics. Never store arguments, source text,
 // assistant content, raw errors or identifiers supplied by a model.
@@ -138,12 +139,29 @@ function savedWrites(db,run,checked){
 }
 const terminal=new Set(['finished','failed','cancelled'])
 const cap=64
+const pageSize=50
+const pendingEvents=Symbol('pendingEvents')
 const traces=new WeakMap()
 const asTime=(n,fallback)=>Number.isSafeInteger(n)&&n>0?n:fallback
 const timeLabel=n=>n>=60000?Math.floor(n/60000)+' 分 '+Math.floor(n/1000%60)+' 秒':Math.floor(n/1000)+' 秒'
+// Only the public event fields cross the history boundary. In particular,
+// never copy the live tool map, request IDs or checkpoint into a page.
+function publicEvent({at,label,detail,level,attempt,elapsedMs}){
+  return {at,label,detail,level,attempt,...Number.isSafeInteger(elapsedMs)&&elapsedMs>=0&&{elapsedMs}}
+}
 function append(log,at,label,detail='',level='info'){
   log.events.push({at,label,detail,level,attempt:log.attempt})
   if(log.events.length>cap){
+    // Short runs need no second copy. At first overflow seed the archive
+    // before clipping. A pre-upgrade gap stays visible across every retry.
+    if(!log.history){
+      log.history={total:log.events.length,truncated:!!log.truncated}
+      log[pendingEvents]=log.events.slice()
+    }else{
+      log.history.total++
+      log[pendingEvents]??=[]
+      log[pendingEvents].push(log.events.at(-1))
+    }
     // Retain prior attempt boundaries ahead of routine intermediate activity.
     const drop=log.events.findIndex((e,i)=>i>0&&e.level==='info'&&!['开始计时','已核对检查点'].includes(e.label))
     log.events.splice(drop>0&&drop<cap?drop:1,1)
@@ -274,7 +292,10 @@ export class ExecutionLog{
     this.progress=progress
     db.db.exec(`CREATE TABLE IF NOT EXISTS group_execution_logs(
       run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE,
-      request TEXT NOT NULL, data TEXT NOT NULL)`)
+      request TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS group_execution_events(
+        run TEXT NOT NULL REFERENCES group_execution_logs(run) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(run,seq)) WITHOUT ROWID`)
     traces.set(db,this)
   }
   close(){if(traces.get(this.db)===this)traces.delete(this.db)}
@@ -300,8 +321,36 @@ export class ExecutionLog{
     return {verified:writes.verified,checked:writes.checked,reason:c.writeIssue}
   }
   save(run,request,log){
-    this.db.sql(`INSERT INTO group_execution_logs VALUES(?,?,?)
+    const saveLog=()=>this.db.sql(`INSERT INTO group_execution_logs VALUES(?,?,?)
       ON CONFLICT(run) DO UPDATE SET request=excluded.request,data=excluded.data`,run,request,JSON.stringify(log))
+    const events=log[pendingEvents]
+    if(!events)return saveLog()
+    // Some hooks already run in a transaction and catch diagnostic errors.
+    // Commit the cursor and its events together even inside those hooks.
+    this.db.db.exec('SAVEPOINT execution_history')
+    try{
+      saveLog()
+      this.db.sql(`INSERT INTO group_execution_events(run,seq,data)
+        SELECT ?,?+key,value FROM json_each(?)`,run,log.history.total-events.length+1,JSON.stringify(events.map(publicEvent)))
+      this.db.db.exec('RELEASE execution_history')
+      delete log[pendingEvents]
+    }catch(error){
+      this.db.db.exec('ROLLBACK TO execution_history; RELEASE execution_history')
+      throw error
+    }
+  }
+  page(run,before){
+    const log=this.read(run),history=log?.history
+    const total=history?.total??log?.events?.length??0
+    need(before==null||Number.isSafeInteger(before)&&before>=2&&before<=total,'执行日志位置已变化，请刷新后重试。')
+    // An exclusive per-run sequence cursor survives equal timestamps, new
+    // arrivals, a restart, and the transition from inline to archived rows.
+    const end=before==null?total:before-1,start=Math.max(0,end-pageSize)
+    const events=history?this.db.all(`SELECT data FROM group_execution_events
+      WHERE run=? AND seq>? AND seq<=? ORDER BY seq DESC LIMIT ?`,run,start,end,pageSize)
+      .map(row=>publicEvent(JSON.parse(row.data))):(log?.events||[]).slice(start,end).reverse().map(publicEvent)
+    need(events.length===end-start,'部分执行日志不可用，请刷新后重试。')
+    return {events,before:start?start+1:null,total,truncated:!!(history?.truncated??log?.truncated)}
   }
   views(sid,team,bindingId){
     const receipts=operationViews(this.db,sid,team)
@@ -330,7 +379,7 @@ export class ExecutionLog{
       const stage=this.db.get(`SELECT 1 FROM stages s JOIN team_session_runs r ON r.run=s.run AND r.member=s.agent
         WHERE s.run=? AND s.request=? AND s.state='running'`,run,request)
       if(!stage||log&&this.read(run,request))return
-      log={events:log?.events||[],truncated:!!log?.truncated,attempt:e.attempt,tools:{},
+      log={events:log?.events||[],truncated:!!log?.truncated,history:log?.history,attempt:e.attempt,tools:{},
         startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
         lastSuccess:log?.lastSuccess||null,lastSuccessAt:log?.lastSuccessAt,
         checkpoint:{completedTools:log?.checkpoint?.completedTools||0,verified:log?.checkpoint?.verified,

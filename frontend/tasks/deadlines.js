@@ -54,7 +54,8 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
           box('',h('b',null,Number.isInteger(event.attempt)&&event.attempt>0&&m.attempt>1?'第 '+event.attempt+' 次 · ':'',text(event.label)),
             text(event.detail)&&box('at55-note',text(event.detail),
               Number.isFinite(event.elapsedMs)?' · '+elapsed(event.elapsedMs):'')))),
-        m.truncated&&box('at55-note','更早的事件已省略。')):
+        m.truncated&&(chat&&sid&&data?.bindingId&&p.thread&&typeof FullHistoryToggle143==='function'?
+          h(FullHistoryToggle143,{sid,data,p,key:p.run}):box('at55-note','更早的事件已省略。'))):
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
 }
