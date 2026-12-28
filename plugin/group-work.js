@@ -54,6 +54,13 @@ export class GroupWork{
     return row?.anchor
   }
   state(session,anchor){
+    const view=this.room.group?.workflow?.projection
+    if(view?.sid!==session)return this.readState(session,anchor)
+    const cache=view.holds
+    if(!cache.has(anchor))cache.set(anchor,this.readState(session,anchor))
+    return cache.get(anchor)
+  }
+  readState(session,anchor){
     const row=this.db.get(`SELECT h.revision,h.mode,h.released,coalesce(e.scope,'all') scope,e.seq,e.source,e.choices,e.anchor
       FROM group_holds h LEFT JOIN group_work_events e ON e.session=h.session AND e.anchor=h.anchor
       AND e.revision=h.revision AND e.state='applied' WHERE h.session=? AND h.anchor=?`,session,anchor)
@@ -67,6 +74,13 @@ export class GroupWork{
   // A pre-commit claim may only restrict. Removal never changes a durable
   // decision. An unresolved target holds new writes on its candidates only.
   effective(session,anchor){
+    const view=this.room.group?.workflow?.projection
+    if(view?.sid!==session)return this.readEffective(session,anchor)
+    const cache=view.effective
+    if(!cache.has(anchor))cache.set(anchor,this.readEffective(session,anchor))
+    return cache.get(anchor)
+  }
+  readEffective(session,anchor){
     const row=this.state(session,anchor)
     if(row?.mode==='halt')return row
     const claim=this.pending.get(session)

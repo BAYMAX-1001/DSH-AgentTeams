@@ -176,12 +176,17 @@ export class GroupPlan {
   // Resolve only the actual final, public answer. Never use stage internals,
   // tool output, a different run, or an answer hidden by message deletion.
   answer(row){
-    return this.db.get(`SELECT m.seq,json_extract(m.data,'$.name') name,json_extract(m.data,'$.text') text,
+    const cache=this.room.group?.workflow?.projection?.answers
+    const key=cache&&JSON.stringify([row.session,row.thread,row.run,row.member])
+    if(cache?.has(key))return cache.get(key)
+    const result=this.db.get(`SELECT m.seq,json_extract(m.data,'$.name') name,json_extract(m.data,'$.text') text,
       json_extract(k.data,'$.deleted') deleted FROM messages m
       LEFT JOIN group_marks k ON k.session=? AND k.item='m:'||m.seq
       WHERE m.thread=? AND json_extract(m.data,'$.kind')='reply' AND json_extract(m.data,'$.run')=?
         AND json_extract(m.data,'$.agentId')=? AND json_extract(m.data,'$.mailId') IS NULL
       ORDER BY m.seq DESC LIMIT 1`,row.session,row.thread,row.run,row.member)
+    cache?.set(key,result)
+    return result
   }
   results(rows,stage,canRead=true){
     const parents=rows.filter(r=>r.stage===stage-1)

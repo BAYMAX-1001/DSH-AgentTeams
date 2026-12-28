@@ -287,3 +287,27 @@ test('ambiguous sharing never borrows another title, a missing reader, or an exc
   }
   assert.equal(f.calls.length,0)
 })
+
+const add='新增支付渠道列，仅管理员可见。',rename='支付渠道列改名为付款渠道。'
+const to30='导出范围改成最近30天。',back='撤销上一条。'
+const cases=[
+['保留其他要求并恢复删除的列',[initial,add,'删除支付渠道列。',back],['90天','支付渠道','管理员'],['撤销要求 R1','撤销要求 R2']],
+['保留其他列并恢复删除的列',[add,'新增客户姓名列，仅财务可见。','去掉支付渠道列。',back],['支付渠道','管理员','客户姓名','财务'],['撤销要求 R1','撤销要求 R2']],
+['按编号删除后撤销',[initial,'订单查询范围改成最近7天。','删除第二项。',back],['90天','7天'],['撤销要求 R1','撤销要求 R2']],
+['单次撤销对照',[initial,to30,'导出范围改成最近7天。',back],['30天'],['7天','90天']],
+['连续撤销按编辑历史回退',[initial,to30,'导出范围改成最近7天。',back,back],['90天'],['7天','30天']],
+['撤销上一条改动对照',[initial,to30,back],['90天'],['30天']],
+['同义指令撤销刚才的修改',[initial,to30,'撤销刚才的修改。'],['90天'],['30天']],
+['撤销上一条改名对照',[add,rename,back],['支付渠道','管理员'],['付款渠道']],
+['撤销刚才的改名',[add,rename,'撤销刚才的改名。'],['支付渠道','管理员'],['付款渠道']],
+['取消改名',[add,rename,'取消改名。'],['支付渠道','管理员'],['付款渠道']],
+]
+for(const manual of [false,true])for(const [label,lines,want,avoid] of cases)test((manual?'逐步验收':'自动推进')+' '+label,async t=>{
+  const {post,read,info,handoff}=await scenario(t,{manual})
+  for(const line of lines)await post(line)
+  assert.ok(!(await read()).held)
+  assert.ok(!(await info()).requirementChoices?.length)
+  const prompt=await handoff()
+  for(const text of want)assert.ok(prompt.includes(text),'should contain '+text)
+  for(const text of avoid)assert.ok(!prompt.includes(text),'should omit '+text)
+})

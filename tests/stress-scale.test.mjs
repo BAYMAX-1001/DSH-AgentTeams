@@ -119,3 +119,52 @@ for(const n of sizes)for(const shape of ['join','chain',...Array.from({length:gr
     console.log('scale '+JSON.stringify({kind:shape,n,members:pool.length,peak,ms:+ms.toFixed(2),burst,claims:count,wake:summary(wake),settle:summary(settle)}))
   })
 }
+
+test('refresh shares plan reads only within a single view and preserves fresh receipt checks',async t=>{
+  const f=fixture(t),flow=f.room.group.workflow,ctrl=f.room.group.control
+  const count=Number(process.env.REFRESH_PLANS||4)
+  assert.ok(Number.isInteger(count)&&count>=2&&count<=128)
+  for(let i=0;i<count;i++){
+    f.user('loop'+i,'核对订单'+i)
+    const draft=await f.call('group_plan',{op:'draft',goal:'核对第'+i+'份订单',tasks:[
+      {id:'a',member:'甲',task:'核对订单',after:[]},{id:'b',member:'乙',task:'检查金额',after:['a']}]})
+    await f.end('已安排')
+    for(let j=0;j<2;j++){
+      await flow.wake('main')
+      await f.pending(2*i+j+1)
+      await f.deliver(job(f.calls[2*i+j]),'核对成功。'.repeat(32))
+    }
+    await flow.wake('main')
+    await tick()
+    assert.equal(flow.read(draft.id).state,'done')
+    if(f.main.status==='running')await f.end('金额无误')
+  }
+  const times=[],queries=[]
+  let data
+  for(let i=0;i<6;i++){
+    let calls=0
+    const saved={}
+    for(const key of ['sql','get','all']){
+      saved[key]=f.db[key]
+      f.db[key]=function(...args){calls++;return saved[key].apply(this,args)}
+    }
+    const start=performance.now()
+    try{data=await f.room.sessionInfo('main')}finally{Object.assign(f.db,saved)}
+    if(i)times.push(performance.now()-start)
+    queries.push(calls)
+    assert.equal(data.workflows.length,count)
+    assert.equal(flow.projection,undefined)
+    assert.ok(calls<400+55*count,'excessive reads '+calls)
+  }
+  t.diagnostic(JSON.stringify({count,queries,ms:summary(times)}))
+  const snap=f.db.snapshot(data.team)
+  const run=f.calls.at(-1).task.run
+  const receipt=d=>d.projects.find(p=>p.run===run).receipt
+  assert.equal(receipt(data).version,ctrl.receipt(ctrl.row('main',run),snap).version)
+  assert.throws(()=>flow.project(data,()=>{throw Error('cancelled view')}),/cancelled view/)
+  assert.equal(flow.projection,undefined)
+  f.db.sql('INSERT OR REPLACE INTO group_priorities VALUES(?,?)',run,'high')
+  const updated=receipt(await f.room.sessionInfo('main'))
+  assert.notEqual(updated.version,receipt(data).version)
+  assert.equal(updated.version,ctrl.receipt(ctrl.row('main',run),snap).version)
+})

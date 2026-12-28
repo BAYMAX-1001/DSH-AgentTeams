@@ -137,5 +137,5 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
     reply?.text&&p.kind!=='mention'&&h('details',{className:'at9-result'},
       h('summary',null,reply.name+' · '+(reply.phase||'回复')),box('at9-plain',reply.text)),
     box('at9-links',
-      !approvalOnly&&p.sessionId&&btn('原始会话',()=>ctx.uiWorkspace.openSession(p.sessionId),'at9-link')))
+      !approvalOnly&&p.sessionId&&btn('原始会话',()=>viewRun(sid,p),'at9-link')))
 }

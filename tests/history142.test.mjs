@@ -48,7 +48,7 @@ function history(count=3){
     MutationObserver:class{constructor(fn){mutate=()=>fn([{type:'attributes'}])}observe(){}disconnect(){mutate=null}},
     parts:{},useEffect:noop,onLayout:noop,useSeats:()=>({}),useState:x=>[x,noop],h,React:{Fragment:'fragment'},
     btn:(text,onClick,className)=>h('button',{onClick,className},text),span:(className,text)=>h('span',{className},text),
-    stepReminder:noop,standaloneStages101:noop,LateResults58:'late',LeaderRows55:'leader',runIssue86:noop
+    FlowRecord75:'record',stepReminder:noop,standaloneStages101:noop,LateResults58:'late',LeaderRows55:'leader',runIssue86:noop
   })
   const view=()=>ui.display43(sid,stream.view.data)
   const frame=()=>{now+=16;for(const fn of frames.splice(0))fn()}
@@ -97,16 +97,16 @@ test('large native jumps restore full layout before landing, on cancellation and
     const f=history(1000),attrs=new Set()
     f.host.setAttribute=key=>attrs.add(key)
     f.host.removeAttribute=key=>attrs.delete(key)
-    const stop=f.choose(1)
+    const stop=f.choose(601)
     assert.ok(attrs.has('data-at142-loading'))
     if(mode==='cancel')stop()
-    if(mode==='land')f.row(1)
+    if(mode==='land')f.row(601)
     await f.complete(0)
     if(mode==='missing')for(let i=0;i<12;i++){
       for(const [k,timer] of f.timers)if(timer.ms===55){f.timers.delete(k);timer.fn();break}
     }
     assert.equal(attrs.size,0,mode)
-    assert.deepEqual(f.scrolled,mode==='land'?['u:1']:[])
+    assert.deepEqual(f.scrolled,mode==='land'?['u:601']:[])
     if(mode==='land')assert.equal(f.samples[0].fallback,false)
     if(mode==='missing')assert.equal(f.samples[0].fallback,true)
   }
@@ -278,13 +278,13 @@ test('a late native slot registration after refresh still installs the collabora
 
 test('after a paged jump, a host scroll adjustment must not leave the selected message off screen',async()=>{
   const f=history(1000)
-  f.choose(1)
-  const row=f.row(1)
+  f.choose(601)
+  const row=f.row(601)
   row.slot.getBoundingClientRect=()=>f.scrolled.length===1?{top:-3766,bottom:-3668,height:98}:{top:20,bottom:118,height:98}
   await f.complete(0)
   assert.equal(f.samples.length,0)
   f.frame()
-  assert.deepEqual(f.scrolled,['u:1','u:1'])
+  assert.deepEqual(f.scrolled,['u:601','u:601'])
   assert.equal(f.samples.length,1)
   assert.equal(f.samples[0].fallback,false)
   assert.equal(f.view().flowPreview,null)
@@ -336,4 +336,23 @@ test('142 phases keep cold and warm quantiles separate and omit invalid or faile
   assert.equal(jump.warm.lookup.p95,26)
   assert.equal(jump.warm.restore.p95,34)
   assert.doesNotMatch(JSON.stringify(jump),/private/)
+})
+
+test('1000 and 1450 turn jumps defer heavy host load until the reader requests full context',async()=>{
+  for(const count of [1000,1450]){
+    const f=history(count)
+    f.choose(1)
+    assert.deepEqual(f.loads(),[])
+    assert.equal(f.view().flowPreview.windowed,true)
+    const full=flat(f.render().find(x=>x.type==='record').props.actions).find(x=>x.props?.className?.includes('at142-full'))
+    assert.ok(full)
+    full.props.onClick()
+    f.ui.jump43(f.host,sid,f.data,f.view().jump)
+    f.frame()
+    assert.deepEqual(f.loads(),[10])
+    f.row(1)
+    await f.complete(0)
+    f.frame()
+    assert.equal(f.scrolled[0],'u:1')
+  }
 })

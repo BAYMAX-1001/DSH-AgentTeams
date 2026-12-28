@@ -105,7 +105,7 @@ export class GroupInstructions{
   list(sid,anchor,binding){
     if(!anchor)return []
     const rows=this.db.all('SELECT binding,team,rule FROM group_instruction_limits WHERE session=? AND anchor=?',sid,anchor)
-    const r=this.group.room.workspace.route(sid)
+    const r=this.group.workflow?.projection?this.group.displayRoute(sid):this.group.room.workspace.route(sid)
     if(!r?.bindingId||binding&&r.bindingId!==binding)return []
     const rules=rows.filter(row=>row.binding===r.bindingId&&row.team===r.team).map(row=>JSON.parse(row.rule))
     const limits=this.operations(sid,r.bindingId,r.team,anchor)

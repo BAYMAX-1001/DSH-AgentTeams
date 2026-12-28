@@ -203,7 +203,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
   const [openIssue,report]=useState('')
   const original=async p=>{
     report('')
-    try{await ctx.uiWorkspace.openSession(p.sessionId)}
+    try{await viewRun(sid,p)}
     catch{report('无法打开 '+p.name+' 的原始会话，请刷新团队后重试。')}
   }
   const renderChain=(c,live)=>{

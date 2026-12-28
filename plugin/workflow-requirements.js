@@ -98,7 +98,7 @@ export class WorkflowRequirements{
     if(failure&&!retry)return []
     if(!choices?.length)return [{}]
     const allowed=new Map(choices)
-    return currentItems(this.flow.focus.stage.current(w,row.phase,group))
+    return currentItems(this.flow.focus.stage.current(w,row.phase,group),true)
       .filter(item=>allowed.get(item.id)===item.version)
       .map(item=>({itemId:item.id,itemText:item.text}))
   }

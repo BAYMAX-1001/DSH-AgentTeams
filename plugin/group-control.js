@@ -62,12 +62,14 @@ function diagnose(reason){
 
 // Only a worker in this exact native team root owns a group receipt. Legacy
 // team rooms, project windows, private conversations and QQ never qualify.
-const scope=` FROM team_session_runs r
+const sourceRows=` FROM team_session_runs r
   JOIN bindings b ON b.session=r.session AND b.owner=r.team AND b.scope='ws-team'
   JOIN threads t ON t.id=r.thread AND t.run=r.run AND t.owner=r.team
   JOIN jobs j ON j.run=r.run AND j.thread=r.thread AND j.origin IS NULL
-  LEFT JOIN group_jobs g ON g.run=r.run AND g.session=r.session
-  WHERE (r.kind='mention' OR (r.kind='group' AND g.run IS NOT NULL))`
+  LEFT JOIN group_jobs g ON g.run=r.run AND g.session=r.session`
+const visibleRows=` WHERE (r.kind='mention' OR (r.kind='group' AND g.run IS NOT NULL))`
+
+const scope=sourceRows+visibleRows
 
 export class GroupControl{
   constructor(room){
@@ -178,13 +180,13 @@ export class GroupControl{
   wakeWaiting(sid){
     for(const wake of this.ordered([...this.waiters].filter(w=>w.sid===sid)))wake()
   }
-  receipt(row,team){
+  receipt(row,team,summary){
     const {db}=this,{run,thread,member,status,session}=row
-    const ctrl=db.get('SELECT * FROM group_controls WHERE run=?',run)
-    const priority=this.priority(run)
-    const next=db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
-    const main=db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
-    const prev=db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
+    const ctrl=summary?summary.ctrl:db.get('SELECT * FROM group_controls WHERE run=?',run)
+    const priority=summary?summary.priority:this.priority(run)
+    const next=summary?summary.next:db.get('SELECT run FROM group_replacements WHERE previousRun=?',run)
+    const main=summary?summary.main:db.get('SELECT sent FROM group_main_handoffs WHERE run=?',run)
+    const prev=summary?summary.prev:db.get('SELECT previousRun,op FROM group_replacements WHERE run=?',run)
     const stages=db.all(`SELECT s.request,s.attempt,s.state,
       CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.calledTools') END calledTools,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
       CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
@@ -303,10 +305,25 @@ export class GroupControl{
     if(data.kind!=='team'||!data.active||!data.canPost)return data
     const snap=this.db.snapshot(data.team)
     this.work.decorate(data)
+    const rows=new Map(this.db.all(`SELECT r.run,r.thread,r.team,r.kind,r.member,r.session,r.request AS command,
+      t.status,t.updated,j.waiting,g.anchor,g.sender,g.parent,g.chain,
+      c.run AS control,c.revision,c.paused,c.stopped,p.level,n.run AS next,m.sent,v.previousRun,v.op`+sourceRows+`
+      LEFT JOIN group_controls c ON c.run=r.run
+      LEFT JOIN group_priorities p ON p.run=r.run
+      LEFT JOIN group_replacements n ON n.previousRun=r.run
+      LEFT JOIN group_main_handoffs m ON m.run=r.run
+      LEFT JOIN group_replacements v ON v.run=r.run`+visibleRows+' AND r.session=? AND r.team=?',
+      data.sessionId,data.team).map(row=>[row.run,row]))
     for(const project of data.projects){
-      const row=this.row(data.sessionId,project.run)
+      const row=rows.get(project.run)
       if(!row||row.team!==data.team||row.thread!==project.thread)continue
-      project.receipt=this.receipt(row,snap)
+      const {run,revision,paused,stopped,previousRun,op,sent}=row
+      // Preserve the exact receipt signature used for fresh action checks.
+      project.receipt=this.receipt(row,snap,{
+        ctrl:row.control?{run,revision,paused,stopped}:undefined,priority:row.level||'normal',
+        next:row.next?{run:row.next}:undefined,main:sent==null?undefined:{sent},
+        prev:previousRun?{previousRun,op}:undefined
+      })
       project.accepted=project.receipt.accepted
       project.resumable=false
     }

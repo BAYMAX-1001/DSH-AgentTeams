@@ -3,8 +3,9 @@ import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
-export async function checkPicker({api,save,lead,a,team,host,cookie,home,seedHistory}){
-  await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,a].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
+export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,seedHistory}){
+  const workers=process.argv.includes('--tabs1424=20')?[a,b,c]:[a]
+  await save({kind:'team',name:'界面测试组',leader:lead,members:[lead,...workers].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
   assert.ok((await api('workspacePairs')).pairs.some(p=>p.preset==='agentteams-team-'+team))
   await withChrome(async({send,listen})=>{
     await send('Runtime.enable')
@@ -291,7 +292,7 @@ export async function checkPicker({api,save,lead,a,team,host,cookie,home,seedHis
         await until("document.querySelector('.at19-tree [data-call-run]')?.dataset.callState==='done'")
         const data=await api('sessionInfo',{session:to})
         assert.equal(data.projects[0].run,job.run)
-        return checkPopup97({click,until,read,send,data,session:to})
+        return checkPopup97({click,until,read,send,data,session:to,api,child,workers})
       }
       if(process.argv.includes('--progress97')){
         const {checkProgress97}=await import('./check-progress97.mjs')

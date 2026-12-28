@@ -96,7 +96,13 @@ export class GroupQuality{
     }
     return hash(parts)
   }
-  latest(run){return this.db.get('SELECT * FROM group_verdicts WHERE run=? ORDER BY version DESC LIMIT 1',run)}
+  latest(run){
+    const cache=this.group.workflow?.projection?.verdicts
+    if(cache?.has(run))return cache.get(run)
+    const row=this.db.get('SELECT * FROM group_verdicts WHERE run=? ORDER BY version DESC LIMIT 1',run)
+    cache?.set(run,row)
+    return row
+  }
   recover(){
     // Restore only the missing local verdict, never replay a completed prompt.
     const runs=this.db.all(`SELECT r.run FROM group_workflow_runs r JOIN threads t ON t.run=r.run

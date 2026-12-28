@@ -27,4 +27,19 @@ const openResult=async(sid,data,res)=>{
 }
 const messageText=m=>(m?.to?'@'+m.to+' ':'')+(m?.text||'')
 const openRun=(sid,p)=>openPanel(sid,{thread:p.thread,run:p.run})
-const viewRun=(sid,p)=>p.sessionId?Promise.resolve().then(()=>ctx.uiWorkspace.openSession(p.sessionId)).catch(()=>openRun(sid,p)):openRun(sid,p)
+// Use DSH's conversation resource, as when dropping a session onto the right
+// dock. Its address is stable across runs in the same member conversation.
+// DSH owns the tab lifetime and releases its session reference on close.
+const viewRun=async(sid,p)=>{
+  if(right&&right.mounted.getSnapshot()!==sid)return
+  if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
+    try{
+      const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
+      await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
+      return
+    }catch{
+      if(right?.mounted.getSnapshot()!==sid)return
+    }
+  }
+  return openRun(sid,p)
+}

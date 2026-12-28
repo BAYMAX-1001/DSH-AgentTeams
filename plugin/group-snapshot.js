@@ -29,7 +29,8 @@ export function roomSnapshot(env,data,request){
     const {review59,...rest}=data
     data={...rest,reviewRows:review59.rows}
   }
-  const keys=(request.indexSections===true?indexSections:sections).filter(k=>Array.isArray(data[k]))
+  const columns=request.indexSections===true?indexSections:sections
+  const keys=(request.messageRows===true?[...columns,'messages']:columns).filter(k=>Array.isArray(data[k]))
   const rows=keys.reduce((n,k)=>n+data[k].length,0)
   const stride=rows>limit?block:1
   const size=keys.reduce((n,k)=>n+Math.ceil(data[k].length/stride),0)

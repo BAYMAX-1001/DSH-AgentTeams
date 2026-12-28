@@ -19,7 +19,8 @@ export class GroupReplay {
       parents TEXT NOT NULL, reference TEXT);`)
   }
   inputs(run){
-    const row=this.db.get('SELECT parents,reference FROM group_workflow_inputs WHERE run=?',run)
+    const inputs=this.workflow.projection?.inputs
+    const row=inputs?.has(run)?inputs.get(run):this.db.get('SELECT parents,reference FROM group_workflow_inputs WHERE run=?',run)
     if(row)return {parents:JSON.parse(row.parents),reference:row.reference&&JSON.parse(row.reference)}
   }
   record(run,parents,reference){

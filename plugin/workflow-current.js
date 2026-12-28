@@ -27,6 +27,9 @@ const cancelSuffix=/^(.+?)(?:暂时|暂且|先|就)?(?:砍掉|算了|不做|不�
 // A withdrawal scoped to a numbered requirement must not cancel the
 // whole plan. Keep this grammar identical in both command classifiers.
 export const numberedWithdrawal=/^(?:请|先|把|将)?(?:(?:撤销|撤回|取消|砍掉)(?:刚才|之前)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列]|R\d+)(?:要求|需求)?|(?:刚才|之前|刚刚)?(?:说|提)?的?(?:第(?:[一二三四五六七八九十]{1,3}|\d{1,8})[条项列个]|R\d+)(?:要求|需求)?(?:暂时|暂且|先|就)?(?:砍掉|算了|不用做|不做|不再做|撤销|撤回|取消|删掉|去掉|不加|作废))(?:了|吧)?$/iu
+// Match a complete clause only. Do not consume a request to stop work,
+// withdraw authorization, or pause a separate clause in the same message.
+export const localUndo=/^(?:请|先|把|将)*(?:撤销|撤回|取消)(?:(?:刚才|刚刚|上一条|上一次|本次|这次)(?:的)?(?:修改|改动|变更|改名|重命名)|上一条|刚才那条|改名|重命名)(?:了|吧)?$/u
 // A short reply is only actionable with an existing range in this phase.
 // Keep months as months. There is no fixed conversion to a number of days.
 const shortWindow=/^(?:(?:范围|时间范围|日期范围|导出范围)(?:缩小到|缩短到|扩大到|放宽到)|(?:还是|就)?(?:按|用|恢复到)(?:原来|之前|最初)的?|就(?:按|用|要|留)?|改回)(?:最近|近|过去)?\s*(\d+|[一二三四五六七八九十百两]+)\s*(天|日|周|个?月|年|小时)(?:来|即可|就行|就好|好了|吧)?$/u
@@ -50,6 +53,7 @@ export function requirementAction(raw){
   const body=text.replace(header,'')
   const first=body.split(/[，,。；;！!\n（(]/u,1)[0]
   const tail=body.slice(first.length)
+  if(localUndo.test(first.replace(/\s/gu,'')))return {kind:'cancel',last:true,rename:/改名|重命名/u.test(first)}
   const short=shortWindow.exec(first)||dayCount.exec(first)
   const scope=first.match(/导出|输出|查询|统计/u)?.[0]
   if(short)return {kind:'range',scope,range:short[1]+(short[2]||'天'),explicit:false,tail}
@@ -89,9 +93,18 @@ export function requirementAction(raw){
 const norm=text=>text.replace(header,'').replace(/[\s。！!]/gu,'')
 const isField=item=>['add','rename','format'].includes(item.action.kind)
 const number=item=>Number(item.id.slice(1))
-export function currentItems(current){
-  return current.flatMap(c=>c.items||[]).map(item=>({...item,action:requirementAction(item.text)}))
+// Revision cursors belong only to this projection. Do not serialize deleted
+// text, old revisions or undo metadata into the prompt or the public ledger.
+const edits=new WeakMap()
+export function currentItems(current,choices=false){
+  const items=current.flatMap(c=>c.items||[]).map(item=>({...item,action:requirementAction(item.text)}))
     .sort((a,b)=>number(a)-number(b))
+  const history=edits.get(current)
+  if(history){
+    edits.set(items,history)
+    if(choices)for(const item of history)if(item.withdrawn)items.push(item)
+  }
+  return items
 }
 
 export function itemTargets(action,items){
@@ -109,8 +122,10 @@ export function itemTargets(action,items){
   // Stable R numbers denote identity, not edit order. Let the existing
   // chooser disambiguate a last turn that amended several items.
   if(action.last){
-    const latest=items.reduce((version,item)=>Math.max(version,item.version),0)
-    return items.filter(item=>item.version===latest)
+    const history=edits.get(items)??items
+    const eligible=action.rename?history.filter(item=>item.renamed||item.action.kind==='rename'):history
+    const latest=eligible.reduce((v,item)=>Math.max(v,item.edit??item.version),0)
+    return eligible.filter(item=>(item.edit??item.version)===latest)
   }
   if(action.pointer)return items.filter(isField)
   if(action.rename)return items.filter(item=>item.action.kind==='rename')
@@ -175,7 +190,8 @@ export function bindItems(parts,current,last,selected){
     const action=requirementAction(text)
     const repeat=/重新(?:执行|做|跑)|再(?:执行|做|跑)一[次遍]/u.test(text)
     const same=!repeat&&items.find(item=>norm(item.text)===norm(text))
-    const matches=selected!==undefined?items.filter(item=>item.id===selected):itemTargets(action,items)
+    const candidates=itemTargets(action,items)
+    const matches=selected===undefined?candidates:(action.last?candidates:items).filter(item=>item.id===selected)
     const prior=same||(matches.length===1?matches[0]:null)
     const id=prior?.id||'R'+(++last)
     let op='add'
@@ -187,7 +203,10 @@ export function bindItems(parts,current,last,selected){
     const undo=op==='revoke'&&action.last&&prior.version
     operations.push(undo?{id,op:'undo',version:undo}:{id,op})
     if(op==='duplicate')continue
-    if(prior)items.splice(items.indexOf(prior),1)
+    if(prior){
+      const index=items.findIndex(item=>item.id===prior.id)
+      if(index>=0)items.splice(index,1)
+    }
     if(op==='revoke')continue
     const effective=revisedText(text,action,prior)
     items.push({id,text:effective,action:requirementAction(effective)})
@@ -212,7 +231,8 @@ export function effectiveChanges(changes,decorate=false){
       const {id}=operation,prior=active.get(id)
       let {op}=operation
       let restored
-      if(op==='undo'){
+      const undo=op==='undo'
+      if(undo){
         if(prior?.version!==operation.version)continue
         restored=prior.previous
         op=restored?'replace':'revoke'
@@ -227,13 +247,18 @@ export function effectiveChanges(changes,decorate=false){
       const action=requirementAction(source.text)
       if(op!=='revoke')item.text=restored?.text??revisedText(source.text,action,prior)
       const entry={id,item,source,version,op,text:item.text,action:item.text===source.text?action:requirementAction(item.text)}
-      if(prior&&prior.op!=='revoke')entry.previous=prior
+      // Undo consumes a revision. Move the cursor back to the restored
+      // edit, not to the just-undone value. The visible receipt retains
+      // its own sequence so source edits cannot redirect a later undo.
+      entry.previous=undo?restored?.previous:prior?.op==='revoke'?undefined:prior
+      entry.edit=undo?restored?.edit:version
+      entry.renamed=undo?restored?.renamed:action.kind==='rename'
       active.set(id,entry)
       parts.push(entry)
     }
     rows.push({...row,parts})
   }
-  return rows.flatMap(({parts,...row})=>{
+  const result=rows.flatMap(({parts,...row})=>{
     if(!parts)return [row]
     const latest=parts.filter(part=>active.get(part.id)===part)
     if(!latest.length)return []
@@ -242,4 +267,14 @@ export function effectiveChanges(changes,decorate=false){
     const note=[...items.map(i=>i.text),revoked.length&&'撤销要求 '+revoked.join('、')].filter(Boolean).join('；')
     return [{...row,note,items,...revoked.length&&{revoked}}]
   })
+  const history=[]
+  for(const entry of active.values()){
+    const withdrawn=entry.op==='revoke'
+    if(!entry.edit||withdrawn&&!entry.previous)continue
+    const source=withdrawn?entry.previous:entry
+    history.push({...entry.item,text:source.text,action:source.action,withdrawn,
+      edit:entry.edit,renamed:entry.renamed})
+  }
+  edits.set(result,history)
+  return result
 }

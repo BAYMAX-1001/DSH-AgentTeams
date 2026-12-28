@@ -123,8 +123,12 @@ export class GroupChat{
     this.intents=new GroupIntent(this)
     this.scheduler=new LeaderScheduler(this)
   }
+  displayRoute(sid){
+    const view=this.workflow?.projection
+    return view?.sid===sid?(view.route??=this.room.workspace.route(sid)):this.room.workspace.route(sid)
+  }
   current(sid,binding){
-    const r=this.room.workspace.route(sid)
+    const r=this.displayRoute(sid)
     need(r?.kind==='team'&&r.active&&!r.denied&&!r.pending&&!r.archived&&r.session===sid&&
       (!binding||r.bindingId===binding)&&!this.room.closing,stale)
     return r
@@ -268,22 +272,24 @@ export class GroupChat{
     data.group=group
     data.groupMail=this.mail.history(data)
     this.mail.support.decorate(data,runs)
-    this.control.decorate(data)
-    this.plan.decorate(data)
     const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
-    data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
-    this.quality.decorate(data)
-    const redirects=this.redirects(data.sessionId)
-    for(const p of data.projects){
-      const anchor=p.anchor||'r:'+p.run
-      if(redirects.has(anchor))p.anchor=redirects.get(anchor)
-    }
-    attachCalls(this.db,data,runs)
-    for(const p of data.projects){
-      const required=this.workflow.materials.required?.(p.run),baseline=this.baseline.summary(p.run)
-      if(required)p.required=required
-      if(baseline)p.baseline=baseline
-    }
+    this.workflow.project(data,()=>{
+      this.control.decorate(data)
+      this.plan.decorate(data)
+      data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
+      this.quality.decorate(data)
+      const redirects=this.redirects(data.sessionId)
+      for(const p of data.projects){
+        const anchor=p.anchor||'r:'+p.run
+        if(redirects.has(anchor))p.anchor=redirects.get(anchor)
+      }
+      attachCalls(this.db,data,runs)
+      for(const p of data.projects){
+        const required=this.workflow.materials.required?.(p.run),baseline=this.baseline.summary(p.run)
+        if(required)p.required=required
+        if(baseline)p.baseline=baseline
+      }
+    })
     this.monitor.decorate(data)
     this.followups.view(data,events)
     this.instructions.decorate(data)

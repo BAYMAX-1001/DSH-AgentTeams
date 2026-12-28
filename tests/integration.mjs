@@ -101,7 +101,7 @@ try {
       await boot()
       return cookie
     }
-    await checkPicker({api,save,lead,a,team,host,cookie,home,seedHistory})
+    await checkPicker({api,save,lead,a,b,c,team,host,cookie,home,seedHistory})
   }else if(process.argv.includes('--workspace')){
     const {checkWorkspace}=await import('./check-workspace.mjs')
     await checkWorkspace({home,team,a,b,lead,api,save,finish,boot,stop})

@@ -10,7 +10,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve))
 // Exercise the public DSH plugin slots with local fixtures only. No DSH service,
 // persistent store, live user sessions, module loader or model is contacted.
 function fixture(t,localStorage,unavailable){
-  const sid='team-root',remote=[],calls=[],slots=new Map(),disposers=[],opens=[],navigation=[]
+  const sid='team-root',remote=[],calls=[],slots=new Map(),disposers=[],opens=[],memberTabs=[],navigation=[]
   const sessionContext={},input={phase:'plain',draft:'',occurrences:[],draftRev:2}
   const members=[
     {id:'lead',name:'小鲸',isLeader:true,enabled:true,model:'local'},
@@ -92,7 +92,7 @@ function fixture(t,localStorage,unavailable){
       slots.set(key,{o,component});return ()=>slots.delete(key)
     }},
     sidebarRightTabs:{register:()=>()=>{}},
-    sidebarRight:{mounted:{getSnapshot:()=>sid},active:()=>undefined,isExpanded:()=>false,openTab:(...p)=>navigation.push(p)},
+    sidebarRight:{openResource:(url,options)=>memberTabs.push({url,...options}),mounted:{getSnapshot:()=>sid},active:()=>undefined,isExpanded:()=>false,openTab:(...p)=>navigation.push(p)},
     inputTriggers:{registerSource:src=>{triggerSources.set(src.name,src);sourceOfMention=src;return ()=>{}}},
     sessions:{binding:id=>id===sid?{ctx:sessionContext}:undefined},
     conversation:{input:{for:()=>({state:{getSnapshot:()=>input}})}},
@@ -130,7 +130,7 @@ function fixture(t,localStorage,unavailable){
     assert.ok(s,'missing slot '+key)
     return mount(s.component,{...s.o.inject?.(id),...props})
   }
-  return {sid,slot,mount,ctx,slots,identity,sourceOfMention,triggerSources,remote,sessionContext,calls,opens,navigation,input,feed,command,replies,graph}
+  return {sid,slot,mount,ctx,slots,identity,sourceOfMention,triggerSources,remote,sessionContext,calls,opens,memberTabs,navigation,input,feed,command,replies,graph}
 }
 
 test('team composer can insert a second recipient, relay or explicitly replace without losing the chip',async t=>{
@@ -320,6 +320,11 @@ test('ordinary delegation renders all admitted edges, a public progress update a
   assert.equal(card.props['data-tone'],'running')
 })
 
+function assertMemberTab(f,id){
+  assert.equal(f.opens.length,0,'the primary conversation must remain visible')
+  assert.deepEqual(f.memberTabs.at(-1),{url:'dsh-resource://subagentchat/session/'+encodeURIComponent(id),
+    kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
+}
 test('ordinary nodes isolate inspection, logs and management by run even with the same member',async t=>{
   const f=workspaceFixture(t)
   const projects=['a','b'].map(run=>({run,member:'writer',name:'小鱼',title:'核对 '+run,sessionId:'session-'+run,
@@ -342,7 +347,7 @@ test('ordinary nodes isolate inspection, logs and management by run even with th
     const controls=childView(f,view,'WorkerLog')
     assert.equal(controls.find('at55-log').props['data-log-run'],p.run)
     await press(controls,'at37-original')
-    assert.equal(f.opens.at(-1),p.sessionId)
+    assertMemberTab(f,p.sessionId)
   }
   assert.ok(!pick('b').find('at50-info'))
   const actions=childView(f,pick('a'),'WorkerLog')
@@ -445,7 +450,7 @@ test('the total and individual step graphs select the right run even when two me
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-to']===':out').length,2)
   sub().scope.nodes.find(n=>n.props['data-workflow-pick']===b.id).props.onClick();panel.render()
   panel.find('at37-original').props.onClick()
-  assert.equal(f.opens.at(-1),b.run+'-original')
+  assertMemberTab(f,b.run+'-original')
   panel.openPhase(c.id)
   assert.equal(sub().scope.nodes.filter(n=>n.props['data-workflow-pick']).length,1)
   assert.equal(panel.find('at65-stage').props['data-stage'],c.id)
@@ -640,7 +645,7 @@ test('one round per canvas, folded history and a pinned historical node survive 
   assert.equal(visible()[0].props.flowContext.past,true)
   canvas().scope.nodes.find(n=>n.props['data-workflow-pick']==='C').props.onClick();panel.render()
   panel.find('at37-original').props.onClick()
-  assert.equal(f.opens.at(-1),'C1-original')
+  assertMemberTab(f,'C1-original')
   records.unshift({round:2,version:4,created:2000,tasks:[{...task,status:'done'}]})
   task.versions.push({run:'C3',round:3,ordinal:3,status:'running',current:true})
   Object.assign(task,{run:'C3',thread:'C3-thread',round:3,phaseRound:3})
@@ -708,7 +713,7 @@ test('a phase opens its latest conversation and keeps stopped turns and failed r
   assert.equal(stage().props['data-round'],4,'a run link uses the execution number, not the displayed number')
   assert.equal(graph().tasks.find(t=>t.id==='C').run,'C2')
   panel.find('at37-original').props.onClick()
-  assert.equal(f.opens.at(-1),'C2-original')
+  assertMemberTab(f,'C2-original')
   panel.clickAttr('data-flow-history')
   panel.clickAttr('data-round-open',1)
   assert.equal(graph().tasks.find(t=>t.id==='C').run,'C1')
@@ -773,7 +778,7 @@ test('workflow DAG follows direct and indirect edges in both directions without 
   step(diagram(),'C').props.onClick();panel.render()
   assert.equal(card('C').props['data-relation'],'selected')
   panel.find('at37-original').props.onClick()
-  assert.equal(f.opens.at(-1),'C2-original')
+  assertMemberTab(f,'C2-original')
   panel.overview()
   step(diagram(),'A').props.onClick();panel.render()
   panel.overview()
@@ -884,7 +889,7 @@ test('old delivery preview exposes files, keeps the exact old run and binds one 
   const old=view.scope.nodes.find(n=>n.props['data-workflow-version']==='C1')
   const buttons=old.children.find(c=>c?.props?.className==='at9-links').children
   buttons[0].props.onClick()
-  assert.equal(f.opens.at(-1),'C1-original')
+  assertMemberTab(f,'C1-original')
   await buttons[1].props.onClick();view.render()
   assert.deepEqual(events(),[{action:'groupWorkflow',session:f.sid,team:'a',bindingId:'bind1',
     op:'previewRerun',id:'plan',version:4,run:'C1',includeSource:false}])
@@ -1146,7 +1151,16 @@ test('call tree is a compact summary and opens only the actual member session on
   assert.equal(graph.scope.text.split('校对一份材料').length,2)
   assert.equal(graph.scope.nodes.filter(n=>n.props.className?.includes('at37-original')).length,1)
   await press(graph,'at37-original')
-  assert.equal(f.opens.at(-1),'branch')
+  assertMemberTab(f,'branch')
+  const sidebar=f.ctx.sidebarRight
+  sidebar.openResource=async()=>{throw Error('provider not installed')}
+  await press(graph,'at37-original')
+  await flush()
+  assert.equal(f.opens.length,0)
+  assert.equal(f.navigation.at(-1)[1].params.run,'r')
+  delete sidebar.openResource
+  await press(graph,'at37-original')
+  assert.equal(f.opens.length,0)
   assert.ok(!calls.some(c=>c.action==='detail'))
   const detail=childView(f,tree,'ExecutionDetails')
   assert.ok(!pane.find('at35-open')&&!pane.scope.nodes.some(n=>n.type?.name==='GroupOverview'))
@@ -2417,7 +2431,7 @@ test('native receipts require the exact delivery and show compact worker results
   const menu=group.scope.nodes.find(n=>n.type?.name==='GroupMenu'&&n.props.item.key==='m:2')
   assert.equal(menu.props.item.text,reply.text)
   await press(group,'at37-original')
-  assert.equal(f.opens.at(-1),'side-r')
+  assertMemberTab(f,'side-r')
   reply.deleted=true
   noSuccess()
   assert.match(group.scope.text,/此消息已移除/)
@@ -2448,7 +2462,7 @@ test('a leader assignment renders isolated Markdown while the target, menu and a
   assert.equal(menu.props.item.text,text)
   assert.equal(feed.group[0].text,text)
   await press(group,'at18-tag')
-  assert.equal(f.opens.at(-1),'side-r')
+  assertMemberTab(f,'side-r')
   assert.equal(f.remote.length,0)
 })
 
@@ -2477,7 +2491,7 @@ test('native parallel assignments, nested handoffs and leader replies stay bound
   assert.deepEqual(byClass('at37-result').map(n=>n.children[1].children[0].props.text),['完整回复 b','完整回复 c','完整回复 r'])
   assert.equal(group.find('at18-tag').label,'@小鸟')
   await press(group,'at18-tag')
-  assert.equal(f.opens.at(-1),'side-c')
+  assertMemberTab(f,'side-c')
   const answers=byClass('at9-answer')
   assert.equal(answers.length,4)
   assert.equal(answers.at(-1).children[0].props.text,'完整回复 d')

@@ -231,3 +231,30 @@ test('undo follows revision order, stays bound when source disappears, never dro
     assert.equal(items()[0][2],1)
   }
 })
+
+test('undo a deletion, rename and two revisions in order without pausing or touching another field',()=>{
+  for(const text of ['取消改名','撤销刚才的修改','撤销刚才的改名']){
+    assert.equal(controlIntent(text),undefined)
+    assert.equal(controlIntent(text+'，暂停整个计划。')?.kind,'hold')
+  }
+  for(let n=1;n<=changePressure;n++){
+    const {apply,items}=ledger()
+    const field='支付渠道'+n
+    apply(duration(90))
+    apply('导出范围改成最近30天。')
+    apply('导出范围改成最近7天。')
+    apply('撤销刚才的修改。')
+    apply('撤销上一条。')
+    assert.match(items()[0][1],/90天/)
+    apply('新增'+field+'列，仅管理员可见。')
+    apply('删除'+field+'列。')
+    assert.equal(items().length,1)
+    apply('撤销上一条。')
+    assert.equal(items().length,2)
+    apply(field+'列改名为付款渠道。')
+    assert.match(items()[1][1],/付款渠道/)
+    apply(n%2?'取消改名。':'撤销刚才的改名。')
+    assert.match(items()[0][1],/90天/)
+    assert.ok(items()[1][1].includes(field+'列，仅管理员可见'))
+  }
+})

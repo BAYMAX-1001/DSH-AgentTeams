@@ -18,7 +18,7 @@ const cases={
   cold1000:'--history97 --metrics115 --turns138=1000 --deep142 --cold-samples=30',
   ...Object.fromEntries([1000,3000,5000,10000].map(n=>['seed'+n,'--history97 --metrics115 --seed-history --turns138='+n+' --deep142 --cold-samples='+(n===10000?30:10)])),
   extend:'host --worker-monitor --extend77',
-  search:'--delivery-search',versions:'--delivery99',popups:'--popup97',navigation:'--navigation97',
+  search:'--delivery-search',versions:'--delivery99',popups:'--popup97',tabs:'--popup97 --tabs1424=12',tabs20:'--popup97 --tabs1424=20',navigation:'--navigation97',
   effective:'--progress97 --change139',combined:'--progress97 --change135',history100:'--history97 --metrics115 --turns138=100',
   deep100:'--history97 --metrics115 --turns138=100 --deep142',deep500:'--history97 --metrics115 --turns138=500 --deep142',deep1000:'--history97 --metrics115 --turns138=1000 --deep142',
   approval:'--approval134',field:'--focus77 --field134 --choice134',table:'--measures117 --stores130 --table131',

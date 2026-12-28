@@ -92,7 +92,7 @@ function MentionCard({sid,node,renderFactorySlot}){
           !reply&&!p.waiting&&!failure&&box('at9-subtle',running?'正在处理你的要求…':'此任务没有可显示的文字回复。'),
           box('at9-links',
             btn(p.waiting?'查看审批':'任务详情',()=>openPanel(sid,{thread:p.thread,run:p.run}),'at9-link'),
-            p.sessionId&&btn('原始会话',()=>ctx.uiWorkspace.openSession(p.sessionId),'at9-link'),
+            p.sessionId&&btn('原始会话',()=>viewRun(sid,p),'at9-link'),
             h('span',null,reply?.model||member?.model))),
         issue&&box('at9-error',issue))))
 }

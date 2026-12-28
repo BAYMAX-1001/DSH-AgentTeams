@@ -144,6 +144,27 @@ node tests/stress-host.mjs 1 replay1423 seed1000 seed10000
 | 首次定位与返回 | 逐轮生成 1,000 轮，分别记录冷、热定位和原文预览。确认旧消息已滚入视口，取消或失败后恢复布局。万轮远距离使用历史窗口，分开记录。 |
 | 复杂依赖 | 128 项分工、16 名成员、每批 128 路唤醒，运行串行、汇合及 12 组固定种子混合图。前置全部合格、授权有效的夹具中应只领取校验 128 次，检查重复派发、前置输入和重启恢复。 |
 
+## v0.142.4 成员页签与历史负载
+
+在临时 Web profile 运行，设置 DSH_BIN 指向宿主入口。下列命令按 PowerShell 书写，多个 DSH 进程需选不同通道。
+
+~~~powershell
+node tests/stress-host.mjs 3 tabs1424 tabs20 tabs popups seed1000 deep500
+$env:REFRESH_PLANS='128'
+$env:PLAN_PRESSURE='128'
+$env:WAKE_PRESSURE='128'
+$env:DISPATCH_PRESSURE='512'
+$env:DAG_PRESSURE='3'
+$env:CHANGE_PRESSURE='4096'
+$env:EDITOR_PRESSURE='4096'
+node --test --test-concurrency=2 tests/stress-scale.test.mjs tests/stress-changes.test.mjs tests/stress-changes-integration.test.mjs tests/history142.test.mjs tests/plan-members1423.test.mjs tests/snapshot49.test.mjs tests/frontend-native.test.mjs
+~~~
+
+- 页签测试从分工节点打开 12 或 20 个不同成员会话，每个循环访问 10 次。重复打开同一会话只保留一个页签。每次检查可见会话 ID 和主会话草稿。记录切换耗时、垃圾回收后页面节点数、监听器和 JS 堆，关闭后检查已卸载。计时从点击开始到下一次检测到目标会话可见，不含模型响应。
+- 以 128 个双步骤计划重复读取同一会话，先预热一次再采样 5 次。核对数据库调用次数、实际操作签名、异常退出清理和下一次读取的新优先级。增量协议另测消息编辑、删除、截断、旧客户端和只变动计时的响应。
+- 千轮远距离问题用历史窗口定位，验证原文、回复、交付、草稿、跨会话返回和手动加载完整上下文。单轮窗口的显示时间和原生加载完整上下文的耗时分开看。
+- 自动推进和逐步验收分别核对删除、改名、同义撤销、连续撤销后交给下一位成员的正文。另测 4,096 组带无关字段的修订序列，并验证明确提出的整项暂停仍有效。
+
 ## 判定和留证
 
 - 所有断言、构建一致性和回归必须通过。保留首次失败、修复差异、复测日志和异常截图。若测试目标是按设计拒绝，必须同时核对没有新增运行、没有越权副作用且能恢复。

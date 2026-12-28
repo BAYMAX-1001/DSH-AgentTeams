@@ -15,6 +15,7 @@ function GroupRows({sid,root,data}){
   const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
   const loading=preview?.loading
   const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
+    record&&!record.deleted&&preview.windowed&&btn('查看完整上下文',()=>locate43(sid,data,record.key,true,{...view.jump,full:true,filter:null}),'at9-link at142-full'),
     record&&!record.deleted&&!preview.loading&&!preview.sidebar&&!preview.windowed&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
     view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
     h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',

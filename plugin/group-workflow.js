@@ -166,7 +166,35 @@ export class GroupWorkflow{
     this.materials=new WorkflowMaterials(this)
     this.progress=new WorkflowProgress(this)
   }
-  read(id){return decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
+  // One synchronous display pass. Never reuse permission checks between
+  // polls, across an await, or when the user actually acts on a receipt.
+  project(data,render){
+    const prior=this.projection
+    const {sessionId:sid,team}=data
+    const plans=this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",sid,team).map(decode)
+    const byId=new Map(plans.map(w=>[w.id,w]))
+    const history=new Map(plans.map(w=>[w.id,[]])),steps=new Map()
+    const dependents=new Map(plans.map(w=>[w.id,new Set()]))
+    const owners=new Map(),inputs=new Map()
+    if(plans.length){
+      const all=this.db.all("SELECT w.id AS workflow,r.run,r.node,r.current,s.member,s.thread,s.session,t.status,i.parents,i.reference FROM group_workflow_runs r "+
+        "JOIN group_workflows w ON r.workflow=w.id JOIN team_session_runs s ON r.run=s.run AND s.team=w.team AND s.session=w.session "+
+        "JOIN threads t ON s.thread=t.id AND t.run=s.run AND t.owner=s.team JOIN jobs j ON j.thread=t.id AND j.run=s.run "+
+        "LEFT JOIN group_workflow_inputs i ON i.run=r.run "+
+        "WHERE w.session=? AND w.team=? AND w.state!='discarded' AND s.kind='mention' AND j.origin IS NULL ORDER BY r.rowid",sid,team)
+      for(const {workflow,parents,reference,...row} of all){
+        inputs.set(row.run,parents==null?undefined:{parents,reference})
+        const task=byId.get(workflow)?.tasks.find(t=>t.id===row.node)
+        history.get(workflow).push(row)
+        owners.set(row.run,workflow)
+        if(task&&row.current)for(const parent of task.after)dependents.get(workflow).add(parent)
+      }
+    }
+    this.projection={sid,team,plans,byId,history,owners,steps,dependents,inputs,
+      verified:new Map(),gates:new Map(),answers:new Map(),verdicts:new Map(),holds:new Map(),effective:new Map()}
+    try{return render()}finally{this.projection=prior}
+  }
+  read(id){return this.projection?.byId.get(id)??decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
   policy(sid,binding,snap){
     const policy=resolveDispatch(this,sid,binding,snap).policy
     const row=this.db.get('SELECT mode FROM group_progress_mode WHERE session=? AND binding=? AND team=?',sid,binding,snap.id)
@@ -221,20 +249,26 @@ export class GroupWorkflow{
     return receipt
   }
   runs(id){
+    if(this.projection?.history.has(id))return this.projection.history.get(id)
     return this.db.all("SELECT r.run,r.node,r.current,s.member,s.thread,s.session,t.status FROM group_workflow_runs r "+
       "JOIN group_workflows w ON r.workflow=w.id JOIN team_session_runs s ON r.run=s.run AND s.team=w.team AND s.session=w.session "+
       "JOIN threads t ON s.thread=t.id AND t.run=s.run AND t.owner=s.team JOIN jobs j ON j.thread=t.id AND j.run=s.run "+
       "WHERE r.workflow=? AND s.kind='mention' AND j.origin IS NULL ORDER BY r.rowid",id)
   }
   step(run){
-    const ref=this.db.get('SELECT * FROM group_workflow_runs WHERE run=?',run)
-    if(!ref)return
+    const view=this.projection
+    if(view?.steps.has(run))return view.steps.get(run)
+    const ref=view?.owners.has(run)?{workflow:view.owners.get(run)}:
+      this.db.get('SELECT * FROM group_workflow_runs WHERE run=?',run)
+    if(!ref){view?.steps.set(run,undefined);return}
     const w=this.read(ref.workflow),rows=this.runs(w.id),row=rows.find(r=>r.run===run)
-    const task=w.tasks.find(t=>t.id===ref.node)
+    const task=w.tasks.find(t=>t.id===row?.node)
     need(row&&task,stale)
     const stored=this.replay.inputs(run)
-    return {...publicTask(task),...row,workflow:w.id,team:w.team,anchor:w.anchor,autoRepair:w.autoRepair,
+    const result={...publicTask(task),...row,workflow:w.id,team:w.team,anchor:w.anchor,autoRepair:w.autoRepair,
       afterRuns:(stored?.parents||this.replay.parents(task,rows)).filter(Boolean)}
+    view?.steps.set(run,result)
+    return result
   }
   scope(run){
     const step=this.step(run)
@@ -247,7 +281,9 @@ export class GroupWorkflow{
   eligible(snap,actor,node,catalog){
     if(!actor?.enabled||!node.member&&actor.id===snap.leader||node.member&&actor.id!==node.member)return false
     if(node.model&&node.model!==actor.model||node.tools.some(tool=>veto(actor,tool,{})))return false
-    if(gate(this.db,snap,actor))return false
+    const gates=this.projection?.gates
+    if(gates&&!gates.has(actor))gates.set(actor,gate(this.db,snap,actor))
+    if(gates?gates.get(actor):gate(this.db,snap,actor))return false
     try{
       if(!catalog)return true
       const model=route(actor,catalog)
@@ -664,15 +700,25 @@ export class GroupWorkflow{
     const step=this.step(run)
     if(!step)return
     const w=this.read(step.workflow),rows=this.runs(w.id)
-    const snap=this.verify(w),actor=snap.agents.find(a=>a.id===member)
+    const view=this.projection
+    if(view?.byId.has(w.id))need(!view.dependents.get(w.id).has(step.node),'后续步骤已启动，请追加修订步骤')
+    let snap
+    if(view?.byId.has(w.id)){
+      // A plan's basis is specific to that plan, even for the same leader.
+      const key=JSON.stringify([w.binding,w.leader])
+      snap=view.verified.get(key)
+      if(snap)this.basis(w)
+      else{snap=this.verify(w);view.verified.set(key,snap)}
+    }else snap=this.verify(w)
+    const actor=snap.agents.find(a=>a.id===member)
     need(step.current&&!step.supersededBy&&!this.hold(w),stale)
     const node=w.tasks.find(t=>t.id===step.node)
     this.group.instructions.assert(this.group.instructions.list(w.session,w.anchor,w.binding),member,node)
     need(this.eligible(snap,actor,{...node,member}),unavailable)
     if(member===step.member)need(node.eligible.includes(digest(snap,actor)),stale)
-    const busy=this.busy(w.session)
+    const busy=view?.sid===w.session?(view.busy??=this.busy(w.session)):this.busy(w.session)
     need(!busy.full&&!busy.members.has(member),'执行槽已满或成员仍在处理其他分工')
-    need(!rows.some(r=>r.current&&w.tasks.find(t=>t.id===r.node)?.after.includes(step.node)),'后续步骤已启动，请追加修订步骤')
+    if(!view?.byId.has(w.id))need(!rows.some(r=>r.current&&w.tasks.find(t=>t.id===r.node)?.after.includes(step.node)),'后续步骤已启动，请追加修订步骤')
     this.results(w,node,rows)
     this.materials.check(w,node,rows)
     return step
@@ -801,10 +847,12 @@ export class GroupWorkflow{
   // A prohibited node is kept for audit only. Never synthesize a passing
   // delivery for it, or run a dependent with missing prerequisites.
   excluded(w,current){
-    const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
     const result=new Map()
+    const started=new Set(current.map(r=>r.node))
+    const pending=w.tasks.filter(t=>!started.has(t.id))
+    if(!pending.length)return result
+    const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
     if(!rules.length)return result
-    const pending=w.tasks.filter(t=>!current.some(r=>r.node===t.id))
     for(const node of pending){
       const block=this.group.instructions.block(rules,node)
       if(block?.denied)result.set(node.id,block.message)
@@ -939,23 +987,30 @@ export class GroupWorkflow{
     for(const {session} of this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'"))await this.wake(session)
   }
   list(sid,team){
-    return this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",
-      sid,team).map(decode).map(w=>{
+    const plans=this.projection?.sid===sid&&this.projection.team===team?this.projection.plans:
+      this.db.all("SELECT * FROM group_workflows WHERE session=? AND team=? AND state!='discarded' ORDER BY updated DESC,rowid DESC",sid,team).map(decode)
+    return plans.map(w=>{
       const history=this.runs(w.id)
       const rounds=this.revisions.rounds(w,history)
       const rows=history.filter(r=>r.current)
-      const waiting=this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
+      const waiting=rows.length===w.tasks.length?[]:this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
       const draftRules=w.draft.length&&this.group.instructions.list(w.session,w.anchor,w.binding)
       const held=this.hold(w)
       const excluded=this.excluded(w,rows)
+      const current=new Map(rows.map(r=>[r.node,r]))
+      const attempts=new Map()
+      for(const r of history){
+        if(!attempts.has(r.node))attempts.set(r.node,[])
+        attempts.get(r.node).push(r)
+      }
       const tasks=w.tasks.map(node=>{
-        const row=rows.find(r=>r.node===node.id)
+        const row=current.get(node.id)
         const quality=row&&this.group.quality?.result(row.run)
         const answer=row?.status==='done'&&this.group.plan.answer(row)
         const reason=row?row.status==='done'&&(!answer?.text?.trim()||answer.deleted)?'缺少可用的公开交付':''
           :excluded.get(node.id)||this.hold(w,node)||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
         const phaseRound=rounds.number(node)
-        const versions=history.filter(r=>r.node===node.id).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
+        const versions=(attempts.get(node.id)||[]).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
           status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason}
@@ -1011,10 +1066,11 @@ export class GroupWorkflow{
     if(!data.workflows.length)return
     const runs=new Map(this.db.all('SELECT r.* FROM group_workflow_runs r JOIN group_workflows w ON r.workflow=w.id '+
       'WHERE w.session=? AND w.team=?',data.sessionId,data.team).map(r=>[r.run,r]))
+    const plans=new Map(data.workflows.map(w=>[w.id,w]))
     for(const p of data.projects){
       const row=runs.get(p.run)
       if(!row)continue
-      const w=data.workflows.find(x=>x.id===row.workflow),node=w.tasks.find(t=>t.id===row.node)
+      const w=plans.get(row.workflow),node=w.tasks.find(t=>t.id===row.node)
       Object.assign(p,{workflow:w.id,node:row.node,anchor:w.anchor,todo:node.task,
         parents:this.replay.inputs(p.run)?.parents||node.after.map(id=>w.tasks.find(t=>t.id===id)?.run).filter(Boolean)})
       if(w.anchor.startsWith('u:'))p.sender=data.leader

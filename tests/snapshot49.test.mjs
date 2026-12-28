@@ -101,3 +101,23 @@ test('mode-only snapshots retain task and plan indexes, changes invalidate only 
   assert.equal(legacy.delta.taskContexts,undefined)
   assert.deepEqual(legacy.rest.taskContexts,old.data.taskContexts)
 })
+
+test('elapsed-only changes never resend message bodies to opt-in clients, edits and removals propagate',()=>{
+  const data=sample(),env={},request={protocol:1,indexSections:true,messageRows:true}
+  data.messages=Array.from({length:64},(_,seq)=>({seq,text:'unchanged message'.repeat(200)}))
+  const first=wire(roomSnapshot(env,data,request))
+  const old={revision:first.revision,data:unpack({},first)}
+  data.projects[0].elapsedMs=1100
+  const diff=wire(roomSnapshot(env,data,{...request,revision:first.revision}))
+  assert.equal(diff.format,'delta')
+  assert.equal(JSON.stringify(diff).includes('unchanged message'),false)
+  assert.equal(unpack(old,diff).messages,old.data.messages)
+  data.messages[13]={seq:13,deleted:true}
+  data.messages[42].text='updated'
+  data.messages.pop()
+  const edited=wire(roomSnapshot(env,data,{...request,revision:first.revision}))
+  assert.deepEqual(wire(unpack(old,edited)),data)
+  const legacy=wire(roomSnapshot(env,data,{protocol:1,revision:first.revision}))
+  assert.equal(legacy.delta.messages,undefined)
+  assert.deepEqual(wire(unpack(old,legacy)),data)
+})

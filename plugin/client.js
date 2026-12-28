@@ -4439,7 +4439,7 @@ window.__ModuleLoader__.load({
           ['sessionId','team','bindingId'].some(k=>packet.rest[k]!==prior[k]))return invalid()
         const data={...packet.rest}
         for(const [key,rows] of Object.entries(packet.delta)){
-          if(!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans'].includes(key)||!Array.isArray(rows))return invalid()
+          if(!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans','messages'].includes(key)||!Array.isArray(rows))return invalid()
           // An unchanged section keeps its immutable identity across policy-only
           // updates. Never reuse on truncation, missing rows or change of binding.
           const old=prior[key]
@@ -4468,7 +4468,7 @@ window.__ModuleLoader__.load({
         try{
           const workspace=previous.data?.workspaceId
           const reviewWorkspace=enabled59(workspace)?workspace:undefined
-          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,reviewWorkspace},ctrl?.signal)
+          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,reviewWorkspace},ctrl?.signal)
           const data=unpack49(previous,packet)
           if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
           if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
@@ -4915,7 +4915,22 @@ window.__ModuleLoader__.load({
       }
       const messageText=m=>(m?.to?'@'+m.to+' ':'')+(m?.text||'')
       const openRun=(sid,p)=>openPanel(sid,{thread:p.thread,run:p.run})
-      const viewRun=(sid,p)=>p.sessionId?Promise.resolve().then(()=>ctx.uiWorkspace.openSession(p.sessionId)).catch(()=>openRun(sid,p)):openRun(sid,p)
+      // Use DSH's conversation resource, as when dropping a session onto the right
+      // dock. Its address is stable across runs in the same member conversation.
+      // DSH owns the tab lifetime and releases its session reference on close.
+      const viewRun=async(sid,p)=>{
+        if(right&&right.mounted.getSnapshot()!==sid)return
+        if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
+          try{
+            const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
+            await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
+            return
+          }catch{
+            if(right?.mounted.getSnapshot()!==sid)return
+          }
+        }
+        return openRun(sid,p)
+      }
       // A handoff can continue an existing chain from a new chat turn. Keep
       // the two identities separate, and join historical runs by ID only.
       const flowCache75=new WeakMap()
@@ -8011,7 +8026,7 @@ window.__ModuleLoader__.load({
                 !reply&&!p.waiting&&!failure&&box('at9-subtle',running?'正在处理你的要求…':'此任务没有可显示的文字回复。'),
                 box('at9-links',
                   btn(p.waiting?'查看审批':'任务详情',()=>openPanel(sid,{thread:p.thread,run:p.run}),'at9-link'),
-                  p.sessionId&&btn('原始会话',()=>ctx.uiWorkspace.openSession(p.sessionId),'at9-link'),
+                  p.sessionId&&btn('原始会话',()=>viewRun(sid,p),'at9-link'),
                   h('span',null,reply?.model||member?.model))),
               issue&&box('at9-error',issue))))
       }
@@ -8653,7 +8668,7 @@ window.__ModuleLoader__.load({
         change43(sid,live,{flowBack:null,flowPreview:null,flowNote:null,only:back.only,reveal:back.reveal,jump:{back}})
       }
       const jumpNow142=()=>globalThis.performance?.now?.()??Date.now()
-      function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
+      function locate43(sid,data,key,fromFlow=false,{filter,note,original=false,full=false}={}){
         const start=jumpNow142()
         const measured=typeof timer115==='function'?timer115(data,'jump'):undefined
         const view=display43(sid,data),index=teamRounds37(data)
@@ -8672,7 +8687,7 @@ window.__ModuleLoader__.load({
         // its own prompt has a real, measurable row.
         const mounted=filter&&(!view.flowHost||findMessage75(view.flowHost,key,original))
         const only=mounted?filter:round?.anchor===view.only?view.only:null
-        const jump={key,fromFlow,filter,note,original,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
+        const jump={key,fromFlow,filter,note,original,full,measured,pending:true,start,restoring:mounted?jumpNow142():undefined}
         change43(sid,data,{only,reveal:key,flowNote:note,flowPreview:null,jump})
       }
       // DSH prepends history to one session. A newer request can await an
@@ -8724,10 +8739,10 @@ window.__ModuleLoader__.load({
           // action slots. A deep read can stall the renderer for minutes. Keep
           // the actual record and its verified replies in a bounded chat window.
           const index=teamRounds37(live)
-          if(!read&&state.hasMore&&index.rounds.size>1500){
+          if(!read&&!jump.full&&state.hasMore&&index.rounds.size>=400){
             const owner=index.owners.get(key)
-            const far=known&&Number.isSafeInteger(first)?first-seq>9600:
-              owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-1200
+            const far=known&&Number.isSafeInteger(first)?first-seq>4800:
+              owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-600
             if(far){
               sample(true)
               change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
@@ -9933,6 +9948,7 @@ window.__ModuleLoader__.load({
         const preview=view?.flowPreview,record=preview&&index.messages.get(preview.key)
         const loading=preview?.loading
         const navigation=(view?.flowBack||preview)&&(!view.jump?.pending||loading)&&h(React.Fragment,null,
+          record&&!record.deleted&&preview.windowed&&btn('查看完整上下文',()=>locate43(sid,data,record.key,true,{...view.jump,full:true,filter:null}),'at9-link at142-full'),
           record&&!record.deleted&&!preview.loading&&!preview.sidebar&&!preview.windowed&&btn('重试定位',()=>locate43(sid,data,record.key,true,view.jump),'at9-link'),
           view?.flowBack&&btn(loading?'取消定位':'返回刚才位置',()=>returnFlow75(sid,data),'at9-link at75-return'),
           h('button',{type:'button',className:'at9-link','aria-label':'关闭定位提示',
@@ -10758,7 +10774,7 @@ window.__ModuleLoader__.load({
           reply?.text&&p.kind!=='mention'&&h('details',{className:'at9-result'},
             h('summary',null,reply.name+' · '+(reply.phase||'回复')),box('at9-plain',reply.text)),
           box('at9-links',
-            !approvalOnly&&p.sessionId&&btn('原始会话',()=>ctx.uiWorkspace.openSession(p.sessionId),'at9-link')))
+            !approvalOnly&&p.sessionId&&btn('原始会话',()=>viewRun(sid,p),'at9-link')))
       }
       const codeHint='Git 从 HEAD 创建副本，不含未提交的更改。非 Git 目录使用受限副本。成员仅能用授权的文件工具和队内通信。请先授权 edit 或 write。可自行运行测试，检查差异后手动合入。'
       const trustHint='只对可信项目启用。本机会在临时目录运行含成员改动的 Node 代码，可能访问网络。不会安装依赖。启用后仅验证通过的版本可合入。'
@@ -13591,7 +13607,7 @@ window.__ModuleLoader__.load({
         const [openIssue,report]=useState('')
         const original=async p=>{
           report('')
-          try{await ctx.uiWorkspace.openSession(p.sessionId)}
+          try{await viewRun(sid,p)}
           catch{report('无法打开 '+p.name+' 的原始会话，请刷新团队后重试。')}
         }
         const renderChain=(c,live)=>{
@@ -15257,7 +15273,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.3',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.4',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
