@@ -120,7 +120,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   const pick="[...document.querySelectorAll('.at35-entry')].find(e=>e.innerText.includes('核对订单导出'))"
   await click(pick)
   await shot('attempt')
-  if(volume>=1000){
+  if(volume>=500){
     const windowFor=key=>q('[data-history-state="window"][data-history-key="'+key+'"]')
     const win=windowFor(prompt.key),close=q('.at75-return'),choice=q('select[aria-label=筛选问题]')
     const shown=win+'?.querySelector(".at142-text")'
@@ -216,7 +216,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     }
     await wait(1800)
     assert.equal((await room()).dispatchPolicy.progress,'plan')
-    if(volume>=1000){
+    if(volume>=500){
       await read('(()=>{const el='+choice+';el.value='+JSON.stringify(prompt.key)+';el.dispatchEvent(new Event("change",{bubbles:true}))})()')
       await until(shown+'?.innerText.includes("ASK41-B")')
       await click(q('.at142-full'))

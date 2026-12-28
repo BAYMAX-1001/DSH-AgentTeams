@@ -164,7 +164,9 @@ export function veto(p,name,args) {
   if(name==='group_permissions')return
   if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
   if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
-  if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:'负责人未授权委派'
+  if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:
+    '负责人未授权委派。请在「智能体与团队 → 我的智能体 → 编辑负责人 → 工具和技能权限」'+
+    (p.policy==='none'?'先退出仅文本和图片对话模式，再':'')+'启用「担任负责人时允许委派成员」并保存。'
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
   if(name==='group_repository'){
@@ -338,6 +340,8 @@ function receiptScope(ctx,db,link,session,notice){
   return {grants,files,outputs:rows.map(r=>'deliverables/'+r.run+'/')}
 }
 function receiptDenial(ctx,db,link,exec,notice){
+  if(exec.name==='group_mention'||exec.name==='group_plan')
+    return '当前正在核验成员回执。请通过 group_review 按本批回执列出的操作处理，不能在回执中重新派单。新任务请从主会话的用户消息发起。'
   const denied='团队回执仅可核验原交付，并在原请求授权的文件范围内继续。可查询本轮权限。'
   const name=exec.name,file=exec.arguments?.file_path
   if(!['read','read_image','write','edit'].includes(name)||!file||typeof file!=='string'||
@@ -428,7 +432,9 @@ function toolDenial(ctx,db,link,exec,switching){
     else if(main){
       // Normal work uses the profile and DSH. Keep membership, channel
       // delivery, host administration and scheduling behind their own gates.
-      if(outsideTeam.test(exec.name))reason=reason||'请使用固定团队成员与本群调度，宿主管理及自动化需单独授权'
+      if(!receipt&&/^(?:subagent|spawn_agent|team_dispatch|resume_agent)/i.test(exec.name))
+        reason=(reason?reason+'。':'')+'请使用 group_mention 委派本群固定成员，用 group_status 查询成员。此会话不支持直接调用宿主子智能体。'
+      else if(outsideTeam.test(exec.name))reason=reason||'请使用固定团队成员与本群调度，宿主管理及自动化需单独授权'
     }else if(!['read','read_image','glob','grep'].includes(exec.name))reason='此任务记录窗口只能查阅资料，请返回团队主会话执行操作'
   }
   if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'

@@ -16,10 +16,13 @@ async function pollActivity56(){
     for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
       const sessions=list.slice(start,start+80)
       const timer=setTimeout(()=>ctrl.abort(),9000)
-      let entries=[]
+      let entries
       try{entries=(await api('sessionActivity',{sessions},ctrl.signal)).entries||[]}
       catch{}finally{clearTimeout(timer)}
       if(ctrl!==activityPoll56)return
+      // A timeout did not supply a replacement snapshot. A successful
+      // response that omits a session still clears an invalid binding.
+      if(!entries)continue
       const batch=new Map(entries.map(row=>[row.session,row]))
       for(const id of sessions){
         const sub=activity56.get(id),row=batch.get(id)
@@ -95,6 +98,8 @@ function blankRows56(){
   }
   const observer=new MutationObserver(changes=>{
     for(const change of changes){
+      // Right-hand member transcripts contain no left-hand session rows.
+      if(change.target.closest?.('[data-sidebar-chat]'))continue
       if(mounted.has(change.target)||change.target.matches?.(selector))sync(change.target)
       for(const el of change.addedNodes)if(el.nodeType===1){
         if(el.matches(selector))sync(el)

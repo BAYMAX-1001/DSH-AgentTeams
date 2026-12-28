@@ -244,7 +244,8 @@ function jump43(host,sid,data,jump){
     const state=session.getSnapshot()
     if(state.openState!=='open'||state.removed)return false
     const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
-    const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
+    const entries=binding.eventSource?.getSnapshot()?.entries
+    const first=entries?.[0]?.event?.seq
     const known=Number.isSafeInteger(seq)&&seq>=0
     let read=historyReads142.get(view)
     if(read?.session!==session||read.deadline<=Date.now())read=null
@@ -253,10 +254,13 @@ function jump43(host,sid,data,jump){
     // action slots. A deep read can stall the renderer for minutes. Keep
     // the actual record and its verified replies in a bounded chat window.
     const index=teamRounds37(live)
-    if(!read&&state.hasMore&&index.rounds.size>=400){
+    if(!read&&state.hasMore&&index.rounds.size>=160){
+      // Measure the resulting native window against its newest event. The
+      // first event moves on every page load, even after returning to chat.
+      const last=entries?.at(-1)?.event?.seq
       const owner=index.owners.get(key)
-      const far=known&&Number.isSafeInteger(first)?first-seq>4800:
-        owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-600
+      const far=known&&Number.isSafeInteger(first)?Math.max(first,Number.isSafeInteger(last)?last:first)-seq>800:
+        !owner||Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-80
       if(far){
         sample(true)
         change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
@@ -280,7 +284,7 @@ function jump43(host,sid,data,jump){
       loading(live)
       paged=true
       started??=now()
-      if(through&&index.rounds.size>=400&&first-seq>1500&&host.setAttribute){
+      if(through&&index.rounds.size>=160&&first-seq>350&&host.setAttribute){
         host.setAttribute('data-at142-loading','')
         skipping=true
       }

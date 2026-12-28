@@ -11,7 +11,6 @@ import {mainModel} from './group-model.js'
 import {isDocument} from './delivery-check.js'
 
 const stale='回执、原请求或分工已变化，请按当前结果向用户说明。'
-const blocked='此项不能继续委派，请向用户说明缺少的信息、授权或核对事项。'
 const limit='本轮最多追加 3 项，原请求最多 3 轮后续分工，每条分工最多返工一次、重试或改派一次。'
 const actions=['accept','ask','review','relay','rework','retry','reassign']
 const named=['review','relay','reassign']
@@ -379,9 +378,11 @@ export class GroupReview{
           need(false,'验收项未通过或证据不完整，请按失败项返工、请另一位成员核验或询问用户。')
         const restricted=sensitive.test(request)||sensitive.test(this.input(row)?.text||'')||
           spec.acceptance.some(s=>sensitive.test(s))||sensitive.test(this.group.plan.answer(row)?.text||'')
-        need(false,restricted?'验收项均有通过记录，但涉及凭据或受限操作，请用户核对。不得复述凭据。':blocked)
+        need(false,restricted?'验收项均有通过记录，但涉及凭据或受限操作，请用户核对。不得复述凭据。':'当前回执不允许直接验收，请核对原始交付和当前可用操作。')
       }
-      need(allowed.includes(action)&&!(action==='relay'&&(spec.cycle||from.notice.source?.cycle==='diagnose')),blocked)
+      need(allowed.includes(action)&&!(action==='relay'&&(spec.cycle||from.notice.source?.cycle==='diagnose')),
+        '此项不能继续委派。'+(action==='retry'?'本次回执不满足自动重试条件，请核对执行结果，避免重复执行。':'当前回执不支持此操作。')+
+        '可用操作为 '+allowed.join('、')+'。')
       if(action==='ask'||action==='accept'&&!repair)continue
       // Launch only a verified user instruction. The model's reason and
       // diagnosis are evidence, never the executable text of a repair.
@@ -390,17 +391,18 @@ export class GroupReview{
         const session=this.group.ctx.agents.get(sid)?.session
         need(grant&&session&&grant.mode===dshMode(this.group.ctx,session)&&allowed.includes('relay')&&
           !spec.reviewOf&&!spec.userRegression&&(repair.testing?spec.userRepair===repair.source:!spec.userRepair)&&
-          JSON.parse(grant.leader).id===actor.id,blocked)
+          JSON.parse(grant.leader).id===actor.id,'本次修复与原任务、负责人或执行权限不一致，请核对原指令。')
       }
-      need(!sensitive.test(reason)&&!this.group.room.flow.active.has(row.thread),blocked)
+      need(!sensitive.test(reason),'委派说明包含敏感内容，请去除后再提交。')
+      need(!this.group.room.flow.active.has(row.thread),'该分工尚未结束，请等待本次执行完成。')
       if(repair&&repair.owner!==run)continue
       const subject=this.subject(row,spec),revision=action==='rework'
       const target=revision?subject:row
       if(spec.reviewOf)need(dispatch.result(subject,snap,0).status==='done',stale)
       const member=name?snap.agents.find(a=>a.name===name):snap.agents.find(a=>a.id===(repair?.testing?repair.tester:target.member))
       if(name)need(snap.agents.filter(a=>a.name===name).length===1,'未能唯一确定执行成员，请核对成员名称。')
-      if(repair?.testing)need(member?.enabled&&member.policy!=='none'&&member.id!==row.member,blocked)
-      if(spec.cycle&&repair&&!repair.testing&&!repair.impact)need(member&&(!veto(member,'write',{})||!veto(member,'edit',{})),blocked)
+      if(repair?.testing)need(member?.enabled&&member.policy!=='none'&&member.id!==row.member,'请指定另一位已启用且可使用工具的成员核对结果。')
+      if(spec.cycle&&repair&&!repair.testing&&!repair.impact)need(member&&(!veto(member,'write',{})||!veto(member,'edit',{})),'当前修复成员缺少写入或编辑权限。')
       need(member?.enabled&&member.id!==snap.leader&&(!name||member.id!==row.member&&member.id!==subject.member),
         '请指定另一位已启用的本群固定成员')
       const original=JSON.parse(this.db.get('SELECT snapshot FROM threads WHERE id=? AND run=?',target.thread,target.run).snapshot)
@@ -411,7 +413,7 @@ export class GroupReview{
         need(!why,why)
       }
       const model=route(member,catalog)
-      need(!member.vision||model.image,blocked)
+      need(!member.vision||model.image,member.name+' 的模型不支持图片')
       const input=this.input(target)
       need(input?.text&&workflow.replay.unchanged(sid,'m:'+input.seq),stale)
       if(revision){

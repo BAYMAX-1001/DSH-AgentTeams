@@ -331,3 +331,17 @@ for(const manual of [false,true])for(const mixed of [false,true])for(const verb 
       assert.equal(f.calls.length,1)
     })
   }
+
+for(const manual of [false,true])for(const [word,op] of [['暂停','hold'],['停止','halt']]){
+  test('计划控制仅响应直接指令 '+word+' manual='+manual,async t=>{
+    const {f,post,read}=await scenario(t,{manual})
+    const records=()=>f.db.all("SELECT op FROM group_work_events WHERE session='main' AND state='applied'")
+    for(const prefix of ['我没让你立即','不要立即','我没让你']){
+      await post(prefix+word+'整个计划。')
+      assert.equal((await read()).tasks[0].status,'running')
+      assert.equal(records().length,0)
+    }
+    await post('请帮我'+word+'整个计划。')
+    assert.deepEqual(records().map(r=>r.op),[op])
+  })
+}

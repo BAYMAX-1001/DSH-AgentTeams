@@ -31,6 +31,7 @@ const openRun=(sid,p)=>openPanel(sid,{thread:p.thread,run:p.run})
 // dock. Its address is stable across runs in the same member conversation.
 // DSH owns the tab lifetime and releases its session reference on close.
 const memberTabLimit=5
+const memberOpening=new Map()
 function memberTabAvailable(sid,address){
   // DSH publishes saved layouts for every session. Only count this dock.
   const tabs=right.openTabs?.getSnapshot?.()
@@ -40,6 +41,9 @@ function memberTabAvailable(sid,address){
     if(tab.sessionId!==sid||tab.kind!=='subagentchat')continue
     if(tab.contentId===address)return true
     count++
+  }
+  for(const entry of memberOpening.values()){
+    if(entry.sid===sid&&!tabs.some(tab=>tab.sessionId===sid&&tab.contentId===entry.address))count++
   }
   if(count<memberTabLimit)return true
   if(!document.querySelector('.at-member-limit')){
@@ -57,8 +61,13 @@ const viewRun=async(sid,p)=>{
   if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
     try{
       const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
-      if(!memberTabAvailable(sid,address))return
-      await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
+      const active=right.active?.()
+      if(active?.kind==='subagentchat'&&active.contentId===address)return
+      const token=JSON.stringify([sid,address])
+      if(memberOpening.has(token)||!memberTabAvailable(sid,address))return
+      memberOpening.set(token,{sid,address})
+      try{await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})}
+      finally{memberOpening.delete(token)}
       return
     }catch{
       if(right?.mounted.getSnapshot()!==sid)return

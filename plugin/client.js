@@ -36,10 +36,13 @@ window.__ModuleLoader__.load({
         for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
           const sessions=list.slice(start,start+80)
           const timer=setTimeout(()=>ctrl.abort(),9000)
-          let entries=[]
+          let entries
           try{entries=(await api('sessionActivity',{sessions},ctrl.signal)).entries||[]}
           catch{}finally{clearTimeout(timer)}
           if(ctrl!==activityPoll56)return
+          // A timeout did not supply a replacement snapshot. A successful
+          // response that omits a session still clears an invalid binding.
+          if(!entries)continue
           const batch=new Map(entries.map(row=>[row.session,row]))
           for(const id of sessions){
             const sub=activity56.get(id),row=batch.get(id)
@@ -115,6 +118,8 @@ window.__ModuleLoader__.load({
       }
       const observer=new MutationObserver(changes=>{
         for(const change of changes){
+          // Right-hand member transcripts contain no left-hand session rows.
+          if(change.target.closest?.('[data-sidebar-chat]'))continue
           if(mounted.has(change.target)||change.target.matches?.(selector))sync(change.target)
           for(const el of change.addedNodes)if(el.nodeType===1){
             if(el.matches(selector))sync(el)
@@ -4441,7 +4446,28 @@ window.__ModuleLoader__.load({
           ['sessionId','team','bindingId'].some(k=>packet.rest[k]!==prior[k]))return invalid()
         const data={...packet.rest}
         for(const [key,rows] of Object.entries(packet.delta)){
-          if(!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans','messages'].includes(key)||!Array.isArray(rows))return invalid()
+          const archive=key==='inboxArchive'&&packet.sparse===true
+          if(!archive&&!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans','messages'].includes(key))return invalid()
+          if(packet.sparse===true){
+            const {length,edits}=rows||{}
+            if(!Number.isSafeInteger(length)||length<0||length>128000||!Array.isArray(edits))return invalid()
+            const old=prior[key]
+            if(!edits.length&&old&&(archive?Object.keys(old).length:old.length)===length){data[key]=old;continue}
+            const next=(archive?Object.entries(old||{}):old||[]).slice(0,length)
+            let last=-1
+            for(const edit of edits){
+              if(!Array.isArray(edit)||edit.length!==2)return invalid()
+              const [i,value]=edit
+              if(!Number.isSafeInteger(i)||i<=last||i>next.length||i>=length||value==null||
+                archive&&(!Array.isArray(value)||value.length!==2||typeof value[0]!=='string'))return invalid()
+              next[i]=value
+              last=i
+            }
+            if(next.length!==length)return invalid()
+            data[key]=archive?Object.fromEntries(next):next
+            continue
+          }
+          if(!Array.isArray(rows))return invalid()
           // An unchanged section keeps its immutable identity across policy-only
           // updates. Never reuse on truncation, missing rows or change of binding.
           const old=prior[key]
@@ -4470,7 +4496,7 @@ window.__ModuleLoader__.load({
         try{
           const workspace=previous.data?.workspaceId
           const reviewWorkspace=enabled59(workspace)?workspace:undefined
-          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,reviewWorkspace},ctrl?.signal)
+          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
           const data=unpack49(previous,packet)
           if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
           if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
@@ -4921,6 +4947,7 @@ window.__ModuleLoader__.load({
       // dock. Its address is stable across runs in the same member conversation.
       // DSH owns the tab lifetime and releases its session reference on close.
       const memberTabLimit=5
+      const memberOpening=new Map()
       function memberTabAvailable(sid,address){
         // DSH publishes saved layouts for every session. Only count this dock.
         const tabs=right.openTabs?.getSnapshot?.()
@@ -4930,6 +4957,9 @@ window.__ModuleLoader__.load({
           if(tab.sessionId!==sid||tab.kind!=='subagentchat')continue
           if(tab.contentId===address)return true
           count++
+        }
+        for(const entry of memberOpening.values()){
+          if(entry.sid===sid&&!tabs.some(tab=>tab.sessionId===sid&&tab.contentId===entry.address))count++
         }
         if(count<memberTabLimit)return true
         if(!document.querySelector('.at-member-limit')){
@@ -4947,8 +4977,13 @@ window.__ModuleLoader__.load({
         if(p.sessionId&&p.sessionId!==sid&&right?.openResource){
           try{
             const address='dsh-resource://subagentchat/session/'+encodeURIComponent(p.sessionId)
-            if(!memberTabAvailable(sid,address))return
-            await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})
+            const active=right.active?.()
+            if(active?.kind==='subagentchat'&&active.contentId===address)return
+            const token=JSON.stringify([sid,address])
+            if(memberOpening.has(token)||!memberTabAvailable(sid,address))return
+            memberOpening.set(token,{sid,address})
+            try{await right.openResource(address,{kind:'subagentchat',destination:'sidebar',revealIfOpened:true})}
+            finally{memberOpening.delete(token)}
             return
           }catch{
             if(right?.mounted.getSnapshot()!==sid)return
@@ -8755,7 +8790,8 @@ window.__ModuleLoader__.load({
           const state=session.getSnapshot()
           if(state.openState!=='open'||state.removed)return false
           const seq=item.hostSeq??teamRounds37(live).messages.get(item.anchor)?.hostSeq
-          const first=binding.eventSource?.getSnapshot()?.entries?.[0]?.event?.seq
+          const entries=binding.eventSource?.getSnapshot()?.entries
+          const first=entries?.[0]?.event?.seq
           const known=Number.isSafeInteger(seq)&&seq>=0
           let read=historyReads142.get(view)
           if(read?.session!==session||read.deadline<=Date.now())read=null
@@ -8764,10 +8800,13 @@ window.__ModuleLoader__.load({
           // action slots. A deep read can stall the renderer for minutes. Keep
           // the actual record and its verified replies in a bounded chat window.
           const index=teamRounds37(live)
-          if(!read&&state.hasMore&&index.rounds.size>=400){
+          if(!read&&state.hasMore&&index.rounds.size>=160){
+            // Measure the resulting native window against its newest event. The
+            // first event moves on every page load, even after returning to chat.
+            const last=entries?.at(-1)?.event?.seq
             const owner=index.owners.get(key)
-            const far=known&&Number.isSafeInteger(first)?first-seq>4800:
-              owner&&Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-600
+            const far=known&&Number.isSafeInteger(first)?Math.max(first,Number.isSafeInteger(last)?last:first)-seq>800:
+              !owner||Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-80
             if(far){
               sample(true)
               change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
@@ -8791,7 +8830,7 @@ window.__ModuleLoader__.load({
             loading(live)
             paged=true
             started??=now()
-            if(through&&index.rounds.size>=400&&first-seq>1500&&host.setAttribute){
+            if(through&&index.rounds.size>=160&&first-seq>350&&host.setAttribute){
               host.setAttribute('data-at142-loading','')
               skipping=true
             }
@@ -14975,7 +15014,10 @@ window.__ModuleLoader__.load({
           warn('');read(null)
           if(!access){set(null);return}
           wait(true)
-          Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
+          // Opening a member in the native dock briefly mounts the team panel
+          // between tabs. Skip background reads for such transient mounts.
+          const ctrl=typeof AbortController==='function'?new AbortController():null
+          const load=()=>Promise.allSettled([api('projectReferences',query,ctrl?.signal),api('acceptanceLibrary',query,ctrl?.signal)])
             .then(([v,reports])=>{
               if(request!==seq.current)return
               const items=v.value?.items||[]
@@ -14983,7 +15025,10 @@ window.__ModuleLoader__.load({
               wait(false)
               if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
             })
-          return ()=>{seq.current++}
+          let timer
+          if(refresh||typeof setTimeout!=='function')load()
+          else timer=setTimeout(load,160)
+          return ()=>{seq.current++;if(timer!=null)clearTimeout(timer);ctrl?.abort()}
         },[scope,access,status,refresh])
         const preview=async item=>{
           const request=++seq.current
@@ -15334,7 +15379,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.6',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

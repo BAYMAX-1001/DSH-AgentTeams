@@ -66,14 +66,19 @@ test('receipt can continue within its own grant, never a worker-supplied grant o
   for(const p of ['source.csv','secret.txt','reports/other.md','../secret','deliverables/other/doc.md',view.outputs[0]+'../escape','./.env'])
     assert.ok(f.check('write',p),p)
   for(const name of ['pwsh','skill','web_search','group_mention','apply_patch','mcp__s__call'])assert.ok(f.guard(name),name)
+  assert.match(f.guard('group_mention'),/group_review/)
   assert.ok(f.check('read','source.csv',{host:'remote'}))
   f.mode='danger-full-access'
   assert.ok(f.check('write','reports/报告.md'))
   f.mode='workspace-write'
   f.db.sql("INSERT INTO group_marks VALUES(?,?,?,?)",'main','u:original',1,JSON.stringify({edited:true}))
   assert.ok(f.check('read','source.csv'))
-  f.user('new','现在我直接交代')
+  f.user('new','现在我直接交代，请委派甲核对下一份文件')
   assert.equal(f.guard('pwsh'),undefined)
+  assert.equal(f.guard('group_mention'),undefined)
+  const [second]=await f.send([item('核对下一份文件')])
+  await f.pending(2)
+  await f.deliver(second,'已核对第二份')
 })
 
 test('receipt rejects unsafe paths, changed bindings, replayed notices and a missing historical grant',async t=>{
@@ -127,10 +132,48 @@ test('member cannot gain tools by editing a profile mid-task and sees the same d
     f.change(f.a,{policy:'inherit'})
     assert.ok(f.hooks.guard({agent,name:'write',arguments:{file_path:'x.md'}}))
     const tool=tools.get('group_permissions')
+    const all=JSON.parse(await tool.execute({},{agent,signal}))
+    assert.equal(all.checks.find(x=>x.name==='write').permitted,false)
     const check=JSON.parse(await tool.execute({tool:'write',file:'x.md'},{agent,signal}))
     assert.equal(check.phase,'member')
     assert.equal(check.checks[0].permitted,false)
     await assert.rejects(tool.execute({tool:'write'},{agent:f.main,signal}))
   }finally{dispose()}
   await f.deliver(r,'完成')
+})
+
+test('主会话保存负责人委派授权后立即重试，工具检查和真实派单一致',async t=>{
+  const f=setup(t)
+  f.user('regrant','我授权你让甲核查订单')
+  f.change(f.leader,{policy:'read',allowDelegate:false})
+  const inspect=async()=> (await f.call('group_permissions',{tool:'group_mention'})).checks[0]
+  assert.equal((await inspect()).permitted,false)
+  assert.match(f.guard('group_mention'),/担任负责人时允许委派成员/)
+  await assert.rejects(f.send([item('核查订单')]),/担任负责人时允许委派成员/)
+  assert.equal(f.calls.length,0)
+  f.change(f.leader,{allowDelegate:true})
+  assert.equal((await inspect()).permitted,true)
+  assert.equal(f.guard('group_mention'),undefined)
+  assert.match(f.guard('spawn_agent'),/group_mention/)
+  const [r]=await f.send([item('核查订单')])
+  await f.pending(1)
+  await f.deliver(r,'已核对')
+})
+
+for(const task of ['撰写新品发布会的会议纪要','调研近三年的手机新品发布情况，整理成报告','诊断昨天发布后出现的问题']){
+  test('已授权普通委派可处理 '+task,async t=>{
+    const f=setup(t)
+    f.user('one','我明确授权你调用子智能体，'+task)
+    const [r]=await f.send([item(task)])
+    await f.pending(1)
+    await f.deliver(r,'已核对')
+  })
+}
+
+test('普通委派授权不能夹带生产发布',async t=>{
+  const f=setup(t)
+  f.user('one','我授权你委派甲调研新品发布情况')
+  for(const task of ['调研手机新品发布情况并部署到生产','诊断昨天发布后出现的问题并发布到生产','撰写产品发布会的会议纪要，发布到线上'])
+    await assert.rejects(f.send([item(task)]),/发布/)
+  assert.equal(f.calls.length,0)
 })

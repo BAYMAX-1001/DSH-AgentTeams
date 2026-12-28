@@ -29,13 +29,20 @@ export function roomSnapshot(env,data,request){
     const {review59,...rest}=data
     data={...rest,reviewRows:review59.rows}
   }
-  const columns=request.indexSections===true?indexSections:sections
+  // New clients retain unchanged rows by index. Treat the archive map as
+  // ordered key/value pairs only on this wire path, never in the room model.
+  const sparse=request.sparseRows===true,full=data
+  let columns=request.indexSections===true?indexSections:sections
+  if(sparse&&data.inboxArchive){
+    columns=[...columns,'inboxArchive']
+    data={...data,inboxArchive:Object.entries(data.inboxArchive)}
+  }
   const keys=(request.messageRows===true?[...columns,'messages']:columns).filter(k=>Array.isArray(data[k]))
   const rows=keys.reduce((n,k)=>n+data[k].length,0)
   const stride=rows>limit?block:1
   const size=keys.reduce((n,k)=>n+Math.ceil(data[k].length/stride),0)
-  if(!size||size>limit)return data
-  const scope=digest([data.sessionId,data.team,data.bindingId])
+  if(!size||size>limit)return full
+  const scope=digest([data.sessionId,data.team,data.bindingId,sparse])
   let snapshots=states.get(env)
   if(!snapshots)states.set(env,snapshots=new Map())
   const prior=snapshots.get(request.revision)
@@ -55,26 +62,38 @@ export function roomSnapshot(env,data,request){
     total-=snapshots.get(oldest).size
     snapshots.delete(oldest)
   }
-  if(!base)return {format:'full',revision,data}
+  if(!base)return {format:'full',revision,data:full}
   if(revision===request.revision)return {format:'same',revision}
   for(const key of keys){
     const old=base.hashes[key],current=hashes[key]
+    if(sparse){
+      const edits=[]
+      for(let j=0;j<current.length;j++){
+        if(old?.[j]===current[j])continue
+        const start=j*stride
+        for(let i=start;i<Math.min(start+stride,data[key].length);i++)edits.push([i,data[key][i]])
+      }
+      delta[key]={length:data[key].length,edits}
+      continue
+    }
     delta[key]=data[key].map((v,i)=>{
       const index=Math.floor(i/stride)
       return old?.[index]===current[index]?null:v
     })
   }
-  return {format:'delta',revision,base:request.revision,rest,delta}
+  return {format:'delta',revision,base:request.revision,rest,delta,...sparse&&{sparse:true}}
 }
 
 // Unchanged polls still authorize the route and read current DSH state.
 // A proof lives with its bounded delta entry, never with a session object.
 // SQLite's total_changes covers our own writes and data_version other
 // connections. A write during a read disqualifies that entire sample.
-function databaseVersion(room){
+function databaseVersion(room,sid){
   if(room.db.db.isTransaction)return
   const row=room.db.get("SELECT total_changes() n,(SELECT data_version FROM pragma_data_version) v")
-  return row.n+'/'+row.v
+  // Notes are used for prompts, not room projections. Re-read the current
+  // route, roster and raw session data independently even on a cache hit.
+  return [row.n-(room.db.localChanges||0),row.v,room.db.marksBySession?.get(sid)||0].join('/')
 }
 function indicators(flow,sid,data){
   if(data.kind!=='team'||!data.active||data.denied||data.pending)return
@@ -85,7 +104,7 @@ function idleProof(room,data,p,version){
   const sid=data.sessionId
   if(!version||data.kind!=='team'||!data.active||!data.canPost||data.archived||data.pending||data.denied||
     !sid||!data.bindingId||!data.team||data.projects.length<32||room.group.control.work.pending.has(sid)||
-    data.members.some(m=>m.state!=='idle')||data.projects.some(r=>r.status!=='done'||room.flow.active.has(r.thread)))return
+    data.members.some(m=>m.state!=='idle')||data.projects.some(r=>!['done','interrupted','cancelled','rejected'].includes(r.status)||room.flow.active.has(r.thread)))return
   const session=room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
   if(!session?.snapshotEvents)return
   if(room.group.current(sid,data.bindingId).team!==data.team)return
@@ -93,27 +112,27 @@ function idleProof(room,data,p,version){
     UNION ALL SELECT 1 FROM team_session_runs s JOIN group_required_runs m ON m.run=s.run WHERE s.session=?
     UNION ALL SELECT 1 FROM group_repo_base WHERE session=? LIMIT 1`,sid,sid,sid)
   if(external)return
-  try{return digest([version,p.indexSections===true,p.messageRows===true,data,session.snapshotEvents()])}
+  try{return digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,p.reviewWorkspace||null,data,session.snapshotEvents()])}
   catch{return undefined}
 }
 export async function sessionPacket(env,flow,sid,run,p){
   const room=env.team
-  if(run||p.protocol!==1||p.reviewWorkspace||!room.decorateInfo){
+  if(run||p.protocol!==1||!room.decorateInfo){
     const data=await room.sessionInfo(sid,run,p.reviewWorkspace)
     indicators(flow,sid,data)
     return roomSnapshot(env,data,p)
   }
-  const version=databaseVersion(room)
+  const version=databaseVersion(room,sid)
   const data=await room.sessions.info(sid)
   indicators(flow,sid,data)
   const proof=idleProof(room,data,p,version)
   const prior=states.get(env)?.get(p.revision)
-  if(proof&&prior?.proof===proof&&performance.now()<prior.until&&version===databaseVersion(room))
+  if(proof&&prior?.proof===proof&&performance.now()<prior.until&&version===databaseVersion(room,sid))
     return {format:'same',revision:p.revision}
-  await room.decorateInfo(data)
+  await room.decorateInfo(data,p.reviewWorkspace)
   const packet=roomSnapshot(env,data,p)
   const entry=packet.revision&&states.get(env)?.get(packet.revision)
-  if(entry&&proof&&version===databaseVersion(room)){
+  if(entry&&proof&&!data.review59?.unavailable&&version===databaseVersion(room,sid)){
     entry.proof=proof
     entry.until=performance.now()+45000
   }

@@ -76,7 +76,28 @@ function unpack49(previous,packet){
     ['sessionId','team','bindingId'].some(k=>packet.rest[k]!==prior[k]))return invalid()
   const data={...packet.rest}
   for(const [key,rows] of Object.entries(packet.delta)){
-    if(!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans','messages'].includes(key)||!Array.isArray(rows))return invalid()
+    const archive=key==='inboxArchive'&&packet.sparse===true
+    if(!archive&&!['group','projects','callChains','members','tasks','workflows','reviewRows','taskContexts','workControls','archivedPlans','messages'].includes(key))return invalid()
+    if(packet.sparse===true){
+      const {length,edits}=rows||{}
+      if(!Number.isSafeInteger(length)||length<0||length>128000||!Array.isArray(edits))return invalid()
+      const old=prior[key]
+      if(!edits.length&&old&&(archive?Object.keys(old).length:old.length)===length){data[key]=old;continue}
+      const next=(archive?Object.entries(old||{}):old||[]).slice(0,length)
+      let last=-1
+      for(const edit of edits){
+        if(!Array.isArray(edit)||edit.length!==2)return invalid()
+        const [i,value]=edit
+        if(!Number.isSafeInteger(i)||i<=last||i>next.length||i>=length||value==null||
+          archive&&(!Array.isArray(value)||value.length!==2||typeof value[0]!=='string'))return invalid()
+        next[i]=value
+        last=i
+      }
+      if(next.length!==length)return invalid()
+      data[key]=archive?Object.fromEntries(next):next
+      continue
+    }
+    if(!Array.isArray(rows))return invalid()
     // An unchanged section keeps its immutable identity across policy-only
     // updates. Never reuse on truncation, missing rows or change of binding.
     const old=prior[key]
@@ -105,7 +126,7 @@ const refresh=async(sid,force=false)=>{
   try{
     const workspace=previous.data?.workspaceId
     const reviewWorkspace=enabled59(workspace)?workspace:undefined
-    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,reviewWorkspace},ctrl?.signal)
+    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
     const data=unpack49(previous,packet)
     if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
     if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')

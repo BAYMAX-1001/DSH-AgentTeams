@@ -15,7 +15,10 @@ function ProjectReferences({sid,data,run,anchor}){
     warn('');read(null)
     if(!access){set(null);return}
     wait(true)
-    Promise.allSettled([api('projectReferences',query),api('acceptanceLibrary',query)])
+    // Opening a member in the native dock briefly mounts the team panel
+    // between tabs. Skip background reads for such transient mounts.
+    const ctrl=typeof AbortController==='function'?new AbortController():null
+    const load=()=>Promise.allSettled([api('projectReferences',query,ctrl?.signal),api('acceptanceLibrary',query,ctrl?.signal)])
       .then(([v,reports])=>{
         if(request!==seq.current)return
         const items=v.value?.items||[]
@@ -23,7 +26,10 @@ function ProjectReferences({sid,data,run,anchor}){
         wait(false)
         if(refresh&&(v.reason||reports.reason))warn((v.reason||reports.reason).message)
       })
-    return ()=>{seq.current++}
+    let timer
+    if(refresh||typeof setTimeout!=='function')load()
+    else timer=setTimeout(load,160)
+    return ()=>{seq.current++;if(timer!=null)clearTimeout(timer);ctrl?.abort()}
   },[scope,access,status,refresh])
   const preview=async item=>{
     const request=++seq.current

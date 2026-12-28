@@ -128,11 +128,17 @@ export function operationScope(changes){
   return {actions,...publication&&{publication},message:parts.join(' · ')}
 }
 
+// Only the task classifier may ignore these descriptive uses. Never
+// derive a publication grant from a research topic or a past incident.
+const description=s=>s
+  .replace(/((?:产品|新品|手机|新机|汽车|品牌|游戏|软件|技术|新闻))发布(?=会(?:[的上中后前、]|$|现场|纪要|报道|内容|记录|资料)|情况|日期|时间)/gu,'$1')
+  .replace(/^((?:请|帮我)?(?:诊断|分析|排查|调查|调研|核查|确认|定位|解释)(?:一下)?(?:昨天|上次|上周|刚才|此前|之前|刚刚|已经))(?:发布|部署|上线)(?=(?:了)?(?:之|以)?后)/u,'$1')
+
 function operationParts(node){
   const body=[node.duty,node.task||node.text,node.replay?.note,...(node.acceptance||node.spec?.acceptance||[]),...(node.tools||[])]
     .filter(Boolean).join('\n')
   const actions=[]
-  for(const part of split(operational(body))){
+  for(const part of split(operational(body)).map(description)){
     for(const key of external){
       const hit=verbs[key].exec(part)
       if(!hit)continue

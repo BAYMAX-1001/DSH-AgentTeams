@@ -97,16 +97,16 @@ test('large native jumps restore full layout before landing, on cancellation and
     const f=history(1000),attrs=new Set()
     f.host.setAttribute=key=>attrs.add(key)
     f.host.removeAttribute=key=>attrs.delete(key)
-    const stop=f.choose(601)
+    const stop=f.choose(941)
     assert.ok(attrs.has('data-at142-loading'))
     if(mode==='cancel')stop()
-    if(mode==='land')f.row(601)
+    if(mode==='land')f.row(941)
     await f.complete(0)
     if(mode==='missing')for(let i=0;i<12;i++){
       for(const [k,timer] of f.timers)if(timer.ms===55){f.timers.delete(k);timer.fn();break}
     }
     assert.equal(attrs.size,0,mode)
-    assert.deepEqual(f.scrolled,mode==='land'?['u:601']:[])
+    assert.deepEqual(f.scrolled,mode==='land'?['u:941']:[])
     if(mode==='land')assert.equal(f.samples[0].fallback,false)
     if(mode==='missing')assert.equal(f.samples[0].fallback,true)
   }
@@ -278,13 +278,13 @@ test('a late native slot registration after refresh still installs the collabora
 
 test('after a paged jump, a host scroll adjustment must not leave the selected message off screen',async()=>{
   const f=history(1000)
-  f.choose(601)
-  const row=f.row(601)
+  f.choose(941)
+  const row=f.row(941)
   row.slot.getBoundingClientRect=()=>f.scrolled.length===1?{top:-3766,bottom:-3668,height:98}:{top:20,bottom:118,height:98}
   await f.complete(0)
   assert.equal(f.samples.length,0)
   f.frame()
-  assert.deepEqual(f.scrolled,['u:601','u:601'])
+  assert.deepEqual(f.scrolled,['u:941','u:941'])
   assert.equal(f.samples.length,1)
   assert.equal(f.samples[0].fallback,false)
   assert.equal(f.view().flowPreview,null)
@@ -351,6 +351,20 @@ test('1000 and 1450 turn jumps keep full context paged without inflating the hos
     const back=flat(f.render().find(x=>x.type==='record').props.actions).find(x=>x.props?.className?.includes('at142-full'))
     back.props.onClick()
     assert.equal(f.view().flowPreview.context,false)
+    assert.deepEqual(f.loads(),[])
+  }
+})
+
+test('medium jumps and repeated short hops respect the cumulative native event window',()=>{
+  for(const count of [500,3000]){
+    const f=history(count)
+    const newest=count*10
+    f.binding.eventSource.getSnapshot=()=>({entries:[{event:{seq:newest-550}},{event:{seq:newest}}]})
+    for(const i of [count-100,1,0]){
+      f.choose(i)
+      assert.equal(f.view().flowPreview.key,'u:'+i)
+      assert.equal(f.view().flowPreview.windowed,true)
+    }
     assert.deepEqual(f.loads(),[])
   }
 })

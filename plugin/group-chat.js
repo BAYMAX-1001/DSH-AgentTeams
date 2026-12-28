@@ -511,7 +511,7 @@ export class GroupChat{
     return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
       (!veto(leader,'group_intent',{})?intentGuide:'')+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
-      '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
+      '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。委派固定成员使用 group_mention，不用宿主的子智能体工具。遇到用户新的明确委派要求，重新核对当前权限，区分回执操作限制和实际授权。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
       planning+(snap.approval?'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
       '已登记的查明后直接修复按接续指令处理，不重复建计划。原问题已指定只派排查时，按本轮接续要求执行。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
@@ -559,7 +559,9 @@ export class GroupChat{
   async selfCheck(agent,ctx,args,exec,signal,from){
     const {actor,snap,sid,anchor}=from
     need(!from.notice,'任务回执仅供汇总，不能发起新检测')
-    need(actor.id===snap.leader&&!veto(actor,'team_dispatch',{}),'负责人未授权委派')
+    need(actor.id===snap.leader,'仅本群负责人可进行委派自测')
+    const denial=veto(actor,'team_dispatch',{})
+    need(!denial,denial)
     const names=args.members
     const all=snap.agents.filter(m=>m.id!==snap.leader)
     need(names==null||Array.isArray(names)&&names.length&&names.every(n=>all.some(m=>m.name===n)),blocked)
@@ -599,7 +601,8 @@ export class GroupChat{
     need(parent||!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     const leader=actor.id===snap.leader
     const allowed=leader?'team_dispatch':'group_mention'
-    need(!veto(actor,allowed,{}),'当前成员未获得委派权限')
+    const denial=veto(actor,allowed,{})
+    need(!denial,denial)
     need(Array.isArray(args?.tasks)&&args.tasks.length&&args.tasks.length<=3,'一次可派发 1 至 3 项任务')
     const catalog=await this.room.runtime.catalog()
     const selected=new Set()
@@ -720,7 +723,7 @@ export class GroupChat{
         signal.throwIfAborted()
         const scope=this.scope(agent,ctx)
         need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
-          '任务回执仅供验收和汇总，不能作为新授权')
+          '任务回执仅供验收和汇总，不能作为新授权。请用 group_review 处理本批回执，不能在回执中重新派单。')
         if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){
           const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor)
           need(!decision,decision+' 请勿重复委派。')
@@ -728,7 +731,8 @@ export class GroupChat{
         }
         if(spec?.cycle)need(!['group_mention','group_send','group_self_check'].includes(name),'分步排查由负责人统一调度，不得转派。')
         if(name==='group_mention'||name==='group_self_check')this.mail.assertNoForward(scope)
-        need(!veto(scope.actor,name,args),'成员没有此工具权限')
+        const denial=veto(scope.actor,name,args)
+        need(!denial,'成员没有此工具权限。'+denial)
         return fn(args,exec,signal,scope)
       }
     }))

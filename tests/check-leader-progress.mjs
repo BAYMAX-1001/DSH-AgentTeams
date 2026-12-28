@@ -34,6 +34,9 @@ export async function checkLeaderProgress({send,read,click,until,button}){
     assert.equal(await read(row+'.dataset.at55Anchor'),await read(row+'.parentElement.querySelector(".at18-native").dataset.groupMessage'))
   }finally{letProjectsFinish()}
   await until(row+'==null')
+  await until('document.querySelector("[data-at56-status=done]")?.innerText.includes("已完成")')
+  await screenshot('leader-completed')
+  console.log('Leader-only answer kept its completed badge')
   await click("document.querySelector('button[aria-label=团队面板]')")
   await until("document.querySelector('.at88-quick [data-action=tools]')!=null")
   assert.equal(await read("document.querySelector('.at35-open,.at35-close,.at28-mail')===null"),true)
@@ -77,6 +80,7 @@ export async function checkLeaderProgress({send,read,click,until,button}){
   await send('Page.reload')
   await replay()
   await until(row+'?.innerText.includes("本轮已完成")')
+  await until('document.querySelector("[data-at56-status=done]")?.innerText.includes("已完成")')
   assert.equal(await read("document.querySelectorAll('.at55-leader').length"),1)
   assert.ok(await read(row+'.textContent.includes("首次正文")'))
   console.log('Leader progress, original prompt, first output, automatic collapse and durable replay OK')

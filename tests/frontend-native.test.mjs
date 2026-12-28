@@ -1153,6 +1153,18 @@ test('call tree is a compact summary and opens only the actual member session on
   await press(graph,'at37-original')
   assertMemberTab(f,'branch')
   const sidebar=f.ctx.sidebarRight
+  let opens=0,finish
+  sidebar.openResource=()=>{opens++;return new Promise(resolve=>{finish=resolve})}
+  const first=graph.find('at37-original').props.onClick()
+  const second=graph.find('at37-original').props.onClick()
+  assert.equal(opens,1)
+  finish()
+  await Promise.all([first,second])
+  await flush()
+  sidebar.active=()=>({kind:'subagentchat',contentId:f.memberTabs.at(-1).url})
+  await press(graph,'at37-original')
+  assert.equal(opens,1)
+  sidebar.active=()=>undefined
   sidebar.openResource=async()=>{throw Error('provider not installed')}
   await press(graph,'at37-original')
   await flush()

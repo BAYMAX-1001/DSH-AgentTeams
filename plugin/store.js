@@ -81,7 +81,27 @@ export class Store {
   }
   all(q, ...args) { return this.readStatement(q,args.length).all(...args) }
   get(q, ...args) { return this.readStatement(q,args.length).get(...args) }
-  sql(q, ...args) { return this.db.prepare(q).run(...args) }
+  // Attribute only single-row writes with a known scope. All other SQL,
+  // including trigger side effects and writes by other connections, still
+  // invalidates every idle snapshot. Never retain note bodies or values.
+  localChanges=0
+  marksBySession=new Map()
+  sql(q,...args) {
+    const result=this.db.prepare(q).run(...args)
+    if(result.changes===1){
+      if(/^INSERT OR REPLACE INTO notes VALUES\((?:\?|'[^']*'),\?,\?\)$/i.test(q))this.localChanges++
+      else if(typeof args[0]==='string'&&/^INSERT OR (?:REPLACE|IGNORE) INTO group_marks(?:\(session,item,(?:version,)?data\))? VALUES\(\?,\?,\?(?:,\?)?\)$/i.test(q)){
+        this.localChanges++
+        if(this.marksBySession.size>=512&&!this.marksBySession.has(args[0])){
+          // Eviction must also invalidate any proof referring to the old epoch.
+          this.marksBySession.clear()
+          this.localChanges=0
+        }
+        this.marksBySession.set(args[0],(this.marksBySession.get(args[0])||0)+1)
+      }
+    }
+    return result
+  }
   tx(fn) {
     this.db.exec('BEGIN IMMEDIATE')
     try { const result = fn(); this.db.exec('COMMIT'); return result }

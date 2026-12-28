@@ -121,3 +121,29 @@ test('elapsed-only changes never resend message bodies to opt-in clients, edits 
   assert.equal(legacy.delta.messages,undefined)
   assert.deepEqual(wire(unpack(old,legacy)),data)
 })
+
+test('sparse deltas round trip archived items, deletions and additions without retaining invalid references',()=>{
+  const env={},a=sample(),p={protocol:1,sparseRows:true}
+  a.inboxArchive=Object.fromEntries(a.group.map(({id})=>['item-'+id,{stamp:id}]))
+  const full=roomSnapshot(env,a,p),old={revision:full.revision,data:unpack({},wire(full))}
+  const b=wire(a)
+  delete b.inboxArchive['item-319']
+  b.inboxArchive['item-42'].stamp=700
+  b.group.splice(318)
+  b.projects.push({run:'next'})
+  const packet=wire(roomSnapshot(env,b,{...p,revision:full.revision}))
+  assert.equal(packet.sparse,true)
+  assert.equal(packet.delta.inboxArchive.edits.length,1)
+  assert.equal(packet.delta.group.edits.length,0)
+  const result=unpack(old,packet)
+  assert.deepEqual(wire(result),b)
+  assert.strictEqual(result.group[2],old.data.group[2])
+  assert.strictEqual(result.members,old.data.members)
+  assert.equal(roomSnapshot(env,b,{protocol:1,revision:full.revision}).format,'full')
+  for(const edits of [[[999,null]],[[2,{}],[2,{}]],[[0,null]],[[3,{}],[1,{}]]]){
+    const bad=wire(packet)
+    bad.delta.group.edits=edits
+    assert.throws(()=>unpack(old,bad),/已失效/)
+  }
+  assert.deepEqual(wire(old.data),a)
+})

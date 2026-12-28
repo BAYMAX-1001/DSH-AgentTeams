@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {fixture,item} from './dispatch-fixture.mjs'
-import {sessionActivity,summarizeActivity} from '../plugin/session-activity.js'
+import {listActivity,sessionActivity,summarizeActivity} from '../plugin/session-activity.js'
 
 test('idle leader keeps its two parallel members visible, then summary and completion, with no transcript or wake',async t=>{
   const f=fixture(t)
@@ -73,4 +73,29 @@ test('status priority, approvals, paused scope, retry, failed receipt, stopped a
   assert.equal(state([],[{state:'active',remaining:2}]),'waiting')
   assert.equal(state([],[{state:'active',mode:'hold'}]),'paused')
   assert.equal(state(['running'],[],'summary'),'running')
+})
+
+test('leader-only answer survives idle, unloading and cold sidebar read, never promoting a failed or empty turn',async t=>{
+  const f=fixture(t)
+  const badge=async()=>(await listActivity(f.room,['main'])).entries[0]
+  assert.equal(await badge(),undefined)
+  f.user('only','只需负责人回答')
+  assert.equal((await badge()).state,'running')
+  await f.end('已完成回答')
+  assert.equal((await badge())?.state,'done')
+  const events=f.events.slice()
+  await f.restart({dormant:true})
+  let disposed=0
+  f.ctx.sessionQuery.observeSession=async id=>({header:{id},cursor:events.length-1,
+    data:{readEvents:(a,b)=>events.slice(a,b)},[Symbol.dispose](){disposed++}})
+  assert.equal((await badge())?.state,'done')
+  assert.equal((await badge())?.state,'done')
+  assert.equal(disposed,1)
+  assert.deepEqual(f.restores,[])
+  f.ctx.agents.set('main',f.main)
+  for(const [kind,expected] of [['error','failed'],['blocked','failed'],['aborted','stopped'],['completed',undefined]]){
+    f.user(kind,'再问一次')
+    await f.end('',{kind})
+    assert.equal((await badge())?.state,expected)
+  }
 })
