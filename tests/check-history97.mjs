@@ -120,7 +120,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   const pick="[...document.querySelectorAll('.at35-entry')].find(e=>e.innerText.includes('核对订单导出'))"
   await click(pick)
   await shot('attempt')
-  if(volume>=500){
+  if(volume>=100){
     const windowFor=key=>q('[data-history-state="window"][data-history-key="'+key+'"]')
     const win=windowFor(prompt.key),close=q('.at75-return'),choice=q('select[aria-label=筛选问题]')
     const shown=win+'?.querySelector(".at142-text")'
@@ -145,6 +145,8 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     await wait(200)
     assert.ok(Math.abs(await read(bottom)-prev)<100,'restored position')
     const targets=(await room()).group.filter(m=>m.mine&&m.key.startsWith('u:')&&m.text.includes('份验收资料，不需要再委派')).slice(0,100)
+    // Keep the last displayed native page out of the cold-load benchmark.
+    if(volume===100)targets.splice(50)
     const rounds=Number(process.argv.find(arg=>arg.startsWith('--cold-samples='))?.split('=')[1]||3)
     for(const cold of [true,false]){
       const times=[]
@@ -156,7 +158,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
           await until(choice+'?.options.length>='+volume)
           await until(composer+'?.innerText.includes('+JSON.stringify(draft)+')')
         }
-        const item=targets[(i*17)%100],id=JSON.stringify(item.key),selector=windowFor(item.key)
+        const item=targets[(i*17)%targets.length],id=JSON.stringify(item.key),selector=windowFor(item.key)
         const ms=await read('(async()=>{const el='+choice+';const t=performance.now();el.value='+id+';el.dispatchEvent(new Event("change",{bubbles:true}));'+
           'while(performance.now()-t<10000){await new Promise(ok=>requestAnimationFrame(ok));const w='+selector+';'+
           'if(w?.clientHeight>0&&el.value==='+id+'&&w.innerText.includes('+JSON.stringify(item.text.trim())+'))return Math.round(performance.now()-t)}return -1})()')

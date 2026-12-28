@@ -99,3 +99,59 @@ test('leader-only answer survives idle, unloading and cold sidebar read, never p
     assert.equal((await badge())?.state,expected)
   }
 })
+
+test('cold terminal read retries a short failure and streams past a page without crossing turns',async t=>{
+  const f=fixture(t)
+  f.user('only','请核对')
+  for(let i=0;i<1540;i++)f.log('step/start')
+  await f.end('核对完毕')
+  const events=f.events.slice()
+  await f.restart({dormant:true})
+  let calls=0,reads=0,disposed=0
+  f.ctx.sessionQuery.observeSession=async id=>{
+    if(!calls++)throw Error('transient')
+    return {header:{id},cursor:events.length-1,data:{readEvents:(a,b)=>{
+      reads++;assert.ok(b-a<=512);return events.slice(a,b)
+    }},[Symbol.dispose](){disposed++}}
+  }
+  const now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  const badge=async()=>(await listActivity(f.room,['main'])).entries[0]?.state
+  assert.equal(await badge(),undefined)
+  Date.now.mock.mockImplementation(()=>now+5050)
+  assert.equal(await badge(),'done')
+  assert.equal(reads,4)
+  events.push({type:'turn/start'},...events.slice(-520))
+  Date.now.mock.mockImplementation(()=>now+70000)
+  assert.equal(await badge(),undefined)
+  assert.equal(disposed,2)
+  assert.equal(f.restores.length,0)
+})
+
+test('80 cold leader sessions all get a slot, two observers maximum, no recurring starvation',async t=>{
+  const f=fixture(t)
+  const ids=Array.from({length:80},(_,i)=>'cold'+i)
+  const ws=f.ctx.workspaceRegistry.get()
+  for(const id of ids){
+    ws.sessionIds.push(id)
+    f.room.workspace.usePreset({id,header:{...f.main.session.header,id},snapshotEvents:()=>[]},f.team)
+  }
+  f.user('only','完成答复')
+  await f.end('核对完毕')
+  const events=f.events.slice()
+  let live=0,peak=0,now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  f.ctx.sessionQuery.observeSession=async id=>{
+    peak=Math.max(peak,++live)
+    await Promise.resolve()
+    return {header:{id},cursor:events.length-1,data:{readEvents:(a,b)=>events.slice(a,b)},[Symbol.dispose](){live--}}
+  }
+  for(let i=0;i<49;i++){
+    const {entries}=await listActivity(f.room,ids)
+    assert.equal(entries.filter(r=>r.state==='done').length,Math.min(80,(i+1)*10))
+    assert.equal(live,0)
+    now+=5050
+  }
+  assert.equal(peak,2)
+  assert.deepEqual(f.restores,[])
+})

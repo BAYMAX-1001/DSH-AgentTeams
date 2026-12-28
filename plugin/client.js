@@ -8800,13 +8800,17 @@ window.__ModuleLoader__.load({
           // action slots. A deep read can stall the renderer for minutes. Keep
           // the actual record and its verified replies in a bounded chat window.
           const index=teamRounds37(live)
-          if(!read&&state.hasMore&&index.rounds.size>=160){
+          if(!read&&state.hasMore&&index.rounds.size>=32){
             // Measure the resulting native window against its newest event. The
             // first event moves on every page load, even after returning to chat.
             const last=entries?.at(-1)?.event?.seq
             const owner=index.owners.get(key)
-            const far=known&&Number.isSafeInteger(first)?Math.max(first,Number.isSafeInteger(last)?last:first)-seq>800:
-              !owner||Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-80
+            // Native DSH cannot unmount a page after loadThrough. When the
+            // host exposes a real page range, even a near miss can prepend
+            // hundreds of rows. Prefer the exact bounded view for off-page IDs.
+            const pagedRange=Number.isSafeInteger(last)&&last>first
+            const far=known&&Number.isSafeInteger(first)?pagedRange||first-seq>800:
+              pagedRange||!owner||Array.from(index.rounds.keys()).indexOf(owner.anchor)<index.rounds.size-80
             if(far){
               sample(true)
               change43(sid,live,{flowPreview:{key,windowed:true,filter:jump.filter},flowNote:null})
@@ -15379,7 +15383,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.6',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.142.7',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

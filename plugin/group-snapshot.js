@@ -1,4 +1,5 @@
 import {hash} from 'node:crypto'
+import {currentDeadline} from './deadline.js'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -100,22 +101,54 @@ function indicators(flow,sid,data){
   if(flow.attention)data.unread=flow.attention.badge(sid)
   if(flow.health&&data.canPost)data.health=flow.health.roster(sid,data.bindingId)
 }
-function idleProof(room,data,p,version){
+const finished=new Set(['done','interrupted','cancelled','rejected'])
+function displayProof(room,data,p,version){
   const sid=data.sessionId
   if(!version||data.kind!=='team'||!data.active||!data.canPost||data.archived||data.pending||data.denied||
-    !sid||!data.bindingId||!data.team||data.projects.length<32||room.group.control.work.pending.has(sid)||
-    data.members.some(m=>m.state!=='idle')||data.projects.some(r=>!['done','interrupted','cancelled','rejected'].includes(r.status)||room.flow.active.has(r.thread)))return
+    !sid||!data.bindingId||!data.team||data.projects.length<32||room.group.control.work.pending.has(sid))return
+  const active=[]
+  for(const project of data.projects){
+    if(project.status==='running')active.push(project.run)
+    else if(!finished.has(project.status)||room.flow.active.has(project.thread))return
+  }
+  if(data.members.some(m=>m.state!=='idle'&&!(active.length&&m.state==='running'&&!m.isLeader)))return
   const session=room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
   if(!session?.snapshotEvents)return
   if(room.group.current(sid,data.bindingId).team!==data.team)return
   const external=room.db.get(`SELECT 1 FROM group_workflows WHERE session=? AND state IN ('active','draft')
     UNION ALL SELECT 1 FROM team_session_runs s JOIN group_required_runs m ON m.run=s.run WHERE s.session=?
-    UNION ALL SELECT 1 FROM group_repo_base WHERE session=? LIMIT 1`,sid,sid,sid)
+    LIMIT 1`,sid,sid)
   if(external)return
-  try{return digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,p.reviewWorkspace||null,data,session.snapshotEvents()])}
+  // Completed repository pins are immutable database summaries here.
+  // Worktree verification remains part of actions and active plans.
+  const clocks=active.map(run=>{
+    const row=room.db.get('SELECT request FROM group_execution_logs WHERE run=?',run)
+    const clock=row&&currentDeadline(run,row.request)
+    return [run,clock,clock&&clock.deadline<=Date.now()]
+  })
+  // Advancing elapsed time alone need not re-project thousands of rows.
+  // Bound clock drift even with no incoming events. No response is retained.
+  try{return {signature:digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,
+    p.reviewWorkspace||null,data,session.snapshotEvents(),clocks]),ttl:active.length?3000:45000}}
   catch{return undefined}
 }
+// Only identical simultaneous owner reads can share the pending response.
+// Forget it as soon as the request resolves or rejects.
+const inflight=new WeakMap()
 export async function sessionPacket(env,flow,sid,run,p){
+  if(run||p.protocol!==1||!env.team.decorateInfo||typeof p.revision!=='string')
+    return readPacket(env,flow,sid,run,p)
+  let jobs=inflight.get(env)
+  if(!jobs)inflight.set(env,jobs=new Map())
+  const version=databaseVersion(env.team,sid)
+  if(!version)return readPacket(env,flow,sid,run,p)
+  const key=JSON.stringify([sid,p.revision,p.reviewWorkspace,p.messageRows===true,p.indexSections===true,p.sparseRows===true,version])
+  if(jobs.has(key))return jobs.get(key)
+  const result=readPacket(env,flow,sid,run,p)
+  jobs.set(key,result)
+  try{return await result}finally{jobs.delete(key)}
+}
+async function readPacket(env,flow,sid,run,p){
   const room=env.team
   if(run||p.protocol!==1||!room.decorateInfo){
     const data=await room.sessionInfo(sid,run,p.reviewWorkspace)
@@ -125,16 +158,16 @@ export async function sessionPacket(env,flow,sid,run,p){
   const version=databaseVersion(room,sid)
   const data=await room.sessions.info(sid)
   indicators(flow,sid,data)
-  const proof=idleProof(room,data,p,version)
+  const proof=displayProof(room,data,p,version)
   const prior=states.get(env)?.get(p.revision)
-  if(proof&&prior?.proof===proof&&performance.now()<prior.until&&version===databaseVersion(room,sid))
+  if(proof&&prior?.proof===proof.signature&&performance.now()<prior.until&&version===databaseVersion(room,sid))
     return {format:'same',revision:p.revision}
   await room.decorateInfo(data,p.reviewWorkspace)
   const packet=roomSnapshot(env,data,p)
   const entry=packet.revision&&states.get(env)?.get(packet.revision)
   if(entry&&proof&&!data.review59?.unavailable&&version===databaseVersion(room,sid)){
-    entry.proof=proof
-    entry.until=performance.now()+45000
+    entry.proof=proof.signature
+    entry.until=performance.now()+proof.ttl
   }
   return packet
 }

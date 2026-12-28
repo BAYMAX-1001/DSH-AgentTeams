@@ -90,7 +90,9 @@ export class Store {
     const result=this.db.prepare(q).run(...args)
     if(result.changes===1){
       if(/^INSERT OR REPLACE INTO notes VALUES\((?:\?|'[^']*'),\?,\?\)$/i.test(q))this.localChanges++
-      else if(typeof args[0]==='string'&&/^INSERT OR (?:REPLACE|IGNORE) INTO group_marks(?:\(session,item,(?:version,)?data\))? VALUES\(\?,\?,\?(?:,\?)?\)$/i.test(q)){
+      else if(typeof args[0]==='string'&&(
+        /^INSERT OR (?:REPLACE|IGNORE) INTO group_marks(?:\(session,item,(?:version,)?data\))? VALUES\(\?,\?,\?(?:,\?)?\)$/i.test(q)||
+        q==='INSERT OR REPLACE INTO group_user_acceptance(session,binding,team,anchor,version,revision,closedAt) VALUES(?,?,?,?,?,?,?)')){
         this.localChanges++
         if(this.marksBySession.size>=512&&!this.marksBySession.has(args[0])){
           // Eviction must also invalidate any proof referring to the old epoch.

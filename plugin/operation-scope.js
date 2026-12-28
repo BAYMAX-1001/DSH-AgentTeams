@@ -131,6 +131,9 @@ export function operationScope(changes){
 // Only the task classifier may ignore these descriptive uses. Never
 // derive a publication grant from a research topic or a past incident.
 const description=s=>s
+  // Remove the noun or past-tense modifier alone. Any later action
+  // (including in the same clause) must still pass the publication gate.
+  .replace(/^((?:请|帮我)?(?:只读)?(?:调研|统计|整理|翻译|汇总|摘录|梳理|搜集|收集|比较|对比|总结|撰写|查询|查看)[^，。；\n]{0,64}?)发布(?=情况|数量|日期|时间|次数|会(?:纪要|的|资料|内容|记录|报道|$)|的(?:公告|通知|新闻|版本|通告|文章|消息))/u,'$1')
   .replace(/((?:产品|新品|手机|新机|汽车|品牌|游戏|软件|技术|新闻))发布(?=会(?:[的上中后前、]|$|现场|纪要|报道|内容|记录|资料)|情况|日期|时间)/gu,'$1')
   .replace(/^((?:请|帮我)?(?:诊断|分析|排查|调查|调研|核查|确认|定位|解释)(?:一下)?(?:昨天|上次|上周|刚才|此前|之前|刚刚|已经))(?:发布|部署|上线)(?=(?:了)?(?:之|以)?后)/u,'$1')
 

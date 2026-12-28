@@ -108,11 +108,12 @@ export class GroupWork{
   // Permission never takes effect before a single target has been committed.
   pendingScope(sid,anchor){
     const claim=this.pending.get(sid)
-    const changes=this.db.all("SELECT choices FROM group_work_events WHERE session=? AND op='scope' AND state='choose'",sid)
+    const view=this.room.group.workflow.projection
+    const changes=view?.sid===sid&&view.scopeChanges||this.db.all("SELECT choices FROM group_work_events WHERE session=? AND op='scope' AND state='choose'",sid)
       .flatMap(r=>JSON.parse(r.choices))
-    if(claim)changes.push(...claim.choices)
+    if(view?.sid===sid)view.scopeChanges=changes
     const limits={}
-    for(const target of changes)if(target.anchor===anchor){
+    for(const target of claim?[...changes,...claim.choices]:changes)if(target.anchor===anchor){
       // Even an apparent grant can replace an older target or add a test gate.
       for(const [key,state] of Object.entries(target.actions||{}))
         if(key==='publication')limits.publish='pending'

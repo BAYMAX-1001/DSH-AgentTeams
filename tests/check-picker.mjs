@@ -51,7 +51,12 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await press(key)
       await until("document.querySelector('.at9-side .at9-scroll')?.dataset.at97View==="+JSON.stringify(key))
     }
+    // A fresh host can show an empty workspace placeholder until its
+    // initial workspace and the welcome dialog finish mounting.
+    await wait(1500)
+    if(await read(button('继续')+'!=null'))await click(button('继续'))
     await until("['工作组','界面测试组'].includes("+ws+"?.innerText)")
+    await wait(450)
     if(await read(button('继续')+'!=null'))await click(button('继续'))
     if(process.argv.includes('--agent-draft')){
       const {checkAgentDraft}=await import('./check-agent-draft.mjs')

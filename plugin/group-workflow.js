@@ -206,8 +206,24 @@ export class GroupWorkflow{
         if(!row.workflow)steps.set(row.run,undefined)
       }
     }
-    this.projection={sid,team,lookup,plans,byId,history,owners,steps,dependents,inputs,
-      verified:new Map(),gates:new Map(),answers:new Map(),verdicts:new Map(),holds:new Map(),effective:new Map()}
+    const pins=new Map(),changes=new Set(),verdicts=new Map()
+    if(plans.length){
+      for(const row of this.db.all(`SELECT w.id,p.run,p.stamp,
+        EXISTS(SELECT 1 FROM group_stage_changes c WHERE c.workflow=w.id) AS changed
+        FROM group_workflows w LEFT JOIN group_workflow_basis p ON p.workflow=w.id
+        WHERE w.session=? AND w.team=? AND w.state!='discarded'`,sid,team)){
+        if(row.run)pins.set(row.id,{run:row.run,stamp:row.stamp})
+        if(row.changed)changes.add(row.id)
+      }
+    }
+    if(lookup){
+      for(const run of lookup.keys())verdicts.set(run,undefined)
+      for(const row of this.db.all(`SELECT v.* FROM team_session_runs s JOIN group_verdicts v ON v.run=s.run
+        WHERE s.session=? AND s.team=? AND v.version=(SELECT max(v2.version) FROM group_verdicts v2 WHERE v2.run=s.run)`,sid,team))
+        verdicts.set(row.run,row)
+    }
+    this.projection={sid,team,lookup,plans,byId,history,owners,steps,dependents,inputs,pins,changes,
+      verified:new Map(),gates:new Map(),answers:new Map(),verdicts,holds:new Map(),effective:new Map()}
     try{return render()}finally{this.projection=prior}
   }
   read(id){return this.projection?.byId.get(id)??decode(this.db.get('SELECT * FROM group_workflows WHERE id=?',id))}
@@ -374,7 +390,8 @@ export class GroupWorkflow{
     return {run,anchor,member:row.member,task:task.slice(0,160),excerpt:reply.text.trim().slice(0,160),stamp,approval,reply}
   }
   basis(w){
-    const pin=this.db.get('SELECT run,stamp FROM group_workflow_basis WHERE workflow=?',w.id)
+    const pin=this.projection?.byId.has(w.id)?this.projection.pins.get(w.id):
+      this.db.get('SELECT run,stamp FROM group_workflow_basis WHERE workflow=?',w.id)
     if(!pin)return
     const ref=this.delivery(w.session,w.team,w.binding,pin.run)
     need(ref.stamp===pin.stamp&&ref.anchor===w.anchor,'原交付已变化，请重新核对')

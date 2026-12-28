@@ -248,8 +248,9 @@ export function summarizeActivity(rows,workflows,leader,inbox){
 
 // A leader can answer without creating a thread. Only a completed host
 // turn with a final public answer qualifies. Never retain message bodies.
-function terminalTurn(events){
-  let ended=false,answered=false
+function terminalTurn(events,scan={}){
+  let {ended=false,answered=false}=scan
+  scan.more=false
   for(let i=events.length-1;i>=0;i--){
     const {type,data}=events[i]
     if(type==='turn/end'){
@@ -267,24 +268,37 @@ function terminalTurn(events){
     }else if(type==='turn/start')return
     else if(type==='user/message'&&data?.source?.kind==='user')return answered?'done':undefined
   }
+  Object.assign(scan,{ended,answered,more:true})
 }
 const terminals=new WeakMap()
 function terminalCache(room){
   if(!terminals.has(room))terminals.set(room,new Map())
   return terminals.get(room)
 }
-function rememberTurn(room,sid,stamp,state){
+function rememberTurn(room,sid,stamp,state,ttl=60000){
   const cache=terminalCache(room)
   if(cache.size>=512&&!cache.has(sid))cache.delete(cache.keys().next().value)
-  cache.set(sid,{stamp,state,until:Date.now()+60000})
+  cache.set(sid,{stamp,state,until:Date.now()+ttl})
   return state
 }
 async function readTerminal(room,sid,stamp){
   const ob=await room.ctx.sessionQuery.observeSession(sid)
   try{
-    if(ob?.header?.id!==sid||!Number.isSafeInteger(ob.cursor)||!ob.data?.readEvents)return rememberTurn(room,sid,stamp)
-    const tail=await ob.data.readEvents(Math.max(0,ob.cursor-511),ob.cursor+1)
-    if(!room.closing&&!room.ctx.agents?.get?.(sid))rememberTurn(room,sid,stamp,terminalTurn(tail))
+    if(ob?.header?.id!==sid||!Number.isSafeInteger(ob.cursor)||!ob.data?.readEvents)
+      return rememberTurn(room,sid,stamp,undefined,4000)
+    // A single tool-heavy turn can exceed a page. Carry two flags across
+    // reads, never retain messages or cross an earlier turn boundary.
+    let end=ob.cursor+1,state
+    const scan={}
+    while(end>0&&!room.closing&&!room.ctx.agents?.get?.(sid)){
+      const start=Math.max(0,end-512)
+      const page=await ob.data.readEvents(start,end)
+      if(page.length!==end-start)return rememberTurn(room,sid,stamp,undefined,4000)
+      state=terminalTurn(page,scan)
+      if(!scan.more)break
+      end=start
+    }
+    if(!room.closing&&!room.ctx.agents?.get?.(sid))rememberTurn(room,sid,stamp,state)
   }finally{ob?.[Symbol.dispose]?.()}
 }
 export function sessionActivity(room,sessions,missing){
@@ -324,8 +338,13 @@ export function sessionActivity(room,sessions,missing){
       const saved=terminalCache(room).get(session)
       let state
       if(live?.snapshotEvents)state=rememberTurn(room,session,stamp,terminalTurn(live.snapshotEvents()))
-      else if(saved?.stamp===stamp&&saved.until>Date.now())state=saved.state
-      else if(missing&&room.ctx.sessionQuery?.observeSession)missing.push({session,stamp,terminal:true})
+      else{
+        const until=saved?.stamp===stamp?saved.until:0
+        if(until>Date.now())state=saved.state
+        if(missing&&room.ctx.sessionQuery?.observeSession&&
+          (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000))
+          missing.push({session,stamp,terminal:true,until})
+      }
       if(state){
         const detail={done:'已完成',failed:'执行失败',stopped:'已停止'}[state]
         entries.push({session,state,count:1,total:1,done:Number(state==='done'),items:[{state,name:'负责人',detail}]})
@@ -346,11 +365,19 @@ export async function listActivity(room,sessions){
   if(!missing.length)return first
   if(!reading.has(room))reading.set(room,new Map())
   const loads=reading.get(room),waiting=[]
-  for(const {session,stamp,terminal} of missing.sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal))){
+  // Prioritize uncached rooms. A batch can contain 80 rows, so resolve
+  // up to ten small tails per poll without ever opening more than two at
+  // once. Full team projections retain their two-per-request limit.
+  const queue=[...new Map(missing.map(x=>[x.session,x])).values()]
+    .sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal)||a.until-b.until)
+  let full=0
+  for(const {session,stamp,terminal} of queue.slice(0,10)){
+    if(!terminal&&full++>=2)continue
     if(loads.has(session)){waiting.push(loads.get(session));continue}
+    if(loads.size>=2&&terminal&&waiting.length)await Promise.all(waiting.splice(0))
     if(loads.size>=2||room.closing)break
     const data=activityCache(room)
-    const request=(terminal?readTerminal(room,session,stamp).catch(()=>rememberTurn(room,session,stamp)):
+    const request=(terminal?readTerminal(room,session,stamp).catch(()=>rememberTurn(room,session,stamp,undefined,4000)):
       room.sessionInfo(session).then(snapshot=>{
       if(!snapshot.canPost||snapshot.kind!=='team'||!snapshot.active)
         data.set(session,{stamp,pending:0})
@@ -362,7 +389,6 @@ export async function listActivity(room,sessions){
     loads.set(session,request)
     waiting.push(request)
   }
-  if(!waiting.length)return first
   await Promise.all(waiting)
   return sessionActivity(room,sessions,[])
 }

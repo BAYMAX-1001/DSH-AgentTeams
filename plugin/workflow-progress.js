@@ -117,7 +117,10 @@ export class WorkflowProgress{
   }
   inspect(w,rows,group){
     const result=noIssues()
-    if(!w?.tasks?.length||!this.db.get('SELECT 1 FROM group_stage_changes WHERE workflow=?',w.id))return result
+    if(!w?.tasks?.length)return result
+    const view=this.flow.projection
+    if(!(view?.byId.has(w.id)?view.changes.has(w.id):
+      this.db.get('SELECT 1 FROM group_stage_changes WHERE workflow=?',w.id)))return result
     const {flow}=this
     const changes=flow.focus.stage.current(w,null,group)
     if(!changes.length)return result

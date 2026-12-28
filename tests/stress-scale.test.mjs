@@ -231,3 +231,46 @@ test('idle polls recheck authority, events, pending decisions, binding, protocol
   assert.equal(denied.denied,true)
   assert.equal(denied.format,undefined)
 })
+
+test('concurrent polls share only identical pending projections and observe live writes',async t=>{
+  const f=fixture(t),env={team:f.room},room=f.room
+  let revision,reads=0,projections=0
+  const poll=async(extra={})=>sessionPacket(env,room.flow,'main',undefined,
+    {protocol:1,indexSections:true,messageRows:true,sparseRows:true,revision,...extra})
+  for(let i=0;i<32;i++){
+    f.user('job'+i,'核对订单'+i)
+    const [job]=await f.send([item('核对订单'+i)])
+    await f.pending(i+1)
+    await f.deliver(job,'已核对')
+    await f.end('已安排')
+    await f.dispatch.wake('main');await tick()
+    if(f.main.status==='running')await f.end('通过')
+  }
+  const raw=room.sessions.info.bind(room.sessions),project=room.decorateInfo.bind(room)
+  room.sessions.info=async(...args)=>{reads++;return raw(...args)}
+  room.decorateInfo=async(...args)=>{projections++;return project(...args)}
+  revision=(await poll()).revision
+  const accept=sid=>f.db.sql('INSERT OR REPLACE INTO group_user_acceptance(session,binding,team,anchor,version,revision,closedAt) VALUES(?,?,?,?,?,?,?)',
+    sid,room.workspace.route(sid).bindingId,f.team,'a','v',1,Date.now())
+  accept('other')
+  const together=await Promise.all(Array.from({length:20},()=>poll()))
+  assert.ok(together.every(p=>p.format==='same'))
+  assert.equal(reads,2);assert.equal(projections,1)
+  accept('main');await poll()
+  assert.equal(projections,2)
+  f.user('new','检查最后一笔')
+  const [r]=await f.send([item('检查最后一笔')])
+  await f.pending(33);await f.end('已派出')
+  const busy=await poll()
+  revision=busy.revision
+  assert.equal(busy.format,'delta')
+  const previous=projections
+  assert.equal((await poll()).format,'same')
+  assert.equal(projections,previous)
+  f.db.sql('INSERT OR REPLACE INTO group_priorities VALUES(?,?)',r.run,'high')
+  const changed=await poll()
+  assert.equal(changed.format,'delta')
+  assert.equal(changed.delta.projects.edits.at(-1)[1].receipt.priority,'high')
+  await f.deliver(r,'核对完成')
+  assert.equal((await poll()).delta.projects.edits.at(-1)[1].status,'done')
+})

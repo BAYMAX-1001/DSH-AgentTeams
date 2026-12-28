@@ -368,3 +368,18 @@ test('medium jumps and repeated short hops respect the cumulative native event w
     assert.deepEqual(f.loads(),[])
   }
 })
+
+test('real native page ranges avoid loadThrough even on close misses or a short history',()=>{
+  for(const count of [100,150,500,3000]){
+    const f=history(count)
+    f.binding.eventSource.getSnapshot=()=>({entries:[{event:{seq:count*10-250}},{event:{seq:count*10}}]})
+    for(const i of [1,count-35,count-26,2]){
+      f.choose(i)
+      assert.equal(f.view().flowPreview.key,'u:'+i)
+      assert.equal(f.view().flowPreview.windowed,true)
+    }
+    assert.deepEqual(f.loads(),[])
+    f.row(count-1);f.choose(count-1)
+    assert.deepEqual(f.scrolled,['u:'+(count-1)])
+  }
+})
