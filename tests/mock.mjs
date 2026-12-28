@@ -283,6 +283,15 @@ export const mock=http.createServer(async(req,res)=>{
     cases:qa.candidates.map(c=>({id:c.id,title:'验收 '+c.label,steps:['验证 '+c.key]})),
     manual:qa.review?.feedback.includes('跨页导出')?[{title:'跨页导出',steps:['勾选两页数据后导出'],expected:'导出结果覆盖两页且不重复'}]:[]
   })
+  if(process.argv.includes('--batch1441')&&recent.includes('BATCH1441')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('BATCH1441'))
+    const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
+    const received=recent.includes('【答复 #')
+    const question='1. 是否检查订单？ 2. 是否整理汇总？'
+    invoke62=asked||received?undefined:['group_intent',{kind:'unclear',goal:'核对订单和汇总',question,scope:[],acceptance:[],prohibitions:[],next:[]}]
+    if(asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
+    reply41=received?'BATCH1441-accepted':question
+  }
   const revision=recent.includes('按用户建议调整计划')&&JSON.parse(read(input.messages.at(-1)).split('\n').at(-1))
   const summary=recent.includes('你是独立的需求审查智能体')?JSON.stringify({risks:[
     {step:'Task0',issue:'订单筛选范围待确认',basis:'缺少跨页范围',suggestion:'明确是否包含其他页'}]}):

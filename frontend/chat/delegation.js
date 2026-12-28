@@ -22,7 +22,7 @@ function Delegation58({sid,data,round,display,rows,trails}){
   const highlight=!!(attention.length||pending.length||waiting)
   const phase=stopped?'paused':attention.length?'attention':paused?'paused':'busy'
   const status=stopped?'已停止':attention.some(p=>p.status==='approval')?'等待你的审批':
-    attention.some(p=>p.execution?.leaderReview?.action==='ask')?'需要你确认':
+    attention.some(p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered)?'需要你确认':
     attention.some(p=>p.dispatchState==='failed')?'负责人汇总未完成':attention.length?'需要处理':
     paused?'后续分工已暂停':pending.length?pending.every(p=>p.status==='queued')?'已排队':
     pending.every(p=>p.status==='recovering')?'正在恢复':

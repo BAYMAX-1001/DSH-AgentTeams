@@ -222,7 +222,7 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
     w.focus?.notice==='已归档'?'已归档':
     w.progress?.blocked?(w.progress.owner==='member'?'成员核对中':'负责人待核对'):
     w.focus?.ready&&!w.focus.accepted?'待验收':
-    w.focus?.following&&w.focus.ready?(w.state==='done'&&!w.focus.returning&&!w.focus.next?.length?'待归档':'待推进'):
+    w.focus?.ready?(w.state==='done'&&!w.focus.returning&&!w.focus.next?.length?'待归档':'待推进'):
     w.state==='done'?'已完成':active.every(p=>p.status==='queued'||p.execution?.waiting)?'等待中':
     active.every(p=>p.status==='recovering')?'正在恢复':
     '执行中')

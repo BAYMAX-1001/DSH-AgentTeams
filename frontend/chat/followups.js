@@ -14,7 +14,7 @@ function Followup62({sid,data,index,item,offer=node=>node}){
   const choosing=f.state==='choose',cancelled=f.state==='cancelled',repair=f.kind==='repair'
   const active=root?.projects.filter(p=>['pending','sent'].includes(p.dispatchState))||[]
   const waiting=active.length>0
-  const asked=root?.projects.some(p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun)
+  const asked=root?.projects.some(p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered&&!p.execution.leaderReview.nextRun)
   const continuation=repair||!!f.impact
   const missed=continuation&&f.state==='pending'&&!waiting
   const answer=root?.summary&&index.messages.get(root.summary)

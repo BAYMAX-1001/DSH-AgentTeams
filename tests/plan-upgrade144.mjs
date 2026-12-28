@@ -1,4 +1,4 @@
-// node tests/plan-upgrade144.mjs [path/to/v0.143.3/plugin]
+// node tests/plan-upgrade144.mjs [path/to/previous/plugin]
 // Deliberately outside *.test.mjs: release validation needs the previous
 // package. Only its source is copied, never a workspace or a user database.
 import assert from 'node:assert/strict'
@@ -46,17 +46,18 @@ async function reopen(f,dir){
 }
 
 async function validate(){
-  assert.equal(version(previous),'0.143.3','pass the v0.143.3 plugin directory as argv[2]')
+  const legacy=version(previous)==='0.143.3'
+  assert.ok(legacy||version(previous)==='0.144.0','pass a v0.143.3 or v0.144.0 plugin directory as argv[2]')
   mkdirSync(old)
   for(const entry of readdirSync(previous,{withFileTypes:true})){
     if(entry.isFile()&&(entry.name.endsWith('.js')||entry.name==='package.json'))
       copyFileSync(join(previous,entry.name),join(old,entry.name))
   }
-  assert.equal(version(old),'0.143.3')
+  assert.equal(version(old),legacy?'0.143.3':'0.144.0')
   assert.equal(version(previous),version(old),'the deployed package changed while it was being copied')
   const harness=join(root,'tests')
   mkdirSync(harness)
-  // Preserve the original relative imports so seeding really runs v0.143.3.
+  // Preserve the original relative imports so seeding really runs the previous version.
   copyFileSync(fromHere('./dispatch-fixture.mjs'),join(harness,'dispatch-fixture.mjs'))
   const {fixture}=await load(harness,'dispatch-fixture.mjs')
   const f=fixture({after(fn){cleanup=fn}})
@@ -102,7 +103,7 @@ async function validate(){
   const baseline=jobs()
   assert.equal(baseline.length,2)
   const unique=()=>f.db.all('PRAGMA index_list(group_workflow_focus)').find(r=>r.name==='focus_by_binding').unique
-  assert.equal(unique(),1)
+  assert.equal(unique(),legacy?1:0)
   const drafts=[oldDraft]
   for(const [dir,phase] of [[current,'upgrade'],[old,'rollback'],[current,'re-upgrade']]){
     await reopen(f,dir)
@@ -119,7 +120,7 @@ async function validate(){
     await assert.rejects(action('history',{session:'other',bindingId:f.room.workspace.route('other').bindingId}))
     if(dir===current){
       assert.equal(plan.policy.stepwise,true)
-      assert.equal(plan.policy.source,'legacy')
+      assert.equal(plan.policy.source,legacy?'legacy':signed.policy.source)
     }
     if(phase==='upgrade')drafts.push(await act('draft',{goal:'新版待确认 · 核对发票',
       stepwise:true,tasks:[task('T',f.b,'核对发票')]}))

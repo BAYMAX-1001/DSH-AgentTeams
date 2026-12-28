@@ -1,3 +1,4 @@
+import {answeredSQL} from './prompt-replies.js'
 import {evidenceReview} from './requirement-evidence.js'
 import {createHash} from 'node:crypto'
 import {audit,gate,signature,soloRequest,veto} from './policy.js'
@@ -64,7 +65,9 @@ export class GroupReview{
     this.group.followups.assertStart(task,spec,session,grant.binding,grant.anchor)
   }
   decisions(sid,team){
-    return this.db.all(`SELECT d.run,d.action,d.reason,d.nextRun FROM group_leader_reviews d
+    return this.db.all(`SELECT d.run,d.action,d.reason,d.nextRun,d.fingerprint,g.binding,
+      CASE WHEN d.action='ask' THEN ${answeredSQL('s.session','g.binding','d.run','d.fingerprint')} END answered
+      FROM group_leader_reviews d JOIN group_dispatches g ON g.run=d.run
       JOIN team_session_runs s ON s.run=d.run WHERE s.session=? AND s.team=?`,sid,team)
   }
   continued(sid,message){
@@ -76,7 +79,8 @@ export class GroupReview{
   awaitingUser(sid,anchor,snap){
     const rows=this.db.all(`SELECT r.run,r.reason,s.member FROM group_leader_reviews r
       JOIN group_dispatches d ON d.run=r.run JOIN team_session_runs s ON s.run=d.run AND s.session=d.session
-      WHERE d.session=? AND d.anchor=? AND s.team=? AND r.action='ask'
+      WHERE d.session=? AND d.anchor=? AND s.team=? AND r.action='ask' AND r.nextRun IS NULL
+      AND NOT ${answeredSQL('d.session','d.binding','r.run','r.fingerprint')}
       AND NOT EXISTS(SELECT 1 FROM group_replacements WHERE previousRun=r.run)
       AND NOT EXISTS(SELECT 1 FROM group_main_handoffs WHERE run=r.run) ORDER BY d.rowid`,sid,anchor,snap.id)
     return rows.flatMap(({run,reason,member})=>{

@@ -233,7 +233,9 @@ export class SessionBridge {
     this.db.sql('INSERT INTO team_session_runs VALUES(?,?,?,?,?,?,?,?,?)',
       task.run,task.id,task.snap.id,session,kind,member,request,fingerprint,Date.now())
     if(kind==='mention'||kind==='group'){
-      reserveWriter(this.room,session,task.run,write)
+      // Plans keep unlaunched nodes in their scheduler. Ordinary mentions
+      // already have a stable run and can wait without asking for a new one.
+      reserveWriter(this.room,session,task.run,{...write,queue:/^\["(?:user|group|group-plan)",/.test(request)})
       const text=write.text??this.db.get("SELECT json_extract(payload,'$.text') text FROM jobs WHERE run=?",task.run)?.text
       this.room.group.baseline.capture(task.run,session,text,write.writeScopes)
     }

@@ -1,3 +1,4 @@
+import {promptKey} from './prompt-replies.js'
 import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
 import {ExecutionLog,publicToolName} from './execution-log.js'
@@ -171,8 +172,10 @@ export class GroupMonitor{
     const samples=new Map(),tools=new Map(),nodes=new Map(),waiting=new Map(),attempts=new Map()
     const projects=new Map(data.projects.map(p=>[p.run,p]))
     const decisions=new Map(),previous=new Map()
-    for(const {run,action,reason,nextRun} of this.group.review.decisions(...args)){
-      decisions.set(run,{action,reason,nextRun})
+    for(const {run,action,reason,nextRun,answered,binding,fingerprint} of this.group.review.decisions(...args)){
+      const ask=action==='ask'&&!nextRun&&binding===data.bindingId
+      decisions.set(run,{action,reason,nextRun,...ask&&(answered?{answered:true}:
+        {replyKey144:promptKey(data.sessionId,binding,'review',run,fingerprint)})})
       if(nextRun)previous.set(nextRun,run)
     }
     for(const chain of data.callChains)for(const node of chain.nodes){
@@ -244,7 +247,7 @@ export class GroupMonitor{
       attachLog(p.execution,p.progress?.at(-1))
       const phase=phases.get(p.run),activity=p.execution.monitor?.activity
       if(p.status==='running'&&!['paused','stopping','replaced'].includes(r.state)){
-        const wait=pending?.phase==='waiting'||!pending&&children.length?label:
+        const wait=r.code==='writer_wait'?r.label:pending?.phase==='waiting'||!pending&&children.length?label:
           !r.accepted?'等待接单':activity?.phase==='等待模型'?'等待模型响应':null
         if(wait)Object.assign(p.execution,{waiting:true,label:wait})
       }

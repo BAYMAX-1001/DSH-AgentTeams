@@ -15,17 +15,21 @@ async function supplement(f){
 test('same request detects redundant assignments and competing writers atomically, not independent reads',async t=>{
   const f=fixture(t)
   f.user('root','修订分页，另请复核')
-  await assert.rejects(f.send([item('修改 ./src/orders.js'),item('编辑 '+String.fromCharCode(96)+'src/orders.js'+String.fromCharCode(96),'乙')]),/并行修改/)
+  await assert.rejects(f.send([item('修改 ./src/orders.js'),item('编辑 `src/orders.js`','乙'),
+    {...item('调整排序'),writeScopes:['../bad']}]),/上级目录/)
   await assert.rejects(f.send([item('核验分页'),item('核验分页。')]),/相同分工/)
   assert.equal(f.db.get('SELECT count(*) n FROM group_dispatches').n,0)
   const batch=[item('修改 src/orders.js'),item('核验分页'),item('核验分页','乙')]
   const jobs=await f.send(batch,'one')
   await f.pending(3)
   assert.deepEqual(await f.send(batch,'one'),jobs)
-  await assert.rejects(f.send([item('更新 src\\orders.js','乙')]),/先后依赖/)
+  const [queued]=await f.send([item('更新 src\\orders.js','乙')])
+  assert.equal(f.room.group.control.summary('main',queued.run).code,'writer_wait')
   await assert.rejects(f.send([item('核验分页。')]),/相同分工/)
   await f.end('已派')
   await done(f,jobs)
+  await f.pending(4)
+  await f.deliver(queued,'已更新')
 })
 
 test('same filename in separate directories, read-only analysis and separate requirements do not compete',async t=>{

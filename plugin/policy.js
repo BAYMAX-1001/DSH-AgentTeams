@@ -628,6 +628,23 @@ export function installPolicy(ctx,db,health) {
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
   const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session))
+  ctx.on('tools/pre-execute',async(exec,next)=>{
+    const decision=await next()
+    if(!['allow','ask'].includes(decision.kind)||!['write','edit'].includes(exec.name)||exec.host||exec.parent?.host)return decision
+    if(exec.signal?.aborted)return {kind:'cancel'}
+    const authorized=()=>{
+      const link=identity(exec.agent?.session)
+      if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
+        !workToolDenial(health?.team?.group?.control,link,exec))return link
+    }
+    const link=authorized()
+    if(!link)return decision // Existing guard records the policy denial.
+    const reason=await writers.prepare(link,exec,authorized)
+    if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
+    if(!reason)return decision // In particular, preserve every DSH approval.
+    audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)
+    return {kind:'deny',reason}
+  },{global:true})
   ctx.tools.guard(exec=>{
     const link=identity(exec.agent?.session)
     if(!link)return
@@ -654,8 +671,8 @@ export function installPolicy(ctx,db,health) {
     return reason||undefined
   })
   ctx.on('tools/result',(exec,result)=>{
-    writers.end(exec)
     const link=identity(exec.agent?.session)
+    writers.end(exec,result,link)
     trace.end(exec,result.isError,link)
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})

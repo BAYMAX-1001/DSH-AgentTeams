@@ -1,5 +1,7 @@
 import {hash} from 'node:crypto'
 import {currentDeadline} from './deadline.js'
+import {referenceScope} from './project-references.js'
+import {writerWaiting} from './group-writers.js'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -108,28 +110,35 @@ function displayProof(room,data,p,version){
     !sid||!data.bindingId||!data.team||data.projects.length<32||room.group.control.work.pending.has(sid))return
   const active=[]
   for(const project of data.projects){
+    if(project.waiting)return
     if(project.status==='running')active.push(project.run)
     else if(!finished.has(project.status)||room.flow.active.has(project.thread))return
   }
   if(data.members.some(m=>m.state!=='idle'&&!(active.length&&m.state==='running'&&!m.isLeader)))return
-  const session=room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
+  const agent=room.ctx.agents?.get?.(sid)
+  const session=agent?.session||room.ctx.sessions?.get?.(sid)
   if(!session?.snapshotEvents)return
-  if(room.group.current(sid,data.bindingId).team!==data.team)return
-  const external=room.db.get(`SELECT 1 FROM group_workflows WHERE session=? AND state IN ('active','draft')
+  const route=room.group.current(sid,data.bindingId)
+  if(route.team!==data.team)return
+  // A draft or execution by itself lives in SQLite. Published files,
+  // assigned materials and prior project reads can change without a write
+  // and must be checked again, even on a completed plan awaiting review.
+  const external=room.db.get(`SELECT 1 FROM group_media WHERE session=? AND seq>0
     UNION ALL SELECT 1 FROM team_session_runs s JOIN group_required_runs m ON m.run=s.run WHERE s.session=?
-    LIMIT 1`,sid,sid)
+    UNION ALL SELECT 1 FROM project_references WHERE scope=? AND read=1
+    LIMIT 1`,sid,sid,referenceScope(route))
   if(external)return
   // Completed repository pins are immutable database summaries here.
   // Worktree verification remains part of actions and active plans.
   const clocks=active.map(run=>{
     const row=room.db.get('SELECT request FROM group_execution_logs WHERE run=?',run)
     const clock=row&&currentDeadline(run,row.request)
-    return [run,clock,clock&&clock.deadline<=Date.now()]
+    return [run,clock,clock&&clock.deadline<=Date.now(),writerWaiting(room.db,run)]
   })
   // Advancing elapsed time alone need not re-project thousands of rows.
   // Bound clock drift even with no incoming events. No response is retained.
   try{return {signature:digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,
-    p.reviewWorkspace||null,data,session.snapshotEvents(),clocks]),ttl:active.length?3000:45000}}
+    p.reviewWorkspace||null,data,agent?.model?.current?.(),session.snapshotEvents(),clocks]),ttl:active.length?3000:45000}}
   catch{return undefined}
 }
 // Only identical simultaneous owner reads can share the pending response.

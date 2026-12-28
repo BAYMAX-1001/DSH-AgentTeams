@@ -69,15 +69,15 @@ function EvidenceImages143({images=[],onChange,disabled,onBusy,compact=false}){
   })
   if(compact)return box('at143-upload',
     h('input',{type:'file',hidden:true,multiple:true,ref:picker,accept:'image/png,image/jpeg',
-      disabled:busy||images.length>=3,'aria-label':'选择回答图片',onChange:e=>{add(Array.from(e.target.files));e.target.value=''}}),
+      disabled:disabled||busy||images.length>=3,'aria-label':'选择回答图片',onChange:e=>{add(Array.from(e.target.files));e.target.value=''}}),
     h('button',{type:'button','aria-label':'添加回答图片',title:'添加图片或直接粘贴 · PNG / JPEG · 最多 3 张',className:'at9-link',
-      disabled:busy||images.length>=3,onClick:()=>picker.current?.click()},glyph('image')),
+      disabled:disabled||busy||images.length>=3,onClick:()=>picker.current?.click()},glyph('image')),
     (images.length>0||error||busy)&&box('at143-thumbs',
       ...images.map((picture,i)=>h('div',{key:i,className:large===picture?'at143-zoom':''},
         h('button',{type:'button',className:'at9-link','aria-label':'查看回答图片 '+(i+1),
           onClick:()=>expand(large===picture?null:picture)},
           h('img',{alt:'回答图片 '+(i+1),src:'data:image/jpeg;base64,'+picture.data})),
-        h('button',{type:'button',disabled:busy,className:'at143-remove','aria-label':'移除回答图片 '+(i+1),
+        h('button',{type:'button',disabled:disabled||busy,className:'at143-remove','aria-label':'移除回答图片 '+(i+1),
           onClick:()=>{expand(null);warn('');onChange(images.filter((_,n)=>n!==i))}},'×'))),
       busy&&span('at9-subtle','正在处理图片…'),error&&h('div',{role:'alert',className:'at9-error'},error)))
   return box('at26-fields at143-evidence-images',

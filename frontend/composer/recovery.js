@@ -115,116 +115,241 @@ function RecoveryDetails143({sid,data,p,t}){
         warn&&box('at9-subtle','存在未确认的操作，请核实结果后再继续。'))))
 }
 
-// An open-ended response is not proof of acceptance. Route it through
-// DSH's normal compose/send path with the original scope visible to the user.
-function RecoveryFooter143({sid,data,item,later,answerRef}){
-  const {plan,project,clarify}=item
+// Only a real decision goes through the plan, approval or verification APIs.
+// These choices and the free-form field are replies to the leader.
+function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess}){
+  const {plan,project,clarify,ask}=item
   const [target,choose]=useState('')
+  const prompt=useAccess?.('session/prompt'),upload=useAccess?.('fileUploads/upload')
+  if(prompt===false)return null
   const tasks=plan?.tasks.filter(t=>recoverableQuality(t)||failedExecution(t))||[]
   if(plan&&!tasks.length&&!plan.progress?.blocked&&!(plan.focus?.following&&stepDecision(plan)))return null
-  if(!clarify&&!plan&&!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
+  if(!ask&&!clarify&&!plan&&!['blocked','failed','interrupted'].includes(project?.status)&&project?.receipt?.state!=='unconfirmed')return null
   const t=tasks.find(t=>t.run===target)||tasks[0]
   const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
     (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
-  return h(RecoveryReply143,{sid,data,p,t,plan,clarify,tasks,choose,later,answerRef})
+  return h(RecoveryReply143,{sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload})
 }
 
-function RecoveryReply143({sid,data,p,t,plan,clarify,tasks,choose,later,answerRef}){
-  const [text,write]=useState(''),[error,report]=useState('')
-  const [images,attach]=useState([]),[busy,setBusy]=useState(false)
+// Prefer explicitly enumerated alternatives. Do not turn an open question
+// into a grant of permission or treat a fragment of a list as a decision.
+function replyChoices144(question,blocked){
+  const markers=[...question.matchAll(/(?:^|[\s；;：:，,？?])([1-9A-Z])[.、)）:：]\s*/gu)]
+  if(markers.length>=2&&markers.length<=5&&['A','1'].includes(markers[0][1])){
+    const choices=markers.map((m,i)=>question.slice(m.index+m[0].length,markers[i+1]?.index).trim())
+    if(markers.every((m,i)=>m[1].charCodeAt(0)===markers[0][1].charCodeAt(0)+i&&choices[i]&&choices[i].length<=44)&&
+       new Set(choices).size===choices.length)return choices.map((v,i)=>[v,'我选择 '+markers[i][1]+'「'+v+'」。'])
+  }
+  return [
+    ...blocked?[]:[['按原范围继续','请在原任务范围和现有权限内继续，保留原审批与验收要求。']],
+    ['请先给出建议','请先说明可选方案和你的建议，等我确认后再执行。'],
+    ['暂不执行','暂不执行这项工作，请保留已有结果。']
+  ]
+}
+
+// Split explicitly numbered questions and independent interrogative
+// sentences. A list of answer choices belongs to one question.
+function splitQuestions144(raw){
+  const text=raw.trim()
+  const numbered=[...text.matchAll(/(?:^|[\s；;：:，,。？?])(?:问题\s*|Q)?[（(]?([1-9]\d?)[.、)）：:]\s*/gu)]
+  if(numbered.length>1&&numbered.every((m,i)=>Number(m[1])===i+1)){
+    const parts=numbered.map((m,i)=>text.slice(m.index+m[0].length,numbered[i+1]?.index).trim())
+    const preamble=text.slice(0,numbered[0].index)
+    if(parts.every(Boolean)&&(
+      numbered.every(m=>/问题|Q/.test(m[0]))||
+      parts.every(v=>/[?？]|^(?:是否|能否|请确认|请选择|请说明)/u.test(v))||
+      /(?:以下|下列|分别).{0,14}(?:问题|事项|内容|确认)/u.test(preamble)
+    ))return parts
+  }
+  if(/[A-Z1-9][.、)）：:]\s*\S/u.test(text)||/(?:多选|可同时选择)/u.test(text))return [text]
+  const parts=text.match(/[^?？]*[?？]+/gu)
+  if(parts?.length>1&&!text.slice(parts.join('').length).trim()&&
+     parts.every(v=>v.replace(/[?？\s]/gu,'').length>1))return parts.map(v=>v.trim())
+  return [text]
+}
+function replyQuestions144(entries){
+  return entries.flatMap(entry=>{
+    const raw=entry.ask?.reason||entry.clarify?.intent?.question||entry.task||''
+    const blocked=entry.clarify?.scheduler?.state==='blocked'||entry.plan?.progress?.blocked
+    return (entry.ask||entry.clarify?splitQuestions144(raw):['']).map(question=>{
+      const choices=replyChoices144(question,blocked)
+      return {question,choices,multiple:/多选|可同时选择/u.test(question)&&choices[0][1].startsWith('我选择 ')}
+    })
+  })
+}
+const hasAnswer144=a=>!!(a?.text?.trim()||a?.images?.length||a?.selected?.length)
+function collectReply144(questions,answers){
+  const images=[]
+  const lines=questions.map(({question},i)=>{
+    const row=answers[i]
+    if(!hasAnswer144(row))throw Error('请先完成第 '+(i+1)+' 题。')
+    const names=(row.images||[]).map(picture=>'附图 '+images.push(picture))
+    const answer=[...row.selected||[],row.text?.trim(),names.length?'请查看'+names.join('、')+'。':''].filter(Boolean).join('\n')
+    return questions.length>1?(i+1)+'. '+question+'\n答：'+answer:answer
+  })
+  return {images,content:lines.join('\n')}
+}
+
+function currentQuestions144(live,entries){
+  const index=teamRounds37(live)
+  for(const entry of entries){
+    const {ask,clarify}=entry,key=replyKeyOf144(entry)
+    if((key||entries.length>1)&&!/^[a-f0-9]{24}$/.test(key||''))throw Error('问题已更新，请重新核对。')
+    if(ask){
+      const job=index.runs.get(entry.askRun),review=job?.execution?.leaderReview
+      if(review?.action!=='ask'||review.answered||review.nextRun||job.receipt?.nextRun||review.replyKey144!==key||
+         review.reason!==ask.reason||live.inboxArchive?.[job.anchor]?.archived)throw Error('追问已更新，请重新核对。')
+    }
+    if(clarify){
+      const m=index.messages.get(clarify.key)
+      if(!m||m.deleted||m.edited||m.version!==clarify.version||live.inboxArchive?.[m.key]?.archived||
+         !ask&&(m.replyKey144!==key||m.intent?.updatedAt!==clarify.intent?.updatedAt||!contract93(live,m)?.clarify))
+        throw Error('问题已更新，请重新核对。')
+    }
+  }
+}
+
+// A popup can remount while DSH admits a prompt. Share only in-flight
+// identities across views, never the answers or the ordinary draft.
+const pendingAnswers144=new WeakMap()
+function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer=node=>node,upload}){
+  const [answers,save]=useState({}),[page,go]=useState(0),[error,report]=useState('')
+  const [busy,setBusy]=useState(false),[sending,wait]=useState(false)
   const field=useRef(null),lock=useRef(false),origin=useRef(null)
-  const step=t?.stageId||t?.id
-  const title=clarify?'问题「'+roundExcerpt37(clarify.text||'')+'」':plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
+  const entries=item.questions||[item],keys=entries.map(replyKeyOf144).filter(Boolean)
+  const questions=React.useMemo(()=>replyQuestions144(entries),[item])
+  const batch=questions.length>1,index=Math.min(page,questions.length-1)
+  const {question,choices,multiple}=questions[index]
+  const {text='',images=[],selected=[]}=answers[index]||{}
+  const ready=questions.filter((_,i)=>hasAnswer144(answers[i])).length
+  const step=t?.stageId||t?.id,ask=item.ask
+  const title=ask||clarify?'问题「'+roundExcerpt37(ask?.reason||clarify?.text||question)+'」':plan?'计划「'+roundExcerpt37(plan.goal||'')+'」'+(step?' · 步骤 '+step:''):
     '分工「'+roundExcerpt37(p?.execution?.task||p?.title||p?.name||'')+'」'
   const ticket=JSON.stringify([sid,data.bindingId,data.team,data.leader,p?.run,p?.thread,p?.receipt?.version,
-    clarify?.key,clarify?.intent?.updatedAt,plan?.id,plan?.version,t?.run,t?.quality?.version])
-  const change=(next,pictures)=>{
-    if(!next&&!pictures.length)origin.current=null
+    item.id,keys,clarify?.key,clarify?.version,clarify?.intent?.updatedAt,plan?.id,plan?.version,t?.run,t?.quality?.version])
+  const change=patch=>{
+    if(lock.current)return
+    const next={...answers,[index]:{text,images,selected,...patch}}
+    if(!Object.values(next).some(hasAnswer144))origin.current=null
     else if(!origin.current)origin.current=ticket
-    write(next);attach(pictures);report('')
+    save(next);report('')
   }
   useEffect(()=>{
     answerRef.current=run=>{
+      if(lock.current)return
       if((text||images.length)&&run!==(t?.run||p?.run))return report('请先处理当前步骤的回答。')
       if(run!==t?.run&&tasks.some(a=>a.run===run))choose(run)
-      if(!text.trim())write('请只根据已有日志和回执，列出已确认的结果、未确认的操作和建议核对的位置。不要执行命令、写入文件或重新派单。')
+      if(!text.trim())save({0:{text:'请只根据已有日志和回执，列出已确认的结果、未确认的操作和建议核对的位置。不要执行命令、写入文件或重新派单。'}})
       field.current?.focus()
     }
     return ()=>{answerRef.current=null}
   })
-  const put=async()=>{
-    if(busy||lock.current||!text.trim()&&!images.length)return
-    lock.current=true
-    let sent=false
-    try{
-      const live=activeFlow75(sid,data),input=facade(sid),state=input?.state.getSnapshot()
-      if(!live?.canPost||live.leader!==data.leader||live.bindingId!==data.bindingId||live.team!==data.team)
+  const put=async preset=>{
+    if(busy||lock.current||(preset?batch||multiple||text.trim()||images.length:ready!==questions.length))return
+    const session=ctx.sessions.binding(sid)?.session,service=ctx.conversation
+    if(!session||!service?.sendSession)return report('当前 DSH 无法直接发送回答，请更新后重试。')
+    const targets=keys.length?keys:[ticket]
+    const active=pendingAnswers144.get(session)||new Set()
+    if(targets.some(key=>active.has(key)))return report('回答正在发送，请勿重复提交。')
+    targets.forEach(key=>active.add(key));pendingAnswers144.set(session,active)
+    lock.current=true;wait(true);report('')
+    let sent=false,drafts=[]
+    const check=()=>{
+      const live=activeFlow75(sid,data),host=session.getSnapshot()
+      if(!field.current||ctx.sessions.binding(sid)?.session!==session||host?.sessionId!==sid||host.removed||host.subagent||
+         !mayPost(live)||live.leader!==data.leader||live.bindingId!==data.bindingId||live.team!==data.team)
         throw Error('会话已变化，请重新核对。')
+      const block=service.blocks?.storeFor(sid).getSnapshot()
+      if(block)throw Error(block.reason||'当前会话暂时无法发送。')
       if(origin.current&&origin.current!==ticket)throw Error('分工已更新，请清空后重新核对。')
-      if(clarify&&!live.group.some(m=>m.key===clarify.key&&!m.deleted&&!m.edited&&m.version===clarify.version&&
-          m.intent?.updatedAt===clarify.intent?.updatedAt&&contract93(live,m)?.clarify))throw Error('问题已更新，请重新核对。')
+      if(ask||clarify)currentQuestions144(live,entries)
       if(plan&&!live.workflows?.some(w=>w.id===plan.id&&w.version===plan.version&&(!t||w.tasks.some(a=>
         a.run===t.run&&!a.supersededBy&&a.quality?.version===t.quality?.version))))throw Error('计划已更新，请重新核对。')
       if(p&&!live.projects.some(x=>x.run===p.run&&x.thread===p.thread&&x.receipt?.version===p.receipt?.version&&!x.receipt?.nextRun))
         throw Error('分工已更新，请重新核对。')
-      if(state?.phase!=='plain'||state.draft||state.occurrences?.length||state.attachmentIds?.length||
-        input.draftSnapshot?.quotes?.length||input.editor?.isComposing?.())throw Error('请先处理主会话中已有的草稿或附件。这里的回答已保留。')
       const anchor=clarify?.key||plan?.anchor||p?.anchor
-      const linked=anchor&&topics79(sid,live).some(item=>item.key===anchor)
-      const message='关于'+title+'，我的补充是\n'+(text.trim()||'请查看附图。')
-      const files=images.map(({data,mediaType},i)=>new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],
-        '回答-'+(i+1)+'.jpg',{type:mediaType}))
-      const service=ctx.conversation
-      if(files.length&&(!service?.createDrafts||!input.addAttachments))throw Error('当前 DSH 不支持添加图片，请更新后重试。')
-      // Register images on explicit send only. Inline images are serialized
-      // by the native composer under the same checks as ordinary prompts.
-      const drafts=files.length?service.createDrafts(sid,files,false):[]
-      try{
-        if(drafts.length!==files.length||drafts.some(a=>a.kind!=='image')||
-          drafts.length&&!input.addAttachments(drafts.map(a=>a.id)))throw Error('图片未完整加入，未发送。')
-        const snapshot=input.state.getSnapshot()
-        if(snapshot.draft||!input.insertText(message,{start:0,end:0,draftRev:snapshot.draftRev}))throw Error('草稿已变化，请重新核对。')
-      }catch(e){
-        for(const a of drafts){
-          if(input.state.getSnapshot().attachmentIds?.includes(a.id))input.removeAttachment(a.id)
-          service.releaseDraftAttachment(a.id)
-        }
-        throw e
+      return !keys.length&&anchor?topics79(sid,live).find(it=>it.key===anchor)?.code:undefined
+    }
+    try{
+      const topic=check()
+      const reply=preset?{images:[],content:preset}:collectReply144(questions,answers)
+      const body='关于'+title+'，我的补充是\n'+reply.content
+      const message=keys.length?'【答复 #'+keys.join(' #')+'】'+body:topic?topicPrefix79(topic,' '+body)+' '+body:body
+      const token=new AbortController(),deadline=setTimeout(()=>token.abort(),8000)
+      let model
+      try{model=await modelCall95(sid,data,'check',{},token.signal)}
+      finally{clearTimeout(deadline)}
+      if(token.signal.aborted||model.reason)throw Error(model.reason||'模型检查超时，请重试。')
+      if(reply.images.length){
+        if(upload===false)throw Error('当前会话不允许上传图片。')
+        if(!model.image)throw Error('当前模型不支持图片，请选择支持图片的模型。')
+        if(!service.createDrafts||!service.releaseDraftAttachment)throw Error('当前 DSH 不支持添加图片，请更新后重试。')
+        const limits=session.projections?.faceOf('imageLimits')?.getSnapshot()
+        if(reply.images.length>limits?.maxImagesPerMessage)
+          throw Error('本条消息最多附 '+limits.maxImagesPerMessage+' 张图片，请减少图片后重试。回答已保留。')
+        const files=reply.images.map(({data,mediaType},i)=>new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],
+          '回答-'+(i+1)+'.jpg',{type:mediaType}))
+        if(files.some(f=>f.size>limits?.maxImageBytes)||files.reduce((sum,f)=>sum+f.size,0)>limits?.maxMessageImageBytes)
+          throw Error('图片大小超过 DSH 限制，请调整后重试。回答已保留。')
+        drafts=service.createDrafts(sid,files,false)
+        if(drafts.length!==files.length||drafts.some(a=>a.kind!=='image'))throw Error('图片未完整加入，未发送。')
       }
-      if(linked)chooseTarget79(sid,anchor,live)
-      // Place each picture chip before DSH checks the draft revision. Waiting
-      // for the ordinary paste effect can otherwise invalidate the send.
-      const missing=drafts.flatMap((a,i)=>input.state.getSnapshot().occurrences?.some(o=>isPicture(o)&&o.ref===a.id)?[]:
-        [{source:imageSource,ref:a.id,label:'附图'+(i+1),clipboardText:imageLabel(i+1)}])
-      if(missing.length&&input.addReferences&&!input.addReferences(missing))
-        throw Error('图片已加入主会话，请核对草稿后发送。')
-      const ready=input.state.getSnapshot()
-      await new Promise(resolve=>setTimeout(resolve,0))
-      if(!field.current||facade(sid)!==input||!activeFlow75(sid,data)?.canPost||!sameDraft96(ready,input.state.getSnapshot())||
-        input.editor?.isComposing?.())throw Error('草稿或会话已变化，请核对后发送。')
-      if(ready.phase!=='plain'||!ready.draft||drafts.some(a=>!ready.attachmentIds?.includes(a.id)))
-        throw Error('请在主会话核对回答及图片，未自动发送。')
-      input.submit(undefined,'click')
+      if(topic!==check())throw Error('关联任务已更新，请重新核对。')
+      // Use DSH's own prompt sink, including attachment ownership and the
+      // Host receipt. The default field.submit queues and does not return it.
+      const mode=session.getSnapshot().running?'steer':'queue'
+      const outcome=await service.sendSession(session,message,drafts.map(a=>a.id),mode)
+      if(outcome?.kind!=='success')throw Error('回答未送达，内容已保留，请重试。')
       sent=true
-      later?.()
-    }catch(e){report(e.message||'无法发送，请检查主会话草稿后重试。')}
-    finally{if(!sent)lock.current=false}
+      answered143(sid,data,item)
+      if(field.current&&activeFlow75(sid,data))later?.()
+    }catch(e){report(e.message||'回答未送达，请重试。')}
+    finally{
+      targets.forEach(key=>active.delete(key))
+      if(!sent){
+        lock.current=false;wait(false)
+        for(const a of drafts)service.releaseDraftAttachment(a.id)
+      }
+    }
   }
-  return box('at143-reply',
-    tasks.length>1&&h('select',{'aria-label':'回答对应步骤',value:t.run,disabled:busy||!!text||images.length>0,
-      onChange:e=>choose(e.target.value)},...tasks.map(a=>h('option',{key:a.run,value:a.run},'步骤 '+(a.stageId||a.id)+' · '+(data.members.find(m=>m.id===a.member)?.name||a.id)))),
-    box('at143-input',
-      h(EvidenceImages143,{compact:true,images,onChange:next=>change(field.current?.value??text,next),onBusy:setBusy}),
-      h('textarea',{ref:field,rows:1,maxLength:4000,value:text,'aria-label':'自定义回答',placeholder:'请输入回答',
-        onChange:e=>change(e.target.value,images),
-        onKeyDown:e=>{
-          if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing&&!e.isComposing&&e.keyCode!==229){
-            e.preventDefault();e.stopPropagation();put()
-          }
-        }}),
-      h('button',{type:'button',className:'at143-send','aria-label':'发送回答',title:'发送给负责人，Shift + Enter 换行',
-        onClick:put,disabled:busy||!text.trim()&&!images.length},glyph('send'))),
-    error&&h('div',{role:'alert',className:'at9-error'},error))
+  const blocked=plan?.progress?.blocked&&!tasks.length&&!plan?.draft.length&&!plan?.focus?.following
+  const select=answer=>{
+    if(busy||lock.current)return
+    if(!batch&&!multiple)return put(answer)
+    change({selected:selected.includes(answer)?selected.filter(v=>v!==answer):multiple?[...selected,answer]:[answer]})
+  }
+  const disabled=busy||sending
+  const navigate=i=>{if(!disabled&&i>=0&&i<questions.length){go(i);report('')}}
+  return h(React.Fragment,null,
+    (ask||clarify||blocked)&&offer(box('at26-fields',
+      batch&&box('at144-pages',
+        h('strong',{className:'at9-fill','aria-live':'polite'},'第 '+(index+1)+' / '+questions.length+' 题 · 已答 '+ready),
+        btn('上一题',()=>navigate(index-1),'at9-link',disabled||index===0),
+        btn('下一题',()=>navigate(index+1),'at9-link',disabled||index===questions.length-1)),
+      !!(ask||clarify)&&question&&h('div',{className:'at144-question',title:question},question),
+      box('at143-choices',...choices.map(([label,answer])=>h('button',{
+        type:'button',key:answer,className:'at143-option at144-answer',
+        'aria-pressed':batch||multiple?selected.includes(answer):undefined,
+        onClick:()=>select(answer),disabled:disabled||!batch&&!multiple&&(!!text.trim()||images.length>0)},label))))),
+    box('at143-reply',
+      tasks.length>1&&h('select',{'aria-label':'回答对应步骤',value:t.run,disabled:disabled||!!text||images.length>0,
+        onChange:e=>choose(e.target.value)},...tasks.map(a=>h('option',{key:a.run,value:a.run},'步骤 '+(a.stageId||a.id)+' · '+(data.members.find(m=>m.id===a.member)?.name||a.id)))),
+      box('at143-input',
+        h(EvidenceImages143,{key:index,compact:true,disabled:sending||upload===false,images,onChange:next=>change({text:field.current?.value??text,images:next}),onBusy:setBusy}),
+        h('textarea',{ref:field,disabled:sending,rows:1,maxLength:4000,value:text,'aria-label':'自定义回答',placeholder:'请输入回答',
+          onChange:e=>change({text:e.target.value}),
+          onKeyDown:e=>{
+            if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing&&!e.isComposing&&e.keyCode!==229){
+              e.preventDefault();e.stopPropagation()
+              if(batch)navigate(index+1)
+              else put()
+            }
+          }}),
+        h('button',{type:'button',className:'at143-send'+(batch?' at144-submit-all':''),'aria-label':batch?'统一发送':'发送回答',
+          title:batch?'答完所有问题后统一发送':'发送给负责人，Shift + Enter 换行',
+          onClick:()=>put(),disabled:disabled||ready!==questions.length},batch?'统一发送':glyph('send'))),
+      sending&&h('div',{role:'status',className:'at9-subtle'},'正在发送回答…'),
+      error&&h('div',{role:'alert',className:'at9-error'},error)))
 }
 // When replay is unsafe, give the owner concrete ways to resolve the
 // reminder without manufacturing a new task or changing the failed receipt.

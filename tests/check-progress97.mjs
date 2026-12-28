@@ -248,6 +248,29 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   const scope={session,bindingId:child.bindingId,team:child.team}
   const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
   const data=()=>api('sessionInfo',{session})
+  if(process.argv.includes('--batch1441')){
+    const modal="document.querySelector('.at-native-dock > .at143-approval')"
+    const el=selector=>modal+'?.querySelector('+JSON.stringify(selector)+')'
+    const messages=async()=> (await data()).group.filter(m=>m.mine&&m.text?.includes('【答复 #'))
+    await api('sessionPost',{...scope,target:lead,text:'BATCH1441 核对订单并汇总',requestId:'batch1441'})
+    await until(el('.at144-answer')+'?.clientWidth>0')
+    assert.equal(await read(el('.at144-submit-all')+'?.disabled'),true)
+    await click(el('.at144-answer'))
+    assert.equal((await messages()).length,0)
+    await click(el('.at144-pages button:last-child'))
+    await until(el('.at144-question')+"?.textContent.includes('整理汇总')")
+    await click(el('.at144-answer'))
+    await until(el('.at144-submit-all')+'?.disabled===false')
+    await click(el('.at144-submit-all'))
+    await until("document.body.innerText.includes('BATCH1441-accepted')")
+    const sent=await messages()
+    assert.equal(sent.length,1)
+    assert.match(sent[0].text,/检查订单[\s\S]*整理汇总/)
+    assert.equal((await data()).group.find(m=>m.intent?.goal==='核对订单和汇总')?.intent.state,'answered')
+    await until('!'+modal+"&&!document.querySelector('.at143-reopen')")
+    console.log('One reply to both questions; original prompt resolved, no stale badge.')
+    return
+  }
   const originalPolicy=(await data()).dispatchPolicy
   await press('calls')
   assert.equal(await read("document.querySelector('[data-progress-mode],.at64-policy,.at143-list')===null"),true)
@@ -326,11 +349,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
         await read(answer+'.focus()')
         await send('Input.insertText',{text:'不要覆盖已有草稿'})
         await click(box('.at143-send'))
-        await until(box('.at143-reply .at9-error')+'?.clientWidth>0')
+        // A direct answer has its own host receipt. It leaves a separate
+        // composer draft intact and cannot approve the pending verdict.
+        await until('!'+dialog)
+        await until("document.querySelector('[data-chat-flow]')?.innerText.includes('不要覆盖已有草稿')")
         assert.ok(await read(editor+".innerText.includes('请给我导出表头的数据来源')"))
         assert.equal((await current()).tasks[0].quality.status,'failed')
-        await click(box('.at143-later'))
-        await until('!'+dialog)
         await click(alert)
       }
       if(mode==='stop'){
@@ -565,8 +589,10 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     return
   }
   assert.equal(await read(pick('[aria-label="整体计划逐步验收"]')+'===null'),true)
-  const draft=await act('draft',{stepwise:true,goal:'订单筛选与导出',tasks:['需求确认','开发验证'].map((title,i)=>({
-    id:'Task'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Task0']:[]
+  const repeated=process.argv.includes('--confirm1441')
+  const titles=repeated?Array.from({length:8},(_,i)=>'核对批次'+(i+1)):['需求确认','开发验证']
+  const draft=await act('draft',{stepwise:true,goal:'订单筛选与导出',tasks:titles.map((title,i)=>({
+    id:'Task'+i,phase:'P'+i,phaseTitle:title,member:target,task:title+' · 核对订单筛选',after:i?['Task'+(i-1)]:[]
   }))})
   const current=async()=> (await data()).workflows.find(w=>w.id===draft.id)
   const modal="document.querySelector('.at-native-dock > .at143-approval')"
@@ -626,6 +652,22 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.equal(await read("document.querySelector('.at-native-dock :is(.at101-standalone,.at-step-focus)')===null"),true)
     await capture('review')
     await click(only?option('[data-step-only]'):accept)
+  }
+  if(repeated){
+    for(const [n,title] of titles.entries()){
+      await ready(title)
+      const plan=await current()
+      assert.equal(plan.tasks.filter(t=>t.run).length,n+1)
+      assert.equal(plan.focus.phase,'P'+n)
+      console.log('Waiting at',n+1,plan.snapshot?.reason)
+      await verify()
+    }
+    await until('!'+modal)
+    const final=await current()
+    assert.equal(final.focus.notice,'已归档')
+    assert.equal(new Set(final.tasks.map(t=>t.run)).size,titles.length)
+    console.log('All repeated acceptances dispatched exactly once and archived')
+    return
   }
   await ready('需求确认')
   await badge('review','待验收 1/2')

@@ -931,7 +931,7 @@ export class GroupFollowups{
       const spec=this.group.review.spec(p.run)
       if(!spec?.cycle)continue
       const review=p.execution.leaderReview,stopped=['cancelled','held'].includes(row.state)
-      const next=review?.nextRun?'已提交后续分工':review?.action==='ask'?'等待用户确认':
+      const next=review?.nextRun?'已提交后续分工':review?.action==='ask'?(review.answered?'已答复，等待负责人核对':'等待用户确认'):
         stopped?'已暂停或撤销后续操作':p.status==='approval'?'等待用户审批':
         ['running','queued','recovering'].includes(p.status)?'等待成员交付':
         p.status!=='done'?'核对未完成的分工':review?.action!=='accept'?

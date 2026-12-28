@@ -154,7 +154,7 @@ function pendingResults86(index,round,projects,finals){
 function runIssue86(p){
   const quality=p.quality||p.execution?.quality
   if(p.status==='approval')return '处理审批'
-  if(p.execution?.leaderReview?.action==='ask')return p.execution.leaderReview.reason||'需要你确认'
+  if(p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered)return p.execution.leaderReview.reason||'需要你确认'
   if(p.dispatchState==='failed')return '汇总失败，查看交付'
   if(['failed','pending','stale'].includes(quality?.status))return quality.status==='failed'?'验收未通过':'等待你核验'
   if(p.receipt?.state==='unconfirmed')return '交付待核对'

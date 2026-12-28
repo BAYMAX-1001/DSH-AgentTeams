@@ -1,3 +1,5 @@
+import {replyTag} from './prompt-replies.js'
+import {textOf} from './group-followups.js'
 import {command,readTask} from './work-intent.js'
 import {dispatchConfirmation} from './delegation-scope.js'
 import {noticeMeasures,receiptMeasures} from './summary-measures.js'
@@ -225,6 +227,13 @@ export class GroupDispatch{
       this.claimed.delete(agent.session)
       this.group.workflow.materials.capture(agent.session,message)
       if(this.group.followups.claims.has(agent.session))this.group.followups.flush(agent.session)
+      // A grouped answer quotes the leader's questions, which may contain
+      // imperative text. Never parse those quotes as a fresh task command.
+      if(replyTag(textOf(message))){
+        this.group.intents?.claim(agent.session,message,'')
+        this.group.scheduler.claim(agent,message)
+        return
+      }
       const cmd=command(agent.session,message)
       if(!this.group.control.work.claim(agent.session,message,cmd)){
         this.group.followups.claim(agent.session,message,cmd)

@@ -42,7 +42,7 @@ export function workSummary(p,messages,projects,unchanged=true){
   if(r.state==='stopping'||r.state==='stopped'||r.state==='rejected')return next('你','核对已发生的操作',r.label)
   if(p.status==='approval')return next('你',p.waiting?.slot==='final'?'确认交付':'处理审批',r.label)
   if(r.paused)return next('你','决定是否继续',r.label)
-  if(x.leaderReview?.action==='ask')return next('你','回复负责人',x.leaderReview.reason)
+  if(x.leaderReview?.action==='ask'&&!x.leaderReview.answered)return next('你','回复负责人',x.leaderReview.reason)
   if(x.leaderReview?.nextRun){
     const target=projects.get(x.leaderReview.nextRun)
     if(target?.anchor===p.anchor&&target?.name&&['running','queued','recovering'].includes(target.status))

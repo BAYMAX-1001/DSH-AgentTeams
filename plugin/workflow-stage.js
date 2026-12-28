@@ -108,12 +108,16 @@ export class WorkflowStage{
     const rows=this.db.all('SELECT seq,phase,at,detail FROM group_stage_changes WHERE workflow=? ORDER BY seq',w.id)
       .map(({seq,phase,at,detail})=>({seq,phase,at,...JSON.parse(detail)}))
     if(!rows.some(c=>c.sourceKey))return rows
+    const index=this.flow.projection?.messages
+    // The fallback feed below excludes worker rows. Reuse the full display
+    // feed in that case only for sources in the native user namespace.
+    if(!group&&index&&this.flow.projection.byId.has(w.id)&&rows.every(c=>!c.sourceKey||c.sourceKey.startsWith('u:')))group=index.group
     if(!group){
       const {session:sid,team}=this.flow.read(w.id)
       const ctx=this.flow.group.ctx,session=ctx.agents?.get?.(sid)?.session||ctx.sessions?.get?.(sid)
       group=session?.snapshotEvents?this.flow.group.timeline(sid,this.db.snapshot(team),session.snapshotEvents(),[]):[]
     }
-    const inputs=new Map(group.filter(m=>m.mine&&!m.deleted&&!m.edited).map(m=>[m.key,m]))
+    const inputs=index?.group===group?index.inputs:new Map(group.filter(m=>m.mine&&!m.deleted&&!m.edited).map(m=>[m.key,m]))
     const links=new Map(this.db.all('SELECT source,coalesce(receipt,proposal) receipt FROM group_workflow_turns LEFT JOIN group_step_questions '+
       'USING(session,binding,team,workflow,phase,source) WHERE workflow=?',w.id).map(r=>[r.source,r.receipt]))
     return rows.filter(c=>{
@@ -205,7 +209,8 @@ export class WorkflowStage{
     if(!advice.length&&!changes.length&&!w.focus)return
     const acceptances=this.db.all('SELECT phase,revision,at,planVersion,stamp,refs FROM group_stage_signoffs WHERE workflow=? ORDER BY revision DESC',w.id)
       .map(({refs,...item})=>({...item,...JSON.parse(refs)}))
-    const original=group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
+    const index=this.flow.projection?.messages
+    const original=index?.group===group?index.originals.get(w.anchor):group.find(m=>m.key===w.anchor&&m.mine&&!m.deleted&&!m.edited)
     const base=this.db.get(`SELECT version,nodes FROM group_workflow_frames WHERE workflow=?
       AND json_extract(nodes,'$[0].pending')=0 ORDER BY version LIMIT 1`,w.id)
     const tasks=(base?JSON.parse(base.nodes):w.tasks).filter(t=>!t.pending)

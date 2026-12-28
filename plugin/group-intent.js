@@ -1,3 +1,4 @@
+import {initReplies,intentRevision,promptKey,replyTag,answeredSQL} from './prompt-replies.js'
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {soloRequest,veto} from './policy.js'
@@ -60,6 +61,7 @@ export class GroupIntent{
     this.group=group
     this.db=group.db
     this.pending=new WeakMap()
+    initReplies(this.db)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_intents('+
       'session TEXT NOT NULL,binding TEXT NOT NULL,source TEXT NOT NULL,digest TEXT NOT NULL,'+
       'explicitRepair INTEGER NOT NULL,rule TEXT,proposal TEXT,cancelled INTEGER NOT NULL DEFAULT 0,'+
@@ -145,15 +147,64 @@ export class GroupIntent{
     const events=session.snapshotEvents()
     const current=this.resolve(row,humans(events),'u:'+events.findLast(human)?.data.id)
     need(current&&current.state!=='cancelled','这条指令已撤回，请等待新的用户要求。')
-    need(!current.requiresConfirmation&&!['expired','held'].includes(current.state)&&
+    need(!current.requiresConfirmation&&!['expired','held','answered'].includes(current.state)&&
       !['cancel','hold','unclear'].includes(current.kind),'当前要求尚待确认或已暂停，先核对用户要求再继续。')
   }
+  // Bind to the published user event, never to a composer draft or a
+  // successful enqueue. Validate the whole batch before recording any reply.
+  admit(session,message){
+    if(session?.header?.origin||message?.source?.kind!=='user'||!message.id)return
+    const keys=replyTag(textOf(message))
+    if(!keys||new Set(keys).size!==keys.length)return
+    const sid=session.id,route=this.group.current(sid),binding=route.bindingId
+    const events=session.snapshotEvents(),reply='u:'+message.id
+    const inputs=humans(events)
+    if(!binding||!inputs.has(reply)||digest(inputs.get(reply))!==digest(message)||
+       !this.group.workflow.replay.unchanged(sid,reply))return
+    const before=new Map(),questions=new Map()
+    let latest
+    for(const e of events){
+      if(!human(e))continue
+      if(e.data.id===message.id)break
+      latest='u:'+e.data.id
+      before.set(latest,e.data)
+    }
+    const wanted=new Set(keys),answers=[]
+    const add=(kind,target,revision)=>{
+      if(wanted.delete(promptKey(sid,binding,kind,target,revision)))
+        answers.push([sid,binding,kind,target,revision,reply])
+    }
+    for(const r of this.group.review.decisions(sid,route.team)){
+      if(r.binding!==binding||r.action!=='ask'||r.nextRun||r.answered||
+         !wanted.has(promptKey(sid,binding,'review',r.run,r.fingerprint)))continue
+      const d=this.db.get('SELECT anchor FROM group_dispatches WHERE run=?',r.run)
+      if(!d)continue
+      if(!questions.has(d.anchor)){
+        const rows=this.group.workflow.replay.unchanged(sid,d.anchor)
+          ?this.group.review.awaitingUser(sid,d.anchor,{id:route.team,agents:[]}):[]
+        questions.set(d.anchor,new Set(rows.map(i=>i.run)))
+      }
+      if(questions.get(d.anchor).has(r.run))add('review',r.run,r.fingerprint)
+    }
+    if(wanted.size)for(const row of this.rows(sid,binding)){
+      if(row.plan||row.cancelled||!wanted.has(promptKey(sid,binding,'intent',row.source,intentRevision(row))))continue
+      const current=this.resolve(row,before,latest)
+      if(!current||['answered','held','cancelled'].includes(current.state))continue
+      if(!current.requiresConfirmation&&!this.group.scheduler.blocked(sid,binding,row.source))continue
+      add('intent',row.source,intentRevision(row))
+    }
+    if(wanted.size)return
+    this.db.tx(()=>{
+      for(const args of answers)this.db.sql('INSERT OR REPLACE INTO group_prompt_replies(session,binding,kind,target,revision,reply) VALUES(?,?,?,?,?,?)',...args)
+    })
+    return true
+  }
   rows(sid,binding,source){
-    return this.db.all('SELECT i.*,a.anchor,a.state,a.nextRun,a.kind AS attached,'+
+    return this.db.all('SELECT i.*,pr.revision AS answerVersion,pr.reply AS answerKey,a.anchor,a.state,a.nextRun,a.kind AS attached,'+
       'EXISTS(SELECT 1 FROM group_dispatches d WHERE d.session=i.session AND d.binding=i.binding AND d.anchor=i.source) AS sent,'+
       "(SELECT w.state FROM group_workflows w WHERE w.session=i.session AND w.binding=i.binding AND w.anchor=i.source AND w.state!='discarded') AS plan "+
-      'FROM group_intents i '+
-      'LEFT JOIN group_addenda a USING(session,binding,source) WHERE i.session=? AND i.binding=?'+(source?' AND i.source=?':''),
+      "FROM group_intents i LEFT JOIN group_prompt_replies pr ON pr.session=i.session AND pr.binding=i.binding AND pr.kind='intent' AND pr.target=i.source "+
+      'LEFT JOIN group_addenda a ON a.session=i.session AND a.binding=i.binding AND a.source=i.source WHERE i.session=? AND i.binding=?'+(source?' AND i.source=?':''),
       sid,binding,...source?[source]:[])
   }
   resolve(row,inputs,latest){
@@ -172,7 +223,7 @@ export class GroupIntent{
       (data.kind==='repair'||sensitive.test(text)||/(?:修改|改好|修复|写入|运行|执行|发布|部署|删除|提交)/u.test([data.goal,...data.next].join(' ')))
     let state=row.cancelled?'cancelled':row.state==='choose'?'confirm':row.state==='regression-cancelled'?'started':
       row.state||(ambiguous?'confirm':'recorded')
-    let reason
+    let reason,reviewRun
     if(!row.attached&&!row.cancelled&&latest!==source&&(explicitRepair||ambiguous||rule?.kind==='investigate')){
       state='expired'
       reason='用户已有新的输入，请重新核对当前要求。'
@@ -190,20 +241,27 @@ export class GroupIntent{
       reason=state==='confirm'?'计划已生成，请在主会话核对分工后选择「确认并启动」。':undefined
     }
     if(row.attached&&(state==='pending'||state==='started')){
-      const last=this.db.get('SELECT d.state,d.run,r.action FROM group_dispatches d LEFT JOIN group_leader_reviews r ON r.run=d.run '+
+      const last=this.db.get('SELECT d.state,d.run,r.action,'+answeredSQL('d.session','d.binding','d.run','r.fingerprint')+' answered FROM group_dispatches d LEFT JOIN group_leader_reviews r ON r.run=d.run '+
         'WHERE d.session=? AND d.binding=? AND d.anchor=? ORDER BY d.rowid DESC LIMIT 1',sid,binding,anchor)
       if(last&&!['pending','sent'].includes(last.state)){
         const independent=rule?.regression&&row.state!=='regression-cancelled'
         const accepted=(row.nextRun||rule?.check)&&last.action==='accept'&&(!independent||this.group.review.spec(last.run)?.userRegression===source)
         state=last.state==='done'&&(!['repair','investigate'].includes(row.attached)||accepted)?'done':'expired'
         if(last.action==='ask'&&row.attached==='investigate'){
-          state='confirm'
-          reason='请核对负责人提出的问题。'
+          reviewRun=last.run
+          state=last.answered?'answered':'confirm'
+          reason=last.answered?'已答复，等待负责人核对。':'请核对负责人提出的问题。'
         }
         if(state==='expired')reason='原任务已结束，后续动作未完成。'
       }
     }
-    return {source,anchor,origin:row.proposal?'leader':'rule',...data,explicitRepair,...row.plan&&{plan:row.plan},state,requiresConfirmation:state==='confirm',createdAt,updatedAt,reason}
+    if(!row.plan&&!row.cancelled&&row.answerKey&&row.answerVersion===intentRevision(row)&&
+       inputs.has(row.answerKey)&&this.group.workflow.replay.unchanged(sid,row.answerKey)&&
+       !['started','held','cancelled','done'].includes(state)){
+      state='answered'
+      reason='已答复，等待负责人核对。'
+    }
+    return {source,anchor,origin:row.proposal?'leader':'rule',...data,explicitRepair,...reviewRun&&{reviewRun},...row.plan&&{plan:row.plan},state,requiresConfirmation:state==='confirm',createdAt,updatedAt,reason}
   }
   current(sid,binding,source,events){
     const row=this.rows(sid,binding,source)[0]
@@ -214,11 +272,18 @@ export class GroupIntent{
     if(!rows.length)return
     const inputs=humans(events),latest='u:'+events.findLast(human)?.data.id
     const messages=new Map(data.group.map(m=>[m.key,m]))
+    let reviewKeys
     for(const row of rows){
       const m=messages.get(row.source)
       if(!m||m.deleted||m.edited)continue
       const intent=this.resolve(row,inputs,latest)
-      if(intent)m.intent=intent
+      if(intent){
+        m.intent=intent
+        if(!row.plan&&intent.requiresConfirmation){
+          if(intent.reviewRun)reviewKeys??=new Map((data.projects||[]).map(p=>[p.run,p.execution?.leaderReview?.replyKey144]))
+          m.replyKey144=reviewKeys?.get(intent.reviewRun)||promptKey(data.sessionId,data.bindingId,'intent',row.source,intentRevision(row))
+        }
+      }
     }
   }
   async act(p){

@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {audit,gate,signature} from './policy.js'
 import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
+import {wakeWriters} from './group-writers.js'
 
 const stale='团队、会话或点名成员已变更，请刷新后重新发送'
 const ambiguous='请用空格分隔并列收件人，用逗号分隔独立任务，或用“然后 @成员 任务”明确接力'
@@ -298,6 +299,7 @@ export class GroupPlan {
     }
   }
   settle(run){
+    wakeWriters(this.db,run)
     const step=this.db.get('SELECT root FROM group_steps WHERE run=? AND current=1',run)
     if(step)this.advance(step.root)
     return this.room.group.workflow?.settle(run)

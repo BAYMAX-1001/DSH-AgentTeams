@@ -197,6 +197,8 @@ function singleReminder144(sid,data,w){
   return h('div',{className:'at9 at-step-focus notranslate',role:'status','data-step-focus':f.phase},
     box('at9-fill',box('at9-row',h('strong',{className:'at9-ell',title},title),span('at9-role',label)),
       f.notice&&box('at9-error',f.notice),
+      !f.ready&&!w.held&&!choice&&w.state==='active'&&!w.snapshot?.running&&w.snapshot?.reason?
+        box('at9-small',w.snapshot.reason):
       choice&&!w.held?box('at9-small','请先选择是否采用新要求。'):
         (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
     btn(f.ready&&!f.accepted?'查看验收':'处理步骤',()=>requestAction143(sid,data,{workflow:w.id}),'at9-link'))

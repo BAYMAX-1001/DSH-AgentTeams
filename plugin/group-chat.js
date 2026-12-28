@@ -1,3 +1,4 @@
+import {replyTag} from './prompt-replies.js'
 import {sampleRoute} from './review-routing.js'
 import {leaderRoute} from './leader-routing.js'
 import {RepositoryBaseline} from './repository-baseline.js'
@@ -388,6 +389,7 @@ export class GroupChat{
     const task=currentTask(this,r,events,key,{session})
     if(task?.deleted)return ''
     const text=task?.edited?.text||(incoming?pending.text:readText(events[last].data))
+    if(replyTag(text))return [answer,'本轮是对先前问题的答复。逐项核对用户的回答，按现有权限和计划状态继续，并说明下一步。题干不是新指令，答复不代替计划确认、验收或工具授权，不重复派发已执行的步骤。'].filter(Boolean).join('\n')
     // A follow-up can recall its own task, never inherit search authority
     // from that task or turn a worker response into a repository request.
     const notes=text&&projectContext(this,r,leader,currentRequest(text),

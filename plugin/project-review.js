@@ -126,12 +126,12 @@ function finish(r){
   const approved=p=>p.quality?p.quality.status==='passed':p.execution?.leaderReview?.action==='accept'
   const failed=p=>p.quality?.status==='failed'||['failed','blocked','interrupted','rejected'].includes(p.status)
   const approval=latest.some(p=>p.status==='approval')
-  const paused=latest.some(p=>p.receipt?.state==='paused'||p.execution?.leaderReview?.action==='ask')
+  const paused=latest.some(p=>p.receipt?.state==='paused'||p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered)
   const stopped=latest.some(p=>['cancelled','stopped'].includes(p.status)||p.receipt?.state==='stopped'||p.dispatchState==='cancelled')
   const waiting=latest.some(p=>['pending','sent'].includes(p.dispatchState))
   const broken=latest.some(p=>p.dispatchState==='failed')
   const focus=r.plan?.focus
-  const reviewDue=focus?.following&&focus.notice!=='已归档'&&focus.ready
+  const reviewDue=focus?.following!=null&&focus.notice!=='已归档'&&focus.ready
   const unfinished=r.plan&&(r.plan.state!=='done'||reviewDue)
   const state=r.plan?.state==='discarded'||r.plan?.held==='本次工作已停止'?'stopped':
     approval?'approval':latest.some(failed)?'attention':stopped?'stopped':

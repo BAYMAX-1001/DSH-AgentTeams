@@ -1,3 +1,4 @@
+import {taskSnapshot} from './task-snapshot.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
@@ -15,12 +16,14 @@ import {mainModel} from './group-model.js'
 import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
-import {scopeSchema,writerWait} from './group-writers.js'
+import {scopeSchema,writerWait,missingWrite} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
 const denied='仅限当前团队已获委派权限的负责人'
 const unavailable='没有符合要求的已启用成员，请核对模型、授权和预算'
+const phaseWait='等待用户确认当前步骤交付并明确推进'
+const phaseOpen=(focus,node)=>!focus||focus.phase===(node.phase||node.stageId||node.id)
 const kinds=['general','develop','fix','verify','review']
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const digest=(snap,a)=>hash([signature(snap,a),a.revision,a.vision,a.policy,a.tools,a.allowDelegate])
@@ -113,7 +116,9 @@ const decode=row=>row&&({...row,tasks:JSON.parse(row.tasks),draft:JSON.parse(row
   policy:row.policy&&JSON.parse(row.policy)})
 const toolProps={
   op:{type:'string',enum:['list','draft','edit','append','use']},
-  id:{type:'string',description:'编辑或追加时必须使用 list 返回的本群计划 id'},
+  id:{type:'string',description:'list 传 id 查一份计划的完整步骤，编辑或追加用本群计划 id'},
+  offset:{type:'integer',minimum:0,description:'list 按 nextOffset 继续查阅'},
+  limit:{type:'integer',minimum:1,maximum:10,description:'list 默认 5 份，最多 10 份'},
   version:{type:'integer',description:'编辑或追加时必须提供当前版本'},
   goal:{type:'string'},template:{type:'string'},autoRepair:{type:'boolean'},
   draftOnly:{type:'boolean',description:'仅起草，不启动。用户要求先看计划、暂不执行时必须为 true。'},
@@ -228,6 +233,7 @@ export class GroupWorkflow{
         verdicts.set(row.run,row)
     }
     this.projection={sid,team,lookup,plans,byId,history,owners,steps,dependents,inputs,pins,changes,
+      messages:plans.length&&data.group?this.focus.messageIndex(data.group):undefined,
       verified:new Map(),gates:new Map(),answers:new Map(),verdicts,holds:new Map(),effective:new Map()}
     try{return render()}finally{this.projection=prior}
   }
@@ -430,8 +436,9 @@ export class GroupWorkflow{
   }
   deliveries(sid,team,binding){
     const options=[]
-    for(const {run} of this.db.all(`SELECT s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
-      WHERE s.session=? AND s.team=? AND s.kind IN ('mention','group') AND t.status='done' ORDER BY s.created DESC LIMIT 12`,sid,team)){
+    for(const {run} of this.db.all(`SELECT recent.run FROM (SELECT s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+      WHERE s.session=? AND s.team=? AND s.kind IN ('mention','group') AND t.status='done' ORDER BY s.created DESC LIMIT 12) recent
+      WHERE NOT EXISTS(SELECT 1 FROM group_workflow_runs w WHERE w.run=recent.run)`,sid,team)){
       try{
         const {anchor,member,task}=this.delivery(sid,team,binding,run)
         if(!this.count(sid,anchor))options.push({run,member,task})
@@ -476,6 +483,7 @@ export class GroupWorkflow{
         }
       }
       if(p.op==='list'){
+        if(source)return this.toolList(p,source.anchor,policy,leader)
         const ids=new Set(this.db.all("SELECT id FROM group_workflows WHERE session=? AND binding=? AND team=? AND state!='discarded'",
           sid,binding,team).map(w=>w.id))
         return {workflows:this.list(sid,team,ids),templates:this.templates(team),policy,
@@ -639,6 +647,26 @@ export class GroupWorkflow{
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
   }
+  // Keep the UI API unchanged. The model sees open plans first, then
+  // short history entries. A signed-off last step can still need archiving.
+  toolList(p,anchor,policy,leader){
+    const {session:sid,bindingId:binding,team,limit=5,offset=0}=p
+    need(Number.isSafeInteger(limit)&&limit>0&&limit<=10&&Number.isSafeInteger(offset)&&offset>=0,'请核对计划分页范围。')
+    const id=p.id==null?null:field(p.id,50)
+    const rows=this.db.all(`SELECT w.id,w.version,w.anchor,w.state,w.updated,substr(w.goal,1,96) goal,
+      w.state!='done' OR (f.workflow IS NOT NULL AND coalesce(f.notice,'')!='已归档') AS open
+      FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
+      WHERE w.session=? AND w.binding=? AND w.team=? AND w.state!='discarded' AND (? IS NULL OR w.id=?)
+      ORDER BY open DESC,(w.anchor=?) DESC,w.updated DESC,w.rowid DESC LIMIT ? OFFSET ?`,
+      sid,binding,team,id,id,anchor,limit+1,id?0:offset)
+    const more=rows.length>limit
+    if(more)rows.pop()
+    const ids=new Set(rows.filter(r=>id||r.open||r.anchor===anchor).map(r=>r.id))
+    const byId=new Map(ids.size?this.list(sid,team,ids).map(w=>[w.id,w]):[])
+    const workflows=rows.map(({open,...r})=>byId.get(r.id)||{...r,summary:true})
+    return {workflows,...more&&{nextOffset:offset+limit},templates:this.templates(team),policy,
+      deliveries:!id&&!offset&&!veto(leader,'group_history',{})?this.deliveries(sid,team,binding):[]}
+  }
   limit(w){
     const n=this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',w.session,w.anchor).n
     need(n+w.tasks.length+w.draft.length<=planCapacity,'已达本次请求的 '+planCapacity+' 项分工上限')
@@ -655,7 +683,7 @@ export class GroupWorkflow{
     this.revisions.rounds(w,this.runs(w.id),true)
   }
   install(add,agent){
-    add('group_plan','针对单个任务制定计划。list 查看 policy、草案、编号版本和模板。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时仅按用户明确要求拟草案。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
+    add('group_plan','针对单个任务制定计划。list 优先返回当前计划和待办，历史仅摘要。按 nextOffset 传 offset 翻页，传 id 查详情。按 state 和 reason 判断进度，executionState 只代表执行结果。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时仅按用户明确要求拟草案。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
       async(args,exec,signal,scope)=>{
         const {sid,snap,anchor}=scope
         // A model can propose a full DAG for a single conditional bug fix.
@@ -680,17 +708,31 @@ export class GroupWorkflow{
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
         const {mode,autoPlan,progress,stepwise}=result.policy
+        let timeline,index
         const workflows=result.workflows.map(({editTasks,progress,basis,...w})=>{
+          if(w.summary)return w
           const focus=w.tasks.length&&this.focus.get({id:w.id,session:sid,binding:scope.binding,team:snap.id})
           const history=!veto(snap.agents.find(a=>a.id===snap.leader),'group_history',{})
+          let stage
+          if(focus){
+            if(!timeline){
+              timeline=this.group.timeline(sid,snap,agent.session.snapshotEvents())
+              index=this.focus.messageIndex?.(timeline)
+            }
+            stage=this.focus.snapshot(w,focus,timeline,index)
+          }
+          const status=taskSnapshot({...w,progress,basis,focus:stage})
           const changeImpact=focus&&history&&
             this.focus.stage.coordination(w,focus,{sid,binding:scope.binding,team:snap.id,anchor})
           const follow=progress?.blocked&&history&&
             {message:progress.message,issues:progress.issues.map(({node,id,state})=>({node,id,state}))}
-          return {...w,...basis&&history&&{basis},...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},...follow&&{progress:follow},
+          return {...w,state:status.state,executionState:w.state,reason:status.reason,
+            ...status.todos.length&&{pending:status.todos.map(t=>t.kind)},
+            ...stage&&{phase:stage.phase,following:stage.following,accepted:stage.accepted},
+            ...basis&&history&&{basis},...w.tasks.length?{stepwise:!!focus}:{},...changeImpact?{changeImpact}:{},...follow&&{progress:follow},
             tasks:w.tasks.map(named),draft:(editTasks||w.draft).map(named)}
         })
-        return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,
+        return JSON.stringify({policy:autoPlan?{autoPlan,mode,progress,stepwise}:{autoPlan},workflows,nextOffset:result.nextOffset,
           deliveries:result.deliveries.map(named),templates:result.templates.map(({id,name})=>({id,name}))})
       })
   }
@@ -725,7 +767,8 @@ export class GroupWorkflow{
   }
   busy(sid,except){
     const list=this.db.all("SELECT s.member,s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run "+
-      "WHERE s.session=? AND s.kind IN ('group','mention') AND t.status IN ('running','recovering','approval')",sid)
+      "WHERE s.session=? AND s.kind IN ('group','mention') AND t.status IN ('running','recovering','approval') "+
+      "AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=s.run)",sid)
       .filter(r=>r.run!==except)
     return {full:list.length>=3,members:new Set(list.map(r=>r.member))}
   }
@@ -900,7 +943,7 @@ export class GroupWorkflow{
     const policy=this.rules(w)
     need(!policy.unknown,policy.reason)
     need(!policy.stepwise||focus,'缺少当前验收步骤，请核对计划后继续。')
-    need(!focus||focus.phase===(node.phase||node.stageId||node.id),'等待用户确认当前步骤交付并明确推进')
+    need(phaseOpen(focus,node),phaseWait)
     need(!this.focus.requirements.pending(w,node.phase||node.stageId||node.id),'等待用户在原消息下确认变更')
     const held=this.hold(w,node)
     need(!held,held)
@@ -935,7 +978,8 @@ export class GroupWorkflow{
         const request=['workflow',id,nodeId]
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
-          {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous})
+          {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
+            collaborator:!!(node.stageId&&node.duty)})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
         this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
@@ -989,6 +1033,11 @@ export class GroupWorkflow{
     const pass=(async()=>{
       let catalog
       try{catalog=await source}catch{catalog=[]}
+      // A successful confirmation is already committed. Retry only the
+      // catalog read. Do not replay a model request or an agent's work.
+      if(!catalog?.length&&!room.closing&&!room.flow.closing){
+        try{catalog=await room.runtime.catalog()}catch{catalog=[]}
+      }
       this.pendingCatalog.delete(sid)
       if(room.closing||room.flow.closing)return
       return this.schedule(sid,active(),catalog)
@@ -1038,11 +1087,6 @@ export class GroupWorkflow{
       // claim() still enforces all dependencies, limits, approvals and holds.
       const ranks=new Map(current.map(r=>[r.run,this.group.control?.rank?.(r.run)??0]))
       const byNode=new Map(current.map(r=>[r.node,r]))
-      const waiting=w.tasks.filter(t=>!excluded.has(t.id)&&!byNode.has(t.id)).map(node=>{
-        const parents=this.replay.parents(node,current)
-        const rank=parents.length?Math.max(...parents.map(run=>ranks.get(run)??0)):0
-        return {node,rank}
-      })
       // Large fan-ins and chains can have hundreds of blocked children.
       // Avoid a write transaction and a full validation for each known wait.
       // These hints can only postpone work. Every actual launch still goes
@@ -1052,6 +1096,17 @@ export class GroupWorkflow{
         if(prior.get(node.id)!==reason)db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
       }
       const focus=this.focus.get(w)
+      const waiting=[]
+      for(const node of w.tasks){
+        if(excluded.has(node.id)||byNode.has(node.id))continue
+        // Pausing follow-up collection never releases a phase. This hint
+        // also applies to replays, whose pinned dependencies need claim().
+        if(!phaseOpen(focus,node)){wait(node,phaseWait);continue}
+        const parents=this.replay.parents(node,current)
+        const rank=parents.length?Math.max(...parents.map(run=>ranks.get(run)??0)):0
+        waiting.push({node,rank})
+      }
+      if(!waiting.length)continue
       // Busy is only a scheduling hint. A changed input must still surface
       // its review action even if its consumer is waiting for an occupied seat.
       // Share this read-only check within this synchronous pass, never at launch.
@@ -1064,17 +1119,21 @@ export class GroupWorkflow{
       let busy=this.busy(sid)
       for(const {node} of waiting.sort((a,b)=>b.rank-a.rank||Number(!!b.node.member)-Number(!!a.node.member))){
         if(room.closing||room.flow.closing)return
-        if(!focus&&!node.replay){
+        if(!node.replay){
           const missing=node.after.find(id=>!byNode.has(id)||byNode.get(id).status==='running')
           if(missing){wait(node,'等待前置步骤 '+missing);continue}
           const reason=busy.full?'等待并行名额':node.member&&busy.members.has(node.member)?'等待指定成员空闲':''
           if(reason){
-            if(!node.after.length){wait(node,reason);continue}
+            if(!node.after.length&&!focus){wait(node,reason);continue}
             if(node.after.every(id=>byNode.get(id)?.status==='done')){
               try{inputsClear??=clearToWait()}catch{inputsClear=false}
               if(inputsClear){wait(node,reason);continue}
             }
           }
+        }
+        if(!catalog?.length){
+          wait(node,'暂时无法读取模型列表，请恢复连接后重新检查并继续')
+          continue
         }
         let launch
         try{launch=db.tx(()=>this.claim(w.id,node.id,catalog))}
@@ -1091,8 +1150,8 @@ export class GroupWorkflow{
       "(SELECT 1 FROM group_workflows w WHERE w.session=s.session AND w.state='active')",run)
     const sessions=new Set(row?[row.session]:[])
     for(const other of this.db.all(`SELECT DISTINCT w.session FROM group_workflow_wait q JOIN group_workflows w ON q.workflow=w.id
-      WHERE w.state='active' AND q.reason LIKE ?
-        AND (? IS NULL OR EXISTS(SELECT 1 FROM group_writer_claims WHERE run=? AND paths!='[]'))`,writerWait+'%',run,run))
+      WHERE w.state='active' AND (q.reason LIKE ? OR q.reason=?)
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM group_writer_claims WHERE run=? AND paths!='[]'))`,writerWait+'%',missingWrite,run,run))
       sessions.add(other.session)
     if(sessions.size)return Promise.all([...sessions].map(sid=>this.wake(sid))).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
   }
@@ -1173,7 +1232,7 @@ export class GroupWorkflow{
       if(!current.has(w.id)){w.archived=true;continue}
       if(!w.tasks.length&&w.policy.stepwise)w.stepwiseDefault=true
       const focus=this.focus.get({...w,session:data.sessionId,binding:data.bindingId||'',team:data.team})
-      if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[])
+      if(focus)w.focus=this.focus.snapshot(w,focus,data.group||[],this.projection?.messages)
       const requirements=this.focus.stage.history(w,data.group||[])
       if(requirements){
         this.progress.history(w,requirements)

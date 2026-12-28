@@ -47,6 +47,12 @@ const stepRef=/(?:这一步|这步|本步|当前步骤|这个步骤|该步骤|�
 const proposalGuide='当前计划保持原范围。只回答可行性，用户可点「纳入本步」登记变更。本轮不派单或推进。'
 const discussionGuide='本轮仅解释当前步骤。不修改计划、交付或验收条件，不派单或推进。'
 const progressGuide='本轮只读任务进度，仅依据已有回执回答，不派单或推进。'
+// The hint and the tool guard must see the same plans, including a draft
+// whose owner has not approved any work yet.
+const progressFrom=` FROM group_workflows w LEFT JOIN group_workflow_focus f
+  ON f.workflow=w.id AND f.session=w.session AND f.binding=w.binding AND f.team=w.team
+  WHERE w.session=? AND w.binding=? AND w.team=? AND
+  (w.state IN ('active','draft') OR w.state='done' AND f.workflow IS NOT NULL AND coalesce(f.notice,'')!='已归档')`
 const ambiguousGuide='还有其他计划正在进行，请在对应计划中选择下一步。'
 const missingGuide='未找到正在跟进的对应计划。请核对计划名称或编号，未执行任何变更。'
 const matches=(w,target)=>!target||(target.id?w.id===target.id:w.goal===target.name)
@@ -274,15 +280,57 @@ export class WorkflowFocus{
     return [...new Set(actions.map(phase))].filter(id=>actions.filter(t=>phase(t)===id).every(t=>t.after.every(dep=>
       completed.has(dep)||w.tasks.some(row=>row.id===dep&&phase(row)===id))))
   }
+  // Keep this index local to one synchronous read. A reply can match via
+  // both its run and a linked turn. Deduplicate by position, not by key,
+  // and restore feed order so existing acceptance stamps remain valid.
+  messageIndex(group){
+    const originals=new Map(),inputs=new Map(),byAnchor=new Map(),replies=new Map()
+    const add=(map,key,value)=>{
+      if(!map.has(key))map.set(key,[])
+      map.get(key).push(value)
+    }
+    for(let i=0;i<group.length;i++){
+      const m=group[i]
+      if(m.run&&m.anchor)add(byAnchor,m.anchor,m.run)
+      if(m.deleted)continue
+      if(m.run&&m.kind==='reply')add(replies,m.run,i)
+      if(m.mine&&!m.edited){
+        if(!originals.has(m.key))originals.set(m.key,m)
+        inputs.set(m.key,m)
+      }
+    }
+    let linked
+    const messages=(runs,anchors)=>{
+      // Most plans have no linked turns. Only those with links need an
+      // index of all the native questions and answers in a long session.
+      if(anchors.size&&!linked){
+        linked=new Map()
+        for(let i=0;i<group.length;i++){
+          const m=group[i]
+          if(m.deleted)continue
+          add(linked,m.key,i)
+          if(m.originKey)add(linked,m.originKey,i)
+          if(m.replyTo)add(linked,m.replyTo,i)
+        }
+      }
+      const selected=new Set()
+      for(const key of anchors){
+        for(const run of byAnchor.get(key)||[])runs.add(run)
+        for(const i of linked.get(key)||[])selected.add(i)
+      }
+      for(const run of runs)for(const i of replies.get(run)||[])selected.add(i)
+      return [...selected].sort((a,b)=>a-b).map(i=>group[i])
+    }
+    return {group,originals,inputs,messages}
+  }
   // All document contents are projected from the current public timeline.
   // Save only the approval digest, not a copy of private text or attachments.
-  snapshot(plan,focus,group){
+  snapshot(plan,focus,group,index=this.messageIndex(group)){
     const tasks=plan.tasks.filter(t=>phase(t)===focus.phase)
     const inputs=this.db.all('SELECT source FROM group_workflow_turns WHERE workflow=? AND phase=? ORDER BY rowid',plan.id,focus.phase)
     const anchors=new Set(inputs.map(t=>t.source))
     const runs=new Set(tasks.map(t=>t.run).filter(Boolean))
-    for(const m of group)if(m.run&&anchors.has(m.anchor))runs.add(m.run)
-    const messages=group.filter(m=>!m.deleted&&(runs.has(m.run)&&m.kind==='reply'||anchors.has(m.key)||anchors.has(m.originKey)||anchors.has(m.replyTo)))
+    const messages=index.messages(runs,anchors)
     const visible=messages.map(stampOf)
     // A clarification may itself have a running plan. Its workers are stored
     // in group_workflow_runs, not in the ordinary group_jobs collection.
@@ -320,7 +368,7 @@ export class WorkflowFocus{
       !plan.tasks.some(t=>t.run&&['running','approval','queued','recovering'].includes(t.status))
     const accepted=!blocked&&focus.accepted===stamp,ready=!blocked&&!plan.draft.length&&!plan.held
     const saved=focus.following&&focus.notice&&this.db.get('SELECT * FROM group_step_feedback WHERE workflow=?',plan.id)
-    const msg=saved&&group.find(m=>m.key===saved.source&&m.mine&&!m.edited&&!m.deleted)
+    const msg=saved&&index.originals.get(saved.source)
     const feedback=msg&&saved.receipt===this.proposal(plan,focus.phase,msg,focus.revision)&&{
       source:saved.source,notice:focus.notice,
       ...ready&&accepted&&next.length===1&&next[0].id===saved.target&&{target:saved.target}}
@@ -511,21 +559,19 @@ export class WorkflowFocus{
     if(this.requirements.has(sid,binding,team,key))return this.commandNotice(sid,binding,team,key)||'变更还有待确认的部分，等待用户在原消息下选择。'
     const saved=this.db.get('SELECT proposal FROM group_step_questions WHERE session=? AND binding=? AND team=? AND source=?',sid,binding,team,key)
     const claimed=this.db.get('SELECT 1 FROM group_workflow_turns WHERE session=? AND binding=? AND team=? AND source=? AND receipt IS NOT NULL',sid,binding,team,key)
-    const input=text&&instruction(text)
-    // Restrict interruptions of existing work. A standalone lookup with no
-    // active plan still follows the user's normal delegation settings.
-    const query=input&&(progressQuestion(input)?progressGuide:explanatoryQuestion(input)?'本轮仅回答问题，不派单或推进。':undefined)
-    const guard=query&&this.db.get(`SELECT 1 FROM group_workflows w LEFT JOIN group_workflow_focus f ON f.workflow=w.id
-      WHERE w.session=? AND w.binding=? AND w.team=? AND (w.state='active' OR w.state='done' AND f.following=1) LIMIT 1`,sid,binding,team)&&query
+    const input=text&&instruction(addressedPlan(text)?.text??text)
+    // A draft only restricts progress queries. Leave unrelated questions and
+    // explicit new work on the normal delegation path.
+    const query=input&&(progressQuestion(input)&&!independent.test(input)?progressGuide:
+      explanatoryQuestion(input)?'本轮仅回答问题，不派单或推进。':undefined)
+    const guard=query&&this.db.get('SELECT 1'+progressFrom+(query===progressGuide?'':" AND w.state!='draft'")+
+      ' LIMIT 1',sid,binding,team)&&query
     return this.commandNotice(sid,binding,team,key)||(saved?(saved.proposal?proposalGuide:discussionGuide):
       claimed?'此变更已登记到原计划，后续步骤按依赖执行。':guard)
   }
   progressHint(sid,r,text,target){
     const {team,bindingId:binding}=r
-    const rows=this.db.all(`SELECT w.id,w.goal FROM group_workflows w
-      LEFT JOIN group_workflow_focus f ON f.workflow=w.id AND f.session=w.session AND f.binding=w.binding AND f.team=w.team
-      WHERE w.session=? AND w.binding=? AND w.team=? AND (w.state IN ('active','draft') OR w.state='done' AND f.following=1)`,
-      sid,binding,team)
+    const rows=this.db.all('SELECT w.id,w.goal'+progressFrom,sid,binding,team)
     if(!rows.length)return ''
     const named=rows.filter(w=>target?matches(w,target):w.goal.length>=2&&text.includes(w.goal))
     if(target&&!named.length)return missingGuide
@@ -535,9 +581,10 @@ export class WorkflowFocus{
     if(!session?.snapshotEvents)return progressGuide+'会话暂时不可读，请用户查看任务进度。'
     const group=this.flow.group.timeline(sid,this.db.snapshot(team),session.snapshotEvents())
     const plans=this.flow.list(sid,team,new Set(selected.map(w=>w.id)))
+    let index
     const statuses=plans.map(plan=>{
       const w=this.flow.read(plan.id),focus=this.get(w)
-      if(focus)plan.focus=this.snapshot(plan,focus,group)
+      if(focus)plan.focus=this.snapshot(plan,focus,group,index??=this.messageIndex(group))
       const pending=this.requirements.pending(w,null,group)||focus&&this.flow.turns.pending(w,focus,group).length
       const {label,phase,step,done,total,running,reason}=taskSnapshot(plan,{canPost:false})
       return {goal:plan.goal.slice(0,120),phase,step,done,total,running,
@@ -556,7 +603,7 @@ export class WorkflowFocus{
     const target=addressedPlan(text)
     text=target?.text??text
     const input=instruction(text)
-    if(prior===progressGuide||!prior&&progressQuestion(input))return this.progressHint(sid,r,input,target)||prior||''
+    if(prior===progressGuide||!prior&&!independent.test(input)&&progressQuestion(input))return this.progressHint(sid,r,input,target)||prior||''
     const manual=this.following(sid).filter(({w})=>matches(w,target))
     if(manual.length!==1){
       if(prior||manual.length&&command(text))return (prior||ambiguousGuide)+' 不要自行派单、启动新计划或声称已推进。'

@@ -67,7 +67,7 @@ function progressIndex(data,view){
     const w=c.workflow,delivery=!w&&messages.get(c.source)?.delivery80
     const ended=delivery?.closed?(delivery.automatic?'已完成':'已归档'):chainOutcome(c,projects,controls)
     outcome.set(c,ended)
-    const ongoing=!ended&&(!!w?.snapshot||w?.focus?.following||w?.draft.length||w?.state==='active'||w?.held||
+    const ongoing=!ended&&(!!w?.snapshot||w?.focus||w?.draft.length||w?.state==='active'||w?.held||
       controls.get(c.key)==='hold'||c.nodes.some(n=>openJob(projects.get(n.run))))
     if(home){
       if(!ongoing||w.held||controls.get(c.key)==='hold')continue
@@ -193,7 +193,7 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       if(!children.has(parent))children.set(parent,[])
       children.get(parent).push(n)
       if(p.receipt?.nextRun)continue
-      if(p.receipt?.state==='unconfirmed'||p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun)problem++
+      if(p.receipt?.state==='unconfirmed'||p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered&&!p.execution.leaderReview.nextRun)problem++
       else if(p.status==='queued')queued++
       else if(p.status==='done')done++
       else if(p.status==='approval')approval++
@@ -207,11 +207,11 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       return p?.status==='running'&&!p.receipt?.nextRun&&(!plan||p.workflow!==plan.id)&&
         (p.execution?.waiting||waitingForReply(p.run))
     }).length
-    const callState=p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.nextRun?'等待你确认':
+    const callState=p=>p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered&&!p.execution.leaderReview.nextRun?'等待你确认':
       p.execution?.label||(waitingForReply(p.run)?'等待回复':p.receipt?.label||state(p))
     const chosen=c===match&&projects.get(selected)
     const review=chosen?.execution?.leaderReview,prior=chosen?.execution?.followupOf
-    const reviewLabels={accept:'验收通过',ask:'等待你确认',review:'交叉复核',relay:'接力处理',rework:'退回修订',retry:'重新尝试',reassign:'改派成员'}
+    const reviewLabels={accept:'验收通过',ask:review?.answered?'已答复':'等待你确认',review:'交叉复核',relay:'接力处理',rework:'退回修订',retry:'重新尝试',reassign:'改派成员'}
     const reviewLink=(run,label)=>{
       const other=run&&run!==chosen?.run&&projects.get(run)
       if(!other||!c.nodes.some(n=>n.run===run))return null
@@ -236,10 +236,9 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       plan.focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===plan.focus.phase)?['变更待确认','approval']:
       plan.progress?.blocked&&!plan.tasks.some(t=>t.status==='approval')&&!plan.draft.length?
         [plan.progress.owner==='member'?'成员核对中':'负责人待核对','waiting']:
-      plan.focus?.following&&plan.focus.ready?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
+      plan.focus?.ready&&plan.focus.notice!=='已归档'?[!plan.focus.accepted?'待验收':plan.state==='done'&&!plan.focus.returning&&!plan.focus.next?.length?'待归档':'待推进','approval']:
       plan.tasks.some(t=>t.status==='approval')?['待审批','approval']:
       plan.draft.length?[new Set(plan.draft.map(phaseOf)).size+' 步待确认','approval']:
-      plan.focus&&!plan.focus.following?['已暂停归入','waiting']:
       states.includes('error')?['需处理 · '+stepsDone,'blocked']:
       states.includes('hold')?['已暂停 · '+stepsDone,'waiting']:
       states.includes('running')?['执行中 · '+stepsDone,'running']:

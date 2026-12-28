@@ -4,9 +4,19 @@ import {createHash} from 'node:crypto'
 import {bindingInfo} from './browser-locations.js'
 import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
+import {currentDeadline} from './deadline.js'
 
 export const writerWait='同一文件已有并行修改'
-const waitFor=owner=>writerWait+'，等待'+owner+'释放文件，或设置先后依赖。其他工作可继续。'
+export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
+const changed='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并合并已有修改。'
+const elapsed='等待文件超时，本次未写入，请先核对当前文件和原分工。'
+const cycle='文件写入相互等待，本次未写入。请先完成已有分工，核对文件后再安排后续修改。'
+class WriterBusy extends Notice{
+  constructor(owner,name){
+    super(writerWait+'，等待'+name+'释放文件后自动核对。其他工作可继续。')
+    this.owner=owner
+  }
+}
 export const scopeSchema={type:'array',maxItems:16,items:{type:'string'},description:'可能修改文件时请声明预计写入的仓库相对文件或目录。只读留空。仅协调分工，不授予权限，不能隔离命令写入'}
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const fold=value=>value.normalize('NFC').toLowerCase()
@@ -94,11 +104,78 @@ export function initWriters(db){
     generation INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT UNIQUE NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
     root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT);
     CREATE INDEX IF NOT EXISTS group_writer_root ON group_writer_claims(root) WHERE paths!='[]';
+    CREATE TABLE IF NOT EXISTS group_writer_queue(
+      run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS group_writer_checks(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,run TEXT,root TEXT NOT NULL,aliases TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS group_writer_check_root ON group_writer_checks(root);
     CREATE TEMP TABLE IF NOT EXISTS group_main_writes(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL);`)
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main}={}){
+// The queue records unstarted jobs, never an instruction to replay a tool.
+// Only live JS calls have continuations. A restart cannot recreate one.
+const states=new WeakMap()
+function state(db){
+  if(!states.has(db))states.set(db,{waiters:new Set(),preparing:new Map(),active:new Map()})
+  return states.get(db)
+}
+export function writerWaiting(db,run){
+  for(const w of states.get(db)?.waiters||[])if(w.run===run)return w.reason
+}
+export function wakeWriters(db,owner){
+  const current=states.get(db)
+  if(!current)return
+  for(const [id,run] of current.active)if(owner===run&&!db.get("SELECT 1 FROM threads WHERE run=? AND status='running'",run))
+    current.active.delete(id)
+  for(const w of current.waiters)if(!owner||owner===w.owner||owner===w.run)w.wake()
+}
+// Include synchronous group_mention calls. A parent cannot finish while its
+// child is waiting for it, even if the parent has no outstanding write call.
+function circular(db,run,owner){
+  const seen=new Set(),todo=[owner]
+  while(todo.length){
+    const next=todo.pop()
+    if(next===run)return true
+    if(seen.has(next))continue
+    seen.add(next)
+    for(const w of state(db).waiters)if(w.run===next)todo.push(w.owner)
+    for(const child of db.all(`SELECT j.run FROM group_jobs j JOIN threads t ON t.run=j.run
+      WHERE j.parent=? AND t.status='running'`,next))todo.push(child.run)
+  }
+  return false
+}
+async function waitUntilFree(room,run,signal,until,claim){
+  const {db}=room,{waiters}=state(db)
+  let waiting=false
+  for(;;){
+    signal?.throwIfAborted()
+    need(!room.closing&&!room.flow?.closing&&db.db.isOpen!==false,'服务正在停止，本次未写入。')
+    if(waiting)need(until()>Date.now(),elapsed)
+    try{return db.tx(claim)}
+    catch(error){
+      if(!(error instanceof WriterBusy))throw error
+      need(!circular(db,run,error.owner),cycle)
+      waiting=true
+      const remaining=until()-Date.now()
+      need(remaining>0,elapsed)
+      await new Promise(resolve=>{
+        const entry={run,owner:error.owner,reason:error.message,wake(){
+          waiters.delete(entry)
+          clearTimeout(timer)
+          signal?.removeEventListener('abort',entry.wake)
+          resolve()
+        }}
+        // Another process may release a durable claim without notifying us.
+        const timer=setTimeout(entry.wake,Math.min(remaining,2000))
+        waiters.add(entry)
+        signal?.addEventListener('abort',entry.wake,{once:true})
+      })
+    }
+  }
+}
+
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed}={}){
   const {db}=room
   // A pre-upgrade job has no declaration. Reconstruct only live jobs
   // from their original inputs, never from an assistant reply or a note.
@@ -108,26 +185,39 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main}=
       AND NOT EXISTS(SELECT 1 FROM group_writer_claims c WHERE c.run=s.run)`,run||'')){
     reserveWriter(room,prior.session,prior.run,{legacy:true,text:JSON.parse(prior.payload).text||''})
   }
-  const rows=db.all(`SELECT c.run,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name FROM group_writer_claims c
+  const rows=db.all(`SELECT c.run,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name,t.status FROM group_writer_claims c
     JOIN team_session_runs s ON s.run=c.run JOIN threads t ON t.id=s.thread AND t.run=s.run
     LEFT JOIN group_steps g ON g.run=c.run
     LEFT JOIN profiles p ON p.id=s.member AND s.session=?
     WHERE c.root=? AND c.paths!='[]' AND (t.status IN ('queued','running','recovering','approval')
       OR (t.status='interrupted' AND EXISTS(SELECT 1 FROM group_deliveries d WHERE d.run=t.run)
         AND NOT EXISTS(SELECT 1 FROM group_controls h WHERE h.run=t.run AND h.stopped=1)))
+    AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_replacements r WHERE r.previousRun=t.run)
-    AND NOT EXISTS(SELECT 1 FROM group_main_handoffs h WHERE h.run=t.run)`,sid,key)
+    AND NOT EXISTS(SELECT 1 FROM group_main_handoffs h WHERE h.run=t.run) ORDER BY c.generation`,sid,key)
   for(const row of rows){
     if(row.run===replace||row.plan&&row.plan===plan&&row.stage!==stage)continue
     if(local&&row.localAnchor&&local!==row.localAnchor)continue
     // A link or its target may have appeared since the original claim.
     const held=JSON.parse(row.aliases)
     if(root)held.push(...aliases(root,JSON.parse(row.paths)).keys)
-    need(!overlap({writeScopes:keys},{writeScopes:held}),waitFor(row.name||'其他成员'))
+    if(!overlap({writeScopes:keys},{writeScopes:held}))continue
+    need(row.status!=='interrupted',writerWait+'，原分工已中断。请先核对原会话和文件，未自动重发。')
+    throw new WriterBusy(row.run,row.name||'其他成员')
   }
   for(const row of db.all('SELECT session,aliases FROM group_main_writes WHERE root=?',key)){
     if(main&&row.session===sid)continue
-    need(!overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}),waitFor('负责人'))
+    if(overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}))throw new WriterBusy('main:'+row.session,'负责人')
+  }
+  const {preparing,active}=state(db)
+  for(const [other,p] of preparing){
+    if(other===exec||key!==p.key||p.owner===(main?'main:'+sid:run))continue
+    if(overlap({writeScopes:keys},{writeScopes:p.keys}))throw new WriterBusy(p.owner,p.main?'负责人':'其他成员')
+  }
+  for(const row of db.all('SELECT * FROM group_writer_checks WHERE root=?',key)){
+    if(reviewed&&replace&&row.run===replace&&run!==replace)continue
+    if(active.has(row.id)&&(main?!row.run&&row.session===sid:run===row.run))continue
+    need(!overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}),missingWrite)
   }
 }
 
@@ -140,31 +230,71 @@ export function reserveWriter(room,sid,run,write={}){
   const key=hash(root?fold(root):'session:'+sid)
   const text=write.text??db.get("SELECT json_extract(payload,'$.text') text FROM jobs WHERE run=?",run).text
   const before=write.replace&&db.get('SELECT * FROM group_writer_claims WHERE run=?',write.replace)
-  const declared=normalizeScopes(write.writeScopes)
   const inferred=write.observed?{paths:[write.observed]}:write.readOnly?{paths:[]}:intent(text)
+  // A collaborative step has only one shared declaration. Its explicitly
+  // read-only reviewer should not inherit the other members' write scope.
+  const reviewing=write.collaborator&&!inferred.writes&&(inspection.test(text)||readOnly.test(text))
+  const declared=reviewing?[]:normalizeScopes(write.writeScopes)
   if(write.supplement&&!inferred.paths.length&&!inferred.writes)return
   const paths=[...new Set([...declared,...inferred.paths,...before?JSON.parse(before.paths):[]])]
-  if(!paths.length&&bound&&(inferred.writes||['develop','fix'].includes(write.kind)))paths.push('.')
+  if(!paths.length&&bound&&(inferred.writes||['develop','fix'].includes(write.kind)&&
+    !write.readOnly&&!readOnly.test(text)&&!inspection.test(text)))paths.push('.')
   const {keys,existing}=root?aliases(root,paths):{keys:paths}
   // With no repository, actual shared file or declared scope, bare filenames
   // in unrelated questions may refer to independent private work.
   const local=!bound&&!existing&&!declared.length&&!before&&write.anchor?JSON.stringify([sid,write.anchor]):null
+  // The next manual stage has not become eligible yet. Do not let it
+  // take a lock that an earlier stage in a different plan may still need.
+  let waiting=!!(write.queue&&write.plan&&write.stage>1&&paths.length)
   if(paths.length&&!write.legacy){
     need(!before||before.root===key,'原分工仓库已变化，请先核对写入范围')
-    checkOwners(room,sid,root,key,keys,{...write,run,local})
+    // Keep all previous claims, but a missing receipt for one file cannot
+    // turn a newly observed write to an unrelated file into a conflict.
+    const incoming=write.supplement&&inferred.paths.length?
+      root?aliases(root,inferred.paths).keys:inferred.paths:keys
+    try{checkOwners(room,sid,root,key,incoming,{...write,run,local})}
+    catch(error){
+      if(!write.queue||!(error instanceof WriterBusy))throw error
+      waiting=true
+    }
   }
+  if(write.preview)return
   if(write.supplement&&before){
     db.sql('UPDATE group_writer_claims SET paths=?,aliases=?,localAnchor=NULL WHERE run=?',JSON.stringify(paths),JSON.stringify(keys),run)
     return
   }
   db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor) VALUES(?,?,?,?,?)',
     run,key,JSON.stringify(paths),JSON.stringify(keys),local)
+  if(waiting)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
+  if(before&&write.reviewed&&write.replace!==run)db.sql('DELETE FROM group_writer_checks WHERE run=?',write.replace)
+}
+
+export function waitForDeclaration(room,task,actor,signal){
+  const {db}=room,{run,parentSession:sid}=task
+  if(!db.get('SELECT 1 FROM group_writer_queue WHERE run=?',run))return
+  const until=Date.now()+1000*Math.min(actor.timeout||900,task.snap.timeout||900,
+    actor.totalTimeout||Infinity,task.snap.totalTimeout||Infinity)
+  return waitUntilFree(room,run,signal,()=>until,()=>{
+    validateWriter(room,sid,run)
+    const c=db.get(`SELECT c.*,g.root plan,g.stage FROM group_writer_claims c
+      JOIN threads t ON t.run=c.run AND t.status='running' LEFT JOIN group_steps g ON g.run=c.run
+      WHERE c.run=?`,run)
+    need(c&&!room.group.control.isStopped(sid,run),invalid)
+    const root=writerRoot(room,sid)
+    const keys=JSON.parse(c.aliases)
+    if(root)keys.push(...aliases(root,JSON.parse(c.paths)).keys)
+    checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor})
+    need(db.sql('DELETE FROM group_writer_queue WHERE run=?',run).changes,invalid)
+  }).catch(error=>{
+    if(db.db.isOpen!==false)db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
+    throw error
+  })
 }
 
 export function writerPrompt(db,run){
   const claim=db.get("SELECT paths FROM group_writer_claims WHERE run=?",run)
   if(claim)return (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
-    '本地 write/edit 会复核写入冲突，不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
+    '修改前先读取最新文件并保留他人改动。本地 write/edit 冲突会自动等待，版本变化须重读后合并，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
 }
 
 export function validateWriter(room,sid,run){
@@ -204,60 +334,172 @@ function inside(root,file){
   if(part&&!isAbsolute(part)&&!/^\.\.(?:\/|$)/.test(part))return part
 }
 
-// Call only after the profile, DSH-session and hold checks. A member's
-// repository-relative paths supplement the same durable run claim used by
-// dispatch. Its own private outputs must never block another branch's.
+// Compare metadata only. A write grant never implies permission to read
+// content, and an atomic replacement must invalidate even a same-size file.
+function version(file){
+  const s=statSync(file,{bigint:true,throwIfNoEntry:false})
+  if(!s)return '-'
+  need(s.isFile(),changed)
+  return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')
+}
+const failure=e=>e instanceof Notice?e.message:'无法核对本次写入范围，请确认原分工后重试'
+const mainTeam=link=>link.workspace?.kind==='team'&&link.scope==='ws-team'
+const localTool=(link,exec)=>!exec.host&&!exec.parent?.host&&(mainTeam(link)||link.project?.kind==='team')
+const writeTool=exec=>exec.name==='write'||exec.name==='edit'
+
 export function writerGuard(room,cwd){
-  const {db}=room
-  const pending=new WeakMap()
-  function release(session,key){
-    const calls=pending.get(session),id=calls?.get(key)
-    if(!id)return
+  const {db}=room,{preparing,active}=state(db)
+  const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap()
+  function describe(link,exec){
+    const main=mainTeam(link),session=exec.agent.session
+    const sid=main?session.id:session.header?.parentSession
+    const file=exec.arguments?.file_path??exec.arguments?.path
+    need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
+    const target=resolved(resolve(cwd(session)||link.root,file.replaceAll('\\','/')))
+    const local=inside(resolved(link.root),target)
+    if(!main&&/^(?:deliverables|artifacts)\//i.test(local||''))return
+    const root=writerRoot(room,sid),path=inside(root,target)
+    const observed=main?path:local||path
+    if(!observed)return
+    const key=hash(root?fold(root):'session:'+sid)
+    const keys=root?aliases(root,[observed]).keys:[observed]
+    const peer=root&&resolve(root,observed)
+    const stamp=[target,version(target),peer&&peer!==target?version(peer):''].join('\0')
+    return {session,sid,main,key,root,observed,keys,stamp,owner:main?'main:'+sid:link.run}
+  }
+  function remember(p){
+    const versions=seen.get(p.session)||new Map()
+    versions.set(fold(p.observed),p.stamp)
+    seen.set(p.session,versions)
+  }
+  function verify(p,before){
+    if(before)need(p&&before.owner===p.owner&&before.key===p.key&&before.observed===p.observed,invalid)
+    if(!p)return
+    const previous=seen.get(p.session)?.get(fold(p.observed))
+    if(before&&before.stamp!==p.stamp){
+      remember(before)
+      throw new Notice(changed)
+    }
+    need(!previous||p.stamp===previous,changed)
+  }
+  function claim(p,link,exec,preview){
+    if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec})
+    else{
+      const row=currentWriter(room,link,p.session,p.sid)
+      if(p.request)need(p.request===row.request,invalid)
+      p.request=row.request
+      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview})
+    }
+  }
+  function release(session,key,confirmed){
+    const calls=pending.get(session),p=calls?.get(key)
+    if(!p)return
     calls.delete(key)
     if(!calls.size)pending.delete(session)
-    db.sql('DELETE FROM group_main_writes WHERE id=?',id)
-    room.group?.workflow?.settle(null)
+    preparing.delete(p.exec)
+    if(p.token){
+      active.delete(p.token)
+      if(confirmed)db.sql('DELETE FROM group_writer_checks WHERE id=?',p.token)
+      if(p.main)db.sql('DELETE FROM group_main_writes WHERE id=?',p.mainToken)
+    }
+    if(p.main||!p.token){
+      wakeWriters(db,p.owner)
+      room.group?.workflow?.settle(null)
+    }
+  }
+  function recordRead(link,exec){
+    // A fresh, successful read in the original team can reconcile an
+    // orphan. It cannot clear a live call, prove success or resend anything.
+    const p=describe(link,exec)
+    if(!p)return
+    const checks=p.main?db.all(`SELECT id,aliases FROM group_writer_checks WHERE session=? AND root=?`,p.sid,p.key)
+      .filter(c=>!active.has(c.id)&&JSON.parse(c.aliases).some(x=>p.keys.some(y=>fold(x)===fold(y)))):[]
+    reads.set(exec,{link,p,checks})
   }
   return {
-    begin(link,exec){
-      const main=link.workspace?.kind==='team'&&link.scope==='ws-team'
-      if(!main&&link.project?.kind!=='team'||exec.host||exec.parent?.host||!['write','edit'].includes(exec.name))return
-      const session=exec.agent.session,sid=main?session.id:session.header?.parentSession
-      const file=exec.arguments?.file_path??exec.arguments?.path
+    async prepare(link,exec,recheck){
+      if(!localTool(link,exec)||!writeTool(exec))return
       try{
-        need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
+        const p=describe(link,exec)
+        if(!p)return
+        const limit=Date.now()+1000*Math.min(link.who?.timeout||900,link.snap?.timeout||900)
+        const until=()=>p.request?(currentDeadline(p.owner,p.request)?.deadline-1000||limit):limit
+        let first=true
+        await waitUntilFree(room,p.owner,exec.signal,until,()=>{
+          if(!first){
+            link=recheck()
+            need(link,invalid)
+          }else verify(p)
+          const resumed=!first
+          first=false
+          claim(p,link,exec,true)
+          if(resumed)verify(describe(link,exec),p)
+          // Hold only a transient reservation across approval. The synchronous
+          // guard below still checks every permission and commits the claim.
+          const calls=pending.get(p.session)||new Map()
+          need(!calls.has(exec.callId||exec),invalid)
+          p.exec=exec
+          calls.set(exec.callId||exec,p)
+          pending.set(p.session,calls)
+          preparing.set(exec,p)
+        })
+      }catch(e){return failure(e)}
+    },
+    begin(link,exec){
+      if(!localTool(link,exec))return
+      if(exec.name==='read'){
+        try{recordRead(link,exec)}catch{/* A missing stamp must never deny a read. */}
+        return
+      }
+      if(!writeTool(exec))return
+      try{
         db.tx(()=>{
-          const row=main?null:currentWriter(room,link,session,sid)
-          const target=resolved(resolve(cwd(session)||link.root,file.replaceAll('\\','/')))
-          const local=inside(resolved(link.root),target)
-          if(!main&&/^(?:deliverables|artifacts)\//i.test(local||''))return
-          const root=writerRoot(room,sid)
-          const path=inside(root,target)
-          if(!main){
-            const observed=local||path
-            if(observed)reserveWriter(room,sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed})
+          const before=preparing.get(exec),p=describe(link,exec)
+          verify(p,before)
+          if(!p){
+            if(!mainTeam(link))currentWriter(room,link,exec.agent.session,exec.agent.session.header?.parentSession)
             return
           }
-          // A main session has no team_session_runs row. Reserve only the
-          // active call and release its own token, never a later retry's.
-          if(!path)return
-          const key=hash(fold(root)),{keys}=aliases(root,[path])
-          checkOwners(room,sid,root,key,keys,{main:true})
-          const calls=pending.get(session)||new Map(),id=exec.callId||exec
-          if(calls.has(id))return
-          const token=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',sid,key,JSON.stringify(keys))
-          calls.set(id,token.lastInsertRowid)
-          pending.set(session,calls)
+          const calls=pending.get(p.session)||new Map(),id=exec.callId||exec
+          need(calls.get(id)===before,invalid)
+          p.request=before?.request
+          claim(p,link,exec,false)
+          const paths=JSON.stringify(p.keys)
+          if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
+          p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
+            p.sid,p.main?null:link.run,p.key,paths).lastInsertRowid
+          active.set(p.token,p.owner)
+          calls.set(id,{...p,exec})
+          pending.set(p.session,calls)
+          preparing.delete(exec)
         })
-      }catch(e){return e instanceof Notice?e.message:'无法核对本次写入范围，请确认原分工后重试'}
+      }catch(e){return failure(e)}
     },
-    end(exec){release(exec.agent?.session,exec.callId||exec)},
+    end(exec,result,current){
+      const session=exec.agent?.session,id=exec.callId||exec
+      const read=reads.get(exec),write=pending.get(session)?.get(id)
+      if(write&&write.exec.token!==exec.token)return
+      reads.delete(exec)
+      if(result?.isError===false&&!exec.signal?.aborted)try{
+        if(read&&current&&!current.denied&&current.owner===read.link.owner&&current.agent===read.link.agent&&
+          current.workspace?.bindingId===read.link.workspace?.bindingId&&current.run===read.link.run){
+          const p=describe(current,exec)
+          if(p?.stamp===read.p.stamp&&p.key===read.p.key){
+            remember(p)
+            let removed=false
+            for(const c of read.checks)if(db.sql('DELETE FROM group_writer_checks WHERE id=?',c.id).changes)removed=true
+            if(removed)room.group?.workflow?.settle(null)
+          }else remember(read.p)
+        }else if(write?.token)seen.get(session)?.delete(fold(write.observed))
+      }catch{/* Unreadable or changing files remain unverified. */}
+      release(session,id,typeof result?.isError==='boolean')
+    },
     event(session,event){
       if(!pending.has(session))return
-      if(event.type==='tool/result')release(session,event.data?.message?.toolCallId)
-      // Revoking approval or cancelling a turn can omit tools/result.
-      // An abort signal alone is not proof that an in-flight write ended.
-      if(event.type==='turn/end')for(const key of pending.get(session).keys())release(session,key)
+      if(event.type==='tool/result')release(session,event.data?.message?.toolCallId,typeof event.data?.message?.isError==='boolean')
+      // Turn end proves quiescence only. A missing result leaves a durable
+      // review marker, even when there is no longer a live main-session lock.
+      if(event.type==='turn/end')for(const key of pending.get(session).keys())release(session,key,false)
     }
   }
 }

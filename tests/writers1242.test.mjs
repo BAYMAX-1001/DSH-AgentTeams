@@ -32,7 +32,12 @@ function worker(f,r){
   const event={type:'user/message',data:{source:{kind:'user',rpcId:request}}}
   const session={id:branch,header:{id:branch,origin:'side',parentSession:task.parentSession,cwd,agentPreset:agentPresetId(member.id)},
     snapshotEvents:()=>[event]}
-  const guard=(name,file_path)=>f.hooks.guard({agent:{session},name,arguments:{file_path}})
+  const guard=(name,file_path,receipt=false)=>{
+    const exec={agent:{session},name,arguments:{file_path}}
+    const result=f.hooks.guard(exec)
+    if(receipt)f.hooks['tools/result'](exec,{isError:!!result})
+    return result
+  }
   return {guard,event,cwd}
 }
 
@@ -41,13 +46,20 @@ test('same-file probes 24–27 serialize compound edits and leave review or priv
   for(const text of ['修改 src/orders.js 的分页','检查并修复 src/orders.js','给 src/orders.js 补上漏掉的字段',
     '先排查然后修正 src/orders.js','review and edit src/orders.js']){
     assert.deepEqual(writePaths(text),[file])
-    await assert.rejects(f.send([item('修改 '+file),item(text,'乙')]),/并行修改.*等待甲释放文件/)
-    assert.equal(f.db.get('SELECT count(*) n FROM group_writer_claims').n,0)
+    f.user('q'+f.calls.length,'核对订单修改')
+    const n=f.calls.length,[a,b]=await f.send([item('修改 '+file),item(text,'乙')])
+    await f.pending(n+1)
+    assert.match(f.room.group.control.summary('main',b.run).detail,/并行修改.*等待甲释放文件/)
+    await f.deliver(a,'完成')
+    await f.pending(n+2)
+    await f.deliver(b,'完成')
   }
   for(const text of ['只读核对','检查修复方案','请检查但不要修复','仅检查并提出修改建议','> 检查并修复'])
     assert.deepEqual(writePaths(text+' '+file),[])
+  f.user('new','核对订单修改')
+  const n=f.calls.length
   await f.send([item('修改 '+file),item('只读核对 '+file,'乙')])
-  await f.pending(2)
+  await f.pending(n+2)
 })
 
 test('a newly observed write expands one durable claim atomically and a rejected change leaves no residue',async t=>{
@@ -55,7 +67,7 @@ test('a newly observed write expands one durable claim atomically and a rejected
   const [a,b]=await f.send([item('核对导出'),item('核对分页','乙')])
   await f.pending(2)
   const x=worker(f,a),y=worker(f,b),generation=claim(f,a).generation
-  assert.equal(x.guard('edit','./src/tmp/../orders.js'),undefined)
+  assert.equal(x.guard('edit','./src/tmp/../orders.js',true),undefined)
   assert.deepEqual(paths(f,a),[file])
   assert.equal(claim(f,a).generation,generation)
   assert.match(y.guard('write','SRC\\Orders.js'),/等待甲释放文件/)
@@ -69,7 +81,7 @@ test('a newly observed write expands one durable claim atomically and a rejected
   assert.ok(x.guard('edit','src/new.js'))
   assert.match(y.guard('edit',file),/等待甲释放文件/)
   await f.act(a,'continue')
-  assert.equal(x.guard('edit',file),undefined)
+  assert.equal(x.guard('edit',file,true),undefined)
   await f.deliver(a,'已交付')
   assert.equal(y.guard('edit',file),undefined)
   assert.ok(x.guard('edit',file))
@@ -130,7 +142,7 @@ test('main calls use a session-scoped call id and cancellation without a tool re
   const controller=new AbortController()
   const exec={agent:f.main,name:'write',callId:'alpha',arguments:{file_path:join(f.repo,file)}}
   const count=()=>f.db.get('SELECT count(*) n FROM group_main_writes').n
-  const event=(session,type,id)=>f.hooks['session/event'](session,{type,data:{message:{toolCallId:id}}})
+  const event=(session,type,id)=>f.hooks['session/event'](session,{type,data:{message:{toolCallId:id,isError:false}}})
   assert.equal(f.hooks.guard(exec),undefined)
   event(f.ctx.agents.get('other').session,'tool/result','alpha')
   assert.equal(count(),1)
@@ -161,6 +173,8 @@ test('directory aliases and late hard links conflict without disclosing another 
   assert.equal(x.guard('edit',file),undefined)
   linkSync(join(f.repo,file),join(f.repo,'second.js'))
   assert.match(y.guard('write','second.js'),/等待甲释放文件/)
-  await assert.rejects(f.room.sessionPost('other',{text:'@乙 修改 alias/future.js'}),e=>
-    /等待其他成员释放文件/.test(e.message)&&!/甲|alias|src/.test(e.message))
+  const queued=await f.room.sessionPost('other',{text:'@乙 修改 alias/future.js'})
+  const detail=f.room.group.control.summary('other',queued.run).detail
+  assert.match(detail,/等待其他成员释放文件/)
+  assert.doesNotMatch(detail,/甲|alias|src/)
 })

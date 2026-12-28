@@ -1,3 +1,4 @@
+import {replyTag,promptKey,intentRevision} from './prompt-replies.js'
 import {need} from './store.js'
 import {cycleIntent,readIntent} from './leader-cycle.js'
 import {attachLeaderTasks} from './leader-tasks.js'
@@ -56,7 +57,7 @@ export class LeaderScheduler{
     if(session.header?.origin||!m.id||m.content?.length!==1||m.content[0]?.type!=='text')return
     const raw=m.content[0].text
     const text=m.source?.rpcId?.startsWith?.('leader-')?raw.trim().replace(/^@\S+\s+/,''):raw
-    if(draftRequest(text)||explicitPlan(text))return
+    if(replyTag(text)||draftRequest(text)||explicitPlan(text))return
     const check=!cycleIntent(text)
     if(check&&!readIntent(text))return
     const {room,ctx}=this.group,sid=session.id
@@ -153,6 +154,10 @@ export class LeaderScheduler{
       return changed
     }
   }
+  blocked(sid,binding,anchor){
+    const row=this.db.get('SELECT state FROM group_schedules WHERE session=? AND binding=? AND anchor=?',sid,binding,anchor)
+    return row?.state==='blocked'||row?.state==='pending'&&!this.pending.has(ticket(sid,binding,anchor))
+  }
   view(data){
     const {sessionId:sid,bindingId:binding}=data
     const rows=this.db.all('SELECT anchor,state,reason,run FROM group_schedules WHERE session=? AND binding=?',sid,binding)
@@ -162,6 +167,13 @@ export class LeaderScheduler{
       if(!m?.intent||m.intent.state==='cancelled'||m.deleted||m.edited)continue
       m.scheduler=state==='pending'&&!this.pending.has(ticket(sid,binding,anchor))?
         {state:'blocked',reason:'自动派发时服务中断，请核对已有分工后继续。'}:{state,reason,run}
+      if(m.scheduler.state==='blocked'&&!m.intent.plan){
+        if(m.intent.state==='answered')m.scheduler={state:'answered',reason:m.intent.reason}
+        else if(!m.replyKey144){
+          const row=this.group.intents.rows(sid,binding,anchor)[0]
+          if(row)m.replyKey144=promptKey(sid,binding,'intent',anchor,intentRevision(row))
+        }
+      }
     }
     const checks=new Map(this.db.all("SELECT d.run,json_extract(s.data,'$.acceptance') AS criteria FROM group_dispatches d "+
       "JOIN group_dispatch_specs s ON s.run=d.run WHERE d.session=? AND d.binding=? AND json_array_length(s.data,'$.acceptance')>0",

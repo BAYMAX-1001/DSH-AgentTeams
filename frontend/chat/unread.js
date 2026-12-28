@@ -10,7 +10,7 @@ function signals62(index,data){
     const anchor=r.anchor
     for(const issue of active){
       if(!runIssue86(issue)||index.runs.get(issue.run)!==issue)continue
-      const label=issue.status==='approval'?'待审批':issue.execution?.leaderReview?.action==='ask'?'需要你确认':
+      const label=issue.status==='approval'?'待审批':issue.execution?.leaderReview?.action==='ask'&&!issue.execution.leaderReview.answered?'需要你确认':
         ['pending','stale'].includes((issue.quality||issue.execution?.quality)?.status)?'待核验':'执行异常'
       signals.set('issue:'+issue.run,{id:[issue.run,issue.status,label].join('|'),label,anchor,issue,attention:true})
     }

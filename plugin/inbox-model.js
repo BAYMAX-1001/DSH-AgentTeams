@@ -7,7 +7,7 @@ function inboxRun81(p,currentRun){
     (p.status!=='approval'||e.monitor.level==='danger')
   const entry=(label,reason,action='查看分工',attention=true)=>({p,label,reason,action,attention,alert})
   if(p.status==='approval')return entry('等待你的审批',p.waiting?.title||e?.approval||r?.label,'处理审批')
-  if(review?.action==='ask')return entry('等待你补充',review.reason||'负责人有待确认的问题','查看追问')
+  if(review?.action==='ask'&&!review.answered)return entry('等待你补充',review.reason||'负责人有待确认的问题','查看追问')
   if(p.summaryGap&&!p.summaryReview)return entry('汇总待核对',p.summaryGap,'查看交付')
   if(p.dispatchState==='failed')return entry('负责人汇总失败','请核对成员交付和负责人回复。','查看交付')
   if(quality&&['failed','stale','pending'].includes(quality.status))return entry(
@@ -44,7 +44,7 @@ function inboxPlan81(plan){
   const focus=plan.focus
   const reason=plan.held||plan.basis?.error||(plan.draft?.length?'等待你确认计划':
     focus?.following&&plan.turns?.some(t=>t.decision&&t.phase===focus.phase)?'等待你确认本步变更':
-    focus?.following&&focus.ready?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
+    focus?.ready&&focus.notice!=='已归档'?(!focus.accepted?'等待你验收当前步骤':plan.state==='done'&&!focus.returning&&!focus.next?.length?'等待你归档计划':'等待你推进下一步'):
     plan.progress?.blocked&&!tasks.some(t=>['failed','rejected','interrupted'].includes(t.status))?undefined:issue?.reason)
   if(!reason&&plan.state!=='active')return
   return {plan,reason,waiting,done:tasks.filter(t=>t.status==='done'&&!t.reason&&(!t.quality||t.quality.status==='passed')&&

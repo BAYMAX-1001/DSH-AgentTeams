@@ -5,6 +5,7 @@ import {LiveWork} from './live.js'
 import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
+import {waitForDeclaration,wakeWriters} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {fingerprint} from './workspace-knowledge.js'
@@ -356,6 +357,7 @@ export class Flow {
   }
   async close() {
     this.closing=true
+    wakeWriters(this.db)
     const active = [...this.active.values()]
     active.forEach(a => a.controller.abort())
     await Promise.allSettled(active.map(a => a.job))
@@ -365,7 +367,12 @@ export class Flow {
     const db=this.db, leader=snap.agents.find(a=>a.id===snap.leader)
     const workspace=!!task.workspaceBinding||!!(task.parentSession&&this.team?.workspace?.route(task.parentSession))
     const groupControl=target&&task.parentSession&&!task.workspaceBinding&&this.team?.group?.control?.owns(run)?this.team.group.control:null
-    if(groupControl)task.groupControl=groupControl
+    if(groupControl){
+      task.groupControl=groupControl
+      const waiting=waitForDeclaration(this.team,task,target,signal)
+      if(waiting)await waiting
+      signal.throwIfAborted()
+    }
     const log=msg=>db.log(id,{...msg,run})
     const once=(key,msg)=>db.tx(()=>{if(audit(db,id,'调度器',key,'',run+'-'+key))log(msg)})
     const instructions=()=>db.detail(id).messages.filter(m=>m.run===run&&m.kind==='intervention').map(m=>m.text).join('\n')

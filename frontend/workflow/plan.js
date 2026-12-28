@@ -73,6 +73,16 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         tell('已提交重跑 · '+replay.preview.affected.map(t=>t.id).join('、')+'。历史交付已保留。')
       }
       await refresh(sid,true)
+      if((body.afterAccept||['confirm','advanceStep','finishStep','resumePending'].includes(body.op))&&
+         typeof activeFlow75==='function'&&typeof deliveryMenus!=='undefined'){
+        const live=activeFlow75(sid,data)
+        const current=live?.bindingId===data.bindingId&&live.workflows?.find(p=>p.id===body.id)
+        const snapshot=current?.snapshot
+        if(snapshot&&typeof right!=='undefined'&&right?.mounted.getSnapshot()===sid){
+          const title=current.focus?.stage||snapshot.step||current.goal
+          try{deliveryMenus?.notify?.(title+' · '+snapshot.reason,snapshot.state!=='stopped'&&!snapshot.todos?.some(t=>t.kind==='failed'))}catch{}
+        }
+      }
       if(body.op==='backStep')askBack(null)
       if(creating)onSaved(result.id)
       else if(body.afterAccept||['confirm','discard','finishStep','advanceStep','skip','resumePending'].includes(body.op))done?.()
@@ -900,8 +910,11 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   const recoveryOptions=t=>checks.length+failures.length===1?offer:node=>offer(
     box('at143-step-options',h('b',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),node))
   const controls=w?.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,offer:w.held?offer:undefined,anchor:w.anchor})
+  const unclaimed=w?.state==='active'&&w.snapshot?.todos?.find(t=>t.node&&!t.run&&t.actions?.includes('resumePending'))
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+    unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
+      unclaimed.reason,offer(btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
     legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
       h('strong',null,'请确认旧计划的推进方式'),
       box('at9-plain',w.policy.reason||'缺少旧计划的推进记录。确认前不会派发后续步骤。'),
@@ -924,7 +937,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     !previewing&&checks.length>0&&h('section',{className:'at143-checks','aria-label':'处理计划验收'},
       (!compact||checks.length>1)&&h('strong',null,'验收待处理 · '+checks.length),
       (!compact||w.held||w.draft.length>0)&&box('at9-subtle',w.held?'请先恢复已暂停的计划。':w.draft.length?'请先处理待确认的草案。':
-        w.focus?.following?'通过后按原设置逐步验收。':'通过后按依赖自动继续，其他审批仍然有效。'),
+        w.focus?'通过后按原设置逐步验收。':'通过后按依赖自动继续，其他审批仍然有效。'),
       ...checks.map(t=>{
         const v=t.versions?.find(a=>a.run===t.run&&a.current)
         const canAct=data.canPost&&!w.held&&!w.draft.length
@@ -952,7 +965,9 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       sid,data,w,who}),
     (!compact||!recovery)&&!previewing&&!ask&&!w.draft.length&&stageControl(),
     dialog&&data.canPost&&!legacy&&!previewing&&!ask&&!w.draft.length&&!w.held&&w.focus&&!w.focus.following&&w.focus.notice!=='已归档'&&
-      box('at26-fields',box('at9-subtle','已暂停归入新消息。继续归入后，可以核对并验收「'+w.focus.stage+'」。'),
+      box('at26-fields',box('at9-subtle','新消息暂不归入「'+w.focus.stage+'」。'+
+        (w.focus.accepted?'已保留验收结果，继续归入后可手动推进或归档。':
+          w.focus.ready?'请先继续归入，再核对并验收本步。':'本步仍按原设置执行，继续归入不会自动验收或推进。')),
         offer(claim('继续归入',()=>act({...action('followStep'),phase:w.focus.phase,revision:w.focus.revision})))),
     (!compact||!recovery)&&dialog&&!previewing&&!ask&&!w.draft.length&&!inspectingHistory&&w.focus?.following&&
       (!compact||!w.focus.accepted)&&pinned===w.focus.phase&&w.held!=='本次工作已停止'&&reviewStep(),

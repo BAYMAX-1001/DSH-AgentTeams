@@ -83,6 +83,14 @@ function chooseTarget79(sid,anchor,expected){
   input.focus()
   return true
 }
+// The reply dialog supplies its own verified text and attachments, not
+// chips from the user's ordinary draft. Both paths use the same wire rules.
+function topicPrefix79(code,body){
+  const prefix='【追加 #'+code+'】',text=body.trim()
+  if(body.includes('\n\n')||prefix.length+body.length>2000)throw Error('请移除空行，过长内容可拆开发送或改为独立提问。')
+  if(/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u.test(text))throw Error('内容要求另开问题，请先切换为独立提问。')
+  return !text?prefix+' 请核对补充的附件。':prefix
+}
 const topicCodec79={
   clipboardText:spelling79,
   async serialize(ref,signal){
@@ -99,12 +107,9 @@ const topicCodec79={
     if(!text&&!state.attachmentIds?.length)throw Error('请先填写要发送的内容。')
     if(/^(?:[/@＠]|【追加 #)/u.test(text))throw Error('点名或发送命令前，请先取消输入框的任务关联。')
     if(!pick.key)return '新问题：'
-    const prefix='【追加 #'+pick.code+'】'
     if(!validTopicMedia79(state)||state.occurrences.some(o=>o.source!==issueSource79&&!isPicture(o))||input.draftSnapshot?.quotes?.length)
       throw Error('请检查附件是否有效，移除其他引用后再补充。')
-    if(body.includes('\n\n')||prefix.length+body.length>2000)throw Error('请移除空行，过长内容可拆开发送或改为独立提问。')
-    if(/^(?:另一个问题|另外(?:一个)?问题|新任务|新问题|另外帮我|换个话题)/u.test(text))throw Error('内容要求另开问题，请先切换为独立提问。')
-    return !text?prefix+' 请核对补充的附件。':prefix
+    return topicPrefix79(pick.code,body)
   }
 }
 registerSource('topic79',{trigger:'@',name:issueSource79,showGroupTitle:false,

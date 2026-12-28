@@ -1,6 +1,7 @@
 // One subscription per mounted session ID, shared by the row and hover card.
 // The sidebar must never bind the corresponding session or wake its agent.
 const activity56=new Map()
+const mountedActivity144=new Set()
 let activityTimer56,activityPoll56,activityAgain56=false
 function scheduleActivity56(delay=60){
   clearTimeout(activityTimer56)
@@ -35,7 +36,12 @@ async function pollActivity56(){
         const sub=activity56.get(id),row=batch.get(id)
         if(!sub||sub.value!==before.get(id))continue
         if(row&&!['done','stopped','failed','idle'].includes(row.state))busy=true
+        // Only refresh a room already mounted in this window. Fast plans
+        // can change from idle to review between two room reads.
+        const prior=sub.value
         publishActivity56(sub,row)
+        if(prior&&row&&
+          ['state','step','pending','done','count','total','kind'].some(k=>row[k]!==prior[k]))for(const request of mountedActivity144)request(id)
       }
     }
   }finally{

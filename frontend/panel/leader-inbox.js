@@ -50,7 +50,7 @@ function InboxQuestion81({sid,data,index,card}){
   const renderRun=({p,label,attention})=>{
     const duration=elapsed(p.execution?.elapsedMs??p.receipt?.elapsedMs)
     const view=()=>attention?handle(i=>i.project?.run===p.run||i.summaryKey===p.run||
-      p.execution?.leaderReview?.action==='ask'&&i.clarify?.key===anchor,
+      i.askRun===p.run||i.questions?.some(q=>q.askRun===p.run),
       p.workflow&&p.quality?{workflow:p.workflow}:{run:p.run}):openRun(sid,p)
     return h('div',{key:p.run,className:'at80-row at81-run','data-attention':attention,'data-at81-run':p.run},
       h('strong',null,brief(p.name||'成员')+' · '+brief(label||statusName(p.status))),

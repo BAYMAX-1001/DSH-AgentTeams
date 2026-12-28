@@ -41,23 +41,25 @@ function contract93(data,item){
   if(!tasks&&!i&&!s&&!plan&&!context)return
   const issue=jobs.find(p=>!p.execution?.leaderReview?.nextRun&&runIssue86(p))
   const review=issue?.execution?.leaderReview
-  const ended=['cancelled','held','expired','done'].includes(i?.state)
+  const ask=review?.action==='ask'&&!review.answered
+  const replied=i?.state==='answered'||s?.state==='answered'
+  const ended=replied||['cancelled','held','expired','done'].includes(i?.state)
   const confirm=!ended&&(i?.requiresConfirmation||i?.state==='confirm')
   const blocked=!ended&&s?.state==='blocked'
   const sent=s?.state==='started'||i?.state==='started'||jobs.length>0
-  const state=ended?i.state:confirm?'confirm':blocked?'blocked':sent?'started':
+  const state=replied?'answered':ended?i.state:confirm?'confirm':blocked?'blocked':sent?'started':
     s?.state==='pending'||i?.state==='pending'?'pending':'recorded'
-  const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
+  const reason=replied?issue&&runIssue86(issue):ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
     blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
     plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
   const mark=data.inboxArchive?.[item.key]
   const question=mark?.readReply&&mark.readReply===item.delivery80?.readReply&&!mark.restored
-  const label=question?(mark.archived?'问答已归档':'已答复'):item.delivery80?(item.delivery80.automatic?'已自动结束':item.delivery80.closed?'已确认归档':item.delivery80.state==='reopened'?'已重新打开':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+  const label=question?(mark.archived?'问答已归档':'已答复'):item.delivery80?(item.delivery80.automatic?'已自动结束':item.delivery80.closed?'已确认归档':item.delivery80.state==='reopened'?'已重新打开':'待你验收'):{answered:'已答复',cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
     confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
   const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
-    review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
-  const clarify=!ended&&(confirm||blocked||review?.action==='ask')
-  const cancel=!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
+    ask?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
+  const clarify=!ended&&(confirm||blocked||ask)
+  const cancel=!ended&&!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
   return {index,round,context,jobs,tasks,state,reason,label,next,clarify,cancel,
     attention:!!(tasks?.attention||item.delivery80&&!item.delivery80.closed&&!question||clarify||issue||state==='expired'||state==='held')}
 }
@@ -216,7 +218,7 @@ function TaskContract93({sid,data,item,dialog=false,onDraft}){
       i&&box('at9-subtle at93-origin',i.origin==='leader'?'负责人整理':'系统按原话识别',
         ' · 登记不会授予执行权限。',cancel&&'撤销登记不会停止已派发的分工。'),
       (clarify||cancel)&&box('at93-actions',
-        clarify&&btn('补充说明 · 写入草稿',supplement,'at9-link at93-clarify',busy),
+        clarify&&!dialog&&btn('补充说明 · 写入草稿',supplement,'at9-link at93-clarify',busy),
         cancel&&btn('撤销登记',revoke,'at9-link at93-cancel',busy)),
       error&&h('div',{className:'at9-error',role:'alert'},error),
       context93(view,locate,inspect)))

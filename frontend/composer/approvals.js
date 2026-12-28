@@ -11,10 +11,12 @@ function planRoom144(sid){
   const data=streams.get(sid)?.view.data
   if(data&&planHosts144.has(sid)&&planHosts144.get(sid).scope===scope43(sid,data)&&hasQuestion144(data))return data
 }
-function dispatchRequests(data){
-  const items=[],index=teamRounds37(data),held=new Set()
+function rawRequests144(data){
+  const items=[],index=teamRounds37(data),held=new Set(),approvals=new Set(),summaries=new Set()
   const add=(key,title,values)=>items.push({id:JSON.stringify(key),title,...values})
   const archived=anchor=>data.inboxArchive?.[anchor]?.archived
+  const askPlans=new Map()
+  const scope=(anchor,plan=index.plans.get(anchor)?.id||askPlans.get(anchor))=>plan?'plan:'+plan:'anchor:'+anchor
   for(const work of data.workControls||[]){
     if(work.mode!=='hold'||!work.confirmation||!work.version)continue
     held.add(work.anchor)
@@ -25,6 +27,7 @@ function dispatchRequests(data){
     if(p.status!=='approval'||!p.run||!p.thread||!p.waiting?.slot||p.receipt?.nextRun||
         index.runs.get(p.run)!==p||held.has(p.anchor))continue
     const {slot}=p.waiting
+    approvals.add(p.run)
     add(['run',p.run,slot],slot.startsWith('final')?'是否接受成员交付？':'是否允许负责人委派？',
       {project:p,approval:true,label:p.name||'执行成员',task:p.execution?.task||p.title})
   }
@@ -33,8 +36,10 @@ function dispatchRequests(data){
     const names={group_plan:'安排多步计划',group_review:'复核并安排后续',group_self_check:'检测成员响应',group_send:'向成员求助'}
     add(['denial',a.tool,a.ts],'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
   }
-  for(const a of data.summaryAlerts||[])if(a.run&&!archived(a.anchor))
+  for(const a of data.summaryAlerts||[])if(a.run&&!archived(a.anchor)){
+    summaries.add(a.run)
     add(['summary',a.run],'核对负责人汇总',{summaryKey:a.run})
+  }
   for(const a of data.mainDelivery?.items||[])if(a.key&&!a.older&&!archived('u:'+a.id))
     add(['sending',a.key],'核对发送结果',{deliveryKey:a.key})
   for(const q of data.requirementChoices||[])if(q.source&&q.targets?.length)
@@ -46,7 +51,7 @@ function dispatchRequests(data){
     if(w.archived||(!w.draft.length&&f?.notice==='已归档')||w.held==='本次工作已停止'||held.has(w.anchor)||archived(w.anchor))continue
     const check=w.tasks.find(t=>recoverableQuality(t)||failedExecution(t))
     const reason=inboxPlan81(w)?.reason
-    const todo=w.snapshot?.todos?.find(t=>!t.choice&&!(t.kind==='approval'&&items.some(it=>it.approval&&it.project.run===t.run)))
+    const todo=w.snapshot?.todos?.find(t=>!t.choice&&!(t.kind==='approval'&&approvals.has(t.run)))
     if(w.snapshot&&!todo&&!w.policy?.unknown)continue
     const title=w.policy?.unknown?'确认推进方式':w.draft.length?'确认计划':w.held?'计划已暂停':
       check?(failedExecution(check)?'处理失败步骤':'处理计划验收'):
@@ -59,7 +64,7 @@ function dispatchRequests(data){
     const target=deadlineTarget(data.sessionId,data,p)
     if(target)add(['deadline',p.run,target.request,target.revision],'执行即将超时',{project:p,label:p.name,task:p.execution.task})
   }
-  const pending=leaderInbox80(data,index,currentRun).pending
+  const pending=leaderInbox80(data,index,currentRun).pending,asked=new Set()
   for(const card of pending){
     const {anchor,round}=card
     if(held.has(anchor))continue
@@ -69,16 +74,27 @@ function dispatchRequests(data){
         add(['follow',m.key,f.state,f.nextRun],'处理追加要求',{follow:m,task:m.text})
     }
     for(const {p,label,reason,attention} of card.rows){
-      if(data.summaryAlerts?.some(a=>a.run===p.run))continue
-      if(!attention||p.status==='approval'||p.workflow||p.receipt?.nextRun||p.status==='rejected')continue
-      if(p.execution?.leaderReview?.action==='ask'&&round&&contract93(data,round.prompt)?.clarify)
-        add(['ask',p.run,reason],'负责人需要补充信息',{clarify:round.prompt,task:reason})
-      else if(['blocked','interrupted','failed'].includes(p.status)||p.receipt?.state==='unconfirmed'||p.receipt?.paused||
-          p.execution?.leaderReview?.action==='ask'||p.summaryGap&&!p.summaryReview||p.dispatchState==='failed')
+      if(!attention||p.status==='approval'||p.receipt?.nextRun)continue
+      const review=p.execution?.leaderReview
+      const ask=review?.action==='ask'&&!review.answered
+      if(ask&&(review.replyKey144||round&&contract93(data,round.prompt)?.clarify)){
+        if(p.workflow)askPlans.set(anchor,askPlans.has(anchor)&&askPlans.get(anchor)!==p.workflow?null:p.workflow)
+        if(asked.has(review.replyKey144))continue
+        if(review.replyKey144)asked.add(review.replyKey144)
+        add(['ask',p.run,review.replyKey144||reason],'负责人需要补充信息',
+          {clarify:round?.prompt,ask:review,askRun:p.run,task:reason,replyScope:scope(anchor,p.workflow)})
+        continue
+      }
+      if(summaries.has(p.run)||p.workflow||p.status==='rejected')continue
+      if(['blocked','interrupted','failed'].includes(p.status)||p.receipt?.state==='unconfirmed'||p.receipt?.paused||
+          ask||p.summaryGap&&!p.summaryReview||p.dispatchState==='failed')
         add(['intervene',p.run,p.status,label],label,{project:p,label:p.name,task:reason})
     }
-    if(card.ready&&round)add(['delivery',anchor,round.prompt.delivery80.version],'确认交付或提出修改',
-      {delivery:round,task:round.prompt.text,silent:!!data.inboxArchive?.[anchor]?.readReply})
+    if(card.ready&&round){
+      const mark=data.inboxArchive?.[anchor],delivery=round.prompt.delivery80
+      const silent=!!mark?.readReply&&mark.readReply===delivery.readReply&&!mark.restored
+      add(['delivery',anchor,delivery.version],'确认交付或提出修改',{delivery:round,task:round.prompt.text,silent})
+    }
   }
   // A generated plan has its own versioned confirmation. Do not queue a
   // second clarification prompt for that same source message.
@@ -88,16 +104,39 @@ function dispatchRequests(data){
       add(['member',m.key,m.version],'请明确执行成员',{label:m.instruction.message,member:m})
       continue
     }
-    if(drafts.has(m.key)||!(m.intent?.requiresConfirmation||m.intent?.state==='confirm'||m.scheduler?.state==='blocked')||archived(m.key))continue
+    if(drafts.has(m.key)||asked.has(m.replyKey144)||!(m.intent?.requiresConfirmation||m.intent?.state==='confirm'||m.scheduler?.state==='blocked')||archived(m.key))continue
     const action=contract93(data,m)
-    if(action?.clarify)add(['clarify',m.key,m.intent?.updatedAt],'请补充任务范围',{clarify:m,task:action.reason})
+    if(action?.clarify)add(['clarify',m.key,m.replyKey144||m.intent?.updatedAt],'请补充任务范围',{clarify:m,task:action.reason,replyScope:scope(m.key)})
   }
   return items
 }
 
+// Only compatible, versioned questions share a send. Approvals, delivery
+// decisions and unversioned legacy items keep their own confirmation.
+const replyKeyOf144=item=>(item.ask||item.clarify)?.replyKey144
+function groupReplies144(requests,answered){
+  const groups=new Map(),ordered=[]
+  for(const item of requests){
+    const key=replyKeyOf144(item)
+    if(!key||!item.replyScope){ordered.push(item);continue}
+    if(answered?.has(key))continue
+    let group=groups.get(item.replyScope)
+    if(!group||group.length===256){
+      group=[]
+      groups.set(item.replyScope,group)
+      ordered.push(group)
+    }
+    group.push(item)
+  }
+  return ordered.map(batch=>!Array.isArray(batch)?batch:batch.length===1?batch[0]:
+    {...batch[0],id:JSON.stringify(['answers',...batch.map(replyKeyOf144)]),questions:batch})
+}
+function dispatchRequests(data){
+  return groupReplies144(rawRequests144(data),confirmedAnswers144.get(data))
+}
 function selectedAction143(data,action,items){
   if(!action)return
-  if(action.id)return items.find(it=>it.id===action.id)
+  if(action.id)return items.find(it=>it.id===action.id||it.questions?.some(q=>q.id===action.id))
   if(action.create){
     if(!hasQuestion144(data))return
     if(!action.anchor)return {id:'create',title:'制定计划',create:true}
@@ -123,10 +162,31 @@ function selectedAction143(data,action,items){
       task:p.execution?.task||p.title,command:action.command}
   }
 }
+// A native success can precede the new room projection. Only bridge that
+// exact snapshot and reply key. The next feed decides what is still pending.
+const confirmedAnswers144=new WeakMap()
+function answered143(sid,data,item){
+  const live=streams.get(sid)?.view.data,scope=scope43(sid,data)
+  if(!scope||scope!==scope43(sid,live))return
+  for(const question of item.questions||[item]){
+    const key=replyKeyOf144(question)
+    if(!key)continue
+    if(!confirmedAnswers144.has(live))confirmedAnswers144.set(live,new Set())
+    confirmedAnswers144.get(live).add(key)
+  }
+}
 function DispatchApprovals({sid,data,useAccess}){
   const [settings,configure]=useState(false)
   const context=useDisplay43(sid,data)
-  const items=React.useMemo(()=>dispatchRequests(data),[data])
+  const requests=React.useMemo(()=>rawRequests144(data),[data])
+  const answered=confirmedAnswers144.get(data)
+  const {open,items,active}=React.useMemo(()=>{
+    const open=groupReplies144(requests,answered)
+    // Ordinary Q&A remains reachable through its explicit delivery link, but
+    // contributes neither a pending count nor an entry to the action switcher.
+    const items=open.filter(it=>!it.silent)
+    return {open,items,active:new Set(items.map(it=>it.id))}
+  },[requests,answered?.size])
   onLayout(()=>{
     if(!context)return
     planHosts144.set(sid,context)
@@ -135,10 +195,9 @@ function DispatchApprovals({sid,data,useAccess}){
   if(!context)return null
   const pick=action=>requestAction143(sid,data,action)
   const seen=context.deferredApprovals??=new Set()
-  const active=new Set(items.map(it=>it.id))
   for(const key of seen)if(!active.has(key))seen.delete(key)
-  const item=selectedAction143(data,context.action143,items)||items.find(it=>!it.silent&&it.id===context.auto143&&!seen.has(it.id))||
-    items.find(it=>!it.silent&&!seen.has(it.id))
+  const item=selectedAction143(data,context.action143,open)||items.find(it=>it.id===context.auto143&&!seen.has(it.id))||
+    items.find(it=>!seen.has(it.id))
   context.auto143=item?.id
   const later=()=>{
     if(item&&active.has(item.id))seen.add(item.id)
@@ -279,7 +338,8 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
   return h(React.Fragment,null,
     createPortal(h('article',{className:'at9 at143-chat-review at26-fields notranslate',lang:'zh-CN',translate:'no','aria-label':item.title},
       box('at9-row',h('strong',{className:'at9-fill'},item.title),item.label&&span('at9-subtle',item.label)),
-      !item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&box('at9-plain',item.task),
+      item.questions?h('ol',null,...item.questions.map(q=>h('li',{key:q.id},q.ask?.reason||q.clarify?.intent?.question||q.task))):
+        !item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&box('at9-plain',item.ask?.reason||item.task),
       h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done}),
       item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),seat),
     h('section',{ref:card,className:'at143-approval','aria-label':title,
@@ -302,9 +362,11 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
         onChange:e=>e.target.value&&pick({id:e.target.value})},
         !index&&h('option',{value:''},'选择待处理事项'),
         ...items.map((entry,i)=>h('option',{key:entry.id,value:entry.id},
-          [i+1,entry.plan?entry.title+' · '+entry.plan.goal.slice(0,30):entry.title,entry.project?.name].filter(Boolean).join(' · ')))),
+          [i+1,entry.plan?entry.title+' · '+entry.plan.goal.slice(0,30):entry.title,
+            entry.ask?.reason?.slice(0,30)||entry.clarify?.text?.slice(0,30)||entry.project?.name].filter(Boolean).join(' · ')))),
       h('div',{ref:node=>{if(node&&slot.parentNode!==node)node.appendChild(slot)}})),
-    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify)&&h(RecoveryFooter143,{sid,data,item,later,answerRef})))
+    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify||item.ask)&&
+      h(RecoveryFooter143,{sid,data,item,later,answerRef,offer,useAccess})))
 }
 
 // A denied tool call has no approval slot to consume. Save a preference

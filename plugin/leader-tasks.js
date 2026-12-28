@@ -40,13 +40,14 @@ function runState(p,byKey,checks,conflicts){
   if(p.status==='approval')return waiting(r?.label||'等待审批')
   if(p.status==='queued')return pending('已排队，等待执行')
   if(active(p))return status('running',r?.label||'等待成员交付')
-  if(decision?.action==='ask')return waiting(decision.reason,'请回复负责人提出的问题，已交付的部分会保留。')
+  if(decision?.action==='ask'&&!decision.answered)return waiting(decision.reason,'请回复负责人提出的问题，已交付的部分会保留。')
   if(p.status!=='done'||!r?.accepted||r.state!=='done')return blocked(r?.detail||r?.label||r?.advice,
     r?.toolCount?'先核对原分支已执行的操作和文件，避免重复执行。':r?.advice&&r.advice!==r.detail?r.advice:undefined)
   const reply=byKey.get('m:'+r.replySeq)
   if(!reply||reply.deleted||reply.edited||reply.run!==p.run||x?.task===null)return blocked('原分工或交付已变化，需重新核对')
   if(p.dispatchState==='failed')return blocked(p.dispatchIssue?.reason||'负责人未完成汇总','请核对原交付和已返回的内容，无需重派。')
   if(p.dispatchState==='cancelled')return stopped()
+  if(decision?.answered)return review('已答复，等待负责人核对')
   if(decision)return done()
   const {reason,conflict}=findings(checks,conflicts,p.run)
   if(reason)return blocked(reason,conflict?resolveConflict:'按原编号补齐未通过或缺失的依据，保留已通过项。')
@@ -121,7 +122,7 @@ export function receiptTasks(payload){
       '列出缺口和可选处理方式，说明需要用户决定的事项。'
     return {id:r.run,title:leaderPlan&&leaderPlan.stage!=='review'&&results.length===1?leaderPlan.title:short(r.task),owner:r.member,run:r.run,
       ...payload.missingPoints?review('仅核对已有交付，补齐汇总'):
-        r.decision?r.decision.action==='ask'?waiting(r.decision.reason):done():
+        r.decision?r.decision.action==='ask'?(r.decision.answered?review():waiting(r.decision.reason)):done():
         retry?blocked('临时失败，符合安全重试条件',next):
         reason?blocked(reason,next):r.actions.includes('accept')?review('核对交付和剩余要求'):
         blocked(r.receipt?.advice||'这项分工暂不能继续',next)}
@@ -191,7 +192,7 @@ export function attachLeaderTasks(data,checks=new Map()){
       title:p.execution?.leaderPlan?.title||short(p.execution?.task)||'核对分工',...runState(p,byKey,reports.get(p.run),conflicts)}))
     if(!items.length&&intent&&!['question','note','hold','cancel'].includes(intent.kind)){
       const next=intent.next?.length?intent.next:[intent.goal]
-      const state=intent.state==='cancelled'?stopped():intent.requiresConfirmation?waiting(intent.reason):
+      const state=intent.state==='answered'?review('已答复，等待负责人核对'):intent.state==='cancelled'?stopped():intent.requiresConfirmation?waiting(intent.reason):
         intent.state==='expired'||scheduler?.state==='blocked'?blocked(intent.reason||scheduler?.reason):pending(scheduler?.reason)
       next.forEach((title,n)=>items.push({id:key+':'+n,title:short(title),source:key,...n&&state.state!=='cancelled'?pending('等待前置步骤'):state}))
     }

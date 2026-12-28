@@ -9,7 +9,7 @@ import {resumeReason} from './group-resume.js'
 import {mainModel} from './group-model.js'
 import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining,operationOutcome} from './group-remaining.js'
 import {recheckWrites} from './group-recheck.js'
-import {reserveWriter} from './group-writers.js'
+import {reserveWriter,writerWaiting} from './group-writers.js'
 
 const stale='成员任务或群聊已变更，请刷新后核对'
 const busy='原成员仍在执行或有待处理消息，请等待退出后核对'
@@ -71,6 +71,9 @@ const operations={remaining:'仅继续剩余工作',verify:'保留修改并只�
 
 // Surface a diagnosis, never the host's raw error, a tool argument or a model trace.
 const failures=[
+  [/^写入回执待核对/,'writer_check','写入回执待核对','请在原团队会话重新读取文件并核对实际修改，不要重复执行。'],
+  [/^等待文件超时/,'writer_timeout','等待文件超时','本次未写入。请先核对持有者的执行状态和文件。'],
+  [/^文件写入相互等待/,'writer_cycle','文件写入相互等待','本次未写入。请先完成已有分工，再安排其余修改。'],
   [/^已读文件发生变化或无法核实版本/,'read_changed','文件版本待核对','已暂停续跑。请将原会话的读取记录与当前文件核对，必要时重新委派。'],
   [/^DSH 已取消本轮执行|未完成回复（aborted）/,'aborted','DSH 已取消本轮执行','请核对原会话的停止记录和已执行的操作。'],
   [/^DSH 会话恢复时发现上一轮未完成|未完成回复（interrupted）/,'interrupted','DSH 上一轮执行中断','请核对原会话和文件，确认是否需要继续。'],
@@ -322,6 +325,11 @@ export class GroupControl{
         if(state.recovery)Object.assign(state.recovery,{allowed:false,reason:outcome.label})
       }
     }
+    const waiting=status==='running'&&!held&&!ctrl?.stopped&&writerWaiting(db,run)
+    if(waiting){
+      set(accepted?'accepted':'queued','等待文件',waiting)
+      state.code='writer_wait'
+    }
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
     return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),checkpoint:resumed?.checkpoint,paused:held,toolCount,supplements,...prev,nextRun:next?.run,
       started:stages[0]?.started,ended:last?.ended,request:last?.request,replySeq:reply?.seq,
@@ -494,7 +502,8 @@ export class GroupControl{
         run=task.run
         const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',p.run)
         room.sessions.record(task,p.session,row.kind,member.id,request,digest([p.op,text,member.id]),
-          {text,replace:p.op==='verify'?undefined:p.run,readOnly:p.op==='verify',plan:stage?.root,stage:stage?.stage})
+          {text,replace:p.op==='verify'?undefined:p.run,readOnly:p.op==='verify',plan:stage?.root,stage:stage?.stage,
+            reviewed:p.op==='reassign'&&p.confirmed===true})
         if(row.kind==='group')db.sql('INSERT INTO group_jobs VALUES(?,?,?,?,?,?)',run,p.session,row.anchor,row.parent,row.sender,
           JSON.stringify([...JSON.parse(row.chain).slice(0,-1),member.id]))
         else db.sql('INSERT INTO group_references VALUES(?,?,?,?)',run,p.session,'m:'+input.seq,p.op)

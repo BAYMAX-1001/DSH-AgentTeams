@@ -22,7 +22,7 @@ function problem(t,p){
     return ['approval',slot?.startsWith('final')?'等待你确认交付':'等待你的审批',
       slot&&p.thread?[...p.waiting.controlHeld?[]:['approve'],'reject']:[]]
   }
-  if(review?.action==='ask'&&!review.nextRun)return ['input','等待你补充信息',[]]
+  if(review?.action==='ask'&&!review.answered&&!review.nextRun)return ['input','等待你补充信息',[]]
   if(t.status==='blocked'&&p?.workStatus?.run===t.run&&p.workStatus.leaderAction==='retry'&&
       ['pending','sent'].includes(p.dispatchState))return
   const actions=receipt?.actions||[]
@@ -47,7 +47,9 @@ export function taskSnapshot(plan,{projects,choices=[],hold,delegate=true,canPos
   const tasks=(plan.tasks||[]).filter(t=>!t.supersededBy&&!(t.status==='cancelled'&&!t.run))
   const archived=!!plan.archived||f?.notice==='已归档'&&!draft.length
   const stopped=plan.state==='discarded'||plan.held==='本次工作已停止'||hold?.mode==='halt'
-  const paused=!!plan.held||hold?.mode==='hold'||f&&!f.following&&f.notice!=='已归档'
+  // Pausing message collection keeps the phase gate and current work live.
+  const paused=!!plan.held||hold?.mode==='hold'
+  const resumeFocus=f&&!f.following&&f.notice!=='已归档'
   const changes=plan.progress?.blocked?new Set(plan.progress.issues?.map(i=>i.run)) : new Set()
   const phases=[...new Set([...tasks,...draft].map(phaseOf))]
   const active=[]
@@ -94,12 +96,16 @@ export function taskSnapshot(plan,{projects,choices=[],hold,delegate=true,canPos
       ...quality&&{qualityVersion:quality.version},...p?.receipt&&{receiptVersion:p.receipt.version},
       ...p?.waiting&&{slot:p.waiting.slot,controlRevision:p.waiting.controlRevision}})
   }
-  if(!todos.length&&f?.following&&!paused&&!pausedRun&&f.ready){
-    if(!f.accepted)add('review','等待你验收当前步骤',['acceptStep'],{
+  if(!todos.length&&f?.ready&&!paused&&!pausedRun){
+    // While collection is off, surface the actual gate but offer only the
+    // operation the server accepts. Resuming issues a new review revision.
+    const gate=(kind,reason,action,extra)=>resumeFocus?
+      add(kind,reason+'，请先继续归入',['followStep']):add(kind,reason,[action],extra)
+    if(!f.accepted)gate('review','等待你验收当前步骤','acceptStep',{
       ...f.next?.length?{afterAccept:'advance',targets:f.next.map(n=>n.id)}:
         plan.state==='done'&&!f.returning?{afterAccept:'finish'}:{}})
-    else if(plan.state==='done'&&!f.returning&&!f.next?.length)add('archive','等待你归档计划',['finishStep'])
-    else if(f.next?.length)add('advance','等待你推进下一步',['advanceStep'])
+    else if(plan.state==='done'&&!f.returning&&!f.next?.length)gate('archive','等待你归档计划','finishStep')
+    else if(f.next?.length)gate('advance','等待你推进下一步','advanceStep')
   }
   todos.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind))
   const first=todos[0]
@@ -108,12 +114,12 @@ export function taskSnapshot(plan,{projects,choices=[],hold,delegate=true,canPos
   const complete=plan.state==='done'&&done===tasks.length&&!plan.progress?.blocked&&!draft.length
   const state=stopped?(active.length?'running':'stopped'):archived?'done':
     first?(first.kind==='draft'&&!active.length?'draft':'pending'):paused||pausedRun&&!active.length?'paused':
-    complete&&!f?.following?'done':'running'
+    complete&&!f?'done':'running'
   const reason=first?.reason||(stopped&&active.length?'正在停止':state==='paused'?plan.holdMessage||'已暂停':
     state==='running'?(plan.progress?.blocked?plan.progress.message:active.length?'执行中':waiting)||'等待核对交付':labels[state])
   const actions=canPost&&!archived&&!stopped?[...new Set([
     ...todos.filter(t=>!t.run&&!t.node&&!t.choice).flatMap(t=>t.actions),
-    ...state==='paused'&&!plan.held&&f&&!f.following?['followStep']:[],
+    ...resumeFocus&&!paused&&!draft.length?['followStep']:[],
     ...f?.following&&!paused?['pauseStep']:[],
     ...f?.following&&f.canBack&&!paused&&!todos.some(t=>t.kind==='decision')?['backStep']:[]
   ])]:[]

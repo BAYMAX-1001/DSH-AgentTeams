@@ -1,3 +1,4 @@
+import {answeredSQL} from './prompt-replies.js'
 import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
@@ -52,13 +53,13 @@ export function pendingActivity(data){
     for(const row of card.rows){
       if(!row.attention)continue
       const p=row.p
-      kinds.add(p.status==='approval'?'approval':p.execution?.leaderReview?.action==='ask'?'input':
+      kinds.add(p.status==='approval'?'approval':p.execution?.leaderReview?.action==='ask'&&!p.execution.leaderReview.answered?'input':
         row.alert?'alert':p.dispatchState==='failed'||['failed','interrupted','rejected'].includes(p.status)?'failed':'attention')
     }
     for(const {plan,reason,todo} of card.plans){
       if(!reason)continue
       const f=plan.focus
-      kinds.add(todo?badgeKind(todo.kind):plan.draft?.length?'approval':decisions.has(plan.id)?'decision':f?.following&&f.ready?
+      kinds.add(todo?badgeKind(todo.kind):plan.draft?.length?'approval':decisions.has(plan.id)?'decision':f?.ready&&f.notice!=='已归档'?
         !f.accepted?'review':plan.state==='done'&&!f.returning&&!f.next?.length?'archive':'advance':'attention')
     }
     if(card.follow.length)kinds.add('attention')
@@ -73,6 +74,7 @@ export function pendingActivity(data){
 // All fields come from the plugin's indices. Changes to another room or to
 // elapsed-time counters must not force the loading of historical messages.
 const revisionSQL=`SELECT
+  (SELECT max(rowid) FROM group_prompt_replies WHERE session=?1 AND binding=?3) replies,
   (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun,
      (SELECT max(version) FROM group_verdicts WHERE run=s.run)))
      FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
@@ -152,7 +154,8 @@ const runs=`WITH work AS MATERIALIZED (
   SELECT anchor FROM work WHERE live OR dispatch IN ('pending','sent')
 )
 SELECT a.*,p.name,c.stopped,
-  EXISTS(SELECT 1 FROM group_leader_reviews rev WHERE rev.run=a.run AND rev.action='ask' AND rev.nextRun IS NULL) needsInput,
+  EXISTS(SELECT 1 FROM group_leader_reviews rev WHERE rev.run=a.run AND rev.action='ask' AND rev.nextRun IS NULL
+    AND NOT ${answeredSQL('?1','?3','rev.run','rev.fingerprint')}) needsInput,
   json_extract(l.data,'$.warning') warning,json_extract(l.data,'$.expired') expired,
   CASE WHEN a.status='running' AND receipt.accepted IS NULL THEN 1
     WHEN a.status='done' AND receipt.sent IS NOT NULL AND receipt.accepted IS NULL THEN 1 ELSE 0 END unconfirmed,

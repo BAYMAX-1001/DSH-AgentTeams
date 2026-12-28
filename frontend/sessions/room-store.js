@@ -116,7 +116,17 @@ const enabled59=id=>{
 const refresh=async(sid,force=false)=>{
   const st=streams.get(sid)
   if(!st||disposed||!st.listeners.size)return
-  if(st.loading){if(force)st.again=true;return}
+  if(st.loading){
+    if(!force)return
+    // A pre-click poll must not satisfy a post-commit refresh. All clicks
+    // during this read share the same fresh pass, including its completion.
+    if(!st.nextRead){
+      let resolve
+      const done=new Promise(r=>{resolve=r})
+      st.nextRead={done,resolve}
+    }
+    return st.nextRead.done
+  }
   clearTimeout(st.timer)
   if(document.hidden&&!force)return
   st.loading=true
@@ -150,11 +160,22 @@ const refresh=async(sid,force=false)=>{
   }
   finally{
     clearTimeout(deadline)
+    const next=st.nextRead
+    st.nextRead=null
     st.loading=false;st.controller=null
+    if(next){
+      if(!disposed&&streams.get(sid)===st&&st.listeners.size){
+        st.view=previous
+        next.resolve(refresh(sid,true))
+      }else next.resolve()
+      return
+    }
     if(!disposed&&streams.get(sid)===st&&st.listeners.size){
       st.last=Date.now()
       if(st.view!==previous)for(const notify of st.listeners)notify(st.view)
       const current=st.view.data
+      if(force&&current?.workflows?.some(w=>w.state==='active'||w.draft?.length))
+        st.warm=Math.max(st.warm||0,Date.now()+7000)
       const active=current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
         currentRun(current?.currentTask?.status)||current?.currentTask?.validation?.state==='running'||current?.tasks?.some(t=>t.validation?.state==='running')
       const delay=st.again?0:st.view.error?Math.min(30000,3750*2**st.failures):active?1200:st.warm>Date.now()?1600:20000
@@ -184,12 +205,18 @@ const invalidate=()=>{
   for(const sid of streams.keys())refresh(sid,true)
 }
 ctx.effect(()=>{
+  const onActivity144=id=>{
+    const st=streams.get(id)
+    if(!disposed&&st?.listeners.size&&st.view.data?.kind==='team')refresh(id,true)
+  }
+  if(typeof mountedActivity144!=='undefined')mountedActivity144.add(onActivity144)
   const visible=()=>{if(!document.hidden)for(const sid of streams.keys())refresh(sid)}
   changes.addEventListener('profiles',invalidate)
   changes.addEventListener('entered',invalidate)
   document.addEventListener('visibilitychange',visible)
   return ()=>{
     disposed=true
+    if(typeof mountedActivity144!=='undefined')mountedActivity144.delete(onActivity144)
     changes.removeEventListener('profiles',invalidate)
     changes.removeEventListener('entered',invalidate)
     document.removeEventListener('visibilitychange',visible)

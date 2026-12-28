@@ -217,6 +217,9 @@ test('plan replay counts historical costs, but only the live revision determines
   data.workflows=[plan]
   const measure=()=>deriveReview(data,[ask('x')]).rows[0]
   assert.equal(measure().state,'paused')
+  plan.focus.following=false
+  assert.equal(measure().state,'paused')
+  assert.equal(measure().elapsedMs,null)
   plan.focus.notice='已归档'
   assert.equal(measure().state,'done')
   assert.equal(measure().verdict,'passed')

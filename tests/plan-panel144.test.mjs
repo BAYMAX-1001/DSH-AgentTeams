@@ -161,8 +161,14 @@ test('144 resume a paused step directly, but never offer a closed step for resum
   const w=plan()
   w.focus.following=false
   const ui=mount(w)
+  assert.match(label(ui.nodes()[0]),/先继续归入，再核对并验收本步/u)
+  assert.equal(ui.attr('data-step-review'),undefined)
   await ui.click('继续归入')
   assert.deepEqual(ui.calls,[{session:'s',bindingId:'b',team:'t',id:'plan',version:3,op:'followStep',phase:'A',revision:4,confirmed:true}])
+  w.focus.accepted=true
+  ui.render()
+  assert.match(label(ui.nodes()[0]),/已保留验收结果/u)
+  assert.ok(!ui.byText('button','推进下一步'))
   w.focus.notice='已归档'
   ui.render()
   assert.ok(!ui.byText('button','继续归入'))
