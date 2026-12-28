@@ -93,15 +93,30 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
   const all=d?.stages||[],assignments=all.filter(n=>n.phase==='执行任务'||n.native)
   const stages=assignments.length?assignments:all
   const done=stages.filter(n=>n.state==='done').length
-  const waiting=d?.waiting
-  const post=async yes=>{
-    if(!waiting||busy||!data.canPost)return
+  const mismatch=approvalOnly&&p.waiting?.slot&&d?.waiting&&p.waiting.slot!==d.waiting.slot
+  const waiting=mismatch?null:d?.waiting
+  const sending=useRef(false)
+  const [note,showNote]=useState(false)
+  const grantVersion=approvalOnly&&waiting?.sessionGrantVersion
+  const post=async(yes,remember=false)=>{
+    if(remember&&(!yes||!grantVersion||waiting.slot.startsWith('final')))return
+    if(!waiting||busy||sending.current||!data.canPost||yes&&waiting.controlHeld)return
+    if(approvalOnly){
+      const live=activeFlow75(sid,data)
+      const now=live?.projects.find(job=>job.run===p.run&&job.thread===p.thread)
+      if(!now||now.status!=='approval'||now.waiting?.slot!==waiting.slot){
+        setIssue('审批已变化，请核对最新任务。');refresh(sid,true);return
+      }
+    }
+    sending.current=true
     setBusy(true);setIssue('')
     try{
-      await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,controlRevision:waiting.controlRevision,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo})
+      await api('approve',{...(isWorkspace(data)?{session:sid}:{}),id:d.id,run:p.run,slot:waiting.slot,
+        controlRevision:waiting.controlRevision,revision:d.collab?.revision,round:d.collab?.round,yes,note:memo,
+        ...remember&&{bindingId:data.bindingId,team:data.team,sessionGrant:true,sessionGrantVersion:grantVersion}})
       setMemo('');setValue(null);refresh(sid,true)
     }catch(e){setIssue(e.message)}
-    finally{setBusy(false)}
+    finally{sending.current=false;setBusy(false)}
   }
   const manage=async action=>{
     if(busy||!data.group||!data.canPost)return
@@ -113,6 +128,7 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
   }
   const reply=!approvalOnly&&data.messages.findLast(m=>m.run===p.run&&m.thread===p.thread&&m.kind==='reply')
   return box('at9-taskBody',
+    mismatch&&box('at9-error','审批阶段已更新。',btn('刷新审批',()=>refresh(sid,true),'at9-link')),
     issue&&box('at9-error',issue,btn('重新读取',()=>reload(v=>v+1),'at9-link')),
     !d&&!issue&&box('at9-subtle','正在读取任务…'),
     d&&!approvalOnly&&box('at9-progress',
@@ -124,7 +140,18 @@ function TaskView({sid,data,project:p,approvalOnly=false}){
         n.todo&&box('at9-small',n.todo),
         metrics(n)&&box('at9-subtle',metrics(n)),failureOf(n)&&box('at9-error',failureOf(n)))),
       !stages.length&&box('at9-subtle',statusName(d.status))),
-    waiting&&box('at9-approval',
+    waiting&&approvalOnly&&box('at9-approval at143-consent',
+      box('at143-summary',h('strong',null,waiting.title),choiceText143(waiting.details)),
+      waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),
+      data.canPost&&box('at143-choices',
+        note&&h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),
+        btn(grantVersion?'仅允许本次':'批准本次',()=>post(true),'at9-primary at143-option',busy||waiting.controlHeld),
+        grantVersion&&!waiting.slot.startsWith('final')&&h('button',{type:'button',className:'at143-option at143-session',
+          title:'允许本次及本会话后续同类委派，交付和单独要求的审批保持不变',
+          disabled:busy||waiting.controlHeld,onClick:()=>post(true,true)},'本会话默认允许'),
+        btn('拒绝本次',()=>post(false),'at9-action at143-option',busy),
+        !note&&btn('添加备注',()=>showNote(true),'at9-link at143-note',busy))),
+    waiting&&!approvalOnly&&box('at9-approval',
       h('strong',null,waiting.title),waiting.controlHeld&&box('at9-subtle','分工已暂停或停止，请先核对任务进度'),box('at9-plain',waiting.details),
       data.canPost&&box('',h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}),
         box('at9-row',btn('批准',()=>post(true),'at9-primary',busy||waiting.controlHeld),btn('拒绝',()=>post(false),'at9-action',busy)))),

@@ -182,12 +182,10 @@ function stepReminder(sid,data){
   const choice=stepDecision(w)
   const label=w.held||(choice?'变更待确认':f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
   const title='正在跟进 · '+f.phase+' · '+f.stage
-  const view=()=>openPanel(sid,{focusFlow:{view:'step',workflow:w.id,phase:f.phase,
-    team:data.team,bindingId:data.bindingId,nonce:newMessageId()}})
   return h('div',{className:'at9 at-step-focus notranslate',role:'status','data-step-focus':f.phase},
     box('at9-fill',box('at9-row',h('strong',{className:'at9-ell',title},title),span('at9-role',label)),
       f.notice&&box('at9-error',f.notice),
       choice&&!w.held?box('at9-small','请先选择是否采用新要求。'):
         (f.accepted||!f.notice)&&box('at9-small',f.accepted?advanceHint(w,true):followHint)),
-    btn(f.ready&&!f.accepted?'查看验收':'查看步骤',view,'at9-link'))
+    btn(f.ready&&!f.accepted?'查看验收':'处理步骤',()=>requestAction143(sid,data,{workflow:w.id}),'at9-link'))
 }

@@ -78,37 +78,55 @@ function WorkControls({sid,data,anchor,inline=false}){
         btn('确认'+actions[form.op],submit,'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run))),
     error&&box('at9-error',error))
 }
-function QualityReview({sid,data,p}){
+function QualityReview({sid,data,p,plan,disabled=false,compact=false}){
   const q=p.quality
   const [draft,set]=useState(null),[busy,lock]=useState(false),[error,report]=useState('')
-  const missing=q.criteria.filter(r=>r.passed===null)
+  const saving=useRef(false)
+  const w=plan||data.workflows?.find(a=>a.tasks.some(t=>t.run===p.run&&!t.supersededBy))
+  const manual=q.status==='failed'
+  const missing=q.criteria.filter(r=>r.passed!==true)
+  const changed=draft&&(draft.version!==q.version||draft.planVersion!==w?.version||draft.run!==p.run)
+  const blocked=disabled||!!w?.held||!!w?.draft?.length||w&&w.state!=='active'
+  const begin=review=>{
+    report('')
+    set({run:p.run,version:q.version,planVersion:w?.version,review,
+      evidence:q.criteria.map(r=>r.passed?r.evidence:'')})
+  }
   const submit=async()=>{
-    if(busy||!draft)return
-    lock(true)
+    if(saving.current||busy||!draft||changed||blocked)return
+    saving.current=true;lock(true)
     try{
       await api('groupQuality',{session:sid,bindingId:data.bindingId,team:data.team,run:p.run,
-        version:draft.version,evidence:draft.evidence,confirmed:true})
+        version:draft.version,evidence:draft.evidence,confirmed:true,
+        ...(manual||draft.review)&&{decision:draft.review?'recheck':'acceptFailed',workflow:w.id,planVersion:draft.planVersion}})
       set(null);report('')
     }catch(e){report(e.message||'提交失败，请核对后重试。')}
-    finally{lock(false);refresh(sid,true)}
+    finally{try{await refresh(sid,true)}finally{saving.current=false;lock(false)}}
   }
   return box('at26-fields at26-controls',
-    h('strong',null,'验收 · '+q.label),
-    box('at9-small',q.author+' · 通过 '+q.criteria.filter(r=>r.passed).length+' / '+q.criteria.length),
-    ...q.criteria.map((r,i)=>h('div',{key:i},
+    !compact&&h('strong',null,'验收 · '+q.label),
+    !compact&&box('at9-small',q.author+' · 通过 '+q.criteria.filter(r=>r.passed).length+' / '+q.criteria.length),
+    compact&&!draft&&missing.length>0&&choiceText143([q.label,missing[0].item,missing[0].evidence,missing.length>1&&'另有 '+(missing.length-1)+' 项'].filter(Boolean).join(' · ')),
+    ...(compact&&!draft?[]:q.criteria).map((r,i)=>h('div',{key:i},
       box('at9-small',(r.passed===null?'待核验':r.passed?'通过':'未通过')+' · '+r.item),
       r.evidence&&box('at9-subtle',r.evidence),
-      draft&&r.passed===null&&h('textarea',{rows:2,maxLength:600,'aria-label':'核验依据 '+(i+1),placeholder:'实际核对了什么，结果如何？',
+      draft&&r.passed!==true&&h('textarea',{rows:2,maxLength:600,'aria-label':'核验依据 '+(i+1),placeholder:manual&&!draft.review?'验收说明（可选）':'实际核对了什么，结果如何？',
         value:draft.evidence[i]||'',disabled:busy,onChange:e=>{
           const evidence=draft.evidence.slice();evidence[i]=e.target.value;set({...draft,evidence})
         }}))),
     q.status==='stale'&&box('at9-error',q.issues[0]),
     error&&box('at9-error',error),
-    data.canPost&&q.status==='pending'&&missing.length>0&&(!draft?
-      btn('补充验收依据',()=>set({version:q.version,evidence:q.criteria.map(r=>r.evidence)}),'at9-link'):
-      box('at26-fields',box('at9-subtle','确认后将记录为用户核验通过，并放行满足条件的后续任务。'),
-        box('at9-links',btn('取消',()=>set(null),'at9-link',busy),
-        btn('确认逐项通过',submit,'at9-primary',busy||draft.version!==q.version||draft.evidence.some(v=>!v.trim()))))))
+    data.canPost&&(q.status==='pending'||manual&&w)&&missing.length>0&&(!draft?
+      box(compact?'at143-choices':'at9-links',
+        w&&btn('补充并重验',()=>begin(true),'at9-action at143-review'+(compact?' at143-option':''),busy||blocked),
+        btn(manual?'人工验收并继续':'补充验收依据',()=>begin(false),'at9-link at143-accept'+(compact?' at143-option':''),busy||blocked)):
+      box('at26-fields',box('at9-subtle',draft.review?'负责人模型只核对以上补充依据，不调用工具或重跑步骤。全部通过后按计划继续。':
+        manual?'你将接受当前交付并放行后续依赖。原失败记录会保留，其他审批仍然有效。':
+        '确认后将记录为用户核验通过，并放行满足条件的后续任务。'),
+        changed&&box('at9-error','计划或验收版本已变化，请取消后重新核对。'),
+        box('at9-links',btn('取消',()=>{set(null);report('')},'at9-link',busy),
+        btn(draft.review?(busy?'正在复验…':'提交复验'):manual?'确认验收并继续':'确认逐项通过',submit,'at9-primary at143-submit',busy||blocked||changed||
+          (draft.review||!manual)&&draft.evidence.some((v,i)=>!q.criteria[i]?.passed&&!v?.trim()))))))
 }
 function GroupControls({sid,data,p,command}){
   const r=p.receipt

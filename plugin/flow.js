@@ -7,6 +7,7 @@ import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
+import {fingerprint} from './workspace-knowledge.js'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import {upload} from './files.js'
@@ -64,6 +65,25 @@ export function checkedImages(value){
   return images
 }
 class Pause extends Error {}
+// Only an original, leader-issued job or an ordinary step of that leader's
+// plan can use the session default. Direct mentions, self-tests, replays,
+// nested assignments and approvals carried over from earlier work stay separate.
+function dispatchOrigin(db,sid,{run,id},snap){
+  const row=db.get(`SELECT s.member,coalesce(d.binding,w.binding) binding
+    FROM team_session_runs s JOIN jobs j ON j.run=s.run AND j.thread=s.thread AND j.origin IS NULL
+    LEFT JOIN group_jobs g ON g.run=s.run AND g.session=s.session AND g.parent IS NULL AND g.sender=?
+    LEFT JOIN group_dispatches d ON d.run=g.run AND d.session=s.session AND d.anchor=g.anchor
+    LEFT JOIN group_workflow_runs r ON r.run=s.run AND r.current=1
+    LEFT JOIN group_workflows w ON w.id=r.workflow AND w.session=s.session AND w.team=s.team
+    WHERE s.run=? AND s.thread=? AND s.session=? AND s.team=? AND json_extract(j.payload,'$.confirmPlan') IS NULL AND (
+      s.kind='group' AND s.request LIKE '["group",%' AND d.anchor LIKE 'u:%' OR
+      s.kind='mention' AND s.request LIKE '["workflow",%' AND (w.anchor LIKE 'u:%' OR w.anchor='w:'||w.id)
+      AND json_array_length(CASE WHEN json_valid(s.request) THEN s.request END)=3
+      AND NOT EXISTS(SELECT 1 FROM group_workflow_basis b WHERE b.workflow=w.id))`,
+    snap.leader,run,id,sid,snap.id)
+  const target=row&&snap.agents.find(a=>a.id===row.member)
+  if(target?.enabled&&!target.approval&&target.id!==snap.leader)return row
+}
 export class Flow {
   constructor(db, runtime) {
     this.db = db
@@ -119,6 +139,7 @@ export class Flow {
     const mode = native?p.mode:lobby?'lobby':internal.delegate&&!internal.batchPlan?'delegate':p.mode==='room'&&snap.kind==='team'?'room':'work'
     const input = {text,target:target?.id,image,visual:visual?.id,mode,approval:!!(snap.approval||current.find(x=>x.id===snap.id)?.approval||p.approval)}
     if(config)input.native=config
+    if(internal.confirmPlan)input.confirmPlan=true
     if(!origin&&mode==='work'&&!target&&snap.kind==='team'&&snap.agents.length>1)input.collaboration=true
     if(internal.parentSession||internal.delegate?.parentSession)input.parentSession=internal.parentSession||internal.delegate.parentSession
     if(internal.workspaceBinding)input.workspaceBinding=field(internal.workspaceBinding,128)
@@ -129,6 +150,17 @@ export class Flow {
       task=>{
         if(internal.defer)this.db.sql("UPDATE threads SET status='queued',pid=NULL WHERE id=?",task.id)
         internal.onBegin?.(task)
+        // Record a plan decision only while reserving a new eligible job.
+        // Changing a default never releases an already waiting checkpoint.
+        if(internal.groupTarget&&input.parentSession&&snap.approval&&!p.approval){
+          const leader=snap.agents.find(a=>a.id===snap.leader)
+          const origin=dispatchOrigin(this.db,input.parentSession,task,snap)
+          if(origin&&leader?.enabled&&leader.policy!=='none'&&
+            this.db.sessionGrant(input.parentSession,origin.binding,snap,leader)?.enabled){
+            this.db.sql("INSERT INTO decisions VALUES(?,'plan','approve','')",task.run)
+            audit(this.db,task.id,'用户','本会话默认允许委派',target.name)
+          }
+        }
         if(lobby)this.db.sql('UPDATE threads SET snapshot=?,title=? WHERE id=?',JSON.stringify(snap),snap.name,task.id)
         if(internal.delegate){
           const {room,parentRun,request}=internal.delegate
@@ -255,7 +287,25 @@ export class Flow {
     return {controlRevision:control.work.revision(session,run),
       controlHeld:control.isPaused(session,run)||control.isStopped(session,run)}
   }
-  approve(id,run,slot,yes,noteText='',actor='Web',controlRevision=0) {
+  sessionPlan(d,sid){
+    if(!sid||d.waiting?.slot!=='plan'||d.status!=='approval'||!d.snapshot.approval||!this.team?.group)return
+    const origin=dispatchOrigin(this.db,sid,d,d.snapshot)
+    if(!origin)return
+    const r=this.team.workspace.route(sid)
+    if(!r?.active||r.kind!=='team'||r.archived||r.pending||r.denied||r.bindingId!==origin.binding||r.team!==d.owner||
+      !this.team.sessions.current(this.team.sessions.binding(sid)))return
+    const snap=this.db.snapshot(r.team,sid,r.bindingId)
+    const leader=snap.agents.find(a=>a.id===snap.leader)
+    const before=d.snapshot.agents.find(a=>a.id===d.snapshot.leader)
+    const member=snap.agents.find(a=>a.id===origin.member)
+    if(!member?.enabled||member.approval||member.revision!==d.snapshot.agents.find(a=>a.id===member.id)?.revision||
+      !leader?.enabled||leader.policy==='none'||leader.sessionGrant||
+      leader.id!==before?.id||leader.revision!==before.revision||snap.revision!==d.snapshot.revision)return
+    const version=fingerprint([sid,r.bindingId,r.team,snap.revision,leader.id,leader.revision,snap.sessionGrantRevision,
+      member.id,member.revision,d.id,d.run])
+    return {version,snap,binding:r.bindingId}
+  }
+  approve(id,run,slot,yes,noteText='',actor='Web',controlRevision=0,remember) {
     const d=this.db.detail(id)
     need(d.run===run && d.status==='approval'&&d.waiting?.slot===slot,'审批已过期，请刷新任务')
     const why=field(noteText,3000,true)
@@ -265,6 +315,12 @@ export class Flow {
       if(gate&&yes){
         need(!gate.controlHeld,'分工已暂停或停止，请先核对任务进度')
         need(gate.controlRevision===controlRevision,'分工控制状态已变化，请刷新后重新审批')
+      }
+      if(remember){
+        const option=yes&&slot==='plan'&&gate&&this.sessionPlan(d,remember.session)
+        need(option&&remember.sessionGrant===true&&option.version===remember.sessionGrantVersion&&
+          option.binding===remember.bindingId&&option.snap.id===remember.team,'委派或会话授权已变化，请重新核对。')
+        this.db.setSessionGrant(remember.session,option.binding,option.snap,true)
       }
       this.db.sql('INSERT INTO decisions VALUES(?,?,?,?)',run,slot,yes?'approve':'reject',why)
       this.db.sql('UPDATE jobs SET waiting=NULL WHERE run=?',run)
@@ -304,7 +360,7 @@ export class Flow {
     active.forEach(a => a.controller.abort())
     await Promise.allSettled(active.map(a => a.job))
   }
-  async execute(task, {text,target,image,visual,mode,approval,collaboration,batchPlan,native}, signal) {
+  async execute(task, {text,target,image,visual,mode,approval,confirmPlan,collaboration,batchPlan,native}, signal) {
     const {snap,id,run}=task
     const db=this.db, leader=snap.agents.find(a=>a.id===snap.leader)
     const workspace=!!task.workspaceBinding||!!(task.parentSession&&this.team?.workspace?.route(task.parentSession))
@@ -526,7 +582,7 @@ export class Flow {
       return
     }
     if(target||snap.kind==='agent'||snap.agents.length===1) {
-      if(target&&target.id!==leader.id)checkpoint('plan','批准交给 '+target.name,text)
+      if(target&&target.id!==leader.id)checkpoint('plan','批准交给 '+target.name,text,confirmPlan)
       let answer=await ask(target||leader,'直接对话',text,image)
       if(groupControl){
         // Anything admitted in a pre-step is already accounted for. Only

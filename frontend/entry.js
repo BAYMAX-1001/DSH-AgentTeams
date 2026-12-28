@@ -124,6 +124,7 @@ window.__ModuleLoader__.load({
       // @part chat/requirements.js
       // @part chat/rows.js
       // @part chat/leader-progress.js
+      // @part composer/approvals.js
       // @part composer/dock.js
       // @part tasks/controls.js
       // @part tasks/overview.js
@@ -218,7 +219,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.142.7',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.143.0',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

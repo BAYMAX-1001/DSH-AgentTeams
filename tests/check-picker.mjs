@@ -36,7 +36,7 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     await wait(600)
     const click=async s=>{
       await until(s+'!=null')
-      if(/标准模式|data-step-review|data-step-accept|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
+      if(/标准模式|data-step-review|data-step-accept|data-progress-mode|at19-history|role=menuitem|data-requirement-history|at62-follow|data-action=|at97-archive|at77-prefs|at62-notice|at143-|at93-|at94-|at90-|at95-|at96-|at88-|data-preset|data-scope|at79-|at64-policy|at80-|at81-|at82-|at-self-chain|at78-person/.test(s)){
         // Wait for native composer reflow or the preceding portal unmount.
         // Do not dispatch a click until the same visible target owns the point.
         await until("(async()=>{const e="+s+";if(!e)return false;e.scrollIntoView({block:e.closest('.at93-contract,.at78-person')?'center':'nearest',behavior:'instant'});const b=e.getBoundingClientRect();await new Promise(ok=>setTimeout(ok,100));const r=e.getBoundingClientRect();return e.isConnected&&b.x===r.x&&b.y===r.y&&b.width===r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()")
@@ -138,6 +138,12 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       console.log('Fork',child.kind,child.canPost,child.team===parent.team,child.workspaceId===parent.workspaceId)
       assert.equal(child.kind,'team')
       assert.ok(child.canPost&&child.team===parent.team&&child.workspaceId===parent.workspaceId&&child.bindingId!==parent.bindingId)
+      if(process.argv.includes('--session143')){
+        const {checkSession143}=await import('./check-progress97.mjs')
+        const profiles=(await api('list')).profiles
+        await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        return checkSession143({api,send,click,read,until,from,to,parent,child,target:a})
+      }
       if(process.argv.includes('--navigation97')){
         const key=JSON.stringify('agentteams.panel60.'+child.workspaceId)
         await read("localStorage.setItem("+key+",JSON.stringify({daily:false,pins:['plans','members']}))")
@@ -146,6 +152,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
       await until("document.querySelector('.at60-today')!=null")
       assert.equal(await read("document.querySelector('.at60-mode')==null"),true)
+      if(process.argv.includes('--read143')){
+        const {checkRead143}=await import('./check-read143.mjs')
+        return checkRead143({api,save,send,click,read,until,from,to,child,lead,a})
+      }
       if(process.argv.includes('--supplement99')){
         const {checkSupplement99}=await import('./check-supplement99.mjs')
         return checkSupplement99({api,save,a,lead,child,to,send,click,read,until,edit58})
@@ -344,16 +354,18 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
           assert.equal(room.workControls[0].mode,'hold')
           assert.equal(room.workControls[0].confirmation,true)
           assert.equal(room.projects.length,1)
-          const button=receipt+".querySelector('.at31-release')"
+          const modal="document.querySelector('.at-native-dock > .at143-approval')"
+          await until(modal+"?.innerText.includes('批准修复')")
+          const button=modal+".querySelector('.at31-release')"
           development134.followup=true
           await post('继续','no-release134')
           await until("document.body.innerText.includes('ACK134')")
           assert.equal((await live()).workControls[0].mode,'hold')
           await click(button)
-          await until(receipt+"?.querySelector('.at31-confirm')?.innerText.includes('确认批准修复')")
+          await until(modal+"?.querySelector('.at31-confirm')?.innerText.includes('确认批准修复')")
           if(process.argv.includes('--screenshots'))await writeFile('.sandbox/approval134.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-          await click(receipt+".querySelector('.at31-confirm')")
-          await until("!document.querySelector('.at1201-notice .at31-confirm')")
+          await click(modal+".querySelector('.at31-confirm')")
+          await until("!document.querySelector('.at-native-dock > .at143-approval .at31-confirm')")
           const after=await live()
           assert.equal(after.workControls[0].mode,'release')
           assert.equal(after.projects.length,1)
@@ -953,7 +965,8 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await badge97('待验收 2')
       const inbox80="document.querySelector('.at80-inbox')"
       await until(inbox80+".querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')==='true'")
-      await until(inbox80+".querySelectorAll('.at80-item .at80-close').length===2")
+      await until(inbox80+".querySelectorAll('.at80-item .at81-delivery').length===2")
+      assert.equal(await read(inbox80+".querySelector('.at80-item .at80-close')===null"),true)
       const pending81=inbox80+".querySelectorAll('[data-at81-list=pending] [data-at81-anchor]')"
       assert.equal(await read(pending81+'.length'),2)
       assert.deepEqual(await read('Array.from('+pending81+',e=>e.dataset.at81Anchor).sort()'),
@@ -988,7 +1001,7 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       }
       await click(hidden97+".querySelector('.at97-archive')")
       await until(pending81+'.length===2&&!'+archived97)
-      assert.equal(await read(inbox80+".querySelectorAll('.at80-item .at80-close').length"),2)
+      assert.equal(await read(inbox80+".querySelectorAll('.at80-item .at81-delivery').length"),2)
       await badge97('待验收 2')
       console.log('Archive and restore one inbox question without accepting or losing its sibling OK')
       if(process.argv.includes('--inbox-layout')){

@@ -1,4 +1,5 @@
 import {command,readTask} from './work-intent.js'
+import {dispatchConfirmation} from './delegation-scope.js'
 import {noticeMeasures,receiptMeasures} from './summary-measures.js'
 import {randomUUID} from 'node:crypto'
 import {audit,gate,signature,veto} from './policy.js'
@@ -105,7 +106,7 @@ export class GroupDispatch{
     for(const {task,input} of launches)room.flow.launch(task,input)
     return receipts
   }
-  reserve({sid,binding,anchor,snap,actor,notice},tasks,catalog,launches){
+  reserve({sid,binding,anchor,snap,actor,notice,userText},tasks,catalog,launches){
     const {room,db,group}=this
     if(!tasks.length)return []
     const rules=group.instructions.list(sid,anchor,binding)
@@ -127,12 +128,13 @@ export class GroupDispatch{
     if(!notice&&!tasks[0].old)checkAssignments(group,{sid,binding,anchor},tasks)
     const root=group.current(sid,binding)
     const inputs=notice||tasks[0].old?[]:group.workflow.materials.allocate(root,anchor,tasks)
+    const confirmPlan=!notice&&dispatchConfirmation(userText)
     return tasks.map(({member,text,request,old,parts,hash,spec,approval,writeScopes,replace},index)=>{
       let run=old?.run,thread=old?.thread
       if(!old){
         let task
         thread=room.flow.start({owner:snap.id,target:member.id,targetName:member.name,
-          text,approval,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,defer:true,onBegin:t=>{
+          text,approval,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,confirmPlan,defer:true,onBegin:t=>{
           run=t.run
           task={...t,title:text.slice(0,60)}
           room.sessions.record(t,sid,'group',member.id,request,hash,{text,writeScopes,replace,anchor})
@@ -425,7 +427,7 @@ export class GroupDispatch{
     // model/selection wakes this same outbox without launching the job again.
     const unavailable=agent.model?.current?.()&&await currentModelReason(room,agent,agent.lifetimeSignal)
     if(this.stopped||ctx.agents.get(sid)!==agent||agent.status!=='idle'||agent.lifetimeSignal?.aborted)return
-    const current=group.current(sid,route.bindingId),snap=db.snapshot(current.team),leader=snap.agents.find(a=>a.id===snap.leader)
+    const current=group.current(sid,route.bindingId),snap=db.snapshot(current.team,sid,current.bindingId),leader=snap.agents.find(a=>a.id===snap.leader)
     need(room.sessions.current(room.sessions.binding(sid),session)&&leader?.enabled,stale)
     const model=mainModel(room,sid,leader)
     const budget=gate(db,snap,leader,model)

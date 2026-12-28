@@ -131,7 +131,7 @@ export class Store {
       // Ignore legacy assignments without changing stored records on upgrade.
       delete profile.assistant
       // Obsolete role switches never grant permissions on upgrade.
-      for(const key of ['acceptance','testerFor','testerEnabled','reviewEnabled'])delete profile[key]
+      for(const key of ['acceptance','testerFor','testerEnabled','reviewEnabled','teamGrant','sessionGrant'])delete profile[key]
       return {...p,...settings(profile),...profile,memory:note(this,p.id),
         ...(p.kind==='team'?{members:roster.filter(r=>r.team===p.id).map(r=>({id:r.agent,duty:r.duty}))}:{})}
     })
@@ -150,14 +150,15 @@ export class Store {
       need(next?.enabled&&next.id!==id&&team.members.some(m=>m.id===next.id),
         '请为「'+team.name+'」指定另一名已启用的团队成员接任')
       route(next,models)
-      this.sql("UPDATE profiles SET data=json_set(data,'$.leader',?),revision=revision+1 WHERE id=?",next.id,team.id)
+      this.sql("UPDATE profiles SET data=json_remove(json_set(data,'$.leader',?),'$.leaderGrant'),revision=revision+1 WHERE id=?",next.id,team.id)
+      this.sql('DELETE FROM group_dispatch_alerts WHERE team=?',team.id)
       if(removing)this.sql('DELETE FROM roster WHERE team=? AND agent=?',team.id,id)
       audit(this,'','Web','负责人交接',team.name+' · '+rows.find(a=>a.id===id).name+' → '+next.name)
       changed.push(...refreshTeamRoots(this,team.id,id))
     }
     return changed
   }
-  save(p, models, choices=[], checkCurrent) {
+  save(p, models, choices=[], checkCurrent, leaderGrant) {
     need(p && ['agent', 'team'].includes(p.kind), '无效的档案类型')
     const name = field(p.name, 48)
     need(!/[\r\n]/.test(name), '名称不能包含换行')
@@ -172,6 +173,7 @@ export class Store {
       const revision = (old?.revision ?? 0) + 1
       let data
       if (p.kind === 'agent') {
+        if(old)this.sql("DELETE FROM group_dispatch_alerts WHERE leader=? AND reason IN ('grant','conversation')",id)
         data = {role:field(p.role ?? '', 5000, true), provider:field(p.provider, 180), model:field(p.model, 240),
           effort:field(p.effort ?? '', 100, true), enabled:p.enabled !== false, vision:p.vision === true,
           channel:p.channel === 'qq' ? 'qq' : 'web'}
@@ -193,6 +195,19 @@ export class Store {
         const autoPlan=p.autoPlan??old?.autoPlan??true
         need(['direct','confirm'].includes(dispatchMode)&&typeof autoPlan==='boolean','请选择有效的委派方式')
         data = {leader:p.leader,role:field(p.role ?? '', 3000, true),dispatchMode,autoPlan}
+        // Never accept a grant from a generic profile import/save. Bind the
+        // explicit team-settings confirmation to this exact leader revision.
+        const prior=old?.leaderGrant
+        if(leaderGrant===true||leaderGrant===undefined&&old?.leader===lead.id&&
+          prior?.id===lead.id&&prior.revision===lead.revision){
+          need(lead.policy!=='none','请先在负责人档案中退出仅对话模式。')
+          data.leaderGrant={id:lead.id,revision:lead.revision}
+        }
+        if(old&&old.leader!==lead.id)this.sql('DELETE FROM group_dispatch_alerts WHERE team=?',id)
+        if(leaderGrant!==undefined){
+          this.sql("DELETE FROM group_dispatch_alerts WHERE team=? AND reason IN ('grant','conversation')",id)
+          audit(this,'','用户',leaderGrant?'授权本团队负责人委派':'撤销团队委派授权',name+' · '+lead.name)
+        }
       }
       data = {...data,...settings(p)}
       if(p.memory!==undefined) {
@@ -233,15 +248,41 @@ export class Store {
     })
     if(changed.length)this.onLeaderChange?.(changed)
   }
-  snapshot(id) {
+  // Only callers with an exact team root may see a session grant. A generic
+  // snapshot (including saved task snapshots) never carries this capability.
+  sessionGrant(sid,binding,snap,leader) {
+    return this.get('SELECT enabled,revision FROM group_session_grants WHERE session=? AND binding=? AND team=? AND teamRevision=? AND leader=? AND leaderRevision=?',
+      sid,binding,snap.id,snap.revision,leader.id,leader.revision)
+  }
+  setSessionGrant(sid,binding,snap,enabled) {
+    const leader=snap.agents.find(a=>a.id===snap.leader)
+    need(this.db.isTransaction&&leader?.enabled&&(!enabled||leader.policy!=='none'),'负责人设置已变化，请重新核对。')
+    this.sql('INSERT INTO group_session_grants VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(session) DO UPDATE SET '+
+      'binding=excluded.binding,team=excluded.team,teamRevision=excluded.teamRevision,leader=excluded.leader,'+
+      'leaderRevision=excluded.leaderRevision,enabled=excluded.enabled,revision=revision+1',
+      sid,binding,snap.id,snap.revision,leader.id,leader.revision,Number(enabled))
+    this.sql("DELETE FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND reason IN ('grant','conversation')",
+      sid,binding,snap.id,leader.id)
+    audit(this,'','用户',enabled?'本会话默认允许负责人委派':'撤销本会话默认委派授权',sid+' · '+snap.name+' · '+leader.name)
+  }
+  snapshot(id,sid,binding) {
     const all = this.profiles().map(({memory,...profile})=>profile)
     const p = all.find(a => a.id === id)
     need(p, '未找到智能体或团队')
     const limits={timeout:p.timeout,idleTimeout:p.idleTimeout,totalTimeout:p.totalTimeout,retries:p.retries}
     if (p.kind === 'agent') return {kind:p.kind, id, name:p.name, leader:p.id, role:'', agents:[p], ...limits}
     const agents = p.members.map(m => ({...all.find(a => a.id === m.id), duty:m.duty}))
-    return {kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval,
+    const leader=agents.find(a=>a.id===p.leader)
+    if(leader?.enabled&&leader.policy!=='none'&&p.leaderGrant?.id===leader.id&&p.leaderGrant.revision===leader.revision)
+      leader.teamGrant=true
+    const snap={kind:p.kind, id, name:p.name, revision:p.revision, leader:p.leader, role:p.role, agents,approval:p.approval,
       dispatchMode:p.dispatchMode??'direct',autoPlan:p.autoPlan!==false,...limits}
+    if(sid&&binding&&leader?.enabled&&leader.policy!=='none'){
+      const grant=this.sessionGrant(sid,binding,snap,leader)
+      if(grant?.enabled)leader.sessionGrant=true
+      if(grant)snap.sessionGrantRevision=grant.revision
+    }
+    return snap
   }
   list() {
     return this.all('SELECT id, owner, title, updated, status FROM threads ORDER BY updated DESC')

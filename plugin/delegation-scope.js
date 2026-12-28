@@ -27,6 +27,15 @@ export function userInstruction(m){
     (!b.source||b.source.kind==='user')&&typeof b.text==='string').map(b=>b.text).join('\n'))
 }
 
+// An explicit sign-off on assigning work survives both team and session
+// defaults. Sign-off on changing files or publishing is handled separately.
+export function dispatchConfirmation(input){
+  const text=instruction(input).replace(/\s+/gu,'')
+  return /(?:委派|派单|分派|派发|分工)(?:之)?前[，,]?(?!(?:不(?:用|必|需要)|无需))[^。！？；]{0,12}(?:我(?:的)?(?:确认|批准|同意|审批|授权|点头)|先(?:确认|审批)|先问我)/u.test(text)||
+    /(?:委派|派单|分派|派发|分工)(?:必须|需要|需|要)(?:先)?(?:经|由|等|征得)?我(?:的)?(?:确认|批准|同意|审批|授权|点头)/u.test(text)||
+    /(?:等我|经我|我)(?:确认|同意|批准|审批|点头)(?:以|之)?后?[，,]?(?:才(?:能|可)?|再)(?:委派|派单|分派|派发|分工)/u.test(text)
+}
+
 // An exclusion only narrows the eligible roster. It cannot grant action
 // permissions or turn a negative instruction into an invitation to delegate.
 const namedVeto=/(?:不要|不用|不必|别|禁止|不能|不准|不许|不得|请勿)(?:再)?(?:委派|转派|交|派|转|分)给\s*[@＠]?\s*((?!(?:其他|他人|别人|任何|成员|团队|子智能体))[^。]{1,60})$/u

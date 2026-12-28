@@ -1,0 +1,261 @@
+// Keep manual actions on the active room stream. Store identifiers only.
+// Always render against the latest room and use the server's version checks.
+function requestAction143(sid,data,request){
+  change43(sid,data,{action143:request})
+}
+function dispatchRequests(data){
+  const items=[],index=teamRounds37(data),held=new Set()
+  const add=(key,title,values)=>items.push({id:JSON.stringify(key),title,...values})
+  const archived=anchor=>data.inboxArchive?.[anchor]?.archived
+  for(const work of data.workControls||[]){
+    if(work.mode!=='hold'||!work.confirmation||!work.version)continue
+    held.add(work.anchor)
+    add(['hold',work.anchor,work.version],'本次操作需要你确认',{work,
+      task:index.messages.get(work.anchor)?.text,label:work.message||'已按你的要求暂停后续操作'})
+  }
+  for(const p of data.projects){
+    if(p.status!=='approval'||!p.run||!p.thread||!p.waiting?.slot||p.receipt?.nextRun||
+        index.runs.get(p.run)!==p||held.has(p.anchor))continue
+    const {slot}=p.waiting
+    add(['run',p.run,slot],slot.startsWith('final')?'是否接受成员交付？':'是否允许负责人委派？',
+      {project:p,approval:true,label:p.name||'执行成员',task:p.execution?.task||p.title})
+  }
+  for(const a of data.dispatchAlerts||[]){
+    if(!a.ts||Date.now()-a.ts>600000)continue
+    const names={group_plan:'安排多步计划',group_review:'复核并安排后续',group_self_check:'检测成员响应',group_send:'向成员求助'}
+    add(['denial',a.tool,a.ts],'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
+  }
+  for(const a of data.summaryAlerts||[])if(a.run&&!archived(a.anchor))
+    add(['summary',a.run],'核对负责人汇总',{summaryKey:a.run})
+  for(const a of data.mainDelivery?.items||[])if(a.key&&!a.older&&!archived('u:'+a.id))
+    add(['sending',a.key],'核对发送结果',{deliveryKey:a.key})
+  for(const q of data.requirementChoices||[])if(q.source&&q.targets?.length)
+    add(['change',q.source,q.version],'确认变更归属',{choice:q})
+  for(const n of data.workNotices||[])if(n.choices?.length||n.failed&&n.version)
+    add(['notice',n.source,n.version],'处理分工指令',{notice:n.source})
+  for(const w of data.workflows||[]){
+    const f=w.focus
+    if(w.archived||f?.notice==='已归档'||w.held==='本次工作已停止'||held.has(w.anchor)||archived(w.anchor))continue
+    const check=w.tasks.find(t=>recoverableQuality(t)||failedExecution(t))
+    const reason=inboxPlan81(w)?.reason
+    const title=w.draft.length?'确认计划':w.held?'计划已暂停':
+      check?(failedExecution(check)?'处理失败步骤':'处理计划验收'):
+      reason||w.progress?.blocked&&w.progress.owner!=='member'&&'核对计划交付'
+    if(title)add(['plan',w.id,w.version,title,f?.phase,f?.revision,check?.run,check?.quality?.version],
+      title,{plan:w,task:w.goal})
+  }
+  for(const p of data.projects){
+    if(!['warning','danger'].includes(p.execution?.monitor?.level)||archived(p.anchor))continue
+    const target=deadlineTarget(data.sessionId,data,p)
+    if(target)add(['deadline',p.run,target.request,target.revision],'执行即将超时',{project:p,label:p.name,task:p.execution.task})
+  }
+  const pending=leaderInbox80(data,index,currentRun).pending
+  for(const card of pending){
+    const {anchor,round}=card
+    if(held.has(anchor))continue
+    for(const m of card.follow){
+      const f=m.followup
+      if(f.state==='choose'||f.restorable||f.blockedReason)
+        add(['follow',m.key,f.state,f.nextRun],'处理追加要求',{follow:m,task:m.text})
+    }
+    for(const {p,label,reason,attention} of card.rows){
+      if(data.summaryAlerts?.some(a=>a.run===p.run))continue
+      if(!attention||p.status==='approval'||p.workflow||p.receipt?.nextRun||p.status==='rejected')continue
+      if(p.execution?.leaderReview?.action==='ask'&&round&&contract93(data,round.prompt)?.clarify)
+        add(['ask',p.run,reason],'负责人需要补充信息',{clarify:round.prompt,task:reason})
+      else if(['blocked','interrupted','failed'].includes(p.status)||p.receipt?.state==='unconfirmed'||p.receipt?.paused||
+          p.execution?.leaderReview?.action==='ask'||p.summaryGap&&!p.summaryReview||p.dispatchState==='failed')
+        add(['intervene',p.run,p.status,label],label,{project:p,label:p.name,task:reason})
+    }
+    if(card.ready&&round)add(['delivery',anchor,round.prompt.delivery80.version],'确认交付或提出修改',
+      {delivery:round,task:round.prompt.text,silent:!!data.inboxArchive?.[anchor]?.readReply})
+  }
+  for(const m of data.group){
+    if(m.mine&&!m.deleted&&!m.edited&&m.instruction?.scope==='choose'&&!archived(m.key)){
+      add(['member',m.key,m.version],'请明确执行成员',{label:m.instruction.message,member:m})
+      continue
+    }
+    if(!(m.intent?.requiresConfirmation||m.intent?.state==='confirm'||m.scheduler?.state==='blocked')||archived(m.key))continue
+    const action=contract93(data,m)
+    if(action?.clarify)add(['clarify',m.key,m.intent?.updatedAt],'确认任务范围',{clarify:m,task:action.reason})
+  }
+  return items
+}
+
+function selectedAction143(data,action,items){
+  if(!action)return
+  if(action.id)return items.find(it=>it.id===action.id)
+  if(action.create)return {id:'create',title:'新建计划',create:true}
+  if(action.list)return {id:'plans',title:'计划设置与操作',list:true}
+  if(action.workflow){
+    const plan=data.workflows?.find(w=>w.id===action.workflow)
+    if(plan)return items.find(i=>i.plan===plan)||{id:'plan:'+plan.id,title:'处理计划',plan,task:plan.goal}
+  }
+  if(action.run){
+    const queued=items.find(a=>a.approval&&a.project.run===action.run)
+    if(queued&&!action.command)return queued
+    const p=data.projects.find(row=>row.run===action.run)
+    if(p)return {id:'manage:'+p.run,title:'处理分工',project:p,label:p.name,
+      task:p.execution?.task||p.title,command:action.command}
+  }
+}
+function DispatchApprovals({sid,data,useAccess}){
+  const [settings,configure]=useState(false)
+  const context=useDisplay43(sid,data)
+  const items=React.useMemo(()=>dispatchRequests(data),[data])
+  // Share the acknowledged version with the read-only progress graph.
+  // Rapid switches do not require a full room fetch for every click.
+  const confirmed=context?.progress143,base=data.dispatchPolicy
+  const policy=progressPolicy142(confirmed,base,data)
+  const applied=next=>change43(sid,data,{progress143:{sessionId:sid,bindingId:data.bindingId,team:data.team,
+    before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next}})
+  useEffect(()=>{
+    if(!confirmed||policy===base)return
+    const timer=setTimeout(()=>refresh(sid,true),1200)
+    return ()=>clearTimeout(timer)
+  },[confirmed,sid,base?.version,policy===base])
+  if(!context)return null
+  const pick=action=>requestAction143(sid,data,action)
+  const seen=context.deferredApprovals??=new Set()
+  const active=new Set(items.map(it=>it.id))
+  for(const key of seen)if(!active.has(key))seen.delete(key)
+  const item=selectedAction143(data,context.action143,items)||items.find(it=>!it.silent&&it.id===context.auto143&&!seen.has(it.id))||
+    items.find(it=>!it.silent&&!seen.has(it.id))
+  context.auto143=item?.id
+  const later=()=>{
+    for(const it of items)seen.add(it.id)
+    pick(null)
+  }
+  if(settings)return h(SettingsCenter90,{sid,data,initialScope:'team',close:()=>configure(false)})
+  if(!item){
+    const plan=data.workflows?.some(w=>!w.archived&&w.focus?.notice!=='已归档'&&(w.state==='active'||w.draft.length||w.focus?.following))
+    const create=data.groupDelegate&&policy?.progress!=='qa'
+    if(!policy&&!items.length&&!plan&&!create&&!data.sessionGrant)return null
+    return box('at9-links at143-controls',
+      policy&&h(SessionProgress97,{sid,data,policy,applied}),
+      items.length>0&&btn('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
+      create&&!plan&&btn('新建计划',()=>pick({create:true}),'at9-link'),
+      (plan||policy&&policy.progress!=='qa')&&btn(plan?'计划操作':'计划设置',()=>pick({list:true}),'at9-link at143-list'),
+      data.sessionGrant&&h(SessionGrant143,{sid,data}))
+  }
+  const position=items.indexOf(item)
+  return h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,
+    next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
+    count:items.length,index:position+1,configure:()=>configure(true)})
+}
+
+function ActionBody143({sid,data,item,later,pick,useAccess}){
+  const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
+  const [error,report]=useState('')
+  const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
+  const original=async row=>{
+    try{await viewRun(sid,row);later()}catch{report('当前无法打开成员会话，请刷新后再试。')}
+  }
+  if(item.list){
+    const policy=progressPolicy142(display43(sid,data)?.progress143,data.dispatchPolicy,data)
+    return box('at26-fields',
+    policy&&policy.progress!=='qa'&&h(DispatchOptions,{sid,data,policy}),
+    data.groupDelegate&&btn('＋ 新建计划',()=>pick({create:true}),'at9-link'),
+    ...(data.workflows||[]).filter(w=>!w.archived&&w.focus?.notice!=='已归档')
+    .map(w=>h('button',{key:w.id,type:'button',className:'at9-action at9-ell',onClick:()=>pick({workflow:w.id})},
+      (w.held||w.draft.length&&'待确认'||w.state==='done'&&'已交付'||'计划')+' · '+w.goal)))
+  }
+  if(item.create||plan)return box('at26-fields',
+    error&&box('at9-error',error),
+    h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,chain:plan?{workflow:plan}:undefined,
+      sources:item.create?progressIndex(data,'plan').chains.flatMap(c=>c.sources||[]):[],
+      onSaved:workflow=>pick({workflow}),manage,openSource:original}))
+  if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,summaryKey:item.summaryKey,
+    deliveryKey:item.deliveryKey,useAccess,onDone:later})
+  if(work)return h(WorkControls,{sid,data,anchor:work.anchor,inline:work.confirmation&&work.scope==='writes'})
+  if(choice)return h(ResolveRequirement135,{sid,data,q:choice})
+  if(notice)return h(WorkNotice1201,{sid,data,source:notice})
+  if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
+  if(follow)return h(Followup62,{sid,data,index:teamRounds37(data),item:follow})
+  if(delivery)return box('at26-fields',
+    delivery.summary&&box('at9-plain',teamRounds37(data).messages.get(delivery.summary)?.text),
+    h(DeliveryClose80,{sid,data,round:delivery}))
+  if(item.member)return btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action')
+  if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return h(SessionGrant143,{sid,data,denial:item.denial})
+  if(!p)return null
+  const hold=data.workControls?.find(c=>c.anchor===p.anchor||c.allRuns?.includes(p.run))
+  return box('at26-fields',error&&box('at9-error',error),
+    p.status==='approval'&&h(TaskView,{sid,data,project:p,approvalOnly:true}),
+    p.quality&&h(QualityReview,{sid,data,p}),
+    (!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,p,command:item.command}),
+    hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,anchor:hold.anchor}),
+    item.id==='manage:'+p.run&&p.execution?.monitor&&h(WorkerLog,{sid,data,p}),
+    item.id==='manage:'+p.run&&h(ProjectReferences,{sid,data,run:p.run}),
+    !item.approval&&p.compact?.allowed&&h(ExecutionDetails,{sid,data,p}),
+    p.sessionId&&btn('查看成员会话',()=>original(p),'at9-link'),
+    !item.approval&&p.workflow&&btn('处理所属计划',()=>pick({workflow:p.workflow}),'at9-link'))
+}
+
+function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure}){
+  // This slot lives immediately above the native composer. Do not take
+  // focus, trap the keyboard or block a user who is still writing.
+  const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
+  return h('section',{className:'at143-approval','aria-label':item.title,
+    'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
+    onKeyDown:e=>{
+      if(e.key==='Escape'&&!e.defaultPrevented&&!e.isComposing&&e.target.tagName!=='SELECT'&&!e.target.closest('dialog')){
+        e.stopPropagation();e.preventDefault();later()
+      }
+    }},
+    box('at143-head',
+      h('strong',{className:'at9-fill','aria-live':'polite',title:item.title},item.title),
+      next&&btn((index?index+' / '+count+' · 下一项':'待处理 · '+count),next,'at9-link at143-next'),
+      grant&&btn('团队设置',configure,'at9-link at143-settings'),
+      btn('稍后处理',later,'at9-link at143-later')),
+    h('div',{className:'at143-body',tabIndex:0,role:'group','aria-label':'处理选项'},
+      count>1&&h('select',{'aria-label':'选择待处理事项',className:'at143-choose',value:index?item.id:'',
+        onChange:e=>e.target.value&&pick({id:e.target.value})},
+        !index&&h('option',{value:''},'选择待处理事项'),
+        ...items.map((entry,i)=>h('option',{key:entry.id,value:entry.id},
+          [i+1,entry.title,entry.label,entry.task?.slice(0,36)].filter(Boolean).join(' · ')))),
+      !item.approval&&item.label&&h('strong',null,item.label),
+      !item.approval&&!item.plan&&item.task&&choiceText143(item.task),
+      h(ActionBody143,{sid,data,item,later,pick,useAccess}),
+      item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')))
+}
+function choiceText143(text){
+  if(!text)return null
+  const brief=text.replace(/\s+/g,' ').trim()
+  return brief.length<=54&&brief===text?box('at143-text',text):
+    h('details',{className:'at143-text'},h('summary',null,brief.slice(0,54)+(brief.length>54?'…':'')+' · 展开'),box('at9-plain',text))
+}
+
+// A denied tool call has no approval slot to consume. Save a preference
+// for subsequent delegations only. Never replay the failed call.
+function SessionGrant143({sid,data,denial}){
+  const lock=useRef(false)
+  const [busy,wait]=useState(false),[error,report]=useState('')
+  const enable=!!denial
+  const change=async()=>{
+    if(lock.current)return
+    const params={session:sid,bindingId:data.bindingId,team:data.team,workspaceId:data.workspaceId}
+    const stillCurrent=()=>{
+      const live=activeFlow75(sid,data)
+      return live&&live.leader===data.leader&&live.workspaceId===data.workspaceId&&
+        (enable?live.canGrant&&!live.sessionGrant&&live.dispatchAlerts?.some(a=>
+          a.canGrant&&a.tool===denial.tool&&a.ts===denial.ts):live.sessionGrant)
+    }
+    lock.current=true;wait(true);report('')
+    try{
+      const stale='当前会话或授权已变化，请核对后重试。'
+      if(!stillCurrent())throw Error(stale)
+      const before=await api('teamSettings',{...params,op:'status'})
+      if(!before.version||before.sessionGrant!==!enable||!stillCurrent())throw Error(stale)
+      const input={...params,version:before.version,scope:'session',patch:{sessionGrant:enable}}
+      const preview=await api('teamSettings',{...input,op:'preview'})
+      if(!stillCurrent()||preview.sessionGrant!==enable||preview.version!==before.version)throw Error(stale)
+      const saved=await api('teamSettings',{...input,op:'save',confirmation:preview.confirmation,confirmed:true})
+      if(saved.sessionGrant!==enable)throw Error(stale)
+    }catch(e){report(e.message||'授权未能保存，请核对后重试。')}
+    finally{try{await refresh(sid,true)}finally{lock.current=false;wait(false)}}
+  }
+  return box(enable?'at143-choices':'at9-links at143-granted',
+    !enable&&span('at9-subtle','已允许本会话委派'),
+    btn(enable?'本会话默认允许':'撤销本会话授权',change,enable?'at143-option at143-session':'at9-link at143-revoke',busy),
+    error&&box('at9-error',error))
+}

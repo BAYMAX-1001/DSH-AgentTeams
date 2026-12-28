@@ -63,13 +63,10 @@ function SessionProgress97({sid,data,policy=data.dispatchPolicy,applied}){
     finally{lock.current=false;setBusy(false)}
   }
   return box('at97-progress',
-    box('at9-row',h('strong',{className:'at9-fill'},'本会话'),
+    box('at9-row',
       h('div',{className:'at64-options',role:'group','aria-label':'会话推进方式'},
         ...[['qa','问答轮次'],['plan','整体计划']].map(([key,text])=>h('button',{type:'button',key,
-          'data-progress-mode':key,className:'at9-link',disabled:!!busy,'aria-pressed':(busy||policy.progress)===key,onClick:()=>change(key)},text)))),
-    box('at9-subtle',busy?'正在保存…':policy.progress==='qa'?'按提问顺序收纳回复和分工。新问题不自动建计划。':
-      policy.progress==='plan'?(policy.stepwise?'每个阶段由你验收并手动推进。':'依赖满足后自动执行下一步，并在主会话汇总每个阶段。'):
-      '当前沿用委派设置。选择后只影响本会话的后续工作。'),
+          'data-progress-mode':key,title:key==='qa'?'后续按问答轮次展示，不自动建计划。':'后续使用整体计划，推进规则可在计划设置中调整。',className:'at9-link',disabled:!!busy,'aria-pressed':(busy||policy.progress)===key,onClick:()=>change(key)},text)))),
     issue&&h('div',{className:'at9-error',role:'alert'},issue))
 }
 function DispatchOptions({sid,data,policy=data.dispatchPolicy}){

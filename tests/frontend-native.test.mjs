@@ -244,13 +244,16 @@ test('workflow panel edits one draft including dependencies, then confirms only 
     if(p.op==='draft')f.feed.workflows=[{id:'same',anchor:'w:same',version:3,state:'draft',goal:p.goal,draft:p.tasks,tasks:[]}]
     return {id:'same'}
   }
-  let view=childView(f,taskProgress(f,await f.side()),'WorkflowPanel')
+  let view=await dockActions143(f)
   const click=async label=>{
     const el=view.scope.nodes.find(n=>n.type==='button'&&n.label===label)
     assert.ok(el&&!el.props.disabled,label+' missing in '+view.scope.text)
     await el.props.onClick();await flush();view.render()
   }
-  await click('＋ 新建计划')
+  await click('新建计划')
+  assert.equal(view.scope.nodes.some(n=>n.type==='textarea'),false)
+  view=childView(f,await mainAction143(f),'WorkflowPanel')
+  await click('手动编排')
   fill(view,'本次总目标','复核页面')
   fill(view,'T1 要求','检查样式')
   fill(view,'T1 任务类型','review')
@@ -268,8 +271,12 @@ test('workflow panel edits one draft including dependencies, then confirms only 
   const tree=taskProgress(f,await f.side())
   assert.match(tree.scope.text,/2 步待确认/)
   const plan=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain)
-  view=f.mount(plan.type,plan.props)
+  const graph=f.mount(plan.type,plan.props)
+  assert.doesNotMatch(graph.scope.text,/确认并启动|丢弃草案|暂停本次分工/)
+  view=childView(f,await mainAction143(f),'WorkflowPanel')
   assert.match(view.scope.text,/验收 · 按钮可见、可点按/)
+  assert.equal(view.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,0)
+  await press(view,'at143-more')
   assert.equal(view.scope.nodes.filter(n=>n.type?.name==='WorkflowGraph').length,1)
   await click('确认并启动')
   assert.deepEqual(actions()[1],{action:'groupWorkflow',op:'confirm',id:'same',version:3,stepwise:false,session:f.sid,team:'a',bindingId:'bind1',confirmed:true})
@@ -279,9 +286,11 @@ test('step editor binds duties to members and enables saving only after two peop
   const f=workspaceFixture(t)
   Object.assign(f.feed,{group:[],groupDelegate:true,workflows:[],workflowTemplates:[]})
   f.replies.groupWorkflow=()=>({id:'edited'})
-  const view=childView(f,taskProgress(f,await f.side()),'WorkflowPanel')
+  let view=await dockActions143(f)
   const button=name=>view.scope.nodes.find(n=>n.type==='button'&&n.label===name)
-  button('＋ 新建计划').props.onClick();view.render()
+  button('新建计划').props.onClick();view.render()
+  view=childView(f,await mainAction143(f),'WorkflowPanel')
+  button('手动编排').props.onClick();view.render()
   fill(view,'本次总目标','联合验收')
   fill(view,'T1 执行成员','$group')
   fill(view,'T1 共同要求','核对结果')
@@ -355,8 +364,10 @@ test('ordinary nodes isolate inspection, logs and management by run even with th
   await press(actions,'at37-actions')
   pane.render()
   const selected=childView(f,pane,'CallTree')
-  assert.ok(selected.find('at19-info'))
-  assert.equal(childView(f,selected,'WorkflowGraph').scope.nodes.find(n=>n.props['aria-pressed']).props['data-call-run'],'a')
+  assert.ok(!selected.find('at19-info'))
+  const body=await mainAction143(f)
+  assert.equal(body.scope.tree.props.className,'at26-fields')
+  assert.ok(body.scope.nodes.some(n=>n.label==='查看成员会话'))
 })
 
 test('read-only inspection never offers a write and removed dispatches expose no logs or links',async t=>{
@@ -401,8 +412,14 @@ function planFixture42(t){
     if(!tree.find('at19-root')){await press(tree,'at19-history');await press(tree,'at19-root')}
     const panel=tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel'&&n.props.chain?.workflow?.id===w.id)
     assert.ok(panel,'workflow should be inside the chain')
-    const props={...panel.props,...options}
+    assert.equal(panel.props.graphOnly,true)
+    const sidebar=f.mount(panel.type,panel.props)
+    assert.equal(sidebar.scope.nodes.some(n=>['GroupControls','WorkControls','QualityReview'].includes(n.type?.name)),false)
+    assert.doesNotMatch(sidebar.scope.text,/暂停本次分工|确认最新交付|保存变更|确认并启动/)
+    // The main composer defers mounting the graph until the user requests details.
+    const props={...panel.props,graphOnly:!!options.focusFlow,dialog:!options.focusFlow,...options}
     const v=f.mount(panel.type,props)
+    if(!props.graphOnly)await press(v,'at143-more')
     v.props=props
     v.clickAttr=(attr,value='')=>{
       const button=v.scope.nodes.find(n=>n.props[attr]===value)
@@ -1056,7 +1073,8 @@ test('one native card shows all recipients, attached files require opt-in and co
   assert.deepEqual(JSON.parse(f.remote.at(-1)[1].split(' ').slice(1).join(' ')).quote.indices,[0])
   const pane=await f.side({run:'r'})
   const tree=childView(f,pane,'CallTree')
-  const controls=childView(f,tree,'GroupControls')
+  await press(tree,'at143-manage')
+  const controls=childView(f,await mainAction143(f),'GroupControls')
   await press(controls,'at26-retry')
   assert.ok(!f.calls.some(c=>c.action==='groupControl'))
   await press(controls,'at26-apply')
@@ -1074,13 +1092,15 @@ test('native work controls and quality confirmations bind to the selected group 
   feed.workControls=[{anchor:'r:r',version:'v9',allRuns:['r'],runs:[],mode:'release',released:[]}]
   replies.groupQuality=replies.groupWork=()=>({})
   const tree=childView(f,await f.side({run:'r'}),'CallTree')
-  const work=childView(f,tree,'WorkControls')
+  await press(tree,'at143-manage')
+  const dialog=await mainAction143(f)
+  const work=childView(f,dialog,'WorkControls')
   await press(work,'at31-hold')
   assert.ok(!f.calls.some(c=>c.action==='groupWork'))
   await press(work,'at31-confirm')
   const root={team:feed.team,session:f.sid,bindingId:feed.bindingId,confirmed:true}
   assert.deepEqual(f.calls.find(c=>c.action==='groupWork'),{...root,action:'groupWork',op:'hold',version:'v9',anchor:'r:r'})
-  const q=childView(f,tree,'QualityReview')
+  const q=childView(f,dialog,'QualityReview')
   await press(q,'at9-link')
   fill(q,'核验依据 1','人工核对界面正常')
   await press(q,'at9-primary')
@@ -1174,7 +1194,9 @@ test('call tree is a compact summary and opens only the actual member session on
   await press(graph,'at37-original')
   assert.equal(f.opens.length,0)
   assert.ok(!calls.some(c=>c.action==='detail'))
-  const detail=childView(f,tree,'ExecutionDetails')
+  assert.ok(!tree.scope.nodes.some(n=>n.type?.name==='ExecutionDetails'))
+  await press(tree,'at143-manage')
+  const detail=childView(f,await mainAction143(f),'ExecutionDetails')
   assert.ok(!pane.find('at35-open')&&!pane.scope.nodes.some(n=>n.type?.name==='GroupOverview'))
   assert.ok(!calls.some(c=>c.action==='groupOverview'))
   await press(detail,'at35-compact')
@@ -1356,6 +1378,15 @@ async function press(view,cls){
   assert.ok(btn,'missing '+cls+' in '+view.scope.text)
   assert.ok(!btn.props.disabled,'disabled '+cls)
   await btn.props.onClick();await flush();view.render()
+}
+async function dockActions143(f){
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
+  await flush();dock.render();await flush();dock.render()
+  return childView(f,dock,'DispatchApprovals')
+}
+async function mainAction143(f){
+  const actions=await dockActions143(f)
+  return childView(f,childView(f,actions,'DispatchDialog'),'ActionBody143')
 }
 function childView(f,parent,name){
   const item=parent.scope.nodes.find(n=>n.type?.name===name)
@@ -2283,7 +2314,8 @@ test('the sidebar separates live activity from health checks and keeps the quest
   const tree=taskProgress(f,pane)
   const rows=tree.scope.nodes
   const diagram=rows.findIndex(n=>n.type?.name==='WorkflowGraph'&&n.props.mode==='dispatch')
-  assert.ok(diagram>=0&&diagram<rows.findIndex(n=>n.type?.name==='WorkControls'))
+  assert.ok(diagram>=0)
+  assert.ok(!rows.some(n=>n.type?.name==='WorkControls'))
   await press(tree,'at19-root')
   assert.ok(!tree.scope.nodes.some(n=>['WorkflowGraph','WorkControls'].includes(n.type?.name)))
   assert.match(tree.scope.text,/帮我核对数字/)
@@ -2419,7 +2451,9 @@ test('native receipts require the exact delivery and show compact worker results
     assert.ok(group.scope.text.includes(label))
     if(status==='approval'){
       await press(group,'at18-execution')
-      assert.equal(f.navigation.at(-1)[1].params.run,'r')
+      const body=await mainAction143(f)
+      assert.equal(body.scope.nodes.find(n=>n.type?.name==='TaskView').props.project.run,'r')
+      assert.equal(f.navigation.length,0)
       assert.equal(f.opens.length,0)
     }
   }
@@ -2546,8 +2580,11 @@ test('large histories stay unmounted on mode changes, paginate and restore mode 
     id:'plan'+i,anchor:'w:'+i,state:'done',updated:i+1,goal:'历史计划 '+i,version:1,draft:[],
     tasks:[{id:'p',after:[],status:'done',task:'交付'}]}))})
   const tree=taskProgress(f,await f.side())
+  const actions=await dockActions143(f)
+  assert.ok(!tree.scope.nodes.some(n=>['SessionProgress97','DispatchOptions'].includes(n.type?.name)))
   const switchMode=async key=>{
-    const picker=childView(f,tree,'SessionProgress97')
+    actions.render()
+    const picker=childView(f,actions,'SessionProgress97')
     const click=picker.scope.nodes.find(n=>n.props['data-progress-mode']===key)
     await click.props.onClick()
     picker.render();tree.render()
@@ -2597,4 +2634,108 @@ test('a deep link to an older run opens its history page without mixing in newer
   await press(tree,'at19-prev')
   assert.equal(tree.find('at19-info'),undefined)
   assert.match(tree.find('at19-pages').label,/2 \/ 3/)
+})
+
+test('143 simultaneous approvals remain selectable, defer together, ignore archived plans and reject a stale slot',async t=>{
+  const f=workspaceFixture(t)
+  const projects=Array.from({length:128},(_,i)=>({
+    run:'r'+i,thread:'t'+i,name:'成员'+i,member:'writer',status:'approval',anchor:'u:'+i,
+    waiting:{slot:i%2?'final'+i:'plan'+i,title:'委派'+i,details:'请处理'+i}
+  }))
+  Object.assign(f.feed,{group:[],projects,workflows:[{archived:true,id:'old',tasks:[],draft:[{}]}]})
+  f.replies.detail=p=>({...projects.find(a=>a.thread===p.id),id:p.id,owner:'a',stages:[]})
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
+  await flush();dock.render();await flush();dock.render()
+  const prompts=childView(f,dock,'DispatchApprovals')
+  const get=()=>childView(f,prompts,'DispatchDialog')
+  const first=get()
+  assert.equal(first.scope.tree.props['aria-label'],'是否允许负责人委派？')
+  assert.equal(first.scope.nodes.filter(n=>n.type==='option').length,128)
+  await press(first,'at143-next');prompts.render()
+  const second=get()
+  assert.equal(second.scope.tree.props['aria-label'],'是否接受成员交付？')
+  fill(second,'选择待处理事项',second.scope.nodes.filter(n=>n.type==='option').at(-1).props.value)
+  prompts.render()
+  const last=get()
+  const body=childView(f,last,'ActionBody143'),view=childView(f,body,'TaskView')
+  await flush();view.render()
+  assert.match(view.scope.text,/请处理127/)
+  projects[127].waiting={...projects[127].waiting,slot:'final-new'}
+  await press(view,'at9-primary')
+  assert.match(view.scope.text,/审批已变化/)
+  assert.ok(!f.calls.some(c=>c.action==='approve'))
+  prompts.render()
+  await press(get(),'at143-later');prompts.render()
+  assert.match(prompts.find('at143-reopen').label,/128/)
+  assert.ok(!prompts.scope.nodes.some(n=>n.type?.name==='DispatchDialog'))
+  await press(prompts,'at143-reopen');prompts.render()
+  assert.equal(get().scope.tree.props['aria-label'],'是否允许负责人委派？')
+})
+
+test('143 only a writable main conversation mounts a choice card, including across host navigation',async t=>{
+  const f=workspaceFixture(t)
+  Object.assign(f.feed,{group:[],projects:[],workflows:[],dispatchAlerts:[{tool:'group_plan',ts:Date.now(),reason:'缺少授权'}]})
+  const current={sessionId:f.sid}
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:current,useAccess:()=>true})
+  const visible=()=>{dock.render();return dock.scope.nodes.some(n=>n.type?.name==='DispatchApprovals')}
+  await flush();dock.render();await flush()
+  assert.equal(visible(),true)
+  const surface=childView(f,childView(f,dock,'DispatchApprovals'),'DispatchDialog')
+  assert.equal(surface.scope.tree.type,'section')
+  assert.equal(surface.scope.nodes.some(n=>n.type==='dialog'||n.props.autoFocus),false)
+  current.subagent=true
+  assert.equal(visible(),false)
+  current.subagent=false;current.sessionId='other'
+  assert.equal(visible(),false)
+  current.sessionId=f.sid
+  assert.equal(visible(),true)
+  current.removed=true
+  assert.equal(visible(),false)
+  current.removed=false;f.feed.active=false
+  assert.equal(visible(),false)
+})
+
+test('143 allow for this chat sends only the scoped delegation approval once and never applies to a final review',async t=>{
+  for(const variant of ['plan','final','unavailable','once']){
+    const f=workspaceFixture(t)
+    const waiting={slot:variant==='final'?'final':'plan',title:'委派给小鱼',details:'复核周报',
+      ...variant!=='unavailable'&&{sessionGrantVersion:'grant123'}}
+    const p={run:'r',thread:'tr',name:'小鱼',status:'approval',waiting}
+    Object.assign(f.feed,{group:[],projects:[p]})
+    f.replies.detail=()=>({...p,id:p.thread,owner:'a',stages:[]})
+    const task=childView(f,await mainAction143(f),'TaskView')
+    await flush();task.render()
+    const remember=task.find('at143-session')
+    if(['final','unavailable'].includes(variant)){
+      assert.equal(remember,undefined)
+      continue
+    }
+    assert.equal(remember.label,'本会话默认允许')
+    const button=variant==='once'?task.find('at9-primary'):remember
+    await Promise.all([button.props.onClick(),button.props.onClick()])
+    await flush()
+    assert.deepEqual(f.calls.filter(c=>c.action==='approve'),[{action:'approve',session:f.sid,run:'r',id:'tr',slot:'plan',yes:true,note:'',
+      ...variant==='plan'&&{bindingId:'bind1',team:'a',sessionGrant:true,sessionGrantVersion:'grant123'}}])
+    assert.ok(!f.calls.some(c=>c.action==='teamSettings'))
+  }
+})
+
+test('143 a denied call can be authorized for future delegations only and revocation affects the same session only',async t=>{
+  for(const enable of [true,false]){
+    const f=workspaceFixture(t)
+    Object.assign(f.feed,{group:[],sessionGrant:!enable,canGrant:true,dispatchAlerts:enable?[{
+      tool:'group_plan',ts:Date.now(),canGrant:true,reason:'缺少授权'
+    }]:[]})
+    f.replies.teamSettings=({op})=>({version:'v',sessionGrant:op==='status'?!enable:enable,confirmation:'scope-token'})
+    const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
+    await flush();dock.render();await flush();dock.render()
+    const prompts=childView(f,dock,'DispatchApprovals')
+    const view=childView(f,enable?childView(f,childView(f,prompts,'DispatchDialog'),'ActionBody143'):prompts,'SessionGrant143')
+    await press(view,enable?'at143-session':'at143-revoke')
+    const calls=f.calls.filter(c=>c.action==='teamSettings')
+    assert.deepEqual(calls.map(c=>c.op),['status','preview','save'])
+    assert.deepEqual(calls.at(-1),{action:'teamSettings',op:'save',session:f.sid,bindingId:'bind1',workspaceId:'ws1',team:'a',
+      scope:'session',patch:{sessionGrant:enable},version:'v',confirmation:'scope-token',confirmed:true})
+    assert.ok(!f.calls.some(c=>['sessionPost','approve','groupWorkflow'].includes(c.action)))
+  }
 })

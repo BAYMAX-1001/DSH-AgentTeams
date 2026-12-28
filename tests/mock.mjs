@@ -301,7 +301,10 @@ export const mock=http.createServer(async(req,res)=>{
   const cut=scenario===3
   const amendment=process.argv.includes('--change135')&&model==='vision'&&recent.match(/变更#(\d+) 共2项/)
   const clauseReply=amendment&&'变更#'+amendment[1]+'.1 | 通过 | 已核对交易号表头\n变更#'+amendment[1]+'.2 | 未验证 | 缺少渠道样本'
-  const text = clauseReply||(cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
+  const check143=process.argv.includes('--unblock143')&&(recent.includes('只读复核每项补充依据')?
+    JSON.stringify({items:[{id:1,passed:true,quote:'已核实页面列数等于七'}]}):
+    model==='vision'&&recent.includes('FAIL143')?'验收1：未通过 | 缺少列数证据':'')
+  const text = check143||clauseReply||(cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     revisions99?revisions99.map(([name])=>'`deliverables/'+name+'`').join('、'):
     bundle?'本期材料已完成，见 `deliverables/门店简报.md` 和 `deliverables/销量.csv`。':
     agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':

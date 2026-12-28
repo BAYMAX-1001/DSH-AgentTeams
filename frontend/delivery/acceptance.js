@@ -2,6 +2,9 @@ function DeliveryClose80({sid,data,round}){
   const [draft,setDraft]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
   const ack=round.prompt.delivery80
   if(!ack||!data.canPost||data.active===false||data.denied||data.archived)return null
+  const mark=data.inboxArchive?.[round.anchor]
+  const question=mark?.readReply&&mark.readReply===ack.readReply&&!mark.restored
+  if(question&&mark.archived&&!draft&&!busy&&!error)return null
   const options=round.projects.filter(p=>p.receipt?.actions?.includes('rework')&&!p.receipt.nextRun&&!p.execution?.leaderReview?.nextRun)
   const selected=options.find(p=>p.run===draft?.run)
   const run=async(op)=>{
@@ -26,11 +29,11 @@ function DeliveryClose80({sid,data,round}){
   const choose=p=>setDraft({run:p.run,version:p.receipt.version,proof:ack.version,
     text:draft?.text??(missing.length?'仅补交缺少的文件「'+missing.join('」、「')+'」，保留已有交付。':'')})
   return box('at80-close',box('at80-row',
-    h('strong',null,ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
+    h('strong',null,question?'已答复':ack.automatic?'已自动结束':ack.closed?'已确认归档':'待你验收'),
     ack.closed?btn('重新打开',()=>run('reopen'),'at9-link',busy):
       !draft&&btn('确认并归档',()=>run('close'),'at9-link',busy),
     (!ack.closed||ack.automatic)&&!draft&&options.length>0&&btn('提出修改',()=>choose(options[0]),'at9-link',busy)),
-    ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
+    !question&&ack.reason&&!ack.closed&&box('at9-subtle',ack.reason),
     ack.tests?.length>0&&h('details',{className:'at9-subtle','data-test-scope':true},
       h('summary',null,'验证范围 · '+ack.tests.reduce((n,t)=>n+t.count,0)+' 次执行 · '+
         (ack.tests.every(t=>t.matched)?'跨成员版本一致':'已运行，版本未核对')),

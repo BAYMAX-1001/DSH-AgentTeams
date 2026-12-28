@@ -64,7 +64,7 @@ function sameDraft96(a,b){
 function MainDelivery96({sid,data,input,useAccess}){
   const field=facade(sid),canSend=useAccess?.('session/prompt')
   const request=useRef(null),[checking,setChecking]=useState(false),[error,warn]=useState(''),[failed,setFailed]=useState(null)
-  const [rejection,setRejection]=useState(null),[busy,setBusy]=useState(false),[notice,tell]=useState('')
+  const [rejection,setRejection]=useState(null),[notice,tell]=useState('')
   const history=data.mainDelivery,top=history?.items?.[0]
   const route=ctx.sessions.binding(sid)
   const guard=async(state,send,restore=false)=>{
@@ -132,49 +132,9 @@ function MainDelivery96({sid,data,input,useAccess}){
         field.submit(undefined,'click')
     }),failed.model)
   }
-  const act=async(row,op)=>{
-    if(busy)return
-    setBusy(true);warn('');setFailed(null);tell('')
-    try{
-      const result=await api('groupDelivery',{...scope95(sid,data),op,key:row.key})
-      if(op==='dismiss')return refresh(sid,true)
-      if(!still95(sid,data)||field!==facade(sid)||result.key!==row.key)throw Error('会话已变化，请在原会话恢复。')
-      const state=field.state.getSnapshot()
-      if(state.phase!=='plain'||state.draft||state.occurrences?.length||state.attachmentIds?.length||
-        field.draftSnapshot?.quotes?.length||field.editor?.isComposing?.())throw Error('请先处理输入框中的草稿，再恢复原文。')
-      field.setDraft(result.text)
-      if(field.state.getSnapshot().draft!==result.text)throw Error('无法完整恢复草稿，请核对输入框。')
-      field.persistCurrentDraft?.();field.focus()
-      tell('已恢复文字，尚未发送。'+(result.files?'请重新添加 '+result.files+' 个附件。':'请核对后发送。'))
-    }catch(e){warn(e.message||'操作失败，请刷新后重试。')}
-    finally{setBusy(false)}
-  }
+  const {item,summary}=useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection})
   const summaries=data.summaryAlerts||[]
-  const review=async(row,op)=>{
-    if(busy||!still95(sid,data))return
-    setBusy(true);warn('');setFailed(null);tell('')
-    try{
-      const result=await api('groupSummaryWake',{...scope95(sid,data),run:row.run,op})
-      if(!still95(sid,data))return
-      const blocked=result.summaryAlerts?.find(i=>i.run===row.run)
-      if(blocked)warn(blocked.reason)
-      else if(op==='wake')tell('已重新核对汇总条件。成员任务不会重复执行。')
-      refresh(sid,true)
-    }catch(e){warn(e.message||'汇总状态核对失败，请刷新后再试。')}
-    finally{setBusy(false)}
-  }
   if(!history&&!checking&&!error&&!notice&&!summaries.length)return null
-  const item=row=>{
-    const detail=rejection?.turn===row.turn&&rejection.messageIds?.includes(row.id)?rejection.reason:null
-    const target=data.group?.find(m=>m.key==='u:'+row.id&&!m.deleted)
-    return h('div',{className:'at96-item',key:row.key},
-      box('at9-row',h('strong',{className:'at9-fill'},new Date(row.time).toLocaleString()+' · '+row.label),
-        btn('忽略',()=>act(row,'dismiss'),'at9-link',busy)),
-      h('div',null,detail||(!row.admitted?'这条消息未进入执行，未自动重发。':'已进入执行，可能已产生更改。请先核对原消息和任务进度。')),
-      row.files>0&&!row.admitted&&box('at9-subtle','原消息含 '+row.files+' 个附件，恢复文字后需重新添加。'),
-      !row.admitted&&row.hasText&&btn('恢复文字到草稿',()=>act(row,'restore'),'at9-link at96-restore',busy||!canSend),
-      row.admitted&&target&&btn('查看原消息',()=>locate43(sid,data,target.key),'at9-link'))
-  }
   return box('at96-delivery',
     checking&&h('div',{role:'status'},'正在检查主会话模型…'),
     error&&h('div',{role:'alert',className:'at96-problem'},
@@ -187,18 +147,81 @@ function MainDelivery96({sid,data,input,useAccess}){
     notice&&box('at9-row',span('at9-fill',notice),btn('关闭',()=>tell(''),'at9-link')),
     summaries.length>0&&h('details',{className:'at96-history',open:true},
       h('summary',null,'团队回执 · '+summaries.length+' 组结果等待汇总核对'),
-      ...summaries.map(row=>{
-        const original=data.group?.find(m=>m.key===row.anchor&&!m.deleted)
-        const project=data.projects.find(p=>p.run===row.run)
-        return h('div',{className:'at96-item',key:row.run},
-          original&&box('at9-ell',roundExcerpt37(original.text||'')),
-          h('div',null,row.reason),
-          box('at9-row',original&&btn('定位原问题',()=>locate43(sid,data,row.anchor),'at9-link'),
-            project&&btn('查看交付',()=>openRun(sid,project),'at9-link'),
-            row.retryable?btn('重新检查汇总',()=>review(row,'wake'),'at9-link',busy||!canSend):
-              btn('忽略提醒',()=>review(row,'dismiss'),'at9-link',busy)))
-      })),
+      ...summaries.map(summary)),
     top&&h('details',{key:top.key,open:!top.older,className:'at96-history'},
       h('summary',null,top.older?'历史发送异常 · '+history.count+' 条待核对':top.label+' · '+history.count+' 条待核对'),
       ...history.items.map(item),history.count>history.items.length&&box('at9-subtle','处理后可查看更早的记录。')))
+}
+
+// The dock alone owns submit interception and model checks. A dialog shares
+// just the selected row's explicit actions, never a second composer guard.
+function DeliveryDecision143({sid,data,summaryKey,deliveryKey,onDone,useAccess}){
+  const canSend=useAccess?.('session/prompt')
+  const [error,warn]=useState(''),[notice,tell]=useState('')
+  const {item,summary}=useDeliveryRows96({sid,data,field:facade(sid),canSend,warn,tell,onDone,dialog:true})
+  if(!!summaryKey===!!deliveryKey)return null
+  const row=summaryKey?data.summaryAlerts?.find(r=>r.run===summaryKey):data.mainDelivery?.items?.find(r=>r.key===deliveryKey)
+  if(!row)return null
+  return box('at26-fields at143-delivery',
+    summaryKey?summary(row):item(row),
+    error&&h('div',{role:'alert',className:'at9-error'},error),
+    notice&&h('div',{role:'status'},notice))
+}
+
+function useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection,onDone,dialog}){
+  const [busy,setBusy]=useState(false),pending=useRef(null)
+  onLayout(()=>()=>{pending.current=null},[sid,data.bindingId,data.leader])
+  const act=async(row,op,isSummary=false)=>{
+    if(pending.current||!still95(sid,data)||op!=='dismiss'&&!canSend)return
+    const token=pending.current={}
+    setBusy(true);warn('');setFailed?.(null);tell('')
+    try{
+      const result=await api(isSummary?'groupSummaryWake':'groupDelivery',
+        {...scope95(sid,data),op,...isSummary?{run:row.run}:{key:row.key}})
+      if(op!=='restore')refresh(sid,true)
+      if(pending.current!==token||!still95(sid,data))return
+      if(isSummary){
+        const blocked=result.summaryAlerts?.find(i=>i.run===row.run)
+        if(blocked){warn(blocked.reason);return}
+        if(op==='wake')tell('已重新核对汇总条件。成员任务不会重复执行。')
+      }else if(op==='restore'){
+        if(!field||field!==facade(sid)||result.key!==row.key)throw Error('会话已变化，请在原会话恢复。')
+        const state=field.state.getSnapshot()
+        if(state.phase!=='plain'||state.draft||state.occurrences?.length||state.attachmentIds?.length||
+          field.draftSnapshot?.quotes?.length||field.editor?.isComposing?.())throw Error('请先处理输入框中的草稿，再恢复原文。')
+        field.setDraft(result.text)
+        if(field.state.getSnapshot().draft!==result.text)throw Error('无法完整恢复草稿，请核对输入框。')
+        field.persistCurrentDraft?.();field.focus()
+        tell('已恢复文字，尚未发送。'+(result.files?'请重新添加 '+result.files+' 个附件。':'请核对后发送。'))
+      }
+      onDone?.()
+    }catch(e){
+      if(pending.current===token)warn(e.message||'操作失败，请刷新后重试。')
+    }finally{
+      if(pending.current===token){pending.current=null;setBusy(false)}
+    }
+  }
+  const item=row=>{
+    const detail=rejection?.turn===row.turn&&rejection?.messageIds?.includes(row.id)?rejection.reason:null
+    const target=data.group?.find(m=>m.key==='u:'+row.id&&!m.deleted)
+    return h('div',{className:'at96-item',key:row.key},
+      box('at9-row',h('strong',{className:'at9-fill'},new Date(row.time).toLocaleString()+' · '+row.label),
+        btn('忽略',()=>act(row,'dismiss'),'at9-link',busy)),
+      h('div',null,detail||(!row.admitted?'这条消息未进入执行，未自动重发。':'已进入执行，可能已产生更改。请先核对原消息和任务进度。')),
+      row.files>0&&!row.admitted&&box('at9-subtle','原消息含 '+row.files+' 个附件，恢复文字后需重新添加。'),
+      !row.admitted&&row.hasText&&btn('恢复文字到草稿',()=>act(row,'restore'),'at9-link at96-restore',busy||!canSend||!field),
+      !dialog&&row.admitted&&target&&btn('查看原消息',()=>locate43(sid,data,target.key),'at9-link'))
+  }
+  const summary=row=>{
+    const original=data.group?.find(m=>m.key===row.anchor&&!m.deleted)
+    const project=data.projects?.find(p=>p.run===row.run)
+    return h('div',{className:'at96-item',key:row.run},
+      original&&box('at9-ell',roundExcerpt37(original.text||'')),
+      h('div',null,row.reason),
+      box('at9-row',!dialog&&original&&btn('定位原问题',()=>locate43(sid,data,row.anchor),'at9-link'),
+        !dialog&&project&&btn('查看交付',()=>openRun(sid,project),'at9-link'),
+        row.retryable?btn('重新检查汇总',()=>act(row,'wake',true),'at9-link',busy||!canSend):
+          btn('忽略提醒',()=>act(row,'dismiss',true),'at9-link',busy)))
+  }
+  return {item,summary}
 }

@@ -99,6 +99,13 @@ function workflowState(t,p,draft){
 }
 // Replay only the recorded boundaries of the current runs. Missing receipts
 // don't imply an execution, and a scrub never sends a scheduler command.
+function recoverableQuality(t){
+  return t.run&&!t.supersededBy&&t.status==='done'&&t.quality?.version>0&&
+    ['pending','failed','stale'].includes(t.quality.status)
+}
+function failedExecution(t){
+  return t.run&&t.thread&&!t.supersededBy&&['blocked','interrupted','failed'].includes(t.status)
+}
 function workflowTimes(rows){
   const times=new Set()
   for(const row of rows){

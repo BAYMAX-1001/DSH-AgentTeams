@@ -276,7 +276,7 @@ export class GroupMonitor{
     this.group.current(sid,source.bindingId)
     need(data.canPost&&data.team===source.team&&data.sessionId===sid,stale)
     const roster=this.room.flow.health.roster(sid,source.bindingId)
-    const snap=this.db.snapshot(source.team)
+    const snap=this.db.snapshot(source.team,sid,source.bindingId)
     // Count every active job in this root, independent of the details page.
     // A result turn may see aggregate load but only its own task details.
     const load=new Map(roster.map(m=>[m.id,{running:0,queued:0,approval:0,recovering:0}]))

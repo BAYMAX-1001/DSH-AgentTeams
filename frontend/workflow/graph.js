@@ -122,11 +122,12 @@ function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
   const panel=record&&h('section',{ref:root,className:attrs.className+' at75-record',role:'region','aria-label':'分工记录'},
     box('at9-row',h('strong',{className:'at9-fill at9-ell'},(p?.name||t.caption||t.id)+' · '+(record==='log'?'执行日志':'交付文件')),
       btn('关闭',exit,'at9-link')),
-    record==='log'?p?.execution?.monitor&&h(WorkerLog,{sid,data,p,initialOpen:true}):
+    record==='log'?p?.execution?.monitor&&h(WorkerLog,{sid,data,p,initialOpen:true,brief:flow.brief}):
       files.map(item=>h(DeliveryFiles,{key:item.key,item,sid,data})))
   return createPortal(panel||h(React.Fragment,null,popup,extra),layer)
 }
 function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='计划总图',mode='plan',openSource,dispatchTools,openStep,flowContext}){
+  const short=v=>flowContext?.brief&&v?roundExcerpt37(v):v
   const [width,size]=useState(320),surface=useRef(null),dialog=useRef(null),viewport=useRef(null)
   const [wide,expand]=useState(false),[space,measure]=useState([1100,530]),[zoom,magnify]=useState(null)
   const [at,seek]=useState(null),[playing,play]=useState(false)
@@ -321,7 +322,7 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
         serial:++menuSerial.current,sid:flowContext.sid,team:flowContext.data.team,binding:flowContext.data.bindingId,wide,thread:row.project?.thread})
     }
     const metrics=job&&!replaying&&!activity&&t.metrics
-    const title=[code,name,row.state[1],t.task,t.duty,activity,metrics,job&&(expanded?'收起详情':'查看详情')].filter(Boolean).join(' · ')
+    const title=[code,name,row.state[1],short(t.task),short(t.duty),short(activity),metrics,job&&(expanded?'收起详情':'查看详情')].filter(Boolean).join(' · ')
     return h('div',{key:t.id,className:'at75-anchor',style:{left:e.x,top:e.y,width:layout.w,height:layout.h},
       onMouseEnter:()=>{if(!t.boundary&&!popup)over(t.id)},onMouseLeave:()=>over(null)},
       h(t.boundary&&!source?'div':'button',{type:t.boundary&&!source?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
@@ -332,7 +333,7 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       ...!t.boundary||source?{'aria-pressed':expanded,onClick:()=>pick(t.id,wide)}:{},
       ...interactive?{onContextMenu:display,onKeyDown:e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')display(e)}}:{}},
       span('at50-id',span('at9-ell',code),status(row.state)),
-      span('at50-title',t.duty||t.task),
+      span('at50-title',short(t.duty||t.task)),
       activity&&span('at65-action at9-ell',activity),
       metrics&&span('at65-metrics at9-ell',metrics),
       span('at50-person',t.self?h(SelfAvatar,{size:18}):agent?face(agent,18):glyph('team'),span('at9-ell',name),
@@ -361,13 +362,13 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       children.length>0&&span('at50-down','直接下游'),...children.map(s=>jump(s.id,'down')))
     if(dispatch&&!replaying){
       if(t.boundary)return h('div',{className:'at50-info at65-detail at97-source',key:t.id},
-        h('strong',null,t.caption+' · '+t.name),box('at50-text',t.description||t.task),adjacent)
+        h('strong',null,t.caption+' · '+t.name),box('at50-text',short(t.description||t.task)),adjacent)
       const closeDialog=wide?close:null
       const stats=[jobs.length>1&&member(selected),t.model?'模型 '+t.model:'未知模型',
         (selected.activity||clipped.includes('at65-metrics'))&&t.metrics].filter(Boolean)
       return h('div',{key:t.id,className:'at50-info at65-detail','data-tone':state[0]},
-        clipped.includes('at50-title')&&box('at50-text',t.task),
-        clipped.includes('at65-action')&&box('at50-reason',selected.activity),
+        clipped.includes('at50-title')&&box('at50-text',short(t.task)),
+        clipped.includes('at65-action')&&box('at50-reason',short(selected.activity)),
         adjacent,
         t.hidden?box('at50-muted','此消息已移除'):box('at65-summary',
           span('at50-muted',stats.join(' · ')),
@@ -379,10 +380,10 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       box('at50-row',h('strong',{className:'at9-ell'},t.caption||t.stageId||t.id),status(state),
         mode==='step'?span('at50-muted','本步共 '+jobs.length+' 项分工'):span('at50-up','上游 '+count('upstream')),
         mode!=='step'&&span('at50-down','下游 '+count('downstream')),control('x','清除高亮',()=>pick(null))),
-      box('at50-text',t.task),
-      t.duty&&box('at50-text','个人分工 · '+t.duty),
+      box('at50-text',short(t.task)),
+      t.duty&&box('at50-text','个人分工 · '+short(t.duty)),
       adjacent,
-      !replaying&&selected.activity&&box('at50-reason',selected.activity),
+      !replaying&&selected.activity&&box('at50-reason',short(selected.activity)),
       box('at50-row',span('at9-fill',stats.join(' · ')),
         !replaying&&openStep&&control('expand','展开本步协作图',()=>{close();openStep()},false,'展开本步协作图'),
         !replaying&&!openStep&&openSource&&p?.sessionId&&btn('成员会话 ↗',()=>{if(wide)close();openSource(p)},'at9-link at37-original')))

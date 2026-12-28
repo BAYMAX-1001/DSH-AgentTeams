@@ -116,6 +116,11 @@ const reasons={
   document:'已交付文稿，负责人已汇总。',diagnosis:'已提交定位依据，负责人已核对。',
   development:'有本地操作回执、验证报告和负责人核对记录。'
 }
+// Only the generic "unclassified delivery" reminder can become read-only.
+// Keep the original completion decision and require the remaining evidence
+// checks too. A question mark on a request to do something is insufficient.
+const questionText=/(?:[?？]|哪(?:里|儿|个|些|种|天|年|位)|何时|多久|多大|多长|多高|几(?:点|年|月|天|个|次)|几[。！!]?\s*$|怎么|可否|能否|是否|说说|聊聊|讲讲|解答|回答|问答|\b(?:who|where|when|how|what|why|which)\b)/iu
+const requiresAction=/(?:确认|审批|授权|许可|权限|验收|选择|补充|决定|同意|失败|报错|异常|中断|阻塞|待办|待处理|还需要|无法|不能|未能|请(?:您|你)|等(?:你|您)|执行|操作|制作|生成|创建|导出|交付|下载|保存|文件|附件|\b(?:approve|authorize|confirm|permission|choose|failed|error|pending|blocked)\b)/iu
 
 export function completionDecision(prompt,answer,live,byRun,additions=[],operations=new Map(),originals,verifyPeer){
   const category=classify(prompt.text)
@@ -151,7 +156,9 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
         '未能核实接口数量，请查看原文中的请求方法和路由。')
     }
   }
-  if(kind==='unknown')return hold('需核对原要求和交付范围。')
+  const unknown='需核对原要求和交付范围。'
+  if(kind==='unknown'&&(!questionText.test(prompt.text)||outputs.length||additions.length||
+    requiresAction.test(prompt.text)||requiresAction.test(answer?.text)||/[?？]\s*$/u.test(answer?.text)))return hold(unknown)
   if(prompt.leaderTasks?.items.some(i=>!['done','cancelled'].includes(i.state))||
     prompt.leaderPlan&&!prompt.leaderPlan.accepted)return hold('还有未完成的步骤或待核对的依据。')
   const dev=kind==='development',doc=kind==='document',edits=dev&&change.test(actions(prompt.text))
@@ -166,6 +173,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
   for(const p of live){
     const x=p.execution,review=x?.leaderReview,record=byRun.get(p.run)
     const task=record?.input,reply=record?.reply,ops=operations.get(p.run)
+    if(kind==='unknown'&&(requiresAction.test(task?.text)||requiresAction.test(reply?.text)))return hold(unknown)
     if(!task?.text||task.edited||task.deleted||!x||x.task===null||x.run!==p.run||
       p.partial||p.receipt?.partial||p.status&&p.status!=='done'||p.receipt?.state&&p.receipt.state!=='done'||
       p.receipt?.accepted===false||p.receipt?.paused||p.dispatchState&&p.dispatchState!=='done'||
@@ -205,6 +213,7 @@ export function completionDecision(prompt,answer,live,byRun,additions=[],operati
   }
   if(file&&!outputs.length)return hold('要求交付文件，尚未收到可核对的文档附件。')
   if(dev&&(!tested||edits&&!changed))return hold('缺少实际改动或验证证据。')
+  if(kind==='unknown')return {...hold(unknown),ordinaryQuestion:true}
   const reason=peer?'另一位成员已测试同一交付版本，负责人已核对双方结果。':
     inquiry==='diagnostic'&&uncertainCause(answer.text)?'已答复，原因待验证。':reasons[kind]
   return {kind,automatic:true,reason,...documents&&{documents}}

@@ -1,6 +1,6 @@
 // Only render the server's public event labels and summaries. Keep the
 // log attached to its run, even when this member is working in parallel.
-function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manageTime=false,hasAlert=false}){
+function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manageTime=false,hasAlert=false,brief=false}){
   const [open,toggle]=useState(initialOpen)
   const m=p.execution?.monitor
   if(!m||p.execution.task===null)return null
@@ -12,6 +12,14 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
   const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
   const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
   const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
+  if(brief)return h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
+    box('at55-head at66-actions',actions,alert&&title&&h('strong',null,roundExcerpt37(title)),
+      h('button',{type:'button',className:'at9-link at55-toggle','aria-expanded':open,
+        'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),
+        onClick:()=>toggle(!open)},open?'收起日志':'执行日志',glyph(open?'down':'chev')),
+      locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
+    open&&box('at9-subtle',roundExcerpt37(detail||last||title||'暂无进展'),
+      ...events.slice(0,2).map((e,i)=>h('div',{key:i},clock(e.at)+' · '+roundExcerpt37(text(e.label))))))
   const compact=open&&tone==='info'&&!resuming&&events.length>0&&
     !!(m.activity?.recent?.length||p.progress?.length)&&!m.checkpoint?.blocked
   const content=h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},

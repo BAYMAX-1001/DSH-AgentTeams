@@ -11,6 +11,7 @@ import {TeamRoom} from '../plugin/teamroom.js'
 import {TaskWindows} from '../plugin/task-windows.js'
 import {teamPresetId} from '../plugin/presets.js'
 import {assessReport} from '../plugin/group-quality.js'
+import {fixture} from './dispatch-fixture.mjs'
 
 const names=['负责人','大肥鱼','绯雪','QQ机器人','小黄鱼','小明']
 const models=names.map(model=>({model,provider:'test',efforts:[],image:model==='大肥鱼'}))
@@ -75,6 +76,7 @@ async function setup(t){
     flow.windows=new TaskWindows(flow,room.workspace)
   }
   const close=async()=>{
+    await f.room.group.quality.close()
     await f.flow.close()
     await f.flow.windows.source.close()
     await f.room.close()
@@ -521,4 +523,197 @@ test('changed deliverable invalidates upstream review and recovery restores only
   writeFileSync(file,'v2')
   assert.deepEqual(list().tasks.map(t=>t.quality.status),['stale','stale'])
   assert.equal(f.calls.length,2)
+})
+
+async function failed143(t,decision){
+  const f=await setup(t)
+  f.onRequest=({name})=>name==='绯雪'?'验收1：未通过 | 无法读取\n验收2：通过 | 原格式正确':'已汇总'
+  const {root,list}=await workflow(f,[
+    {id:'a',task:'核对文件',kind:'verify',member:f.ids['绯雪'],acceptance:['可读','格式']},
+    {id:'b',task:'汇总',member:f.ids['小明'],after:['a']}])
+  const w=list(),a=w.tasks[0]
+  assert.equal(a.quality.status,'failed')
+  assert.equal(f.calls.length,1)
+  const form={...root,version:a.quality.version,workflow:w.id,planVersion:w.version,run:a.run,confirmed:true,
+    decision,evidence:['重新打开文档可读，内容共二十行','']}
+  return {f,list,form,check:(opts={},signal)=>f.room.group.quality.confirm({...form,...opts},signal)}
+}
+test('failed plan allows explicit versioned acceptance once and preserves the failed review',async t=>{
+  const {f,list,form,check}=await failed143(t,'acceptFailed')
+  for(const stale of [{version:0},{workflow:'other'},{planVersion:0},{bindingId:'x'},{confirmed:false},{decision:undefined}])
+    await assert.rejects(check(stale),Notice)
+  const results=await Promise.allSettled(Array.from({length:20},()=>check({evidence:['','']})))
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1,results[0].reason?.stack)
+  await f.drain()
+  assert.deepEqual(f.calls.map(c=>c.name),['绯雪','小明'])
+  const w=list()
+  assert.equal(w.state,'done')
+  const q=w.tasks[0].quality
+  assert.equal(q.author,'用户人工验收')
+  assert.equal(q.previous.criteria[0].evidence,'无法读取')
+  assert.equal(q.criteria[1].evidence,'原格式正确')
+  assert.equal(f.db.all('SELECT * FROM group_verdicts WHERE run=?',form.run).length,2)
+})
+test('supplemental recheck validates evidence without replay, blocks duplicate and stale results',async t=>{
+  const {f,list,check}=await failed143(t,'recheck')
+  const proof='重新打开文档可读，内容共二十行'
+  let result,requests=0
+  f.room.ctx.llm={async *stream(input){
+    requests++
+    assert.equal(input.tools,undefined)
+    assert.ok(!input.messages[0].content[0].text.includes('原格式正确'))
+    yield {type:'text-delta',text:JSON.stringify({items:result})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  for(const items of [[],[{id:1,passed:true,quote:'来自另一份交付'}],[{id:1,passed:false,quote:proof}]]){
+    result=items
+    await assert.rejects(check(),Notice)
+    assert.equal(list().tasks[0].quality.version,1)
+  }
+  result=[{id:1,passed:true,quote:proof}]
+  for(const invalid of [proof+'，测试失败','计划明天再打开文档','尚未验证可以打开',proof+'，password: secret'])
+    await assert.rejects(check({evidence:[invalid,'']}),Notice)
+  assert.equal(requests,3)
+  assert.equal(f.calls.length,1)
+  const results=await Promise.allSettled(Array.from({length:32},()=>check()))
+  assert.equal(requests,4)
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1,results[0].reason?.stack)
+  await f.drain()
+  assert.deepEqual(f.calls.map(c=>c.name),['绯雪','小明'])
+  assert.equal(list().state,'done')
+  assert.equal(list().tasks[0].quality.author,'负责人只读复验')
+  assert.ok(f.calls[1].prompt.includes(proof))
+  assert.doesNotMatch(f.room.group.quality.prompt(f.calls[1].run,false),/重新打开文档/)
+})
+test('a concurrent delivery edit invalidates an in-flight supplement and blocks dependencies',async t=>{
+  const {f,list,form,check}=await failed143(t,'recheck')
+  const key=(await f.feed()).group.find(m=>m.run===form.run&&m.kind==='reply').key
+  f.room.ctx.llm={async *stream(){
+    f.db.sql('INSERT INTO group_marks VALUES(?,?,?,?)',f.session,key,1,'{"deleted":true}')
+    yield {type:'text-delta',text:JSON.stringify({items:[{id:1,passed:true,quote:form.evidence[0]}]})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  await assert.rejects(check(),Notice)
+  await f.drain()
+  assert.equal(list().tasks[0].quality.status,'stale')
+  assert.equal(f.calls.length,1)
+})
+
+test('automatic plan retains independent approvals after manual acceptance, including across restart',async t=>{
+  const f=fixture(t,{approval:true})
+  f.user('documents','请核对文档然后汇总')
+  const plan=await f.call('group_plan',{op:'draft',goal:'核对文档',tasks:[
+    {id:'a',task:'核对文档',member:'甲',kind:'verify',acceptance:['可读']},
+    {id:'b',task:'汇总',member:'乙',after:['a']}]})
+  assert.equal(plan.automatic,true)
+  const [a]=f.room.group.workflow.runs(plan.id)
+  assert.equal((await f.wait(a)).waiting.slot,'plan')
+  f.flow.approve(a.thread,a.run,'plan',true)
+  await f.pending(1)
+  assert.equal((await f.deliver(a,'验收1：未通过 | 缺少本地文件')).waiting.slot,'final')
+  f.flow.approve(a.thread,a.run,'final',true)
+  await f.wait(a)
+  assert.equal(f.room.group.quality.result(a.run).status,'failed')
+  await f.restart()
+  const form={session:'main',bindingId:f.room.workspace.route('main').bindingId,team:f.team,run:a.run,
+    version:1,workflow:plan.id,planVersion:plan.version,decision:'acceptFailed',confirmed:true,
+    evidence:['用户已核对纸质文档，允许按现状汇总。password: only-for-test']}
+  await f.room.group.quality.confirm(form)
+  const [,b]=f.room.group.workflow.runs(plan.id)
+  assert.equal((await f.wait(b)).waiting.slot,'plan')
+  assert.equal(f.calls.length,1)
+  f.flow.approve(b.thread,b.run,'plan',true)
+  await f.pending(2)
+  assert.match(f.calls[1].prompt,/用户已核对纸质文档/)
+  assert.doesNotMatch(f.calls[1].prompt,/only-for-test/)
+  assert.equal((await f.deliver(b,'已按纸质文档汇总')).waiting.slot,'final')
+  f.flow.approve(b.thread,b.run,'final',true)
+  await f.wait(b)
+  await f.restart()
+  await f.room.group.plan.recover()
+  assert.equal(f.room.group.workflow.read(plan.id).state,'done')
+  assert.equal(f.room.group.quality.result(a.run).previous.status,'failed')
+  await assert.rejects(f.room.group.quality.confirm(form),Notice)
+  assert.equal(f.calls.length,2)
+})
+
+test('stopping a plan while a recheck is running invalidates the result and the old user confirmation',async t=>{
+  const {f,form,check,list}=await failed143(t,'recheck')
+  const work=f.room.group.control.work
+  f.room.ctx.llm={async *stream(){
+    await work.act(await workAction(f,form.run,'halt'))
+    yield {type:'text-delta',text:JSON.stringify({items:[{id:1,passed:true,quote:form.evidence[0]}]})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  await assert.rejects(check(),Notice)
+  assert.ok(list().held)
+  await assert.rejects(check({decision:'acceptFailed',planVersion:list().version}),Notice)
+  await work.act(await workAction(f,form.run,'release'))
+  await assert.rejects(check({decision:'acceptFailed'}),Notice)
+  assert.equal(list().tasks[0].quality.status,'failed')
+  assert.equal(f.calls.length,1)
+})
+
+test('cancelled recheck releases the run, accounts for usage and never replays on restart',async t=>{
+  const {f,form,check}=await failed143(t,'recheck')
+  const entered=Promise.withResolvers()
+  f.room.ctx.llm={async *stream({signal}){
+    yield {type:'usage',usage:{inputTokens:4,outputTokens:3}}
+    entered.resolve()
+    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  const cancelled=assert.rejects(check(),Notice)
+  await entered.promise
+  await f.restart()
+  await cancelled
+  assert.equal(f.db.get("SELECT tokens FROM meter WHERE session LIKE 'quality-%'").tokens,7)
+  assert.equal(f.room.group.quality.result(form.run).status,'failed')
+  assert.equal(f.calls.length,1)
+  await check({decision:'acceptFailed'})
+  await f.drain()
+  assert.equal(f.calls.length,2)
+})
+
+test('a delayed recheck cannot undo a concurrent manual acceptance or dispatch the next task twice',async t=>{
+  const {f,form,check,list}=await failed143(t,'recheck')
+  const started=Promise.withResolvers(),finish=Promise.withResolvers()
+  f.room.ctx.llm={async *stream(){
+    started.resolve()
+    await finish.promise
+    yield {type:'text-delta',text:JSON.stringify({items:[{id:1,passed:true,quote:form.evidence[0]}]})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  const older=assert.rejects(check(),Notice)
+  await started.promise
+  try{await check({decision:'acceptFailed',evidence:['用户已确认纸质版本','']})}
+  finally{finish.resolve()}
+  await older
+  await f.drain()
+  assert.equal(list().tasks[0].quality.author,'用户人工验收')
+  assert.equal(f.calls.length,2)
+  assert.match(f.calls[1].prompt,/用户已确认纸质版本/)
+  assert.doesNotMatch(f.calls[1].prompt,/重新打开文档可读/)
+})
+
+test('a missing model, cancelled request or withdrawn leader authority cannot approve a failed delivery',async t=>{
+  const {f,form,check,list}=await failed143(t,'recheck')
+  let requests=0
+  f.room.ctx.llm={async *stream(){
+    requests++
+    const leader=f.db.profiles().find(a=>a.id===f.ids['负责人'])
+    f.db.save({...leader,policy:'none',allowDelegate:false},models)
+    yield {type:'text-delta',text:JSON.stringify({items:[{id:1,passed:true,quote:form.evidence[0]}]})}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  await assert.rejects(check({},AbortSignal.abort()),Notice)
+  f.room.runtime.catalog=async()=>[]
+  await assert.rejects(check(),/模型/)
+  assert.equal(requests,0)
+  f.room.runtime.catalog=async()=>models
+  await assert.rejects(check(),Notice)
+  await assert.rejects(check({decision:'acceptFailed'}),Notice)
+  assert.equal(requests,1)
+  assert.equal(list().tasks[0].quality.version,1)
+  assert.equal(f.calls.length,1)
 })

@@ -64,6 +64,10 @@ export function schema(d) {
     CREATE TABLE IF NOT EXISTS qq_targets(peer TEXT PRIMARY KEY,scope TEXT NOT NULL,targetId TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS bindings(session TEXT PRIMARY KEY,scope TEXT NOT NULL,owner TEXT,agent TEXT,thread TEXT,root TEXT,signature TEXT);
     CREATE TABLE IF NOT EXISTS group_model_state(session TEXT PRIMARY KEY,team TEXT NOT NULL,leader TEXT NOT NULL,selection TEXT,rejection TEXT);
+    CREATE TABLE IF NOT EXISTS group_dispatch_alerts(session TEXT,tool TEXT,binding TEXT,team TEXT,leader TEXT,reason TEXT,ts INTEGER,
+      PRIMARY KEY(session,binding,team,leader,tool));
+    CREATE TABLE IF NOT EXISTS group_session_grants(session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,
+      teamRevision INTEGER NOT NULL,leader TEXT NOT NULL,leaderRevision INTEGER NOT NULL,enabled INTEGER NOT NULL,revision INTEGER NOT NULL);
     UPDATE stages SET state='blocked' WHERE state='invalid' AND
       CASE WHEN json_valid(result) THEN json_extract(result,'$.decision')='blocked' ELSE 0 END;
     CREATE TABLE IF NOT EXISTS delegated(thread TEXT PRIMARY KEY,room TEXT,parentRun TEXT,member TEXT,request TEXT UNIQUE);
@@ -164,9 +168,13 @@ export function veto(p,name,args) {
   if(name==='group_permissions')return
   if(/^send_message$/i.test(name))return '固定团队请用 @ 点名，项目内请用 team_send；通用发信工具无法核验收件范围'
   if(/^(?:qqbot_send|qq_send|gain_qq_tools|mcp__[^_]*qq[^_]*__.*send)/i.test(name))return '外发须由用户在 QQ 面板确认目标和内容'
-  if(name==='group_plan'||name==='group_review'||name==='group_self_check'||name==='team_dispatch'||name==='team_dispatch_batch')return p.policy!=='none'&&(p.allowDelegate??(p.policy==='inherit'))===true?undefined:
-    '负责人未授权委派。请在「智能体与团队 → 我的智能体 → 编辑负责人 → 工具和技能权限」'+
-    (p.policy==='none'?'先退出仅文本和图片对话模式，再':'')+'启用「担任负责人时允许委派成员」并保存。'
+  if(['group_plan','group_review','group_self_check','team_dispatch','team_dispatch_batch'].includes(name)){
+    const profile=(p.allowDelegate??(p.policy==='inherit'))===true
+    const team=(p.teamGrant===true||p.sessionGrant===true)&&name!=='team_dispatch_batch'
+    if(p.policy!=='none'&&(profile||team))return
+    return '负责人未授权委派。请在「智能体与团队 → 我的智能体 → 编辑负责人 → 工具和技能权限」'+
+      (p.policy==='none'?'先退出仅文本和图片对话模式，再':'')+'启用「担任负责人时允许委派成员」并保存。'
+  }
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
   if(name==='group_repository'){
@@ -225,7 +233,7 @@ export function access(ctx,db,session,{wake=false}={}){
   const who=profiles.find(a=>a.id===binding.agent)
   const owner=profiles.find(a=>a.id===binding.owner)
   if(!who||!owner)return {...binding,denied}
-  const snap=task?JSON.parse(task.snapshot):db.snapshot(owner.id)
+  const snap=task?JSON.parse(task.snapshot):binding.scope==='ws-team'?db.snapshot(owner.id,id,workspace.bindingId):db.snapshot(owner.id)
   const a=snap.agents.find(m=>m.id===binding.agent)
   // A cancelled or reassigned branch cannot act on the next member's
   // behalf, even if DSH drains a queued tool call after cancellation.
@@ -260,6 +268,10 @@ export function access(ctx,db,session,{wake=false}={}){
   const stale=!a||a.id!==binding.agent||(!task&&(binding.signature!==signature(snap,a)||binding.scope==='legacy'||
     binding.scope==='native-team'&&snap.leader!==binding.agent||
     binding.scope==='room'&&!db.get('SELECT 1 FROM team_members WHERE team=? AND agent=? AND session=?',owner.id,a.id,id)))
+  if(binding.scope==='ws-team'&&!stale&&snap.leader===who.id&&a.revision===who.revision){
+    if(a.teamGrant)who.teamGrant=true
+    if(a.sessionGrant)who.sessionGrant=true
+  }
   return {...binding,root,who,a,snap,workspace,project,automation:!!automation,denied:stale?denied:!who.enabled?'成员已停用':null}
 }
 export function canDelegate(link,team){
@@ -448,6 +460,44 @@ function toolDenial(ctx,db,link,exec,switching){
   return reason||undefined
 }
 
+const alertMessages={
+  conversation:'负责人处于仅对话模式，请先在智能体档案中调整工具权限。',
+  grant:'负责人尚未获得本团队的委派权限。',
+  operation:'提交、推送、发布或外发需要单独授权，请核对原问题中允许的操作和目标。',
+  forbidden:'用户已明确禁止本次操作。默认委派授权不会改变这项限制。',
+  confirmation:'本次操作需要你确认，请在原问题下明确可执行的范围。',
+  permission:'本次委派受权限或审批规则限制，请核对原问题与负责人权限。'
+}
+export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=false){
+  if(!sid||!binding||!team||!leader||!(['group_mention','group_plan','group_review','group_self_check',
+    'team_dispatch','team_dispatch_batch'].includes(tool)||tool==='group_send'&&support))return
+  // Only store a diagnostic code. A tool argument, host error or model
+  // response must never become the content of an authorization prompt.
+  let code=/仅允许文本|仅文本和图片对话|仅对话/.test(reason)?'conversation':
+    /未授权委派|未获委派权限|未授权唤醒空闲成员|委派授权已失效/.test(reason)?'grant':
+    /^用户已禁止/.test(reason)?'forbidden':
+    /发布|推送|提交|外发/.test(reason)&&/获准|授权|批准|目标环境|目标不明确|等待你确认/.test(reason)?'operation':
+    /待确认|等待明确批准|等待你确认|请用户确认/.test(reason)?'confirmation':
+    /权限|未授权|未获准|授权已|审批|批准|禁止切换远程执行主机/.test(reason)?'permission':''
+  try{
+    // Review deliberately collapses stale receipt and authority checks into
+    // one refusal. A revocation during its async lookup still needs a notice.
+    if(!code&&tool==='group_review'){
+      const snap=db.snapshot(team,sid,binding)
+      const actor=snap.leader===leader&&snap.agents.find(a=>a.id===leader)
+      if(actor?.enabled&&veto(actor,'group_review',{}))code=actor.policy==='none'?'conversation':'grant'
+    }
+    if(!code)return
+    db.sql('INSERT OR REPLACE INTO group_dispatch_alerts VALUES(?,?,?,?,?,?,?)',
+      sid,tool,binding,team,leader,code,Date.now())
+  }catch{/* Diagnostics can never relax or replace a denial. */}
+}
+export function dispatchAlerts(db,{sessionId,bindingId,team,leader,groupDelegate,canGrant}){
+  return db.all('SELECT tool,reason,ts FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND ts>? ORDER BY ts',
+    sessionId,bindingId,team,leader??null,Date.now()-600000)
+    .filter(a=>Object.hasOwn(alertMessages,a.reason)&&(!groupDelegate||!['conversation','grant'].includes(a.reason)))
+    .map(a=>({...a,canGrant:!!canGrant&&a.reason==='grant',reason:alertMessages[a.reason]}))
+}
 // Dry run only: reuse the actual guard, without writing audit or usage records.
 // DSH and other guards retain the final decision, including interactive approval.
 export function permissionView(ctx,db,agent,args={},control){
@@ -596,6 +646,8 @@ export function installPolicy(ctx,db,health) {
       const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
       if(!fileVeto(link.root,cwd,exec.arguments))probe=metadata=>readStamp(link.root,exec.arguments,fileVeto,metadata)
     }
+    if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader)
+      dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support')
     trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec))
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))

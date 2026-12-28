@@ -394,7 +394,7 @@ export class GroupControl{
     const row=this.row(p.session,p.run)
     need(row&&row.thread===p.thread&&row.team===p.team,stale)
     need(p.member===undefined||p.member===row.member,stale)
-    const snap=this.db.snapshot(p.team)
+    const snap=this.db.snapshot(p.team,p.session,p.bindingId)
     const receipt=this.receipt(row,snap)
     need(receipt.version===p.version&&(p.op==='verify'?receipt.mayVerify===true:
       p.op==='recheckWrites'?receipt.mayRecheckWrites===true&&p.request===receipt.request:receipt.actions.includes(p.op)),stale)

@@ -115,12 +115,14 @@ export function attachAcceptance(db,data,events=[]){
     })
     const check=priorRisk||uncertain.has(anchor)
     const automatic=!record&&!check&&decision.automatic
+    const readReply=!record&&!check&&decision.ordinaryQuestion&&!prompt.leaderPlan&&
+      answer.agent===data.leader&&!answer.nativeAttachments&&!answer.media?.length&&answer.key
     const reopened=record&&!record.closedAt&&record.version===version
     const state=closed?'accepted':automatic?'automatic':reopened?'reopened':'review'
     const reason=closed?'你已确认本次交付。':reopened?'你已重新打开本次交付。':record?'交付版本已变化，请重新核对。':
       decision.documents?.missing?.length?decision.documents.reason:check?'请核对主会话或前序分工中的实际操作。':decision.reason
     prompt.delivery80={version,...tests.length?{tests}:{},revision:record?.revision||0,closed:closed||automatic,closedAt:closed?record.closedAt:null,
-      kind:decision.kind,state,reason,...decision.documents&&{documents:decision.documents},...automatic?{automatic:true}:{}}
+      kind:decision.kind,state,reason,...readReply&&{readReply},...decision.documents&&{documents:decision.documents},...automatic?{automatic:true}:{}}
   }
 }
 

@@ -202,7 +202,8 @@ function TaskBar({sid,data,input,useAccess}){
   }
   const all=expanded&&!chosen
   const toggle=()=>{close();expand(!all)}
-  return h('section',{className:'at43b','aria-label':'当前会话任务',onKeyDown:e=>{
+  return h('section',{className:'at43b','aria-label':'当前会话任务',
+    'data-single-approval':!all&&!chosen&&!bound&&items.length===1&&items[0].status==='approval',onKeyDown:e=>{
     if(e.key==='Escape'&&!busy){e.preventDefault();e.stopPropagation();close();expand(false)}
   }},
     box('at43b-head',h('button',{type:'button',className:'at9-link at43b-toggle',disabled:busy,'aria-expanded':all,

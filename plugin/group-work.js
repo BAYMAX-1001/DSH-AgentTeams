@@ -319,7 +319,7 @@ export class GroupWork{
     }catch{
       const route=this.room.workspace.route(sid)
       const error={source:cmd.source,anchor:p?.choices?.length===1?p.choices[0].anchor:null,
-        binding:route?.bindingId,team:route?.team,failed:true,message:p?.needsApproval?'修复仍需你批准，请明确发送“同意修复”或在面板批准。':p?.needsRepair?'修复已撤销，请明确发送“恢复修复”或在面板确认。':failure}
+        binding:route?.bindingId,team:route?.team,failed:true,message:p?.needsApproval?'修复仍需你批准，请明确发送“同意修复”或在主会话下方批准。':p?.needsRepair?'修复已撤销，请明确发送“恢复修复”或在主会话下方确认。':failure}
       if(!p?.needsRepair&&p?.seq!=null&&p.binding===error.binding&&p.team===error.team)error.version=fingerprint(p)
       this.errors.set(sid,{...error,notice:error,request:p})
       return error

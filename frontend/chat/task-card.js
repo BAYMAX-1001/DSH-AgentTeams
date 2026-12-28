@@ -188,15 +188,26 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
       .map(p=>h(RunAlert80,{sid,data,p,key:p.run})),
     box('at78-footer',
       h('button',{type:'button',onClick:inspect,className:'at9-link at78-details'},
-        glyph('branch'),workflow?(workflow.draft.length?'查看并确认计划':'查看全部计划'):'查看详情'),
+        glyph('branch'),workflow?'查看全部计划':'查看详情'),
       !workflow&&round.prompt.issueCode&&topics79(sid,data).some(t=>t.key===anchor)&&
         h(Append62,{sid,data,item:round.prompt}),
-      h(WorkControls,{sid,data,anchor,inline:true,key:anchor})),
+      workflow?btn('处理计划',()=>requestAction143(sid,data,{workflow:workflow.id}),'at9-link at143-open'):
+        h(WorkControls,{sid,data,anchor,inline:true,key:anchor})),
     error&&box('at9-error at78-notice',error),
     !workflow&&h(DeliveryClose80,{sid,data,round}))
 }
 // Planned actions keep their own execution IDs. Never put these turns
 // into mergedRows58, which hides duplicate ordinary acknowledgements.
+function planRecoveryAlert(sid,data,w,standalone=false){
+  if(w.state!=='active'||w.held||w.archived||w.focus?.notice==='已归档')return null
+  const problems=w.tasks.filter(t=>recoverableQuality(t)||failedExecution(t))
+  if(!problems.length)return null
+  const t=problems[0],failed=failedExecution(t)
+  return box('at143-check-alert',
+    span('at9-fill',(standalone?roundExcerpt37(w.goal)+' · ':'')+'步骤 '+(t.stageId||t.id)+' · '+
+      (failed?'执行未完成':t.quality.label)+(problems.length>1?'，共 '+problems.length+' 项待处理':'')),
+    btn(failed?'处理失败步骤':'处理验收',()=>requestAction143(sid,data,{workflow:w.id}),'at9-action'))
+}
 function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
   const {anchor}=round
   const current=new Set(w.tasks.filter(t=>!t.supersededBy).map(t=>t.run).filter(Boolean))
@@ -220,7 +231,8 @@ function PlanCard78({sid,data,round,display,workflow:w,rows,trails}){
     h('div',{className:'at78-card at86-card','data-active':!['已完成','已归档'].includes(status)},
       box('at78-head',h('strong',null,roundExcerpt37(w.goal||round.prompt.text||'分步计划')),
         span('at9-role',status)),
-      h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display})),
+      h(TaskBody78,{sid,data,round,projects,workflow:w,finals,trails,display}),
+      planRecoveryAlert(sid,data,w)),
     stageResults101(sid,data,completedStages101(index,w)),
     ...projects.filter(runIssue86)
       .map(p=>h('button',{type:'button',key:p.run,className:'at9-link at86-issue','data-at86-issue':p.run,onClick:()=>openRun(sid,p)},

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
+import {roundExcerpt37} from '../frontend/chat/round-index.mjs'
 
 const code=readFileSync(new URL('../plugin/client.js',import.meta.url),'utf8')
 function part(start,end){
@@ -17,7 +18,7 @@ const by=(tree,cls)=>all(tree).find(n=>n.props.className?.split(' ').includes(cl
 const text=node=>Array.isArray(node)?node.map(text).join(''):node?.type?text(node.children):typeof node==='string'?node:''
 const logs=tree=>all(tree).filter(n=>n.type?.name==='WorkerLog')
 const noop=()=>{}
-const helpers={h,box,span:box,btn,elapsed:n=>Math.floor(n/1000)+' 秒',React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
+const helpers={h,box,roundExcerpt37,span:box,btn,elapsed:n=>Math.floor(n/1000)+' 秒',React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
 
 function fixture(){
   let open=false
@@ -126,9 +127,14 @@ test('call tree exposes log and question navigation outside the original-session
   const selected=graph.type({...graph.props,relations:new Map([['A',{side:'selected'}]])})
   assert.equal(logs(selected).length,1)
   assert.equal(logs(selected)[0].props.p.run,'A')
+  assert.equal(logs(selected)[0].props.brief,true)
   const tools=log(logs(selected)[0].props)
   assert.equal(by(tools,'at55-log').props['data-level'],'warning')
   assert.equal(logs(by(tools,'at37-original')).length,0)
+  by(tools,'at55-toggle').props.onClick()
+  const brief=log(logs(selected)[0].props)
+  assert.match(text(brief),/等待模型响应 A.*慢任务预警/)
+  assert.doesNotMatch(text(brief),/已有部分进展|private|本次截止|暂停分工|延长时间/)
   await by(tools,'at37-original').props.onClick()
   assert.deepEqual(route,[['room','u:first'],['room','sA']])
   group[0].deleted=true

@@ -12,6 +12,9 @@ function chainOutcome(chain,projects,controls){
   if(branches.some(p=>p.status==='queued')||work.some(t=>currentRun(t.status)||t.receipt?.state==='paused'))return ''
   const failed=t=>['failed','cancelled','rejected','interrupted','stopped','blocked'].includes(t.status)||
     t.receipt?.state==='stopped'||t.quality?.status==='failed'
+  // A current verdict can be corrected or rechecked. Legacy terminal
+  // entries without a version still belong in history.
+  if(w?.state==='active'&&tasks.some(t=>recoverableQuality(t)||failedExecution(t)))return ''
   const failures=work.filter(failed)
   if(!failures.length)return ''
   // Do not hide a queued independent branch or an available repair.
@@ -99,7 +102,7 @@ function progressPolicy142(confirmed,base,data){
 function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFlow,overviewOnly=false}){
   const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
   const [saved,onSaved]=useState(null)
-  const [originals,setOriginals]=useState(()=>new Set()),[command,setCommand]=useState(null)
+  const [originals,setOriginals]=useState(()=>new Set())
   const destination=useRef(null)
   const showOriginal=(key,value)=>setOriginals(before=>{
     const next=new Set(before)
@@ -107,29 +110,15 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     return next
   })
   const manage=(run,op,version)=>{
-    setCommand(op?{run,op,version}:null)
-    select(op||selected!==run?run:null)
+    requestAction143(sid,data,{run,command:op?{run,op,version}:null})
   }
   // Inspecting a graph node must not open the intervention form or scroll the sidebar.
   const [inspected,inspect]=useState(null),[pinned,pin]=useState(null)
   const [boundary,showBoundary]=useState(null)
   useEffect(()=>{if(selected)inspect(selected)},[selected,nav])
   const target=useRef(null)
-  const [confirmed,applyPolicy]=useState(null)
-  const base=data.dispatchPolicy
-  const policy=progressPolicy142(confirmed,base,data)
-  const applied=next=>applyPolicy({sessionId:sid,bindingId:data.bindingId,team:data.team,
-    before:new Set([...(policy===base?[]:confirmed.before),policy.version]),policy:next})
-  useEffect(()=>{
-    if(!confirmed||policy===base)return
-    // Coalesce rapid changes. Never clear a newer confirmation from an
-    // effect scheduled for an older snapshot of this same conversation.
-    // An acknowledged mode switch already carries its version. Let a
-    // burst of successive changes settle before reconciling the full room.
-    const timer=setTimeout(()=>refresh(sid,true),1200)
-    return ()=>clearTimeout(timer)
-  },[confirmed,sid,base?.version,policy===base])
-  const byQuestion=policy?.progress==='qa'
+  const context=useDisplay43(sid,data)
+  const policy=progressPolicy142(context?.progress143,data.dispatchPolicy,data)
   const byPlan=policy?.progress==='plan'
   const {projects,people,messages,requests,chains,active,past,outcome}=progressIndex(data,overviewOnly?'overview':policy?.progress)
   const [liveOpen,showLive]=useState(true),[page,setPage]=useState(0)
@@ -180,7 +169,6 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     frame=requestAnimationFrame(reveal)
     return ()=>cancelAnimationFrame(frame)
   },[focusFlow?.nonce,linked?.key,open,jumpVisible])
-  useEffect(()=>{if(!selected||selected!==command?.run)setCommand(null)},[selected])
   useEffect(()=>{if(focus){onSaved(null);setFold(prev=>{
     const next=new Map(prev)
     for(const c of chains)if(c.workflow?.id===focus)next.delete(c.key)
@@ -190,7 +178,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
     if(!open||!match||!jumpVisible)return
     const id=requestAnimationFrame(()=>target.current?.scrollIntoView?.({block:'nearest',inline:'nearest'}))
     return ()=>cancelAnimationFrame(id)
-  },[selected,match?.key,nav,open,command,jumpVisible])
+  },[selected,match?.key,nav,open,jumpVisible])
   const leader=people.get(data.leader)
   const action={hand:'我交接',forward:'我转发',reply:'我回复',relay:'我接力',parallel:'并行',remaining:'继续剩余工作',retry:'重试',verify:'只读核对',reassign:'改派',takeover:'接管',rework:'返工',detached:'上级未记录'}
   const state=p=>p.status==='running'?
@@ -316,20 +304,19 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
       }
       const log=(t,close,actions)=>{
         const job=projects.get(t.run)
-        return !t.hidden&&job.execution?.monitor&&h(WorkerLog,{key:t.run,sid,data,p:job,actions,
+        return !t.hidden&&job.execution?.monitor&&h(WorkerLog,{key:t.run,sid,data,p:job,actions,brief:true,
           locate:origin&&scope43(sid,data)?()=>{close?.();locate43(sid,data,origin.key)}:null})
       }
       const alert=t=>['warning','danger'].includes(projects.get(t.run).execution?.monitor?.level)
       const dispatchTools=(t,close,links)=>{
         const managing=chosen?.run===t.run
         const actions=h(React.Fragment,null,links,
-          data.canPost&&runMenu(projects.get(t.run),managing,()=>{close?.();manage(t.run)}))
-        return h(React.Fragment,null,log(t,close,actions)||box('at66-actions',actions),
-          !t.hidden&&h(ProjectReferences,{key:t.run,sid,data,run:t.run}))
+          !plan&&data.canPost&&runMenu(projects.get(t.run),managing,()=>{close?.();manage(t.run)}))
+        return log(t,close,actions)||box('at66-actions',actions)
       }
       return box('at65-ordinary',
         h(WorkflowGraph,{tasks,mode:'dispatch',label:plan?'原始委派':'委派流程图',members:data.members,
-          flowContext:{sid,data,anchor:c.key,manage},
+          flowContext:{sid,data,anchor:c.key,brief:true},
           plan:{goal:label,version:revision,draft:[]},relations:workflowRelations(tasks,activeRun),
           pick,dispatchTools,who:id=>people.get(id)?.name||'原成员',
           projectOf:(t,run)=>t.hidden?null:projects.get(run),openSource:original}),
@@ -353,7 +340,7 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
           span('at19-status '+(ended?['已完成','已归档'].includes(ended)?'done':'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
         span('at19-message',label)))),
       plan&&(expanded||mountedPlans.current.has(plan.id))&&h('div',{hidden:!expanded},
-        h(WorkflowPanel,{key:plan.id,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,selectedRun:chosen?.run,
+        h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,selectedRun:chosen?.run,
           manage,inactive:showBasis,focusFlow:linked===c?focusFlow:null})),
       expanded&&c.turn>0&&box('at97-round',
         c.answer&&box('at9-plain',roundExcerpt37(c.answer.text)),
@@ -364,22 +351,16 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
         if(chosen)select(null)
         showOriginal(c.key,!showBasis)
       },'at9-link at75-origin'),
-      expanded&&c.key&&h(ProjectReferences,{key:c.key,sid,data,anchor:c.key}),
-      expanded&&letters.length>0&&box('at26-toolbox',h(GroupMailbox,{sid,data,letters})),
-      expanded&&!plan&&data.canPost&&data.workControls?.filter(w=>!w.workflow&&c.nodes.some(n=>w.allRuns.includes(n.run))).map(w=>
-        h(WorkControls,{key:w.anchor,sid,data,anchor:w.anchor})),
-      chosen&&data.canPost&&h('div',{className:'at19-info',ref:target},
+      expanded&&!plan&&letters.length>0&&box('at26-toolbox',h(GroupMailbox,{sid,data,letters})),
+      !plan&&chosen&&data.canPost&&h('div',{className:'at19-info',ref:target},
         box('at9-row at19-detailHead',h('strong',{className:'at9-fill'},chosen.name+' · 分工操作'),
           h('button',{type:'button',className:'at9-icon','aria-label':'关闭分工操作',onClick:()=>select(null)},glyph('x'))),
         (review||prior)&&box('at26-fields at44-review',
           reviewLink(prior,'上一次交付'),
           review&&h('strong',null,'负责人 · '+(reviewLabels[review.action]||'已核对')),
-          review?.reason&&box('at9-plain',review.reason),
+          review?.reason&&box('at9-plain',roundExcerpt37(review.reason)),
           reviewLink(review?.nextRun,'后续分工')),
-        chosen.status==='approval'&&h(TaskView,{key:selected,sid,data,project:chosen,approvalOnly:true}),
-        chosen.quality&&h(QualityReview,{key:'quality-'+chosen.run,sid,data,p:chosen}),
-        chosen.receipt&&h(GroupControls,{key:chosen.run,sid,data,p:chosen,command}),
-        chosen.compact?.allowed&&h(ExecutionDetails,{key:'compact-'+chosen.run,sid,data,p:chosen})))
+        chosen.receipt&&btn('在主会话处理',()=>manage(chosen.run),'at9-link at143-manage')))
   }
   if(overviewOnly&&!active.length)return null
   const group=(key,title,count,shown,toggle)=>h('button',{type:'button',className:'at9-link at19-group at19-'+key,
@@ -396,13 +377,10 @@ function CallTree({sid,data,selected,select,nav,open,toggleSection,focus,focusFl
       overviewOnly?'正在运行的计划':'任务进度',overviewOnly?active.length:chains.length,open,toggleSection,null,notice),
     // Keep in-progress intervention drafts mounted when the whole tree folds.
     h('div',{className:'at19-chains',hidden:!open},
-      !overviewOnly&&data.canPost&&policy&&h(SessionProgress97,{sid,data,policy,applied}),
-      !overviewOnly&&!byQuestion&&data.canPost&&policy&&h(DispatchOptions,{key:'policy',sid,data,policy}),
-      !overviewOnly&&!byQuestion&&!(byPlan&&chains.some(c=>c.workflow?.focus?.following||c.workflow?.draft.length))&&data.canPost&&data.groupDelegate&&h(WorkflowPanel,{key:'creator',sid,data,onSaved,sources:chains.flatMap(c=>c.sources||[])}),
       openIssue&&box('at9-error',openIssue),
       !overviewOnly&&group('active','正在执行的任务',active.length,liveOpen,()=>showLive(!liveOpen)),
       h('div',{className:'at19-live-list',hidden:!overviewOnly&&!liveOpen},
-        !active.length&&box('at9-empty',!chains.length&&byPlan?'还没有整体计划。请说明目标，或点击「新建计划」。':'暂无正在执行的任务。'),
+        !active.length&&box('at9-empty',!chains.length&&byPlan?'还没有整体计划。可在主会话里新建。':'暂无正在执行的任务。'),
         ...active.map(c=>renderChain(c,true))),
       !overviewOnly&&group('history','历史任务',past.length,history,()=>showHistory(!history)),
       !overviewOnly&&history&&h('div',{className:'at19-history-list'},

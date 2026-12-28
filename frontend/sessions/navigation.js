@@ -26,7 +26,13 @@ const openResult=async(sid,data,res)=>{
   catch{openRecord(sid,{thread:t.thread,routeSession:sid})}
 }
 const messageText=m=>(m?.to?'@'+m.to+' ':'')+(m?.text||'')
-const openRun=(sid,p)=>openPanel(sid,{thread:p.thread,run:p.run})
+const openRun=(sid,p)=>{
+  if(p.status==='approval'){
+    const data=latest(sid)
+    if(scope43(sid,data))return requestAction143(sid,data,{run:p.run})
+  }
+  openPanel(sid,{thread:p.thread,run:p.run})
+}
 // Use DSH's conversation resource, as when dropping a session onto the right
 // dock. Its address is stable across runs in the same member conversation.
 // DSH owns the tab lifetime and releases its session reference on close.

@@ -117,7 +117,11 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       const workspace=flow.windows?.bindingForThread(d.id)
       const traced=workspace?evidence(db,flow.live.decorate(d)):null
       const result=flow.live.decorate(flow.native.decorate(flow.collab.decorate(traced?{...traced,stages:traced.stageHistory}:d)))
-      if(result.waiting)result.waiting={...result.waiting,...flow.approvalControl(d.run)}
+      if(result.waiting){
+        result.waiting={...result.waiting,...flow.approvalControl(d.run)}
+        const option=!result.waiting.controlHeld&&flow.sessionPlan(d,p.session)
+        if(option)result.waiting.sessionGrantVersion=option.version
+      }
       if(flow.windows)flow.windows.decorate(result)
       if(result.window?.code&&result.window.session===p.session)
         result.verifications=flow.windows.source.verify.history(d.id)
@@ -151,7 +155,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'archiveInbox': return archiveInbox(env.team.group,p)
     case 'confirmDelivery': return confirmDelivery(env.team.group,p)
     case 'groupWork': return env.team.group.control.work.act(p)
-    case 'groupQuality': return env.team.group.quality.confirm(p)
+    case 'groupQuality': return env.team.group.quality.confirm(p,signal)
     case 'groupWorkflow': return env.team.group.workflow.act(p,undefined,signal)
     case 'groupMemory': return env.team.group.memory.act(p)
     case 'groupNotes': {
@@ -205,7 +209,16 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       flow.collab.rework(p);return {}
     case 'intervene': flow.intervene(field(p.id,50),p.text);return {}
     case 'resume': flow.resume(field(p.id,50));return {}
-    case 'approve': flow.approve(field(p.id,50),p.run,p.slot,p.yes===true,p.note,'Web',p.controlRevision);return {}
+    case 'approve': {
+      const remember=p.sessionGrant!==undefined||p.sessionGrantVersion!==undefined
+      if(remember){
+        need(p.sessionGrant===true&&p.yes===true&&p.slot==='plan','仅能在批准负责人委派时设置本会话默认允许。')
+        const root=await env.team.workspace.checkSource(p.session)
+        need(root?.kind==='team'&&root.team===p.team&&root.bindingId===p.bindingId,'请从原团队会话核对授权。')
+      }
+      flow.approve(field(p.id,50),p.run,p.slot,p.yes===true,p.note,'Web',p.controlRevision,remember?p:undefined)
+      return {}
+    }
     case 'memo': {
       const d=db.detail(field(p.id,50))
       memo(db,d.id,field(p.text,12000,true));return {}
@@ -255,13 +268,14 @@ export function handler(call) {
       }
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
-      if(['projectLookup','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+      if(params.action==='approve'&&params.sessionGrant===true||
+        ['projectLookup','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
           params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
-      if(params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
+      if(params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)
@@ -312,6 +326,7 @@ export function apply(ctx) {
     try{
       flow.automation.close()
       team.group.dispatch.close()
+      await team.group.quality.close()
       await flow.health.close()
       team.group.monitor.close()
       await flow.close()

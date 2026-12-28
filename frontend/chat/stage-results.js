@@ -127,7 +127,7 @@ function stageResults101(sid,data,stages,standalone=false){
   return h('div',{className:'at101-stages'},h('strong',null,'阶段小结'),show(latest),history)
 }
 function standaloneStages101(sid,data,index){
-  const stages=(data.workflows||[]).filter(w=>w.anchor==='w:'+w.id||w.anchor?.startsWith('r:'))
-    .flatMap(w=>completedStages101(index,w)).sort((a,b)=>b.time-a.time)
-  return stageResults101(sid,data,stages,true)
+  const plans=(data.workflows||[]).filter(w=>w.anchor==='w:'+w.id||w.anchor?.startsWith('r:'))
+  const stages=plans.flatMap(w=>completedStages101(index,w)).sort((a,b)=>b.time-a.time)
+  return h(React.Fragment,null,...plans.map(w=>planRecoveryAlert(sid,data,w,true)),stageResults101(sid,data,stages,true))
 }

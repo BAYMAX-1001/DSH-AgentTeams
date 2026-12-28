@@ -50,14 +50,16 @@ function contract93(data,item){
   const reason=ended?i.reason:confirm?i.question||i.reason||'请说明范围和是否需要执行。':
     blocked?s.reason||'请核对派发条件。':issue?runIssue86(issue):
     plan&&plan.stage!=='diagnose'?null:s?.reason||i?.reason
-  const label=item.delivery80?(item.delivery80.automatic?'已自动结束':item.delivery80.closed?'已确认归档':item.delivery80.state==='reopened'?'已重新打开':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
+  const mark=data.inboxArchive?.[item.key]
+  const question=mark?.readReply&&mark.readReply===item.delivery80?.readReply&&!mark.restored
+  const label=question?(mark.archived?'问答已归档':'已答复'):item.delivery80?(item.delivery80.automatic?'已自动结束':item.delivery80.closed?'已确认归档':item.delivery80.state==='reopened'?'已重新打开':'待你验收'):{cancelled:'已撤销',held:'后续已暂停',expired:'已失效',done:'已完成',
     confirm:'待确认',blocked:'接续受阻',started:'已派发',pending:'已登记 · 待派发',recorded:'已登记 · 未派发'}[state]
   const next=ended?null:confirm?'补充说明后再决定是否执行':blocked?'核对派发条件，再安排分工':
     review?.action==='ask'?'请回复负责人提出的问题':plan?.next||(!sent&&i?.next?.[0])
   const clarify=!ended&&(confirm||blocked||review?.action==='ask')
   const cancel=!sent&&!item.followup&&!i?.plan&&['recorded','confirm'].includes(i?.state)
   return {index,round,context,jobs,tasks,state,reason,label,next,clarify,cancel,
-    attention:!!(tasks?.attention||item.delivery80&&!item.delivery80.closed||clarify||issue||state==='expired'||state==='held')}
+    attention:!!(tasks?.attention||item.delivery80&&!item.delivery80.closed&&!question||clarify||issue||state==='expired'||state==='held')}
 }
 
 function delivery93(index,round,p){
@@ -139,8 +141,8 @@ function evidenceList122({evidence,view,locate}){
       box('at9-row',...reports.map(r=>link(r,r.state))))
 }
 
-function TaskContract93({sid,data,item}){
-  const [open,toggle]=useState(false),[busy,lock]=useState(false),[error,report]=useState('')
+function TaskContract93({sid,data,item,dialog=false,onDraft}){
+  const [open,toggle]=useState(dialog),[busy,lock]=useState(false),[error,report]=useState('')
   const view=scope43(sid,data)&&contract93(data,item)
   if(!view)return null
   const {state,label,reason,next,attention,clarify,cancel,context,tasks}=view
@@ -168,10 +170,12 @@ function TaskContract93({sid,data,item}){
     if(draft?.phase!=='plain'||draft.draft||draft.attachmentIds?.length||draft.occurrences?.length||
       input.draftSnapshot?.quotes?.length||input.editor?.isComposing?.())
       throw Error('输入框已有草稿或正在编辑，请先处理，原内容已保留。')
-    if(topics79(sid,live).some(t=>t.key===item.key))return chooseTarget79(sid,item.key,live)
+    if(topics79(sid,live).some(t=>t.key===item.key)){
+      chooseTarget79(sid,item.key,live);onDraft?.();return
+    }
     const prefix='关于'+format(item.time)+'的问题，我想补充，'
     if(!input.insertText(prefix,{start:0,end:0,draftRev:draft.draftRev}))throw Error('草稿已变化，请重试。')
-    input.focus()
+    onDraft?.();input.focus()
   })
   const locate=m=>act((live,now)=>{
     const record=now.index.messages.get(m.key)

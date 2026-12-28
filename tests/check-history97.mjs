@@ -201,7 +201,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
     const changeTimes={qa:[],plan:[]}
     for(let i=0;i<30;i++){
       for(const mode of ['qa','plan']){
-        const control=q('.at10-space [data-progress-mode="'+mode+'"]')
+        const control=q('.at-native-dock [data-progress-mode="'+mode+'"]')
         await until(control+'?.clientWidth>0&&!'+control+'.disabled')
         const elapsed=await read('(async()=>{const el='+control+';if(el.getAttribute("aria-pressed")==="true")return null;'+
           'const t=performance.now();el.click();while(performance.now()-t<10000){await new Promise(ok=>requestAnimationFrame(ok));'+
@@ -396,7 +396,7 @@ export async function checkHistory97({api,send,click,read,until,session,child,le
   if(process.argv.includes('--metrics115')){
     // Both navigations and toggles must remain attributable when leaving
     // the conversation and selecting the same binding in project review.
-    const mode=k=>q('.at10-space [data-progress-mode="'+k+'"]')
+    const mode=k=>q('.at-native-dock [data-progress-mode="'+k+'"]')
     for(let i=0;i<(extra?12:5);i++){
       for(const k of ['qa','plan']){
         await until(mode(k)+'?.clientWidth>0&&!'+mode(k)+'.disabled')

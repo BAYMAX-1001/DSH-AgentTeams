@@ -1,6 +1,6 @@
 const presetNames90={simple:'轻量分工',auto:'自动推进',confirm:'计划先确认',inherit:'跟随上级'}
 const scopeNames90={team:'团队默认',workspace:'工作区默认',session:'本会话'}
-const scopeHints95={session:'回答与模型',workspace:'验收与上下文',team:'审批与执行'}
+const scopeHints95={session:'委派与回答',workspace:'验收与上下文',team:'审批与执行'}
 const scopeInfo95={
   session:'只影响本会话。已有计划保持不变。',
   workspace:'验收与上下文由本工作区内的团队共享。委派预设仅适用于当前团队。',
@@ -16,9 +16,9 @@ function proposal95(draft){
   return {...draft.preset&&{preset:draft.preset},...Object.keys(patch).length&&{patch}}
 }
 
-function SettingsCenter90({sid,data,close}){
+function SettingsCenter90({sid,data,close,initialScope='session'}){
   const dialog=useRef(null),request=useRef(null),body=useRef(null),dirty=useRef(false)
-  const [scope,setScope]=useState('session'),[current,setCurrent]=useState(null),[preview,setPreview]=useState(null)
+  const [scope,setScope]=useState(initialScope),[current,setCurrent]=useState(null),[preview,setPreview]=useState(null)
   const [draft,setDraft]=useState({}),[ask,confirm]=useState('')
   const [pending,wait]=useState('status'),[error,report]=useState(''),[notice,tell]=useState('')
   const {bindingId,team,workspaceId}=data
@@ -132,6 +132,8 @@ function SettingsCenter90({sid,data,close}){
     h('div',{className:'at90-body',ref:body},
       box('at9-subtle',scopeInfo95[scope]),
       scope==='session'&&box('at95-fields',
+        shown.canGrant&&typeof shown.sessionGrant==='boolean'&&settingsFields95({shown,draft,edit,disabled}).toggle('sessionGrant','本会话默认允许负责人委派'),
+        shown.canGrant&&typeof shown.sessionGrant==='boolean'&&box('at9-subtle','只影响本会话后续委派。保留交付审批和单独要求的确认，其他会话不变。'),
         h('strong',null,'回答模式'),
         h('div',{className:'at95-answers',role:'group','aria-label':'回答模式'},...
           [['fast','快速'],['auto','智能'],['deep','深度']].map(([mode,label])=>
@@ -193,9 +195,18 @@ function settingsFields95({shown,draft,edit,disabled}){
 function TeamControls95(props){
   const {read,toggle}=settingsFields95(props)
   return box('at95-fields',
-    h('strong',null,'分工与交付'),
+    h('strong',null,'负责人默认授权 · '+(props.shown.leaderName||'当前负责人')),
+    props.shown.canGrant===false?box('at9-error','请先在「智能体与团队」编辑负责人，退出仅对话模式。'):
+      props.shown.profileDelegates?box('at9-subtle','负责人档案已允许委派本团队成员。'):
+      toggle('leaderGrant','允许负责人委派本团队成员'),
     toggle('approval','团队审批'),
-    box('at9-subtle','分工执行前和最终交付前由你审批。'),
+    props.shown.canGrant&&(read('approval')||!props.shown.profileDelegates&&!read('leaderGrant'))&&
+      btn('默认授权并直接委派',()=>props.edit('approval',false,'team',
+        {...props.draft,...!props.shown.profileDelegates&&{leaderGrant:true}}),'at9-action at143-grant',props.disabled),
+    box('at9-subtle',!props.shown.delegated?'负责人尚未获得委派权限。':read('approval')?
+      '分工执行前和最终交付前在主会话询问。本会话授权只免除委派询问。':'负责人可直接委派，普通分工与交付无需逐次审批。'),
+    box('at9-subtle','仅影响本团队后续分工。已在审批的任务仍需处理。保留计划确认、明确要求的卡点和 DSH 工具权限。'),
+    props.shown.leaderGrant&&box('at9-subtle','团队授权仅适用于当前负责人，负责人档案变更后需要重新授权。'),
     h('strong',{className:'at95-subhead'},'执行与恢复'),
     box('at95-grid',...Object.entries(limits95).map(([key,title])=>{
       const retry=key==='retries',label=title+(retry?'':'（秒）')

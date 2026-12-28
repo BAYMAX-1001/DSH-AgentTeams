@@ -153,6 +153,8 @@ function Dock({sid,input,session,useAccess}){
     showBar&&h(TaskBar,{key:JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess}),
     showBar&&h(TopicDock79,{key:'topic:'+JSON.stringify([sid,team,data.bindingId]),sid,data,input,useAccess,bar}),
     canInput&&h(BusyTeamInput,{sid,data,input,useAccess,running:session.running,hasBar:showBar&&projects.some(ongoing43b)}),
+    showBar&&active.isTeamRoot===true&&active.kind==='team'&&scope43(sid,data)&&
+      h(DispatchApprovals,{key:'approve:'+scope43(sid,data),sid,data,useAccess}),
     notice&&box('at9-subtle',notice),
     (issue||error)&&box('at9-error',issue||error,btn('关闭',()=>{report('');if(error)refresh(sid,true)},'at9-link')),
     team&&inline?.session===sid&&box('at9-inline',h(TeamPane,{sid,options:inline,hide:()=>setInline(null)})),

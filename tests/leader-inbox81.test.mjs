@@ -83,7 +83,7 @@ test('only current plan branches count, with ordinary scheduling waits separate 
 })
 
 const source=readFileSync(new URL('../frontend/panel/leader-inbox.js',import.meta.url),'utf8')
-function render(data){
+function render(data,choices=[]){
   const calls=[]
   const h=(type,props,...children)=>typeof type==='function'?type(props):{type,props:props||{},children}
   const box=(className,...children)=>h('div',{className},...children)
@@ -91,19 +91,25 @@ function render(data){
   const component=runInNewContext(source+';LeaderInbox80',{
     h,box,btn,span:box,teamRounds37,roundExcerpt37,leaderInbox80,currentRun,
     useState:initial=>[initial,()=>{}],elapsed:ms=>ms?ms+' ms':'',statusName:String,
-    scope43:()=>true,topics79:()=>[],toolHeading:(icon,title,open,toggle,cls,count)=>box('head',title,count),
-    RunAlert80:'alert',Followup62:'follow',DeliveryClose80:'close',
+    scope43:()=>true,toolHeading:(icon,title,open,toggle,cls,count)=>box('head',title,count),
+    dispatchRequests:snapshot=>{assert.equal(snapshot,data);return choices},
+    api:async(method,target)=>calls.push([method,target.op,target.anchor,target.version,target.revision]),
+    refresh:async sid=>calls.push(['refresh',sid]),
     locate43:(sid,data,key)=>calls.push([sid,key]),openRun:(sid,p)=>calls.push([sid,p.thread,p.run]),
-    openPanel:(sid,target)=>calls.push([sid,target.workflow])
+    openPanel:(sid,target)=>calls.push([sid,target.workflow]),
+    requestAction143:(sid,snapshot,target)=>{
+      assert.equal(snapshot,data)
+      calls.push([sid,'main',structuredClone(target)])
+    }
   })
   const root=component({data,sid:'s'})
   const all=e=>Array.isArray(e)?e.flatMap(all):e?.type?[e,...all(e.children)]:[]
   const nodes=all(root)
   return {nodes,calls,text:nodes.flatMap(n=>n.children.filter(v=>typeof v==='string')).join(' '),
-    click:label=>nodes.find(n=>n.type==='button'&&n.children[0]===label).props.onClick()}
+    click:(label,i=0)=>nodes.filter(n=>n.type==='button'&&n.children[0]===label)[i].props.onClick()}
 }
 
-test('overview exposes exact approvals, a direct mention and a standalone plan without confirming anything',()=>{
+test('overview keeps status and navigation but routes approvals and standalone plans to the main conversation',()=>{
   const data=room()
   data.projects=[{...job('direct','queued',null),execution:{label:'排队中',reason:'等待乙交付',progress:'已核对输入',elapsedMs:500}},
     job('B','approval','u:b')]
@@ -111,27 +117,64 @@ test('overview exposes exact approvals, a direct mention and a standalone plan w
   data.workflows=[{id:'w',anchor:'w:only',goal:'独立计划',draft:[{}]}]
   const wrong={...data,projects:[{...data.projects[0],thread:'another'}]}
   assert.equal(inspect(wrong).tracking.length,0)
-  const {nodes,text,calls,click}=render(data)
+  const {nodes,text,calls,click}=render(data,[{id:'B-slot',project:data.projects[1]}])
   assert.equal(nodes.filter(n=>n.type==='section').length,3)
-  assert.match(text,/等待乙交付/)
-  assert.match(text,/最近进展 · 已核对输入/)
+  assert.match(text,/排队中/)
+  assert.doesNotMatch(text,/等待乙交付|最近进展|已核对输入/)
   assert.match(text,/500 ms/)
-  click('处理审批')
+  const pending=nodes.find(n=>n.props['data-at81-run']==='B')
+  pending.children.find(n=>n?.type==='button').props.onClick()
   click('查看进度')
-  click('查看并确认计划')
+  click('在主会话处理')
   nodes.filter(n=>n.children[0]==='定位原问题').at(-1).props.onClick()
-  assert.deepEqual(calls,[['s','thread-B','B'],['s','thread-direct','direct'],['s','w'],['s','m:42']])
+  assert.deepEqual(calls,[['s','main',{id:'B-slot'}],['s','thread-direct','direct'],['s','main',{workflow:'w'}],['s','m:42']])
 })
 
-test('acceptance, verification and follow-up controls are delegated once to the original components',()=>{
+test('active repair, monitoring and delivery rows open the exact main-chat decision without inline forms',()=>{
   const data=room()
   data.group=data.group.map(m=>({...m,delivery80:{closed:false}}))
   data.group.push({key:'u:fix',followup:{kind:'repair',state:'started',anchor:'u:a',nextRun:'fix'}})
-  data.projects=[job('fix','approval'),{...job('problem','blocked'),execution:{monitor:{level:'danger'}}}]
-  const {nodes,calls}=render(data)
-  assert.deepEqual(nodes.filter(n=>n.type==='close').map(n=>n.props.round.anchor),['u:a','u:b'])
-  assert.equal(nodes.filter(n=>n.type==='alert').length,1)
-  assert.equal(nodes.filter(n=>n.type==='follow').length,1)
-  assert.equal(nodes.filter(n=>n.children[0]==='处理审批').length,0)
+  data.projects=[job('fix','approval'),{...job('problem','blocked'),execution:{monitor:{level:'danger'},reason:'完整告警详情'}}]
+  const {nodes,calls,click,text}=render(data,[
+    {id:'second',delivery:{anchor:'u:b'}},{id:'first',delivery:{anchor:'u:a'}},
+    {id:'fix-slot',project:data.projects[0]}])
+  assert.ok(!nodes.some(n=>['form','input','select','textarea'].includes(n.type)))
+  assert.doesNotMatch(text,/完整告警详情|确认并归档|提出修改|重试|改派|已登记追加要求/)
+  assert.equal(nodes.filter(n=>n.children[0]==='在主会话处理').length,2)
+  assert.equal(nodes.filter(n=>n.children[0]==='在主会话验收').length,2)
   assert.deepEqual(calls,[])
+  for(const i of [0,1])click('在主会话处理',i)
+  for(const i of [0,1])click('在主会话验收',i)
+  assert.deepEqual(calls,[['s','main',{id:'fix-slot'}],['s','main',{run:'problem'}],
+    ['s','main',{id:'first'}],['s','main',{id:'second'}]])
+})
+
+test('ambiguous and restorable follow-ups keep their source identity, with no details or editor in the inbox',()=>{
+  const data=room(),long='核对订单'.repeat(60)+'末尾不应显示'
+  data.group[0].text=long
+  data.group.push({key:'u:choose',text:'继续',followup:{kind:'repair',state:'choose',choices:['u:a','u:b']}},
+    {key:'u:resume',text:long,followup:{anchor:'u:a',kind:'repair',state:'held',restorable:true,blockedReason:long}})
+  const {nodes,click,calls,text}=render(data,[{id:'rev-2',follow:data.group[3]},{id:'rev-1',follow:data.group[2]}])
+  assert.match(text,/追加要求待关联/)
+  assert.match(text,/追加受阻/)
+  assert.ok(!text.includes('末尾不应显示'))
+  assert.ok(nodes.filter(n=>n.props['data-at81-anchor']).every(n=>Array.from(n.props['aria-label']).length<=33))
+  assert.equal(nodes.filter(n=>n.type==='select').length,0)
+  click('在主会话处理')
+  click('在主会话处理',1)
+  assert.deepEqual(calls,[['s','main',{id:'rev-1'}],['s','main',{id:'rev-2'}]])
+})
+
+test('a question-level hold takes priority, while archive and restore only update the inbox',async()=>{
+  const data=room()
+  data.projects=[job('held','approval')]
+  data.inboxArchive={'u:a':{version:'v',revision:5,archived:false}}
+  const {calls,click}=render(data,[{id:'hold',work:{anchor:'u:a'}},{id:'slot',project:data.projects[0]}])
+  click('在主会话处理')
+  await click('归档')
+  assert.deepEqual(calls,[['s','main',{id:'hold'}],['archiveInbox','archive','u:a','v',5],['refresh','s']])
+  const hidden=render({...data,inboxArchive:{'u:a':{version:'v',revision:6,archived:true}}})
+  assert.doesNotMatch(hidden.text,/在主会话处理|等待你的审批/)
+  await hidden.click('恢复')
+  assert.deepEqual(hidden.calls,[['archiveInbox','restore','u:a','v',6],['refresh','s']])
 })

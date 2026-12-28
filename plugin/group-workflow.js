@@ -13,6 +13,7 @@ import {resolveDispatch} from './team-settings.js'
 import {mainModel} from './group-model.js'
 import {heldNode} from './work-intent.js'
 import {withoutPublicationControl} from './publication.js'
+import {dispatchConfirmation} from './delegation-scope.js'
 import {scopeSchema,writerWait} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
@@ -104,6 +105,7 @@ function stepSpecs(nodes,prior=[]){
 }
 // "先拟一份修复计划" and similar requests are previews even in direct mode.
 function draftRequest(input){
+  if(dispatchConfirmation(input))return true
   const text=withoutPublicationControl((input||'').split(/\n\n(?:交给负责人|回复|接力|转发) · /)[0])
     .replace(/(?:不(?:用|必|需要)|无需)等我确认/gu,'')
     // A hold on modifications is applied by GroupWork. It does not
@@ -256,7 +258,7 @@ export class GroupWorkflow{
   // Discard and reserve in the same transaction so a double click cannot start both paths.
   skip(p,session,catalog){
     const {session:sid,bindingId:binding,team}=p
-    const w=this.read(field(p.id,50)),snap=this.db.snapshot(team)
+    const w=this.read(field(p.id,50)),snap=this.db.snapshot(team,sid,binding)
     need(w?.session===sid&&w.binding===binding&&w.team===team&&w.version===p.version&&p.confirmed===true&&
       w.state==='draft'&&w.draft.length&&!w.tasks.length&&w.anchor.startsWith('u:')&&!this.basis(w),stale)
     need(this.room.sessions.current(this.room.sessions.binding(sid),session)&&!this.hold(w),stale)
@@ -419,7 +421,7 @@ export class GroupWorkflow{
     if(!source&&p.op==='notifyStage')return this.focus.stage.notify(p,session)
     if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog)
     const result=this.db.tx(()=>{
-      const r=this.group.current(sid,binding),snap=this.db.snapshot(team)
+      const r=this.group.current(sid,binding),snap=this.db.snapshot(team,sid,binding)
       need(r.team===team&&this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
       const leader=snap.agents.find(a=>a.id===snap.leader)
       if(!source&&p.op==='settings')return this.setPolicy(sid,binding,snap,p)
@@ -630,7 +632,7 @@ export class GroupWorkflow{
   verify(w){
     const current=this.group.current(w.session,w.binding)
     need(current.team===w.team&&this.room.sessions.current(this.room.sessions.binding(w.session)),stale)
-    const snap=this.db.snapshot(w.team),leader=snap.agents.find(a=>a.id===snap.leader)
+    const snap=this.db.snapshot(w.team,w.session,w.binding),leader=snap.agents.find(a=>a.id===snap.leader)
     need(leader?.enabled&&digest(snap,leader)===w.leader&&!veto(leader,'team_dispatch',{})&&
       !gate(this.db,snap,leader,mainModel(this.room,w.session,leader)),denied)
     this.basis(w)

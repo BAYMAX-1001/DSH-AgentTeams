@@ -32,9 +32,9 @@ export function resolveDispatch(workflow,sid,binding,snap){
 // Only these fields can be edited at each layer. Never accept complete team
 // profiles, credential material, member permissions or an arbitrary QA grant.
 const editable={
-  team:['approval','timeout','idleTimeout','totalTimeout','retries'],
+  team:['leaderGrant','approval','timeout','idleTimeout','totalTimeout','retries'],
   workspace:['lean'],
-  session:['answer']
+  session:['answer','sessionGrant']
 }
 function validate(p){
   const {scope,preset,patch={}}=p
@@ -61,8 +61,8 @@ function summarize(value,scope){
   if(value.session!=='inherit'&&(value.workspace!=='inherit'||scope==='workspace'))
     warnings.push('本会话已单独设置。更改工作区默认值不会覆盖它，选「跟随上级」可恢复继承。')
   if(scope==='team'&&source!=='team')warnings.push('本会话优先使用会话或工作区委派预设，团队默认值不会覆盖它。')
-  if(!delegated)warnings.push('负责人未获委派权限。请在智能体设置中核对授权。')
-  if(approval)warnings.push('团队审批已开启。即使选择自动推进，分工与交付仍要经过审批。')
+  if(!delegated)warnings.push(value.canGrant?'负责人未获委派权限。可在团队默认设置中授权。':'负责人处于仅对话模式。请先在智能体设置中调整工具权限。')
+  if(approval)warnings.push(value.sessionGrant?'本会话的普通委派已默认允许，最终交付仍须审批。':'团队审批已开启。即使选择自动推进，分工与交付仍要经过审批。')
   return {...value,source,effective:value[source],warnings}
 }
 
@@ -74,15 +74,25 @@ function describe(room,r,snap){
   const lean=leanContext(room.db,r)
   const delegated=!!leader?.enabled&&!veto(leader,'team_dispatch',{})
   const version=fingerprint([r.session,r.bindingId,homeKey(r),r.team,policy.version,lean,answer,
-    model.provider,model.model,model.reasoningEffort,snap.agents.map(a=>[a.id,a.revision])])
+    model.provider,model.model,model.reasoningEffort,snap.agents.map(a=>[a.id,a.revision]),snap.sessionGrantRevision])
   const {timeout,totalTimeout,idleTimeout,retries}=snap
   return summarize({team,workspace,session,version,approval:!!snap.approval,delegated,lean,
+    leaderGrant:!!leader?.teamGrant,leaderName:leader?.name,canGrant:!!leader?.enabled&&leader.policy!=='none',
+    sessionGrant:!!leader?.sessionGrant,
+    profileDelegates:!!leader?.enabled&&!veto({...leader,teamGrant:false,sessionGrant:false},'team_dispatch',{}),
     answer:answer.mode,timeout,totalTimeout,idleTimeout,retries})
 }
 
 function propose(before,{scope,preset},patch){
-  const proposal=summarize({...before,...patch,...preset&&{[scope]:preset}},scope)
+  const grant=patch.leaderGrant??before.leaderGrant
+  const teamChange=scope==='team'&&(preset&&preset!==before.team||Object.keys(patch).some(k=>patch[k]!==before[k]))
+  const sessionGrant=!teamChange&&(patch.sessionGrant??before.sessionGrant)
+  need(!(grant||sessionGrant)||before.canGrant,'请先在负责人档案中退出仅对话模式。')
+  const proposal=summarize({...before,...patch,sessionGrant,delegated:before.profileDelegates||grant||sessionGrant,...preset&&{[scope]:preset}},scope)
   const risks=[]
+  if(!before.sessionGrant&&sessionGrant)risks.push('仅本会话默认允许「'+before.leaderName+'」向固定成员派单。保留交付审批、单独确认和 DSH 工具权限，不重放已拒绝的操作。')
+  if(teamChange&&before.sessionGrant)proposal.warnings.push('更改团队配置后，本会话的默认委派授权将失效。')
+  if(!before.leaderGrant&&grant)risks.push('允许「'+before.leaderName+'」在本团队委派固定成员，不更改其他团队和成员工具权限')
   if(before.approval&&!proposal.approval)risks.push('关闭分工与交付前的团队审批')
   // Bind the second confirmation to this exact preview, including unrelated edits.
   if(risks.length)Object.assign(proposal,{risks,confirmation:fingerprint([scope,proposal])})
@@ -107,7 +117,7 @@ export async function teamSettings(room,p,afterSave){
     const r=group.current(sid,binding)
     need(r.team===team&&r.workspaceId===p.workspaceId&&r.workspace&&homeKey(r)===homeKey(checked)&&
       room.sessions.current(room.sessions.binding(sid),session),stale)
-    const snap=db.snapshot(team)
+    const snap=db.snapshot(team,sid,binding)
     return {r,snap,value:describe(room,r,snap)}
   }
   if(p.op==='status')return current().value
@@ -122,13 +132,14 @@ export async function teamSettings(room,p,afterSave){
   if(p.op==='preview')return preview().next
   if(p.scope==='team'){
     const {before,next}=preview(),changes=teamPatch(before,next)
-    if(!Object.keys(changes).length)return before
+    const grant=before.leaderGrant!==next.leaderGrant?next.leaderGrant:undefined
+    if(!Object.keys(changes).length&&grant===undefined)return before
     const catalog=[]
     const profile=db.profiles().find(a=>a.id===team&&a.kind==='team')
     need(profile,stale)
     // Store.save owns the roster transaction and verifies the exact revision.
     // Do not resubmit the team's separately maintained memory.
-    db.save({...profile,memory:undefined,...changes},catalog,[],preview)
+    db.save({...profile,memory:undefined,...changes},catalog,[],preview,grant)
     await afterSave?.(team)
     return current().value
   }
@@ -148,6 +159,7 @@ export async function teamSettings(room,p,afterSave){
       db.sql('INSERT OR REPLACE INTO team_context_preferences(home,lean) VALUES(?,?)',homeKey(r),Number(next.lean))
     if(before.answer!==next.answer)
       group.answer.apply({session:sid,bindingId:binding,team,leader:snap.leader,mode:next.answer},session,catalog)
-    return describe(room,r,snap)
+    if(before.sessionGrant!==next.sessionGrant)db.setSessionGrant(sid,binding,snap,next.sessionGrant)
+    return describe(room,r,db.snapshot(team,sid,binding))
   })
 }

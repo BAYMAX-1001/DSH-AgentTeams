@@ -74,3 +74,62 @@ dialog.at90-center[open]{display:flex;flex-direction:column}
   .at95-field input[role=switch]{appearance:auto}
   .at95-field input[role=switch]:before{display:none}
 }
+
+.at143-reopen,.at143-check-alert,.at143-checks{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid light-dark(#ebd6aa,#806231);border-radius:10px;background:light-dark(#fff8ea,#30281e);color:light-dark(#794707,#f6c685);flex-wrap:wrap}
+.at143-checks{align-items:stretch;flex-direction:column}
+.at143-check{display:grid;gap:7px;min-width:0;overflow-wrap:anywhere;border-top:1px solid var(--at9-border);padding-block:8px}
+.at143-check textarea{width:100%;box-sizing:border-box}
+.at143-check button{justify-self:start}
+
+/* The decision belongs to the main composer, never to a viewport overlay. */
+.at9.at-native-dock:has(>.at143-approval,>.at143-controls){flex-wrap:wrap}
+.at-native-dock>.at143-approval,.at-native-dock>.at143-controls{flex:0 0 100%;width:100%;min-width:0;box-sizing:border-box}
+.at143-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.at143-approval{display:flex;flex-direction:column;margin:4px auto 7px;overflow:hidden;
+  padding:9px 12px;border:1px solid var(--at9-border);border-radius:17px;
+  background:light-dark(#fff,#242424);color:light-dark(#202020,#eee);
+  font-size:13px;line-height:1.45;box-shadow:0 2px 6px #00000008;overflow-wrap:anywhere}
+.at143-head{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px;margin-bottom:4px}
+.at143-head strong{font-weight:600;font-size:14px;min-width:10ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.at9 .at143-head .at9-link,.at9 .at143-approval :is(.at143-note,.at143-more){font-size:12px;color:var(--at9-dim);padding:2px 0;justify-self:start}
+.at143-body{min-height:0;max-height:min(22dvh,174px);overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:5px}
+.at143-body:has(textarea,details[open],.at31-confirm,.at143-consent input,.at143-body-expanded,.at9-error){max-height:min(36dvh,340px)}
+.at143-body>*{min-width:0;flex:none}
+.at143-approval .at9-taskBody,.at143-approval .at9-approval,.at143-approval .at143-checks,.at143-approval .at143-check{
+  min-width:0;padding:0;border:0;margin:0;background:transparent;color:inherit;line-height:inherit}
+.at143-approval .at143-check+.at143-check{border-top:1px solid var(--at9-border);padding-top:5px}
+.at143-approval :is(.at26-fields,.at143-checks,.at143-check){gap:4px}
+.at143-approval .at9-approval input{min-width:0;width:100%;box-sizing:border-box;margin:3px auto}
+.at143-approval .at9-links{margin-top:2px}
+.at143-approval .at9-links button{display:inline-flex;align-items:center;gap:5px;white-space:normal}
+.at143-approval .at9-link svg{width:14px;height:14px;flex:none}
+.at143-approval .ico{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:inline-block;inline-size:16px;block-size:16px;flex:none}
+.at143-approval .at9-icon{width:28px;height:28px;display:grid;place-items:center}
+.at143-approval summary{cursor:pointer}
+.at143-text{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--at9-dim)}
+.at143-choose{width:100%;min-width:0;max-width:100%;font:inherit;color:inherit;background:var(--at9-wash);padding:4px;border:1px solid var(--at9-border);border-radius:8px}
+.at143-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;margin-bottom:4px}
+.at143-choices{display:grid;gap:2px;min-width:0;counter-reset:option}
+.at9 .at143-approval button.at143-option{counter-increment:option;display:flex;align-items:center;gap:10px;
+  width:100%;min-height:31px;padding:5px 10px;justify-content:flex-start;border:0;border-radius:8px;background:transparent;
+  font:inherit;font-weight:500;color:inherit;text-align:start;box-shadow:none}
+.at9 .at143-approval .at143-option::before{content:counter(option) ".";color:var(--at9-dim);font-variant-numeric:tabular-nums}
+.at9 .at143-approval .at143-option::after{content:"›";margin-inline-start:auto;font-size:17px;line-height:1;color:var(--at9-dim)}
+.at9 .at143-approval .at143-option:first-of-type{background:var(--at9-wash)}
+.at9 .at143-approval .at143-option:is(:hover,:focus-visible):enabled{background:light-dark(#eaeaea,#414141)}
+.at143-approval :is(button,summary,select):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+
+/* While a choice is open keep duplicates out of the composer, without
+   dismissing notifications, hiding unrelated deliveries or losing controls. */
+.at-native-dock:has(>.at143-approval[data-topic=approval])>.at43b[data-single-approval=true],
+.at-native-dock:has(>.at143-approval[data-topic=approval])>.at86-unread>[data-decision=approval],
+.at-native-dock:has(>.at143-approval[data-topic=plan])>.at86-unread>[data-decision=plan],
+.at-native-dock:has(>.at143-approval[data-topic=plan])>.at143-check-alert{display:none}
+
+.at-native-dock>.at143-controls{margin:0 0 3px;gap:2px 9px;font-size:12px}
+.at143-controls .at97-progress,.at143-controls .at143-granted{padding:0;margin:0}
+.at143-controls .at97-progress .at64-options button{padding:2px 7px;font-size:12px}
+.at143-approval .at97-stage{padding:0;background:transparent;gap:2px}
+.at143-approval .at97-stage .at9-action{border-radius:12px}
+.at143-approval .at64-policy>summary{display:flex;gap:6px;align-items:center;flex-wrap:wrap;cursor:pointer}
+.at143-approval .at64-policy>summary>svg{margin-inline-start:auto}

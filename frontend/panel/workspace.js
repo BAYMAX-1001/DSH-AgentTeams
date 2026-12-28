@@ -40,7 +40,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [fullTeam,showTeam]=useState(false),[completed,showDone]=useState(false)
   const [overview,showOverview]=useState(false)
   const overviewVisible=available?active==='overview':overview
-  const [center,showCenter]=useState(null)
+  const [center,showCenter]=useState(null),[centerScope,setCenterScope]=useState('session')
   const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
   const quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
@@ -218,7 +218,8 @@ function WorkspacePane({sid,data,options,nav,hide}){
       quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
       canManage&&quickAction('attention','clock','提醒与自动化'),
       hasUsage?quickAction('usage','chart','成员用量'):null,
-      extra('branch','配置中心',()=>showCenter(centerKey),'at90-open')),
+      extra('branch','配置中心',()=>{setCenterScope('session');showCenter(centerKey)},'at90-open'),
+      canManage&&extra('team','负责人默认授权',()=>{setCenterScope('team');showCenter(centerKey)},'at143-default')),
     !available&&groupTools&&extra('grid','全部团队任务',()=>openView('overview'),'at35-open'),
     window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
     (groupTools||available)&&section('会话偏好','at97-preferences',
@@ -247,7 +248,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       quickTools,
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
       !available&&directoryTools),
-    center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
+    center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,initialScope:centerScope,close:leaveCenter}),
     h('div',{className:'at9-scroll',ref:scroll,'data-at97-view':active},
       available&&directoryTools,
       inTools&&active!=='tools'&&h('button',{type:'button',className:'at9-link at97-back-tools',
@@ -267,7 +268,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       groupTools&&h(OverviewInbox60,{sid,data,last:context.last,hidden:!home}),
       canManage&&box('at26-toolbox at88-attention',
         tool('attention',h(AttentionCenter,{key:sid,native:true,
-          workerAction:p=>deadlineAction(sid,data,p),workerAlerts,
+          workerAction:p=>btn('在主会话处理',()=>requestAction143(sid,data,{run:p.run}),'at9-link'),workerAlerts,
           automation:data.group&&{session:sid,bindingId:data.bindingId,team:data.team,group:data.group,inspect:p=>openRun(sid,p)},
           sources:[{session:sid,bindingId:data.bindingId,unread:data.unread}],changed:()=>refresh(sid,true),open:res=>openResult(sid,data,res)}),workerAlerts.length>0)),
       board,

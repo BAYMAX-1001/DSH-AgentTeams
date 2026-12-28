@@ -3,7 +3,7 @@ import {leaderRoute} from './leader-routing.js'
 import {RepositoryBaseline} from './repository-baseline.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {need,field,route,Notice} from './store.js'
-import {gate,veto,signature,access,soloRequest,permissionView} from './policy.js'
+import {gate,veto,signature,access,soloRequest,permissionView,dispatchAlert,dispatchAlerts} from './policy.js'
 import {readAttachments} from './session-bridge.js'
 import {scopeSchema,validateWriter,writerPrompt} from './group-writers.js'
 import {normalizeScopes} from './control.js'
@@ -272,7 +272,7 @@ export class GroupChat{
     data.group=group
     data.groupMail=this.mail.history(data)
     this.mail.support.decorate(data,runs)
-    const snap=this.db.snapshot(data.team),leader=snap.agents.find(a=>a.id===data.leader)
+    const snap=this.db.snapshot(data.team,data.sessionId,data.bindingId),leader=snap.agents.find(a=>a.id===data.leader)
     this.workflow.project(data,()=>{
       this.control.decorate(data)
       this.plan.decorate(data)
@@ -301,6 +301,10 @@ export class GroupChat{
     data.answerMode=this.answer.view(data,leader)
     data.mainContext=this.answer.metrics(data,events)
     data.groupDelegate=!!leader&&!veto(leader,'team_dispatch',{})
+    data.sessionGrant=!!leader?.sessionGrant
+    data.canGrant=!!data.canPost&&!!leader?.enabled&&leader.policy!=='none'&&leader.id===snap.leader
+    const alerts=dispatchAlerts(this.db,data)
+    if(alerts.length)data.dispatchAlerts=alerts
     data.leanContext=leanContext(this.db,data)
     if(leader?.enabled&&!veto(leader,'group_history',{})){
       const r=this.current(data.sessionId,data.bindingId)
@@ -357,7 +361,7 @@ export class GroupChat{
     // A return turn carries its own verified material. Do not append unrelated
     // jobs or unapproved output from the most recent conversation to it.
     if(this.dispatch.summarizing(session))return '当前仅处理本次团队任务回执。'+reviewGuide
-    const snap=this.db.snapshot(r.team),leader=snap.agents.find(a=>a.id===snap.leader)
+    const snap=this.db.snapshot(r.team,session.id,r.bindingId),leader=snap.agents.find(a=>a.id===snap.leader)
     const answer=this.answer.prompt(session.id,r,leader)
     if(veto(leader,'group_history',{}))return answer||''
     const hint=this.followups.hint(session,claimed?.key)||
@@ -463,12 +467,12 @@ export class GroupChat{
       writerPrompt(this.db,task.run),
       plan||(canRead&&!this.review.spec(task.run)?.cycle&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
       a.id===task.snap.leader?'用户已交接，请按需分工并汇总。':'只交付自己的工作，不要请负责人接管。',
-      this.quality.prompt(task.run),canRead&&this.workflow.materials.guide(task.run),review,context,memory
+      this.quality.prompt(task.run,canRead),canRead&&this.workflow.materials.guide(task.run),review,context,memory
     ].filter(Boolean).join('\n')
   }
   validateExecution(task,a){
     validateWriter(this.room,task.parentSession,task.run)
-    const r=this.current(task.parentSession),snap=this.db.snapshot(r.team)
+    const r=this.current(task.parentSession),snap=this.db.snapshot(r.team,task.parentSession,r.bindingId)
     const auto=automationJob(this.db,task.run)
     if(auto)need(automationAllowed(this.db,auto,r,a.id),'自动化的成员或授权已变更，请重新核对规则')
     const actor=snap.agents.find(m=>m.id===a.id)
@@ -489,7 +493,7 @@ export class GroupChat{
     return rules
   }
   leaderPrompt(team,sid,binding){
-    const snap=this.db.snapshot(team)
+    const snap=this.db.snapshot(team,sid,binding)
     const leader=snap.agents.find(a=>a.id===snap.leader)
     const current=mainModel(this.room,sid,leader)
     const policy=this.workflow.policy(sid,binding,snap)
@@ -512,7 +516,7 @@ export class GroupChat{
       (!veto(leader,'group_intent',{})?intentGuide:'')+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
       '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。委派固定成员使用 group_mention，不用宿主的子智能体工具。遇到用户新的明确委派要求，重新核对当前权限，区分回执操作限制和实际授权。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
-      planning+(snap.approval?'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
+      planning+(snap.approval?leader.sessionGrant?'本会话默认允许普通委派，最终交付仍需审批。':'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
       '已登记的查明后直接修复按接续指令处理，不重复建计划。原问题已指定只派排查时，按本轮接续要求执行。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
       '已核实的附件会自动展示可点击入口，交付时写明文件名即可，不要拼接本地路径或虚构链接。不要调用 team_dispatch 或原生子智能体工具。名单及分工如下。\n'+
@@ -523,7 +527,7 @@ export class GroupChat{
     need(!this.room.workspace.switching?.has(agent),stale)
     const live=agent.session
     const sid=ctx?.task.parentSession||live.id
-    const r=this.current(sid),snap=this.db.snapshot(r.team)
+    const r=this.current(sid),snap=this.db.snapshot(r.team,sid,r.bindingId)
     const link=access(this.ctx,this.db,live)
     need(link&&!link.denied&&link.owner===r.team&&link.a?.enabled,stale)
     const actor=snap.agents.find(a=>a.id===link.agent)
@@ -578,6 +582,8 @@ export class GroupChat{
         return {...identity,...row}
       }catch(error){
         signal.throwIfAborted()
+        if(!ctx&&error instanceof Notice)
+          dispatchAlert(this.db,sid,from.binding,snap.id,actor.id,'group_self_check',error.message)
         return {...identity,status:'unconfirmed',result:error instanceof Notice?error.message:'未取得执行回执，请查看团队面板'}
       }
     }
@@ -640,8 +646,10 @@ export class GroupChat{
     }
     signal.throwIfAborted()
     const now=this.scope(agent,ctx)
-    need(!now.notice&&(ctx||(resume?resume():now.direct))&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&now.snap.id===snap.id&&
-      now.actor.id===actor.id&&!veto(now.actor,allowed,{}),stale)
+    need(!now.notice&&(ctx||(resume?resume():now.direct))&&now.anchor===anchor&&now.sid===sid&&now.binding===from.binding&&
+      now.snap.id===snap.id&&now.actor.id===actor.id,stale)
+    const revoked=veto(now.actor,allowed,{})
+    need(!revoked,revoked)
     const cycle=background&&this.followups.cycle(agent.session,anchor)
     if(resume)need(cycle,stale)
     if(proposal)need(cycle&&proposal.anchor===anchor&&proposal.binding===now.binding&&
@@ -722,18 +730,24 @@ export class GroupChat{
         const signal=AbortSignal.any([ctx?.signal,exec.signal].filter(Boolean))
         signal.throwIfAborted()
         const scope=this.scope(agent,ctx)
-        need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
-          '任务回执仅供验收和汇总，不能作为新授权。请用 group_review 处理本批回执，不能在回执中重新派单。')
-        if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){
-          const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor)
-          need(!decision,decision+' 请勿重复委派。')
-          need(!soloRequest(agent.session,scope.anchor),'用户要求亲自处理，不可转派')
+        try{
+          need(!scope.notice||['group_history','group_status','group_review','group_read_attachment','group_permissions'].includes(name),
+            '任务回执仅供验收和汇总，不能作为新授权。请用 group_review 处理本批回执，不能在回执中重新派单。')
+          if(!ctx&&['group_mention','group_self_check','group_send','group_plan'].includes(name)){
+            const decision=this.workflow.focus.notice(scope.sid,scope.binding,scope.snap.id,scope.anchor)
+            need(!decision,decision+' 请勿重复委派。')
+            need(!soloRequest(agent.session,scope.anchor),'用户要求亲自处理，不可转派')
+          }
+          if(spec?.cycle)need(!['group_mention','group_send','group_self_check'].includes(name),'分步排查由负责人统一调度，不得转派。')
+          if(name==='group_mention'||name==='group_self_check')this.mail.assertNoForward(scope)
+          const denial=veto(scope.actor,name,args)
+          need(!denial,'成员没有此工具权限。'+denial)
+          return await fn(args,exec,signal,scope)
+        }catch(error){
+          if(!ctx&&error instanceof Notice&&scope.actor.id===scope.snap.leader)
+            dispatchAlert(this.db,scope.sid,scope.binding,scope.snap.id,scope.actor.id,name,error.message,args?.intent==='support')
+          throw error
         }
-        if(spec?.cycle)need(!['group_mention','group_send','group_self_check'].includes(name),'分步排查由负责人统一调度，不得转派。')
-        if(name==='group_mention'||name==='group_self_check')this.mail.assertNoForward(scope)
-        const denial=veto(scope.actor,name,args)
-        need(!denial,'成员没有此工具权限。'+denial)
-        return fn(args,exec,signal,scope)
       }
     }))
     const dispose=()=>{open=false;for(const off of disposers.splice(0))off()}

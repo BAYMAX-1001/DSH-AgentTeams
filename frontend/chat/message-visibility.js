@@ -95,6 +95,7 @@ function mergedRows58(rows,index,original){
 function watchFilter43(host,sid,data,only,original,chat){
   const selector='[data-chat-flow-kind]',cache={sid}
   flowSlots142.set(host,cache)
+  const reading=watchReadInbox143(host,sid,chat)
   let rows,index,owners,marked=new Set(),process=new Set(),merged=new Set()
   const mark=(prev,next,attr)=>{
     for(const el of prev)if(!next.has(el))el.removeAttribute(attr)
@@ -115,6 +116,8 @@ function watchFilter43(host,sid,data,only,original,chat){
     }
     if(dirty||nextOriginal!==original)merged=mark(merged,mergedRows58(rows,nextIndex,nextOriginal),'data-at58-merged')
     if(dirty)process=mark(process,process43(rows,nextIndex,chat?.getSnapshot()?.nodes),'data-at43c-process')
+    if(reading&&(dirty||data.inboxArchive!==nextData.inboxArchive||nextOnly!==only))
+      reading.update(nextData,nextIndex,rows,nextOnly)
     data=nextData;only=nextOnly;original=nextOriginal;index=nextIndex
   }catch{
     // On a host DOM change prefer a duplicate over a hidden message.
@@ -128,6 +131,7 @@ function watchFilter43(host,sid,data,only,original,chat){
   })
   function reset(){
     observer.disconnect()
+    reading?.close()
     if(flowSlots142.get(host)===cache)flowSlots142.delete(host)
     mark(marked,new Set(),'data-at43c-skip')
     mark(process,new Set(),'data-at43c-process')
@@ -140,4 +144,117 @@ function watchFilter43(host,sid,data,only,original,chat){
   }
   sync(true,data,only,original)
   return reset
+}
+
+// Observe the actual final response, not the question, progress card,
+// navigation excerpt or the action buttons below the response. Reuse the
+// transcript's existing mount/recycle scan and keep one timer per room.
+function watchReadInbox143(host,sid,chat){
+  const doc=host.ownerDocument,win=doc?.defaultView
+  if(!win?.IntersectionObserver||!doc.hasFocus||!doc.elementFromPoint)return
+  const targets=new Map(),visible=new Set()
+  let data,timer,frame,busy=false,closed=false
+  const pause=()=>{
+    win.clearTimeout(timer)
+    for(const row of targets.values())row.since=null
+  }
+  const foreground=()=>!closed&&host.isConnected&&host.dataset.conversationSession===sid&&
+    doc.visibilityState==='visible'&&doc.hasFocus()&&!doc.querySelector('dialog[open],[aria-modal="true"]:not([hidden])')&&
+    activeFlow75(sid,data)
+  const shown=el=>{
+    if(!el.isConnected||el.closest('[data-conversation-content]')!==host||
+      el.closest('[hidden],[inert],[aria-hidden="true"],details:not([open]),[data-at43c-skip],[data-at58-merged],[data-at37-fold],[data-at18-hidden]')||
+      el.checkVisibility?.({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true})===false)return false
+    const {left,width,height,bottom}=el.getBoundingClientRect()
+    if(width<=0||height<=0)return false
+    // For a long answer require its end to be visible, including enough
+    // text above the last line. A covered or clipped response won't hit.
+    const x=left+width/2
+    return [Math.min(12,height*.2),Math.min(120,height*.7)].every(d=>el.contains(doc.elementFromPoint(x,bottom-d)))
+  }
+  const check=()=>{
+    win.clearTimeout(timer)
+    const live=visible.size&&foreground()
+    if(!live){pause();return}
+    const now=win.performance.now(),items=[],sending=new Set()
+    let delay=Infinity
+    for(const el of visible){
+      const row=targets.get(el)
+      if(!row||row.sent||sending.has(row.id))continue
+      const {anchor,version,revision,readReply}=row,current=live.inboxArchive?.[anchor]
+      if(!current||current.archived||current.restored||current.version!==version||
+        current.revision!==revision||current.readReply!==readReply||!shown(el)){row.since=null;continue}
+      row.since??=now
+      const left=1800-(now-row.since)
+      if(left>0)delay=Math.min(delay,left)
+      else if(!busy&&items.length<32){
+        sending.add(row.id)
+        row.sent=true
+        items.push({anchor,version,revision,readReply})
+      }
+    }
+    if(items.length){
+      busy=true
+      api('archiveInbox',{session:sid,team:live.team,bindingId:live.bindingId,op:'read',items})
+        .then(result=>{if(!closed&&result.updated?.length)return refresh(sid,true)})
+        .catch(()=>{
+          // A failed read must not permanently mute the response. Retry once
+          // after a new visibility interval, never retain a room-wide id log.
+          for(const row of targets.values())if(sending.has(row.id)&&!row.retried){
+            row.sent=false;row.retried=true;row.since=null
+          }
+        }).finally(()=>{busy=false;if(!closed)check()})
+    }else if(Number.isFinite(delay))timer=win.setTimeout(check,Math.ceil(delay))
+  }
+  const changed=()=>{
+    if(frame==null&&visible.size)frame=win.requestAnimationFrame(()=>{frame=null;check()})
+  }
+  const observer=new win.IntersectionObserver(events=>{
+    for(const {target,isIntersecting} of events){
+      const row=targets.get(target)
+      if(!row)continue
+      if(isIntersecting)visible.add(target)
+      else{visible.delete(target);row.since=null}
+    }
+    check()
+  },{threshold:[0,.25,.5,.75,1]})
+  const reset=()=>{pause();changed()}
+  const listeners=[[win,'blur',pause],[win,'focus',changed],[doc,'visibilitychange',reset],
+    [doc,'scroll',changed],[win,'resize',changed],[doc,'toggle',reset],[doc,'close',reset]]
+  for(const [source,name,fn] of listeners)source.addEventListener(name,fn,true)
+  return {
+    update(next,index,rows,only){
+      data=next
+      const found=new Set()
+      if(data.inboxArchive)for(const tail of rows){
+        if(tail.dataset.chatFlowKind!=='turn-tail')continue
+        const readReply=tail.querySelector('.at18-native[data-group-message]')?.dataset.groupMessage
+        const round=index.tails.get(readReply),anchor=round?.anchor,mark=data.inboxArchive[anchor]
+        if(!anchor||only&&only!==anchor||!mark?.readReply||mark.readReply!==readReply||
+          mark.archived||mark.restored||round.summary!==readReply||index.owners.get(readReply)!==round)continue
+        const el=tail.previousElementSibling
+        if(!el||el.dataset.chatFlowKind!=='assistant-step'||!tail.dataset.chatTurn||
+          el.dataset.chatTurn!==tail.dataset.chatTurn||el.dataset.chatGroupPart==='reasoning')continue
+        const nodes=chat?.getSnapshot()?.nodes
+        const final=nodes?.get(tail.dataset.chatNodeKey)?.data?.closing?.finalNode
+        const step=nodes?.get(el.dataset.chatNodeKey)?.data?.finalNode
+        if(final?.messageId&&'a:'+final.messageId!==readReply||final?.seq!=null&&step?.seq!==final.seq)continue
+        const {version,revision}=mark,id=JSON.stringify([anchor,version,revision,readReply])
+        found.add(el)
+        if(targets.get(el)?.id===id)continue
+        targets.set(el,{anchor,version,revision,readReply,id})
+        observer.observe(el)
+      }
+      for(const el of targets.keys())if(!found.has(el)){
+        observer.unobserve(el);targets.delete(el);visible.delete(el)
+      }
+      changed()
+    },
+    close(){
+      closed=true;pause();observer.disconnect()
+      if(frame!=null)win.cancelAnimationFrame(frame)
+      for(const [source,name,fn] of listeners)source.removeEventListener(name,fn,true)
+      visible.clear();targets.clear()
+    }
+  }
 }

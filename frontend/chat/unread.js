@@ -86,12 +86,14 @@ function LateResults58({sid,data,index}){
       const view=()=>{
         dismiss()
         if(entry.issue?.status==='approval')openRun(sid,entry.issue)
+        else if(entry.plan&&entry.attention)requestAction143(sid,data,{workflow:entry.plan.id})
         else if(entry.stage)locate43(sid,data,entry.plan.anchor)
         else if(entry.plan)openPanel(sid,{workflow:entry.plan.id})
         else if(entry.issue)openRun(sid,entry.issue)
         else locate43(sid,data,entry.key||entry.anchor)
       }
-      return h('div',{key:k,className:'at9 at62-notice','data-attention':entry.attention,'data-at86-unread':k},
+      return h('div',{key:k,className:'at9 at62-notice','data-attention':entry.attention,'data-at86-unread':k,
+        'data-decision':entry.issue?.status==='approval'?'approval':entry.attention&&entry.plan?'plan':undefined},
         h('strong',null,entry.label+(i===0&&visible.length>1?'（共 '+visible.length+' 条）':'')),
         span('at9-ell',entry.plan?roundExcerpt37(entry.plan.goal||''):roundTitle86(r)),
         btn(entry.issue?.status==='approval'?'处理审批':entry.stage?'查看小结':entry.plan?'查看计划':entry.issue?'查看分工':'查看结果',view,'at9-link'),
