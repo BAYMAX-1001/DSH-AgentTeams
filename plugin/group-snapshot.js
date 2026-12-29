@@ -3,6 +3,7 @@ import {currentDeadline} from './deadline.js'
 import {referenceScope} from './project-references.js'
 import {writerWaiting} from './group-writers.js'
 import {sessionHasWork} from './session-activity.js'
+import {pollVersion} from './poll-version.js'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -90,15 +91,8 @@ export function roomSnapshot(env,data,request){
 
 // Unchanged polls still authorize the route and read current DSH state.
 // A proof lives with its bounded delta entry, never with a session object.
-// SQLite's total_changes covers our own writes and data_version other
-// connections. A write during a read disqualifies that entire sample.
-function databaseVersion(room,sid){
-  if(room.db.db.isTransaction)return
-  const row=room.db.get("SELECT total_changes() n,(SELECT data_version FROM pragma_data_version) v")
-  // Notes are used for prompts, not room projections. Re-read the current
-  // route, roster and raw session data independently even on a cache hit.
-  return [row.n-(room.db.localChanges||0),row.v,room.db.marksBySession?.get(sid)||0].join('/')
-}
+// A relevant write during a read disqualifies that entire sample.
+const databaseVersion=(room,sid)=>pollVersion(room.db,sid)
 function indicators(flow,sid,data){
   if(data.kind!=='team'||!data.active||data.denied||data.pending)return
   if(flow.attention)data.unread=flow.attention.badge(sid)

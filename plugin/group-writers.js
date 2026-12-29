@@ -11,6 +11,7 @@ import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
 import {advanceMerge,checkReadback,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
+import {requiredWrites} from './required-writes.js'
 
 export const writerWait='同一文件已有并行修改'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
@@ -31,8 +32,8 @@ export class WriterBusy extends Notice{
     this.watch=watch
   }
 }
-// Only a user-initiated check of an unstarted workflow node can return
-// this decision. It is not an instruction to retry the interrupted job.
+// Only a user check of a new assignment or unstarted workflow node can
+// return this decision. Never retry the interrupted job.
 export class WriterReview extends Notice{
   constructor(review){
     super(writerWait+'，请核对旧分工的操作结果后继续计划。')
@@ -58,7 +59,18 @@ function intent(text){
   let writes=false,privateOnly=false,advisory=false
   for(const clause of text.replace(/^\s*>.*$|\x60\x60\x60[\s\S]*?\x60\x60\x60/gmu,'').split(/[，,。；;\n]/u)){
     const part=clause.trim()
-    if(readOnly.test(part)||/^[“「『"]/.test(part))continue
+    if(/^[“「『"]/.test(part))continue
+    if(readOnly.test(part)){
+      // A trailing exclusion can qualify just one file or "other files".
+      // Keep the explicit duties from this clause, never the excluded path.
+      for(const path of requiredWrites(part)){
+        if(/^(?:deliverables|artifacts)\//i.test(path))continue
+        paths.add(path)
+        writes=true
+        if(paths.size>32)return {paths:['.'],writes:true}
+      }
+      continue
+    }
     // “检查修复方案” is a review. “检查并修复” also schedules a write.
     if(![...part.matchAll(action)].some(m=>{
       if(thenWrite.test(part.slice(0,m.index)))return true
@@ -436,7 +448,9 @@ function retireInterrupted(room,sid,row,reviews,recovery,pending){
       inspection=recovery
     }
   }
-  if(uncertain){
+  // Unlike the plan's explicit recheck, sending an @ is not consent to
+  // retire an earlier writer. Even a ledger with no calls needs a decision.
+  if(uncertain||recovery?.direct){
     if(!pending?.files?.length)return block('scope',pending?.blocked?.reason||'请将待执行步骤的写入范围缩小到具体文件后再核对。')
     // An old command can lack a reliable target. Inspect only the incoming
     // concrete paths in the intersection, including newly created files.
@@ -544,17 +558,19 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     if(!overlap({writeScopes:keys},{writeScopes:held}))continue
     if(row.status==='interrupted'){
       scope??=reviewScope(db,sid,root,paths,aliases,resolved)
-      const pending=scope(row,held,reviews)
+      const peer=reviews&&recheckFile.recovery&&row.session!==sid&&
+        writerRoot(room,row.session)===root&&recoverySource(room,sid,row,root)
+      const pending=scope(row,held,reviews,!!peer)
       if(pending?.files?.length===0)continue
       if(!recheckFile)throw new Notice(writerWait+'，原分工已中断。请在主会话核对后继续计划。')
       const before=reviews?.length
       let recovery
       if(reviews&&(recheckFile.recovery||row.session!==sid)){
-        const source=writerRoot(room,row.session)===root&&recoverySource(room,sid,row,root)
+        const source=peer||writerRoot(room,row.session)===root&&recoverySource(room,sid,row,root)
         if(!source)throw new WriterBlocked(writerWait+'，原分工的身份、授权或仓库绑定无法确认。',{
           code:'access',reason:'原分工的身份、读取授权或仓库绑定无法确认。请检查会话与团队设置。',
           sameSession:row.session===sid,owners:[],paths:[]})
-        if(recheckFile.recovery)recovery=source
+        if(recheckFile.recovery)recovery={...source,direct:!!recheckFile.direct}
       }
       if(retireInterrupted(room,sid,row,reviews,recovery,pending)){
         if(reviews?.length!==before){
@@ -623,7 +639,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
       {...recheckFile,inspect:undefined,approval:undefined}:recheckFile
     const review=confirmScope(db,sid,key,current,reviews)
     if(review)delay(new WriterReview(review))
-  }else need(!recheckFile?.approval&&!recheckFile?.inspect,'文件占用已变化，请重新检查计划。')
+  }else need(!recheckFile?.approval&&!recheckFile?.inspect,recheckFile?.direct?'文件占用已变化，本次未派发，请重新点名。':'文件占用已变化，请重新检查计划。')
 }
 
 // This runs within Store.begin or the caller's BEGIN IMMEDIATE. The run is
@@ -664,6 +680,8 @@ export function reserveWriter(room,sid,run,write={}){
       paths:write.supplement&&inferred.paths.length?inferred.paths:paths})}
     catch(error){
       if(error instanceof Notice)error.waitScope={root:key,paths:incoming}
+      if(write.recheckFile?.direct&&write.recheckFile.approval&&error instanceof WriterBusy)
+        throw new Notice('核对期间有新的写入占用，本次未派发，请稍后重新点名。')
       if(!write.queue||!(error instanceof WriterBusy))throw error
       waiting=true
     }
@@ -1078,7 +1096,7 @@ export function writerGuard(room,cwd,ctx,canRead){
         }else if(write?.token){
           const post=bridge&&describe(current,exec)
           if(bridge&&bridge.record(write,exec,post)&&!write.main){
-            if(write.merge)advanceMerge(db,write,post)
+            if(write.continuity)db.tx(()=>advanceMerge(db,write,post))
             db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
           }
           if(!write.merge)seen.get(session)?.delete(fold(write.observed))

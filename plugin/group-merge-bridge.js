@@ -10,6 +10,7 @@ const limit=1024*1024
 const incomplete='请完整读取同一版本的文件后再替换整份内容。若有缺页或行被截断，请补读或用 edit 精确修改。'
 const reread='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并保留已有修改。'
 const conflict='同一文件的修改有冲突，未覆盖现有内容。请重新读取文件，将冲突位置和需要保留的改动交给负责人协调。'
+const superseded='整份写回可能撤销其他成员的修改，本次未写入。请重新读取最新文件，保留已有改动。确需修订或回退时，请先核对当前内容，再用 edit 精确修改。'
 export const mergeNotice='已自动合并其他成员的修改。业务结果尚未验证，交付前请核对受影响的调用和测试。继续修改前请重新读取最新文件。'
 const service=ctx=>ctx?.get?ctx.get('fs'):ctx?.fs
 
@@ -167,18 +168,30 @@ export function mergeBridge(ctx,canRead){
   const key=p=>JSON.stringify([p.mergeDomain||null,p.mergeDomain?null:p.sid,p.key,p.target])
   const slot=p=>JSON.stringify([p.sid,p.owner,p.reader,key(p)])
   const bodies=new Set()
+  // The first uncommitted version survives a refresh, even if the bounded
+  // cache later drops its text. A stamp alone can deny, never authorize.
+  const starts=new WeakMap()
   const eligible=p=>p&&!p.main&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
-  function drop(id){
-    const old=snapshots.get(id)
-    if(!old)return
-    snapshots.delete(id)
-    const {body}=old
+  function retain(id,body){
+    if(!body.slots.size)bytes+=body.text.length*2
+    body.slots.add(id)
+    bodies.delete(body)
+    bodies.add(body)
+  }
+  function release(id,body){
     body.slots.delete(id)
     if(body.slots.size)return
     bytes-=body.text.length*2
     bodies.delete(body)
     const head=heads.get(body.path)
     if(head?.body===body)delete head.body
+  }
+  function drop(id){
+    const old=snapshots.get(id)
+    if(!old)return
+    snapshots.delete(id)
+    release(id,old.body)
+    if(old.origin)release(id,old.origin)
   }
   function mark(path,stamp,epoch,body){
     heads.delete(path)
@@ -256,13 +269,32 @@ export function mergeBridge(ctx,canRead){
       head.body.targetKey===snap.target.targetKey&&head.body.text===snap.text)
     const epoch=same?head.epoch:Symbol()
     const body=same&&head.body||{path,targetKey:snap.target.targetKey,text:snap.text,slots:new Set()}
+    const previous=snapshots.get(id),versions=starts.get(p.session)||new Map()
+    // An external replacement can be corrected after a fresh authorized
+    // read if the old head never advanced through a witnessed team write.
+    const external=!same&&previous&&previous.stamp===versions.get(id)&&
+      head?.stamp===previous.stamp&&head.epoch===previous.epoch&&previous.stamp!==p.stamp
+    if(p.session&&(!versions.has(id)||external)){
+      versions.set(id,p.stamp)
+      starts.set(p.session,versions)
+    }
+    // Capturing newer bytes must not erase the earlier draft's baseline.
+    // Keep just one extra reference under the same slot and byte budgets.
+    let origin
+    if(previous?.epoch===epoch&&previous.body.targetKey===body.targetKey){
+      origin=previous.origin
+      if(previous.stamp===versions.get(id)&&previous.stamp!==p.stamp)origin=previous.body
+      // A peer can explicitly undo an earlier change. If that intermediate
+      // draft could be replayed as a new edit, one baseline no longer proves
+      // preservation. Require an explicit edit instead of guessing intent.
+      if(previous.origin&&previous.stamp!==p.stamp&&
+        mergeText(previous.origin.text,previous.text,body.text).text!==body.text)origin=undefined
+    }
     drop(id)
-    if(!body.slots.size)bytes+=body.text.length*2
-    body.slots.add(id)
-    bodies.delete(body)
-    bodies.add(body)
+    if(origin)retain(id,origin)
+    retain(id,body)
     mark(path,p.stamp,epoch,body)
-    snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,epoch,stamp:p.stamp})
+    snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,origin,epoch,stamp:p.stamp})
     while(snapshots.size>256)drop(snapshots.keys().next().value)
     // Evict by distinct base, not by reader. Dropping a single reference to
     // a busy file would not release its bytes and could evict unrelated runs.
@@ -276,6 +308,7 @@ export function mergeBridge(ctx,canRead){
     if(!post||!p.guarded||p.main||p.owner!==post.owner||p.reader!==post.reader||
        p.target!==post.target||p.mergeDomain!==post.mergeDomain||!post.shared||
        witnessed(post,exec)!==post.stamp.split('\0')[1])return
+    starts.get(p.session)?.delete(id)
     // A native, version-guarded correction can resolve a rejected write even
     // for a new, empty or large file. Never use it as a merge base.
     if(!eligible(post)||!before)return !p.merge
@@ -283,7 +316,15 @@ export function mergeBridge(ctx,canRead){
     // Never bridge an unobserved gap, a write outside the shared domain, or a
     // missing receipt. A new successful read establishes a fresh epoch.
     const continuous=before&&head?.stamp===p.stamp&&head.epoch===before.epoch
-    if(continuous)mark(key(p),post.stamp,head.epoch)
+    if(continuous){
+      mark(key(p),post.stamp,head.epoch)
+      try{
+        const prior=p.merge?.current.text??before.text
+        const text=p.merge?.text??(exec.name==='write'?exec.arguments.content:literal(prior,exec.arguments))
+        const preserved=!!p.merge||!!before.origin&&mergeText(before.origin.text,text,prior).text===text
+        p.continuity={prior,text,preserved}
+      }catch{/* Nonliteral edits do not prove preservation. */}
+    }
     // Another writer can commit between a conflict readback and its correction.
     // A successful, witnessed rebase on that exact read is a correction too.
     return p.merge?continuous&&before.version===p.merge.version:before?.stamp===p.stamp
@@ -296,15 +337,27 @@ export function mergeBridge(ctx,canRead){
     }
     need(lstatSync(p.target).nlink===1,reread)
     need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
-    const base=snapshots.get(slot(p)),head=heads.get(key(p))
-    if(exec.name==='write')await requireFull(p,exec,previous,base)
-    if(previous===p.stamp)return
-    need(eligible(p),reread)
-    need(base&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
-    const current=await read(p,exec)
-    need(current.version===p.stamp.split('\0')[1]&&base.version!==current.version&&base.target.targetKey===current.target.targetKey,reread)
+    const id=slot(p),base=snapshots.get(id),head=heads.get(key(p))
     const edit=exec.name==='edit',args=exec.arguments
-    const local=edit?literal(base.text,args):args.content
+    let local=args.content
+    if(!edit){
+      await requireFull(p,exec,previous,base)
+      const first=starts.get(p.session)?.get(id)
+      if(first&&first!==previous){
+        need(base?.origin&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,superseded)
+        const checked=mergeText(base.origin.text,local,base.text)
+        need(checked.ok,superseded+' '+(checked.reason||''))
+        need(checked.text!==base.text||local===base.text,superseded)
+        local=checked.text
+      }
+    }
+    if(previous===p.stamp&&(edit||local===args.content))return
+    need(eligible(p),reread)
+    need(base&&!base.invalid&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
+    const current=await read(p,exec)
+    need(current.version===p.stamp.split('\0')[1]&&base.target.targetKey===current.target.targetKey&&
+      (previous===p.stamp?base.text===current.text:base.version!==current.version),reread)
+    if(edit)local=literal(base.text,args)
     const result=mergeText(base.text,local,current.text)
     need(result.ok,conflict+' '+(result.reason||''))
     if(edit)need(result.text===literal(current.text,args),conflict)
@@ -362,7 +415,7 @@ export function mergeBridge(ctx,canRead){
     if(prior!==undefined){
       need(prior?.kind==='replaceIfVersion'&&prior.version===version,reread)
       exec.signal.throwIfAborted()
-      ctx.emit('fs/observed',snap.target,{kind:'present',version:snap.version},exec)
+      if(version!==snap.version)ctx.emit('fs/observed',snap.target,{kind:'present',version:snap.version},exec)
     }
     need(latest()?.stamp===p.stamp,reread)
     const result=await guarded(exec,snap,next)
@@ -381,7 +434,8 @@ export function mergeBridge(ctx,canRead){
     if(prior){
       // Large-file reads keep only row digests, never a merge snapshot.
       const proof=proofs.get(slot(p))
-      return p.stamp.split('\0')[1]==='-'||snapshots.get(slot(p))?.stamp===p.stamp||
+      const snap=snapshots.get(slot(p))
+      return p.stamp.split('\0')[1]==='-'||!snap?.invalid&&snap?.stamp===p.stamp||
         proof?.stamp===p.stamp&&proof.reader===p.reader||
         !!p.merge&&p.merge.current.version===p.stamp.split('\0')[1]
     }
@@ -390,6 +444,10 @@ export function mergeBridge(ctx,canRead){
   }
   return {capture,cover,record,prepare,apply,child,eligible,forget,original,evidence,invalidate(p){
     proofs.delete(slot(p))
-    drop(slot(p))
+    // A refusal revokes the read. Retain its bytes solely as a comparison
+    // point if the same reader later supplies a new authorized observation.
+    const base=snapshots.get(slot(p))
+    if(base&&base.stamp!==p.stamp)base.invalid=true
+    else drop(slot(p))
   }}
 }

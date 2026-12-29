@@ -6,6 +6,7 @@ import {access,gate,signature,veto} from './policy.js'
 import {mainModel} from './group-model.js'
 import {teamPresetId} from './presets.js'
 import {initWriters,reserveWriter} from './group-writers.js'
+import {mentionRecovery} from './mention-recovery.js'
 import {normalizeScopes} from './control.js'
 import {field,need,Notice,route as modelRoute} from './store.js'
 
@@ -424,27 +425,37 @@ export class SessionBridge {
     }
     const previous=lookup()
     if(previous)return previous
-    const models=await this.room.runtime.catalog()
-    const {session}=await this.check(sessionId,b.owner)
-    invocation?.signal?.throwIfAborted()
-    const again=lookup()
-    if(again)return again
-    const current=this.db.snapshot(b.owner)
-    const target=current.agents.find(a=>a.id===actor.id)
-    need(target&&signature(current,target)===signature(snap,actor)&&this.current(this.binding(sessionId),session),denied)
-    const why=gate(this.db,current,target)
-    need(!why,why)
-    if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sessionId,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
-    const thread=this.room.flow.start({owner:b.owner,text,target:member?.id,targetName:member?.name,approval:!!p.approval,...parts},models,null,{
-      parentSession:sessionId,groupTarget:!!p.quote,
-      onBegin:task=>{
-        this.record(task,sessionId,kind,actor.id,request,fingerprint,{text,writeScopes})
-        if(route?.kind==='team'&&kind==='mention')this.room.group.workflow.materials.direct(route,task.run,task.run,text)
-        if(route?.kind==='team')this.room.group.media.record(task,sessionId,parts,invocation?.attachments)
-        if(p.quote)this.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',task.run,sessionId,p.quote.key,p.quote.kind)
+    const direct=kind==='mention'&&route?.kind==='team'&&(!invocation||invocation.userCommand)
+    const agent=direct&&this.ctx.agents?.get?.(sessionId)
+    const attempt=async recheckFile=>{
+      const models=await this.room.runtime.catalog()
+      const {session}=await this.check(sessionId,b.owner)
+      invocation?.signal?.throwIfAborted()
+      const again=lookup()
+      if(again)return again
+      if(recheckFile){
+        const live=this.room.workspace.route(sessionId)
+        need(live?.bindingId===route.bindingId&&live?.bindingRevision===route.bindingRevision&&
+          live?.generation===route.generation&&(!agent||this.ctx.agents.get(sessionId)===agent),denied)
       }
-    })
-    return {team:b.owner,thread,run:this.db.get('SELECT run FROM threads WHERE id=?',thread).run,target:actor.id,name:actor.name}
+      const current=this.db.snapshot(b.owner)
+      const target=current.agents.find(a=>a.id===actor.id)
+      need(target&&signature(current,target)===signature(snap,actor)&&this.current(this.binding(sessionId),session),denied)
+      const why=gate(this.db,current,target)
+      need(!why,why)
+      if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sessionId,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
+      const thread=this.room.flow.start({owner:b.owner,text,target:member?.id,targetName:member?.name,approval:!!p.approval,...parts},models,null,{
+        parentSession:sessionId,groupTarget:!!p.quote,
+        onBegin:task=>{
+          this.record(task,sessionId,kind,actor.id,request,fingerprint,{text,writeScopes,recheckFile})
+          if(route?.kind==='team'&&kind==='mention')this.room.group.workflow.materials.direct(route,task.run,task.run,text)
+          if(route?.kind==='team')this.room.group.media.record(task,sessionId,parts,invocation?.attachments)
+          if(p.quote)this.db.sql('INSERT INTO group_references VALUES(?,?,?,?)',task.run,sessionId,p.quote.key,p.quote.kind)
+        }
+      })
+      return {team:b.owner,thread,run:this.db.get('SELECT run FROM threads WHERE id=?',thread).run,target:actor.id,name:actor.name}
+    }
+    return direct?mentionRecovery(this.room,sessionId,agent,invocation?.signal,actor,{text,writeScopes},attempt):attempt()
   }
 
   install(agent,team){

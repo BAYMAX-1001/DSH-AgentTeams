@@ -38,7 +38,7 @@ function fields(body){
   return keys
 }
 
-export function missingMember(path,text,strict=false){
+export function missingMember(path,text,strict=false,direct=false){
   const unknown=strict?undefined:false
   if(!/\.[cm]?[jt]s$/i.test(path)||!text||text.length>131072||
       !text.includes('function')||!text.includes('return')||!text.includes('.'))return unknown
@@ -65,7 +65,8 @@ export function missingMember(path,text,strict=false){
     const keys=fields(body)
     if(keys)providers.set(name,keys)
     else if(ident.test(body[0])&&body[1]==='('&&body[2]===')'&&body[3]==='.'&&
-            ident.test(body[4])&&['.','(','['].includes(body[5]))consumers.push([body[0],body[4]])
+            ident.test(body[4])&&(direct&&body.length===5||['.','(','['].includes(body[5])))
+      consumers.push([body[0],body[4]])
   }
   if(consumers.some(([name,key])=>providers.has(name)&&!inherited.has(key)&&!providers.get(name).has(key)))return true
   if(!consumers.length||consumers.some(([name])=>!providers.has(name)))return unknown

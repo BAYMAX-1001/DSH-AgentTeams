@@ -4,13 +4,13 @@ import {userInstruction} from './delegation-scope.js'
 
 const messages={
   missing:['未查到派单','本轮没有新增分工记录。请让负责人核对任务进度后正式派单。'],
-  delivery:['交付待核对','负责人答复时，未查到对应成员的有效交付。请核对本轮分工和成员回复。'],
-  acceptance:['验收待核对','已有成员交付，未查到对应的验收记录。请核对交付和验收结果。'],
-  execution:['接单待核对','未查到对应成员的接单回执。请核对分工记录和执行日志。'],
+  delivery:['交付待核对','负责人答复时，有效交付不足。请核对本轮分工和成员回复。'],
+  acceptance:['验收待核对','验收记录不足。请核对交付和验收结果。'],
+  execution:['接单待核对','接单回执不足。请核对分工记录和执行日志。'],
   rejected:['派单未成功',dispatchReasons.dispatchFailed],
   misrouted:['未派单','负责人尝试用普通消息安排工作，成员没有收到新任务。请让负责人正式派单。'],
   followup:['后续分工未派发','未查到本次复核或返工的新任务。请核对原交付和处理结果。'],
-  partial:['部分派单未成功','有成员未收到新任务。请核对各成员的分工，避免重复派发已登记的任务。'],
+  partial:['部分派单未成功','请核对收到任务的成员和分工数量，避免重复派发已登记的任务。'],
   unconfirmed:['未确认接单','分工已登记，但执行中断或失败。请先核对分工记录和执行日志。'],
   message:['仅传信，未派单','收件人没有本轮执行分支。这条消息不会启动任务，请让负责人正式委派。'],
   waiting:['等待文件','分工已登记。文件释放后会重新核对，暂时无需重派。'],
@@ -64,21 +64,23 @@ function partial(turn,work){
   return turn.denied?[...turn.denied].some(key=>!turn.submitted?.has(key)):turn.failed==='group_mention'
 }
 
-// workSummary already verifies the run, thread, author and unedited public
-// reply. A tool success or receipt of the request cannot prove delivery.
+// A review can mention a source also present in the new work. Count its
+// run once, and never treat a superseded attempt as another assignment.
+function currentRuns(rows){
+  const runs=new Map(rows.map(p=>[p.run,p]))
+  return [...runs.values()].filter(p=>!runs.has(p.receipt?.nextRun))
+}
 function discrepancy(claims,answer,work,all,sources,replies,user,roster){
-  const listed=new Set(answer.replySources)
-  const reports=sources?[...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]:work
-  let requested,active
-  for(const {kind,members,people,jobs,all:collective} of claims){
+  const listed=sources&&new Set(answer.replySources)
+  const assigned=currentRuns(work)
+  const reports=sources?currentRuns([...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]):assigned
+  let requested
+  for(const {kind,members,people,jobs,each,all:collective} of claims){
     // A review may report an original delivery, but only a new branch can
     // substantiate an assignment made during that review.
-    let candidates=kind==='dispatch'?work:reports
-    if(people||collective||jobs){
-      // A superseded attempt and its replacement are not two jobs.
-      active??=new Set(reports.map(p=>p.run))
-      candidates=candidates.filter(p=>!active.has(p.receipt?.nextRun))
-    }
+    const scope=kind==='dispatch'?assigned:reports
+    // A second member's receipt cannot satisfy "two jobs for A".
+    const candidates=members.length?scope.filter(p=>members.includes(p.member)):scope
     let expected=members
     if(user&&!members.length&&(people||collective)){
       requested??=requestedActors(userInstruction(user),roster)
@@ -89,18 +91,28 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster){
     const enough=rows=>{
       if(!rows.length||jobs&&rows.length<jobs||collective&&rows.length<candidates.length)return false
       if(!people&&!expected.length)return true
+      if(each&&expected.some(id=>rows.filter(p=>p.member===id).length<jobs))return false
       const ids=new Set(rows.map(p=>p.member))
       return (!people||ids.size>=people)&&expected.every(id=>ids.has(id))
     }
+    const warning=state=>{
+      const received=candidates.filter(p=>p.receipt?.accepted)
+      const delivered=received.filter(p=>deliveredBy(p,answer,replies))
+      const accepted=delivered.filter(p=>p.workStatus.evidence.kind==='accepted')
+      // The existing notice displays only the counts for this claim. Never
+      // expose internal run IDs, tool output or another request's receipts.
+      const counts='相关分工登记 '+candidates.length+' 项，已接单 '+received.length+' 项，已交付 '+delivered.length+' 项，已验收 '+accepted.length+' 项。'
+      return {state,counts}
+    }
     if(kind==='dispatch'||candidates.length&&(people||collective)){
-      if(!enough(candidates))return sources?'followup':work.length?'partial':'missing'
+      if(!enough(candidates))return warning(sources?'followup':work.length?'partial':'missing')
     }
     if(kind==='execution'){
-      if(!enough(candidates.filter(p=>p.receipt?.accepted)))return sources?'followup':work.length?'execution':'missing'
+      if(!enough(candidates.filter(p=>p.receipt?.accepted)))return warning(sources?'followup':work.length?'execution':'missing')
     }else if(kind==='delivery'||kind==='acceptance'){
       const delivered=candidates.filter(p=>deliveredBy(p,answer,replies))
-      if(!enough(delivered))return 'delivery'
-      if(kind==='acceptance'&&!enough(delivered.filter(p=>p.workStatus.evidence.kind==='accepted')))return 'acceptance'
+      if(!enough(delivered))return warning('delivery')
+      if(kind==='acceptance'&&!enough(delivered.filter(p=>p.workStatus.evidence.kind==='accepted')))return warning('acceptance')
     }
   }
 }
@@ -157,7 +169,7 @@ export function attachDispatchChecks(data,events){
     const work=all.filter(p=>!(p.created>answer.time)&&(sources?sources.has(p.execution?.followupOf):!p.execution?.followupOf))
     const plan=!sources&&plans.get(key)
     const failed=turn?.failed
-    let state
+    let state,counts
     if(work.length){
       if(partial(turn,work))state='partial'
       else if(work.some(p=>!p.receipt?.nextRun&&['blocked','failed','interrupted'].includes(p.status)&&p.receipt?.accepted===false))state='unconfirmed'
@@ -173,7 +185,7 @@ export function attachDispatchChecks(data,events){
       if(!work.length&&plan?.draft?.length)state='draft'
       else if(!work.length&&plan?.state==='active')state='planned'
       else if(!work.length&&!sources&&notes.has(key))state='message'
-      else state=discrepancy(claims,answer,work,all,sources,replies,user,roster)
+      else ({state,counts}=discrepancy(claims,answer,work,all,sources,replies,user,roster)||{})
     }
     if(!state)continue
     const [title,detail]=messages[state]
@@ -181,6 +193,6 @@ export function attachDispatchChecks(data,events){
     const why=code&&dispatchReasons[code]
     const cancelled=code==='refused'||code==='cancelled'
     answer.dispatchCheck={state,title:cancelled&&state==='rejected'?'本次未派单':title,
-      detail:why?(state==='partial'?why+' 已有分工请勿重复派发。':why):detail}
+      detail:(counts||'')+(why?(state==='partial'?why+' 已有分工请勿重复派发。':why):detail)}
   }
 }

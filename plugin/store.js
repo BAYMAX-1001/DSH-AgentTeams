@@ -1,5 +1,6 @@
 import {settings,schema,audit,memo,note} from './policy.js'
 import {refreshTeamRoots} from './workspace-access.js'
+import {recordProgress} from './poll-version.js'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -88,6 +89,7 @@ export class Store {
   marksBySession=new Map()
   sql(q,...args) {
     const result=this.db.prepare(q).run(...args)
+    recordProgress(this,q,args,result)
     if(result.changes===1){
       if(/^INSERT OR REPLACE INTO notes VALUES\((?:\?|'[^']*'),\?,\?\)$/i.test(q))this.localChanges++
       else if(typeof args[0]==='string'&&(

@@ -753,8 +753,10 @@ export function installPolicy(ctx,db,health) {
   ctx.on('tools/result',(exec,result)=>{
     forgetChoice(exec)
     const link=identity(exec.agent?.session)
-    writers.end(exec,result,link)
-    trace.end(exec,result.isError,link)
+    // Record the native proof while its reservation is live. Peer delivery
+    // may only advance after this exact tool has a completed receipt.
+    try{trace.end(exec,result.isError,link)}
+    finally{writers.end(exec,result,link)}
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
   ctx.on('session/event',(session,event)=>{

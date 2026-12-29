@@ -32,7 +32,7 @@ export function reviewScope(db,sid,root,paths,aliases,resolved){
     }catch{/* An inaccessible file is not a reviewable file. */}
     return file
   }
-  return (row,held,manual)=>{
+  return (row,held,manual,authorized=false)=>{
     const released=new Set(db.all('SELECT target FROM group_writer_releases WHERE generation=? AND interruptedAt=?',
       row.generation,row.updated).map(r=>r.target))
     if(!manual&&!released.size)return
@@ -40,12 +40,12 @@ export function reviewScope(db,sid,root,paths,aliases,resolved){
     for(const path of paths){
       const incoming=inspect(path)
       if(!intersects(incoming.keys,held))continue
-      if(!incoming.directory||row.session!==sid){
+      if(!incoming.directory||row.session!==sid&&!authorized&&!released.size){
         conflicts.set(path,incoming)
         continue
       }
-      // An incoming directory can intersect a narrower, same-session
-      // declaration. Show only those named files. Directory x directory
+      // A verified peer can resolve the intersection too. Automatic checks
+      // may recognize exact releases but can never create one. Directory x directory
       // has no bounded, privacy-preserving list of files to approve.
       const declared=JSON.parse(row.paths).map(inspect).filter(f=>intersects(f.keys,incoming.keys))
       if(!declared.length||declared.some(f=>!f.target))conflicts.set(path,incoming)

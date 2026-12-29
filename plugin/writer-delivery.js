@@ -16,7 +16,7 @@ export function initWriterDelivery(db){
     'large INTEGER,reviewed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,path));'+
     'CREATE INDEX IF NOT EXISTS group_writer_target_stamp ON group_writer_targets(stamp,path) WHERE stamp IS NOT NULL;')
   const columns=new Set(db.all('PRAGMA table_info(group_writer_targets)').map(c=>c.name))
-  for(const name of ['initialKey','finalDigest','mergeDigest'])if(!columns.has(name))
+  for(const name of ['initialKey','finalDigest','mergeDigest','followups','span'])if(!columns.has(name))
     db.db.exec('ALTER TABLE group_writer_targets ADD COLUMN '+name+' TEXT')
 }
 
@@ -37,8 +37,8 @@ export function declareDelivery(db,run,root,resolveTarget,{text,goal,acceptance,
     const old=db.get('SELECT status FROM threads WHERE run=?',replace)
     if(old&&old.status!=='done'){
       db.sql('INSERT OR IGNORE INTO group_writer_rules SELECT ?,rules FROM group_writer_rules WHERE run=?',run,replace)
-      db.sql("INSERT INTO group_writer_targets(run,path,required,business,shape,inherited,stamp,initial,result,event,large,initialKey,finalDigest,mergeDigest) "+
-        "SELECT ?,path,required,CASE WHEN business IS NOT NULL THEN 'pending' END,shape,inherited,stamp,initial,result,event,large,initialKey,finalDigest,mergeDigest "+
+      db.sql("INSERT INTO group_writer_targets(run,path,required,business,shape,inherited,stamp,initial,result,event,large,initialKey,finalDigest,mergeDigest,followups,span) "+
+        "SELECT ?,path,required,CASE WHEN business IS NOT NULL THEN 'pending' END,shape,inherited,stamp,initial,result,event,large,initialKey,finalDigest,mergeDigest,followups,span "+
         "FROM group_writer_targets WHERE run=?",run,replace)
     }
   }
@@ -77,7 +77,7 @@ export function deliveryPrompt(db,run){
 // binding to the same team domain. Never pass task text to another member.
 export function startMergeCheck(db,p,shared){
   const {owner,observed,merge,stamp,key}=p
-  const peers=db.all('SELECT r.rules,t.inherited,t.run,w.session,w.binding,a.workflow=b.workflow AS same,'+
+  const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,w.session,w.binding,a.workflow=b.workflow AS same,'+
     'a.node,b.node AS next,b.workflow '+
     'FROM group_writer_targets t INDEXED BY group_writer_target_stamp '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? '+
@@ -89,12 +89,12 @@ export function startMergeCheck(db,p,shared){
     'JOIN workspace_local_file_actions l ON l.event=e.id '+
     'JOIN workspace_write_proofs z ON z.event=e.id AND z.result=t.result '+
     'LEFT JOIN group_writer_rules r ON r.run=t.run '+
-    "WHERE t.path=? AND t.stamp=? AND t.reviewed=1 AND t.run<>? AND w.state='active' "+
-    "AND (r.rules IS NOT NULL OR t.inherited IS NOT NULL) AND t.business IS NOT 'unrelated'",
+    "WHERE t.path=? AND t.stamp=? AND t.reviewed=1 AND t.run<>? AND w.state='active' AND v.state='active'",
     key,owner,observed,stamp.split('\0')[1],owner).filter(row=>row.same||shared?.(row.session,row.binding))
-  const inherited=combineRules(...peers.flatMap(r=>[JSON.parse(r.rules),JSON.parse(r.inherited)]))
-  const shape=Number(!!merge&&missingMember(observed,merge.text)===true)
-  if(merge&&peers.some(r=>r.same)){
+  p.predecessors=new Map(peers.map(r=>[r.run,r.event]))
+  const inherited=combineRules(...peers.filter(r=>r.business!=='unrelated').flatMap(r=>[JSON.parse(r.rules),JSON.parse(r.inherited)]))
+  const shape=Number(!!merge&&missingMember(observed,merge.text,false,true)===true)
+  if(inherited.length&&peers.some(r=>r.same)){
     const {workflow,next}=peers[0]
     const tasks=JSON.parse(db.get('SELECT tasks FROM group_workflows WHERE id=?',workflow).tasks)
     // Do not transfer a check if any direct consumer could start from the
@@ -106,13 +106,17 @@ export function startMergeCheck(db,p,shared){
     "WHERE ? OR EXISTS(SELECT 1 FROM group_writer_rules WHERE run=?) "+
     "ON CONFLICT(run,path) DO UPDATE SET business='pending',shape=max(shape,excluded.shape),inherited=coalesce(excluded.inherited,inherited)",
     owner,observed,shape,inherited.length?JSON.stringify(inherited):null,shape||inherited.length,owner)
+  // Non-mandatory JS writes can establish a producer/consumer relationship.
+  // A receipt with neither a rule nor an obligation cannot gate settlement.
+  if(peers.length||/\.[cm]?[jt]s$/i.test(observed))
+    db.sql('INSERT OR IGNORE INTO group_writer_targets(run,path) VALUES(?,?)',owner,observed)
 }
 
 function businessResult(row,path,text){
   if(!row.business)return null
   if(!text?.trim())return 'unknown'
   if(row.shape){
-    const missing=missingMember(path,text,true)
+    const missing=missingMember(path,text,true,true)
     if(missing)return 'member'
     if(missing!==false)return 'unknown'
   }
@@ -122,27 +126,62 @@ function businessResult(row,path,text){
   return row.shape&&status==='unrelated'?'passed':status
 }
 
-// A successful native rebase proves continuity from this exact predecessor
-// version. Keep the earlier author's receipt and changed-byte check intact.
-// Neither a fresh ordinary write nor a changed path can extend that proof.
+const digest=(key,text)=>createHash('sha256').update(key).update(text).digest('hex')
+const receiptKey=(run,file)=>createHash('sha256').update(JSON.stringify([run,file])).digest('hex')
+
+// The common prefix and suffix give a conservative envelope even for a
+// replacement with many edits. Keep offsets only, never the source. This
+// also covers a peer whose first observation was already the new version.
+function changedSpan(prior,text){
+  let from=0,removed=prior.length,to=text.length
+  while(from<removed&&from<to&&prior[from]===text[from])from++
+  while(removed>from&&to>from&&prior[removed-1]===text[to-1]){removed--;to--}
+  return {from,removed,to}
+}
+function preservedSpan(span,{from,removed,to}){
+  if(!span)return
+  const [a,b]=JSON.parse(span)
+  if(b<from)return span
+  if(a>removed)return JSON.stringify([a+to-removed,b+to-removed])
+}
+
+// The original writer still owns their receipt. Bind a retained edit to
+// the peer's actual before/after hashes and to this exact authorized chain.
 export function advanceMerge(db,p,post){
   const before=p.stamp.split('\0')[1],after=post.stamp.split('\0')[1]
-  const rows=db.all('SELECT t.run,t.business,t.shape,t.inherited,r.rules FROM group_writer_targets t '+
+  const {prior,text,preserved}=p.continuity
+  const proof=db.get('SELECT t.event,z.target,z.prior,z.result FROM group_writer_targets t '+
+    "JOIN workspace_tool_events e ON e.id=t.event AND e.run=t.run AND e.state='done' AND e.ended IS NOT NULL "+
+    'JOIN workspace_local_file_actions l ON l.event=e.id JOIN workspace_write_proofs z ON z.event=e.id AND z.result=t.result '+
+    'WHERE t.run=? AND t.path=? AND t.stamp=? AND t.reviewed=1',p.owner,p.observed,after)
+  if(!proof||proof.target!==receiptKey(p.owner,p.target)||proof.prior!==digest(proof.target,prior)||
+    proof.result!==digest(proof.target,text))return
+  const change=changedSpan(prior,text)
+  db.sql('UPDATE group_writer_targets SET span=? WHERE run=? AND path=?',
+    JSON.stringify([change.from,change.to]),p.owner,p.observed)
+  if(!p.predecessors.size)return
+  if(missingMember(p.observed,text,false,true))
+    db.sql("UPDATE group_writer_targets SET shape=1,business='member' WHERE run=? AND path=?",p.owner,p.observed)
+  const rows=db.all('SELECT t.run,t.event,t.business,t.shape,t.inherited,t.span,t.mergeDigest,t.result,z.target,r.rules FROM group_writer_targets t '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? JOIN threads j ON j.run=t.run '+
+    'JOIN workspace_write_proofs z ON z.event=t.event AND z.result=t.result '+
     'LEFT JOIN group_writer_rules r ON r.run=t.run '+
-    "WHERE t.stamp=? AND t.path=? AND t.run<>? AND j.status='running' AND t.event IS NOT NULL",
+    "WHERE t.stamp=? AND t.path=? AND t.run<>? AND j.status='running' AND t.reviewed=1",
     p.key,before,p.observed,p.owner)
-  // A later handoff must compare against the final authorized merge, never
-  // the author's earlier bytes. Compute this once for all affected peers.
-  const merged=rows.length&&createHash('sha256').update(p.key).update(p.merge.text).digest('hex')
+  const previous=rows.length&&digest(p.key,prior),merged=rows.length&&digest(p.key,text)
   for(const row of rows){
+    if(p.predecessors.get(row.run)!==row.event||row.target!==receiptKey(row.run,p.target)||
+      (row.mergeDigest?row.mergeDigest!==previous:row.result!==digest(row.target,prior)))continue
+    const span=preservedSpan(row.span,change)
+    if(!preserved&&!span)continue
     // A validated author in the same workflow keeps their original receipt.
     // The new writer now owns the combined checks. Independent workflows
     // must still gate their own consumers on the new version.
     const verdict=row.business==='passed'&&!row.shape&&p.transferred?.has(row.run)?
-      row.business:businessResult(row,p.observed,p.merge.text)
-    db.sql('UPDATE group_writer_targets SET stamp=?,business=?,mergeDigest=? WHERE run=? AND path=? AND stamp=?',
-      after,verdict,merged,row.run,p.observed,before)
+      row.business:businessResult(row,p.observed,text)
+    db.sql("UPDATE group_writer_targets SET stamp=?,business=?,mergeDigest=?,span=?,"+
+      "followups=json_insert(coalesce(followups,'[]'),'$[#]',?) WHERE run=? AND path=? AND stamp=?",
+      after,verdict,merged,span??null,proof.event,row.run,p.observed,before)
   }
 }
 
@@ -172,7 +211,7 @@ export function deliveryTarget(db,run,root,file){
           db.sql('UPDATE group_writer_targets SET stamp=?,business=?,reviewed=1 WHERE run=? AND path=?',stamp,verdict,run,path)
         return
       }
-      db.sql('UPDATE group_writer_targets SET event=?,initial=?,result=?,stamp=?,business=?,large=?,initialKey=?,finalDigest=?,mergeDigest=NULL,reviewed=1 WHERE run=? AND path=?',
+      db.sql('UPDATE group_writer_targets SET event=?,initial=?,result=?,stamp=?,business=?,large=?,initialKey=?,finalDigest=?,mergeDigest=NULL,followups=NULL,span=NULL,reviewed=1 WHERE run=? AND path=?',
         event,initial,after,stamp,verdict,Number(!!large),initialKey,finalDigest,run,path)
     }
   }
@@ -213,7 +252,10 @@ export function verifyDelivery(db,run,getRoot){
   for(const row of rows){
     const {path,required,business}=row
     const fresh=row.reviewed&&current(root,path,row.stamp)
-    const witnessed=row.local&&row.state==='done'&&row.ended&&row.result&&(row.large||row.result===row.proof)
+    const witnessed=row.local&&row.state==='done'&&row.ended&&row.result&&(row.large||row.result===row.proof)&&
+      (!row.followups||!db.get("SELECT 1 FROM json_each(?) h LEFT JOIN workspace_tool_events e ON e.id=h.value "+
+        "LEFT JOIN workspace_local_file_actions l ON l.event=e.id LEFT JOIN workspace_write_proofs z ON z.event=e.id "+
+        "WHERE e.state IS NOT 'done' OR e.ended IS NULL OR l.event IS NULL OR z.event IS NULL LIMIT 1",row.followups))
     const unchanged=row.initial===(row.finalDigest??row.result)
     if(required&&(!witnessed||!fresh||unchanged)){
       const reason=!witnessed?'缺少本次分工成功写入的凭据。':unchanged?

@@ -41,6 +41,32 @@ export async function checkWriterResume({home,api,send,click,read,until,from,par
     else for(let i=0;i<5;i++)db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
       VALUES(?,?,'test',?,'','pwsh','done',?,?)`).run(run,target,old.request,10+i,11+i)
     db.exec('COMMIT')
+    if(process.argv.includes('--mentionRecovery')){
+      const input="document.querySelector('[data-composer-card] [contenteditable=true]')"
+      await click(`document.querySelector('.at26-members button[aria-label="点名 看图"]')`)
+      await click(input)
+      await send('Input.insertText',{text:'修改 src/orders.js'})
+      for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+      const approve="[...document.querySelectorAll('button')].find(b=>b.innerText.includes('解除所列占用并派发'))"
+      await until(approve+'?.clientWidth>0')
+      assert.ok(await read("document.body.innerText.includes('src/orders.js（当前不存在）')"))
+      assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,0)
+      await click(approve)
+      const submit="[...document.querySelectorAll('button')].find(b=>b.offsetWidth&&b.innerText.trim()==='提交')"
+      await until(submit+'&&!'+submit+'.disabled')
+      await click(submit)
+      for(let i=0;i<100;i++){
+        if(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n)break
+        await wait(120)
+      }
+      console.log('Native review outcome',await read("document.body.innerText.slice(-580)"))
+      assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,1)
+      assert.equal(db.prepare("SELECT status FROM threads WHERE run=?").get(run).status,'interrupted')
+      assert.equal(db.prepare('SELECT count(*) n FROM team_session_runs WHERE session=?').get(session).n,1)
+      assert.equal(db.prepare('SELECT count(*) n FROM group_deliveries WHERE run=?').get(run).n,1)
+      console.log('Native direct mention cross-session recovery, one new job, no replay OK')
+      return
+    }
     const draft=await flow('draft',{stepwise:false,goal:'更新订单并复核',tasks:[
       {id:'A',task:'更新订单',member:target,writeScopes:['src/orders.js']},
       {id:'B',task:'核对订单状态',member:target,after:['A']}]})

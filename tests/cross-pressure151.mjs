@@ -9,6 +9,7 @@ import {locations,saveBinding} from '../plugin/browser-locations.js'
 const sessions=Number(process.env.ROOM_COUNT||10),width=3
 const paddingKiB=Number(process.env.ROOM_PADDING_KIB||0)
 const rounds=Number(process.env.ROOM_ROUNDS||6)
+const refresh=process.env.ROOM_REFRESH==='1'
 const file='src/orders.txt'
 test(sessions+' live plans share one repository and '+sessions*width+' member branches without dropped edits',{...hostOptions,timeout:480000},async t=>{
   assert.ok(Number.isInteger(rounds)&&rounds>=1&&rounds<=30)
@@ -36,7 +37,7 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
         locationVersion:locations(f.room,route).locationVersion}))
     }
     const invoke=arg=>wf.act({session:sid,team:f.team,bindingId:f.room.workspace.route(sid).bindingId,confirmed:true,...arg})
-    const tasks=members.map((member,j)=>({member,id:'W'+j,task:'修改 '+file+' 第'+(i*width+j)+'项',writeScopes:[file]}))
+    const tasks=members.map((member,j)=>({member,id:'W'+j,task:(refresh?'必须修改 ':'修改 ')+file+' 第'+(i*width+j)+'项',writeScopes:[file]}))
     tasks.push({id:'V',member:f.a,task:'只读核对 '+file,after:tasks.map(a=>a.id)})
     const draft=await invoke({op:'draft',goal:'核对订单',tasks})
     await invoke({...draft,op:'confirm',stepwise:false})
@@ -62,8 +63,15 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
     await Promise.all(actors.map(a=>f.ok(a,'read',{},AbortSignal.timeout(90000))))
     const previous=format()
     const next=lines.map((_,i)=>'order['+i+']='+n+'-'+i+'-完成')
-    const edited=await Promise.all(actors.map((a,i)=>{
-      const full=(i+n)%3===0
+    // Keep the pre-refresh text deliberately. Every other writer has seen
+    // the new version but submits a stale draft based on the original read.
+    if(refresh){
+      await f.ok(actors[0],'edit',{old_string:lines[0],new_string:next[0]})
+      await Promise.all(actors.slice(1).map(a=>f.ok(a,'read',{},AbortSignal.timeout(90000))))
+    }
+    const edited=await Promise.all(actors.slice(refresh?1:0).map((a,index)=>{
+      const i=index+Number(refresh)
+      const full=refresh||(i+n)%3===0
       return f.run(a,full?'write':'edit',full?{content:previous.replace(lines[i],next[i])}:
         {old_string:lines[i],new_string:next[i]},AbortSignal.timeout(90000))
     }))

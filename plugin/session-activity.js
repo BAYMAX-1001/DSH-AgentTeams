@@ -4,6 +4,7 @@ import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
 import {taskSnapshot} from './task-snapshot.js'
 import {nativeReviewState} from './native-plan-review.js'
+import {pollVersion} from './poll-version.js'
 
 // A user label is independent of receipts, approvals and scheduler state.
 // Recheck the live binding under the write lock after reading the host header.
@@ -29,14 +30,9 @@ export async function setSessionProgress(room,p){
 // cache even when the right hand panel is closed.
 const byRoom=new WeakMap()
 // Reuse only a completed plan badge. Its key is the existing, bounded inbox
-// entry, so replacing the feed also drops the old calculation. Any SQLite
-// write (including another connection) or live leader invalidates this path.
+// entry, so replacing the feed also drops the old calculation. Relevant
+// writes, external commits and a live leader invalidate this path.
 const completedPlans=new WeakMap()
-function activityVersion(db){
-  if(!db.db||db.db.isTransaction)return
-  const row=db.get('SELECT total_changes() n,(SELECT data_version FROM pragma_data_version) v')
-  return row.n+'/'+row.v
-}
 const activityCache=room=>{
   if(!byRoom.has(room))byRoom.set(room,new Map())
   return byRoom.get(room)
@@ -560,7 +556,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const agent=room.ctx.agents?.get?.(session)
     const cache=activityCache(room),stored=cache.get(session)
     const version=stored&&!stored.until&&agent?.status!=='running'&&!sessionHasWork(room,session)&&
-      !group.control?.work?.pending?.has(session)&&activityVersion(db)
+      !group.control?.work?.pending?.has(session)&&pollVersion(db,session,true)
     const cached=version&&completedPlans.get(stored)
     if(cached&&cached.version===version&&cached.team===team&&cached.bindingId===bindingId){
       entries.push({...scope,...cached.summary,items:cached.summary.items.map(item=>({...item}))})
@@ -639,7 +635,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     if(summary){
       if(version&&inbox===stored&&summary.state==='done'&&!summary.pending&&summary.total===summary.done&&
          rows.length&&rows.every(r=>r.workflow&&r.status==='done')&&workflows.every(w=>w.state==='done'&&!w.draft)&&
-         version===activityVersion(db)){
+         version===pollVersion(db,session,true)){
         completedPlans.set(stored,{version,bindingId,team,summary:{...summary,items:summary.items.map(item=>({...item}))}})
       }
       entries.push({...scope,...summary})
