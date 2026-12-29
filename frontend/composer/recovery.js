@@ -2,16 +2,17 @@
 // Persist neither answer drafts nor cross-room log pages in the plugin.
 function recoveryFacts143(p,t){
   const q=t?.quality||p?.quality,r=p?.receipt||{},m=p?.execution?.monitor||{}
+  const writer=r.state==='failed'&&['writer_required','merge_business'].includes(r.code)
   const unmet=q?.criteria?.filter(c=>!c.passed)||[]
   const first=unmet.find(c=>c.passed===false)||unmet[0]
-  const stale=q?.status==='stale',quality=!!q&&q.status!=='passed'
+  const stale=!writer&&q?.status==='stale',quality=!writer&&!!q&&q.status!=='passed'
   const unknown=r.operationOutcome?.state==='unknown'
-  const reason=quality?(stale?q.issues?.[0]||'交付版本已变化，请重新核验。':
+  const reason=writer?r.label||r.detail:quality?(stale?q.issues?.[0]||'交付版本已变化，请重新核验。':
     first?.evidence||q.issues?.[0]||'没有收到可核验的逐项结论。'):
     (r.detail!==r.label&&r.detail)||p?.dispatchIssue?.message||t?.reason||m.detail||r.detail||'暂无明确的失败原因，请核对执行日志。'
   const warn=r.recovery?.unknown>0||m.checkResults||unknown||
     m.checkpoint?.writes?.unconfirmed||p?.execution?.tools?.some(x=>x.state==='interrupted'||x.state==='running')
-  const advice=[]
+  const advice=writer&&r.advice?[r.advice]:[]
   if(warn){
     advice.push('先在「完整日志」找出最后一次有回执的操作，再核对文件或外部结果。工具返回成功不代表所有修改都已核实。')
     if(!quality)advice.push('结果不明时不会重发原命令。可以让负责人根据现有记录梳理待核对项，或用自定义回答补充你已核实的结果。')
@@ -22,14 +23,14 @@ function recoveryFacts143(p,t){
     if(q.status==='failed')advice.push('确认现有交付可以采用时，选「人工验收并继续」。如果仍有缺陷，先向负责人说明需要修正的内容。')
     else advice.push('尚未实际验证时，请让负责人安排核实，再决定是否通过。')
   }else{
-    const hint=warn?m.advice:r.advice||m.advice
+    const hint=writer?r.advice:warn?m.advice:r.advice||m.advice
     if(hint)advice.push(hint)
     if(r.actions?.includes('remaining'))advice.push('有部分工作已经完成时，核对回执后选「仅继续剩余工作」，明确还要完成的部分。')
     else if(r.actions?.includes('retry')&&!warn)advice.push('确认原操作可重复且阻塞已解除后，再单独重试。')
     if(r.actions?.includes('reassign'))advice.push('成员能力或可用性不合适时，选「改派」并填写交接要求。')
     if(!advice.length)advice.push('先对照实际执行记录与要求，再用自定义回答告诉负责人还需要核实什么。')
   }
-  return {q,quality,reason,first,unmet,warn,advice:[...new Set(advice)]}
+  return {q,quality,reason,first,unmet,warn,writer,advice:[...new Set(advice)]}
 }
 
 function RunLog143({sid,data,p}){
@@ -71,7 +72,7 @@ function RunLog143({sid,data,p}){
 
 function RecoveryDetails143({sid,data,p,t}){
   const [view,show]=useState('')
-  const {q,quality,reason,first,unmet,advice,warn}=recoveryFacts143(p,t)
+  const {q,quality,reason,first,unmet,advice,warn,writer}=recoveryFacts143(p,t)
   const r=p?.receipt||{},m=p?.execution?.monitor
   const row=(name,value)=>value!=null&&value!==''&&box('at143-fact',h('b',null,name),span('',value))
   const label=quality?(q.status==='pending'?'待核验':q.status==='stale'?'需复验':'未通过'):'失败原因'
@@ -98,7 +99,8 @@ function RecoveryDetails143({sid,data,p,t}){
   const options=[['cause','失败原因'],['actual','实际执行'],['advice','解决建议'],['log','完整日志']]
   return box('at143-diagnosis',
     h('div',{className:'at143-reason',title:reason},h('b',null,label+' · '),
-      !quality&&r.operationOutcome?.state==='unknown'&&r.label===reason?'操作结果未确认，已阻止重复执行':reason,
+      !quality&&r.operationOutcome?.state==='unknown'&&r.label===reason?
+        (writer?reason+' · ':'')+'操作结果未确认，已阻止重复执行':reason,
       unmet.length>1&&'（共 '+unmet.length+' 项待处理）'),
     h('div',{className:'at143-views',role:'group','aria-label':'核对失败详情'},
       ...options.map(([key,title])=>h('button',{key,type:'button','aria-pressed':view===key,className:'at9-link at143-view-'+key,

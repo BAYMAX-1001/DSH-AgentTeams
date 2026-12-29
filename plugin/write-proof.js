@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {isAbsolute,relative,resolve,sep} from 'node:path'
+import {deliveryTarget,fileStamp} from './writer-delivery.js'
 
 // These receipts describe observed bytes, not acceptance or permission to
 // replay an operation. A pending or failed call has no successful receipt.
@@ -30,7 +31,7 @@ const write="name IN ('write','edit') AND state<>'denied'"
 const target=(run,path)=>createHash('sha256').update(JSON.stringify([run,path])).digest('hex')
 const same=(a,b)=>a&&b&&a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&
   a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs
-function inspect(root,file,guard,key,collect){
+function inspect(root,file,guard,key,collect,delivery){
   if(!root||typeof file!=='string'||!file||file.length>4096||file.split(/[\\/]/).some(s=>
     /^(?:\.\.|\.git|\.dsh|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc)$/i.test(s)))return
   let fd
@@ -39,12 +40,12 @@ function inspect(root,file,guard,key,collect){
     const path=resolve(root,file)
     const initial=lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if(!initial)return 'missing'
-    if(!initial.isFile()||initial.nlink!==1n||initial.size>BigInt(bytes))return
+    if(!initial.isFile()||initial.nlink!==1n||initial.size>BigInt(delivery?.required?12*1024*1024:bytes))return
     fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
     if(!same(initial,fstatSync(fd,{bigint:true}))||guard(root,root,{file_path:file}))return
     const hash=createHash('sha256').update(key)
     const buffer=Buffer.allocUnsafe(65536)
-    const chunks=collect&&[]
+    const chunks=(collect||delivery?.business&&initial.size<=1048576n)&&[]
     let left=Number(initial.size)
     while(left>0){
       const n=readSync(fd,buffer,0,Math.min(left,buffer.length),null)
@@ -55,7 +56,12 @@ function inspect(root,file,guard,key,collect){
     }
     if(same(initial,fstatSync(fd,{bigint:true}))&&same(initial,lstatSync(path,{bigint:true}))&&
        !guard(root,root,{file_path:file})){
-      if(chunks)collect(Buffer.concat(chunks))
+      if(collect)collect(Buffer.concat(chunks))
+      if(delivery){
+        delivery.stamp=fileStamp(initial)
+        delivery.large||=initial.size>BigInt(bytes)
+        if(chunks)delivery.text=Buffer.concat(chunks).toString('utf8')
+      }
       return hash.digest('hex')
     }
   }catch{/* Missing authority, races and unsupported files stay unconfirmed. */}
@@ -129,7 +135,9 @@ export function beginWrite(db,run,source){
     if(!source.shared&&db.get('SELECT 1 FROM workspace_tool_events WHERE run=? AND '+write+' LIMIT 1 OFFSET ?',run,limit))return
     const {root,file,guard}=source
     const key=target(run,resolve(root,file))
-    const before=inspect(root,file,guard,key)
+    const tracked=source.shared&&deliveryTarget(db,run,root,file)
+    const observed=tracked&&{required:tracked.required}
+    const before=inspect(root,file,guard,key,undefined,observed)
     const large=()=>source.shared&&!guard(root,root,{file_path:file})&&lstatSync(file).size>bytes
     if(!before&&large())
       return (id,current)=>{
@@ -138,9 +146,15 @@ export function beginWrite(db,run,source){
     if(before)return (id,current)=>{
       try{
         if(!source.authorized(current))return
-        const after=inspect(root,file,guard,key)
-        if(after&&after!=='missing'&&(!source.shared||source.authorized(current)))
-          db.sql('INSERT OR IGNORE INTO workspace_write_proofs VALUES(?,?,?,?)',id,key,before,after)
+        if(tracked)observed.business=tracked.business
+        const after=inspect(root,file,guard,key,undefined,observed)
+        if(after&&after!=='missing'&&(!source.shared||source.authorized(current))){
+          // A bounded delivery check on an explicit target does not enlarge
+          // the recovery or cross-session proof budget.
+          if(observed?.large)rememberLarge(db,run,id,file)
+          else db.sql('INSERT OR IGNORE INTO workspace_write_proofs VALUES(?,?,?,?)',id,key,before,after)
+          if(tracked)tracked.record(id,before,after,observed)
+        }
         else if(!after&&large()&&source.authorized(current))rememberLarge(db,run,id,file)
       }catch{/* Missing proof remains unconfirmed. */}
     }

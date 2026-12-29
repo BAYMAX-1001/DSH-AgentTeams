@@ -9,7 +9,8 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
   const tone=level(m.level),inCard=hasAlert&&(tone==='warning'||tone==='danger')
   const alert=!inCard&&(tone==='warning'||tone==='danger')
   const resuming=tone==='info'&&p.status==='running'&&p.receipt?.resumes>0&&p.receipt.label==='自动续跑中'
-  const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
+  const writer=writerReview154(p)
+  const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(writer?.advice||m.advice),last=text(m.lastSuccess)
   const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
   const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
   if(brief)return h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
@@ -29,6 +30,7 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
       h('button',{type:'button',className:'at9-link at55-toggle','aria-expanded':open,
         'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
         open?'收起日志':'执行日志',glyph(open?'down':'chev')),
+      chat&&!inCard&&writer&&writerAction154(sid,data,p),
       locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
     (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock,chat&&hasAlert),
     (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
@@ -59,6 +61,14 @@ function WorkerLog({sid,data,p,chat=false,locate,actions,initialOpen=false,manag
         box('at55-note','暂无可核对的执行事件。')))
   return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
 }
+// Open the existing run-scoped decision in the composer. No retry, file
+// verification or acceptance is issued by this navigation action.
+function writerAction154(sid,data,p){
+  if(!data.canPost||!p.run||!p.thread)return null
+  const check=p.receipt.operationOutcome?.state==='unknown'&&p.receipt.mayRecheckWrites
+  return btn(p.receipt.code==='writer_required'?'核对必改文件':'核对合并结果',
+    ()=>requestAction143(sid,data,{run:p.run,...check&&{check:true}}),'at9-link at154-writer')
+}
 function RecheckWrites113({sid,data,p,offer}){
   const lock=useRef(false),[busy,setBusy]=useState(false),[result,report]=useState('')
   const run=async()=>{
@@ -68,8 +78,11 @@ function RecheckWrites113({sid,data,p,offer}){
       const {version,request}=p.receipt
       const answer=await api('groupControl',{session:sid,bindingId:data.bindingId,team:data.team,thread:p.thread,
         run:p.run,member:p.member,request,version,op:'recheckWrites',confirmed:true})
-      report(answer?.verified===true?'文件与原写入记录一致。分工仍中断，未重发任务。':
-        answer?.reason||'未确认核验结果，请刷新后查看。')
+      const writer=writerReview154(p)
+      const verified=writer?'已记录的写入与当前文件一致。'+(writer.code==='writer_required'?
+        '仍需逐个核对必改文件，补齐漏项。':'仍需核对合并结果是否满足验收条件。')+'未重发任务。':
+        '文件与原写入记录一致。分工仍中断，未重发任务。'
+      report(answer?.verified===true?verified:answer?.reason||'未确认核验结果，请刷新后查看。')
     }catch(e){report(e.message||'无法核验，请先查看原会话。')}
     finally{lock.current=false;setBusy(false);await refresh(sid,true)}
   }
@@ -78,6 +91,11 @@ function RecheckWrites113({sid,data,p,offer}){
   return box('at55-times',
     offer?offer(button):button,
     h('span',{role:'status'},result||'只读比对原分工文件，不重发任务。'))
+}
+function writerReview154(p){
+  const r=p.receipt
+  if(r?.state==='failed'&&!r.nextRun&&!p.execution?.leaderReview?.nextRun&&p.execution?.task!==null&&
+    ['writer_required','merge_business'].includes(r.code))return r
 }
 // Use the same public reports as the conversation. Never copy their text to
 // the persisted diagnostics, so removing a message removes its log preview.

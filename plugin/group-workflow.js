@@ -1045,7 +1045,7 @@ export class GroupWorkflow{
         const request=['workflow',id,nodeId]
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
-          {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
+          {text:node.duty||node.task,goal:w.goal,acceptance:node.acceptance,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
             collaborator:!!(node.stageId&&node.duty),recheckFile:only?.files&&{
               ticket:only.files[nodeId],approval:only.fileApproval,recovery:only.recovery,inspect:only.fileInspect}})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)

@@ -1,4 +1,4 @@
-import {hash} from 'node:crypto'
+import {createHash,hash} from 'node:crypto'
 import {currentDeadline} from './deadline.js'
 import {referenceScope} from './project-references.js'
 import {writerWaiting} from './group-writers.js'
@@ -104,6 +104,37 @@ function indicators(flow,sid,data){
   if(flow.health&&data.canPost)data.health=flow.health.roster(sid,data.bindingId)
 }
 const finished=new Set(['done','interrupted','cancelled','rejected'])
+// Host events may be edited in place. Hash all of them, but avoid allocating
+// a single long UTF-16 string and its UTF-8 copy for every idle poll.
+function eventDigest(events){
+  if(!Array.isArray(events)||events.length<=64)return digest(events)
+  const result=createHash('sha256')
+  for(let i=0;i<events.length;i+=64)result.update(JSON.stringify(events.slice(i,i+64)))
+  return result.digest('base64url')
+}
+// A completed transcript can be megabytes. Keep just the member branch
+// identifiers and a digest of the non-SQLite inputs for the lifetime of the
+// existing revision. No room objects, events, or response bodies are cached.
+function idleSignature(room,header,p,branches,events){
+  const sid=header.sessionId
+  if(!header.active||!header.canPost||header.kind!=='team'||header.pending||header.archived||
+     header.denied||room.closing||room.flow.active.size||room.group.control.work.pending.has(sid))return
+  const agent=room.ctx.agents?.get?.(sid)
+  const session=agent?.session||room.ctx.sessions?.get?.(sid)
+  if(!session?.snapshotEvents||branches.some(id=>room.ctx.agents?.get?.(id)?.status==='running'))return
+  try{
+    if(room.group.current(sid,header.bindingId).team!==header.team)return
+    return digest([header,p.indexSections===true,p.messageRows===true,p.sparseRows===true,
+      p.reviewWorkspace||null,agent?.model?.current?.(),events??eventDigest(session.snapshotEvents())])
+  }catch{return undefined}
+}
+function idleProof(room,data,p,version,events){
+  const {members,messages,projects,...header}=data
+  if(members.length>32||projects.some(row=>!finished.has(row.status)))return
+  const branches=members.map(m=>m.session).filter(Boolean)
+  const signature=idleSignature(room,header,p,branches,events)
+  if(signature)return {version,branches,signature}
+}
 function displayProof(room,data,p,version){
   const sid=data.sessionId
   if(!version||data.kind!=='team'||!data.active||!data.canPost||data.archived||data.pending||data.denied||
@@ -137,8 +168,12 @@ function displayProof(room,data,p,version){
   })
   // Advancing elapsed time alone need not re-project thousands of rows.
   // Bound clock drift even with no incoming events. No response is retained.
-  try{return {signature:digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,
-    p.reviewWorkspace||null,data,agent?.model?.current?.(),session.snapshotEvents(),clocks]),ttl:active.length?3000:45000}}
+  try{
+    const events=eventDigest(session.snapshotEvents())
+    return {signature:digest([version,p.indexSections===true,p.messageRows===true,p.sparseRows===true,
+      p.reviewWorkspace||null,data,agent?.model?.current?.(),events,clocks]),ttl:active.length?3000:45000,
+      idle:active.length?undefined:idleProof(room,data,p,version,events)}
+  }
   catch{return undefined}
 }
 // Only identical simultaneous owner reads can share the pending response.
@@ -165,10 +200,25 @@ async function readPacket(env,flow,sid,run,p){
     return roomSnapshot(env,data,p)
   }
   const version=databaseVersion(room,sid)
-  const data=await room.sessions.info(sid)
+  const prior=states.get(env)?.get(p.revision)
+  const idle=version&&prior?.idle?.version===version&&performance.now()<prior.until?prior.idle:null
+  let matched
+  let data=await room.sessions.info(sid,undefined,idle?header=>{
+    indicators(flow,sid,header)
+    if(idleSignature(room,header,p,idle.branches)!==idle.signature)return false
+    matched=header
+    return true
+  }:undefined)
+  if(matched){
+    // The async session inspection can yield to another writer. Do not
+    // mint a new proof or extend its lifetime from an unchanged poll.
+    if(matched===data&&data.canPost&&!data.denied&&version===databaseVersion(room,sid))
+      return {format:'same',revision:p.revision}
+    if(!data.canPost||data.denied)return data
+    data=await room.sessions.info(sid)
+  }
   indicators(flow,sid,data)
   const proof=displayProof(room,data,p,version)
-  const prior=states.get(env)?.get(p.revision)
   if(proof&&prior?.proof===proof.signature&&performance.now()<prior.until&&version===databaseVersion(room,sid))
     return {format:'same',revision:p.revision}
   await room.decorateInfo(data,p.reviewWorkspace)
@@ -176,6 +226,7 @@ async function readPacket(env,flow,sid,run,p){
   const entry=packet.revision&&states.get(env)?.get(packet.revision)
   if(entry&&proof&&!data.review59?.unavailable&&version===databaseVersion(room,sid)){
     entry.proof=proof.signature
+    entry.idle=proof.idle
     entry.until=performance.now()+proof.ttl
   }
   return packet

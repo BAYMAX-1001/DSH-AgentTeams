@@ -54,7 +54,9 @@ export function workSummary(p,messages,projects,unchanged=true){
   }
   if(['blocked','interrupted','failed'].includes(p.status)){
     summary.recovery=interruption(p)
-    return next('你',summary.recovery.allowed?'核对剩余范围':'核对原分工',x.monitor?.checkpoint?.reason||r.label)
+    const fileCheck=r.code==='writer_required'||r.code==='merge_business'
+    return next('你',summary.recovery.allowed?'核对剩余范围':'核对原分工',
+      fileCheck?r.label:x.monitor?.checkpoint?.reason||r.label)
   }
   if(p.status==='recovering')return next('系统','核对原会话回执')
   if(p.status==='done'){

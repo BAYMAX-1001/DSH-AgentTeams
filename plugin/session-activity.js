@@ -28,6 +28,15 @@ export async function setSessionProgress(room,p){
 // text or archive keys to the sidebar. The normal room snapshot primes this
 // cache even when the right hand panel is closed.
 const byRoom=new WeakMap()
+// Reuse only a completed plan badge. Its key is the existing, bounded inbox
+// entry, so replacing the feed also drops the old calculation. Any SQLite
+// write (including another connection) or live leader invalidates this path.
+const completedPlans=new WeakMap()
+function activityVersion(db){
+  if(!db.db||db.db.isTransaction)return
+  const row=db.get('SELECT total_changes() n,(SELECT data_version FROM pragma_data_version) v')
+  return row.n+'/'+row.v
+}
 const activityCache=room=>{
   if(!byRoom.has(room))byRoom.set(room,new Map())
   return byRoom.get(room)
@@ -537,6 +546,15 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     try{route=group.current(session,bindingId)}catch{continue}
     if(route.team!==team)continue
     const scope={session,bindingId,team,...manualProgress&&{manualProgress}}
+    const agent=room.ctx.agents?.get?.(session)
+    const cache=activityCache(room),stored=cache.get(session)
+    const version=stored&&!stored.until&&agent?.status!=='running'&&!room.flow?.active?.size&&
+      !group.control?.work?.pending?.has(session)&&activityVersion(db)
+    const cached=version&&completedPlans.get(stored)
+    if(cached&&cached.version===version&&cached.team===team&&cached.bindingId===bindingId){
+      entries.push({...scope,...cached.summary,items:cached.summary.items.map(item=>({...item}))})
+      continue
+    }
     const rows=db.all(runs,{'?1':session,'?2':team,'?3':bindingId})
     for(const row of rows){
       if(row.live){
@@ -546,10 +564,8 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
         row.paused=flags.paused||hold?.paused
       }else if(row.dispatch==='pending')row.held=group.control.isWorkPaused(session,row.anchor)
     }
-    const agent=room.ctx.agents?.get?.(session)
     const leader=agent?.status==='running'?(group.dispatch.summarizing(agent.session)?'summary':'running'):null
     const workflows=db.all(plans,session,route.team,route.bindingId)
-    const cache=activityCache(room),stored=cache.get(session)
     const stamp=revision(room,session,route.team,route.bindingId)
     let inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
     const live=liveSession(room,session)
@@ -609,7 +625,14 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
         continue
       }
     }
-    if(summary)entries.push({...scope,...summary})
+    if(summary){
+      if(version&&inbox===stored&&summary.state==='done'&&!summary.pending&&summary.total===summary.done&&
+         rows.length&&rows.every(r=>r.workflow&&r.status==='done')&&workflows.every(w=>w.state==='done'&&!w.draft)&&
+         version===activityVersion(db)){
+        completedPlans.set(stored,{version,bindingId,team,summary:{...summary,items:summary.items.map(item=>({...item}))}})
+      }
+      entries.push({...scope,...summary})
+    }
     else if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
     if(leader)terminalCache(room).delete(session)
   }

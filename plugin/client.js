@@ -7374,6 +7374,7 @@ window.__ModuleLoader__.load({
         }
         const render=m=>h('div',{key:m.key,className:'at58-result','data-group-message':m.key},
           box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
+          dispatchNotice154(m.dispatchCheck),
           h(DeliveryFiles,{sid,data,item:m}),
           box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
             h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
@@ -7406,6 +7407,12 @@ window.__ModuleLoader__.load({
                 'data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
                 (p.name||'成员')+' · '+(runIssue86(p)||p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
               ...rows)))
+      }
+      // The native turn tail is hidden while its acknowledgement is merged into
+      // the delegation card. Keep the receipt warning with either copy of the text.
+      function dispatchNotice154(check){
+        return check&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
+          h('strong',null,check.title),h('span',null,check.detail))
       }
       // Derive results from the current public snapshot. Never copy reply bodies
       // or attachment metadata into the host transcript or local storage.
@@ -8005,7 +8012,8 @@ window.__ModuleLoader__.load({
         const tone=level(m.level),inCard=hasAlert&&(tone==='warning'||tone==='danger')
         const alert=!inCard&&(tone==='warning'||tone==='danger')
         const resuming=tone==='info'&&p.status==='running'&&p.receipt?.resumes>0&&p.receipt.label==='自动续跑中'
-        const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(m.advice),last=text(m.lastSuccess)
+        const writer=writerReview154(p)
+        const title=resuming?p.receipt.label:text(m.title),detail=text(m.detail),advice=text(writer?.advice||m.advice),last=text(m.lastSuccess)
         const clock=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('zh-CN',{hour12:false}):''
         const events=open&&Array.isArray(m.events)?m.events.filter(x=>text(x?.label)).reverse():[]
         if(brief)return h('div',{className:'at55-log','data-level':tone,'data-log-run':p.run},
@@ -8025,6 +8033,7 @@ window.__ModuleLoader__.load({
             h('button',{type:'button',className:'at9-link at55-toggle','aria-expanded':open,
               'aria-label':(open?'收起':'展开')+'执行日志 · '+(p.name||'成员'),onClick:()=>toggle(!open)},
               open?'收起日志':'执行日志',glyph(open?'down':'chev')),
+            chat&&!inCard&&writer&&writerAction154(sid,data,p),
             locate&&alert&&btn('定位原问题',locate,'at9-link at55-locate')),
           (open||chat&&!hasAlert)&&workerActivity(p,m,open,clock,chat&&hasAlert),
           (open||chat&&alert)&&(!m.activity?.action||alert||resuming)&&detail&&detail!==title&&box('at55-detail',detail),
@@ -8055,6 +8064,14 @@ window.__ModuleLoader__.load({
               box('at55-note','暂无可核对的执行事件。')))
         return actions&&alert?box('at65-warning',box('at66-actions',actions),content):content
       }
+      // Open the existing run-scoped decision in the composer. No retry, file
+      // verification or acceptance is issued by this navigation action.
+      function writerAction154(sid,data,p){
+        if(!data.canPost||!p.run||!p.thread)return null
+        const check=p.receipt.operationOutcome?.state==='unknown'&&p.receipt.mayRecheckWrites
+        return btn(p.receipt.code==='writer_required'?'核对必改文件':'核对合并结果',
+          ()=>requestAction143(sid,data,{run:p.run,...check&&{check:true}}),'at9-link at154-writer')
+      }
       function RecheckWrites113({sid,data,p,offer}){
         const lock=useRef(false),[busy,setBusy]=useState(false),[result,report]=useState('')
         const run=async()=>{
@@ -8064,8 +8081,11 @@ window.__ModuleLoader__.load({
             const {version,request}=p.receipt
             const answer=await api('groupControl',{session:sid,bindingId:data.bindingId,team:data.team,thread:p.thread,
               run:p.run,member:p.member,request,version,op:'recheckWrites',confirmed:true})
-            report(answer?.verified===true?'文件与原写入记录一致。分工仍中断，未重发任务。':
-              answer?.reason||'未确认核验结果，请刷新后查看。')
+            const writer=writerReview154(p)
+            const verified=writer?'已记录的写入与当前文件一致。'+(writer.code==='writer_required'?
+              '仍需逐个核对必改文件，补齐漏项。':'仍需核对合并结果是否满足验收条件。')+'未重发任务。':
+              '文件与原写入记录一致。分工仍中断，未重发任务。'
+            report(answer?.verified===true?verified:answer?.reason||'未确认核验结果，请刷新后查看。')
           }catch(e){report(e.message||'无法核验，请先查看原会话。')}
           finally{lock.current=false;setBusy(false);await refresh(sid,true)}
         }
@@ -8074,6 +8094,11 @@ window.__ModuleLoader__.load({
         return box('at55-times',
           offer?offer(button):button,
           h('span',{role:'status'},result||'只读比对原分工文件，不重发任务。'))
+      }
+      function writerReview154(p){
+        const r=p.receipt
+        if(r?.state==='failed'&&!r.nextRun&&!p.execution?.leaderReview?.nextRun&&p.execution?.task!==null&&
+          ['writer_required','merge_business'].includes(r.code))return r
       }
       // Use the same public reports as the conversation. Never copy their text to
       // the persisted diagnostics, so removing a message removes its log preview.
@@ -8281,15 +8306,17 @@ window.__ModuleLoader__.load({
         }
         const recent=Number.isFinite(m.lastProgressAt)&&m.lastProgressAt>0?format(m.lastProgressAt):null
         const warning=m.level==='warning'
+        const writer=writerReview154(p)
         return h('section',{className:'at80-alert','data-check-run':p.run,'aria-label':p.name+' 执行提醒'},
           box('at80-row',glyph('clock'),h('b',null,p.name+' · '+(m.title||'执行提醒')),
             m.autoExtensions>0&&span('','已自动加时 '+m.autoExtensions+' 次'),m.manualMinutes>0&&span('','已手动加时 '+m.manualMinutes+' 分钟')),
-          m.detail&&box('',m.detail),
+          m.detail&&m.detail!==m.title&&box('',m.detail),
           recent&&box('','最近进展 '+recent+(!m.checkpoint&&m.lastSuccess?' · '+m.lastSuccess:'')),
           m.checkpoint&&workerCheckpoint(m),
-          !warning&&m.advice&&box('',m.advice),
+          !warning&&(writer?.advice||m.advice)&&box('',writer?.advice||m.advice),
           warning&&deadlineAction(sid,data,p),
           box('at80-row',
+            writer&&writerAction154(sid,data,p),
             r?.recovery?.allowed&&data.canPost&&btn('核对剩余工作',()=>openRun(sid,p),'at9-link at109-open'),
             btn(match?'收起核对':m.checkResults||r?.mayVerify?'核对修改':'查看执行日志',()=>setCheck(match?null:{run:p.run,version:r?.version}),'at9-link'),
             p.sessionId&&btn('查看成员会话',()=>viewRun(sid,p),'at9-link')),
@@ -8559,8 +8586,7 @@ window.__ModuleLoader__.load({
             item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
             notice,
-            !mine&&item.dispatchCheck&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':item.dispatchCheck.state},
-              h('strong',null,item.dispatchCheck.title),h('span',null,item.dispatchCheck.detail)),
+            !mine&&item.dispatchCheck&&dispatchNotice154(item.dispatchCheck),
             own&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
             contract&&h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
             mine?showFeed&&h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
@@ -11427,16 +11453,17 @@ window.__ModuleLoader__.load({
       // Persist neither answer drafts nor cross-room log pages in the plugin.
       function recoveryFacts143(p,t){
         const q=t?.quality||p?.quality,r=p?.receipt||{},m=p?.execution?.monitor||{}
+        const writer=r.state==='failed'&&['writer_required','merge_business'].includes(r.code)
         const unmet=q?.criteria?.filter(c=>!c.passed)||[]
         const first=unmet.find(c=>c.passed===false)||unmet[0]
-        const stale=q?.status==='stale',quality=!!q&&q.status!=='passed'
+        const stale=!writer&&q?.status==='stale',quality=!writer&&!!q&&q.status!=='passed'
         const unknown=r.operationOutcome?.state==='unknown'
-        const reason=quality?(stale?q.issues?.[0]||'交付版本已变化，请重新核验。':
+        const reason=writer?r.label||r.detail:quality?(stale?q.issues?.[0]||'交付版本已变化，请重新核验。':
           first?.evidence||q.issues?.[0]||'没有收到可核验的逐项结论。'):
           (r.detail!==r.label&&r.detail)||p?.dispatchIssue?.message||t?.reason||m.detail||r.detail||'暂无明确的失败原因，请核对执行日志。'
         const warn=r.recovery?.unknown>0||m.checkResults||unknown||
           m.checkpoint?.writes?.unconfirmed||p?.execution?.tools?.some(x=>x.state==='interrupted'||x.state==='running')
-        const advice=[]
+        const advice=writer&&r.advice?[r.advice]:[]
         if(warn){
           advice.push('先在「完整日志」找出最后一次有回执的操作，再核对文件或外部结果。工具返回成功不代表所有修改都已核实。')
           if(!quality)advice.push('结果不明时不会重发原命令。可以让负责人根据现有记录梳理待核对项，或用自定义回答补充你已核实的结果。')
@@ -11447,14 +11474,14 @@ window.__ModuleLoader__.load({
           if(q.status==='failed')advice.push('确认现有交付可以采用时，选「人工验收并继续」。如果仍有缺陷，先向负责人说明需要修正的内容。')
           else advice.push('尚未实际验证时，请让负责人安排核实，再决定是否通过。')
         }else{
-          const hint=warn?m.advice:r.advice||m.advice
+          const hint=writer?r.advice:warn?m.advice:r.advice||m.advice
           if(hint)advice.push(hint)
           if(r.actions?.includes('remaining'))advice.push('有部分工作已经完成时，核对回执后选「仅继续剩余工作」，明确还要完成的部分。')
           else if(r.actions?.includes('retry')&&!warn)advice.push('确认原操作可重复且阻塞已解除后，再单独重试。')
           if(r.actions?.includes('reassign'))advice.push('成员能力或可用性不合适时，选「改派」并填写交接要求。')
           if(!advice.length)advice.push('先对照实际执行记录与要求，再用自定义回答告诉负责人还需要核实什么。')
         }
-        return {q,quality,reason,first,unmet,warn,advice:[...new Set(advice)]}
+        return {q,quality,reason,first,unmet,warn,writer,advice:[...new Set(advice)]}
       }
 
       function RunLog143({sid,data,p}){
@@ -11496,7 +11523,7 @@ window.__ModuleLoader__.load({
 
       function RecoveryDetails143({sid,data,p,t}){
         const [view,show]=useState('')
-        const {q,quality,reason,first,unmet,advice,warn}=recoveryFacts143(p,t)
+        const {q,quality,reason,first,unmet,advice,warn,writer}=recoveryFacts143(p,t)
         const r=p?.receipt||{},m=p?.execution?.monitor
         const row=(name,value)=>value!=null&&value!==''&&box('at143-fact',h('b',null,name),span('',value))
         const label=quality?(q.status==='pending'?'待核验':q.status==='stale'?'需复验':'未通过'):'失败原因'
@@ -11523,7 +11550,8 @@ window.__ModuleLoader__.load({
         const options=[['cause','失败原因'],['actual','实际执行'],['advice','解决建议'],['log','完整日志']]
         return box('at143-diagnosis',
           h('div',{className:'at143-reason',title:reason},h('b',null,label+' · '),
-            !quality&&r.operationOutcome?.state==='unknown'&&r.label===reason?'操作结果未确认，已阻止重复执行':reason,
+            !quality&&r.operationOutcome?.state==='unknown'&&r.label===reason?
+              (writer?reason+' · ':'')+'操作结果未确认，已阻止重复执行':reason,
             unmet.length>1&&'（共 '+unmet.length+' 项待处理）'),
           h('div',{className:'at143-views',role:'group','aria-label':'核对失败详情'},
             ...options.map(([key,title])=>h('button',{key,type:'button','aria-pressed':view===key,className:'at9-link at143-view-'+key,
@@ -18414,7 +18442,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.11',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.12',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

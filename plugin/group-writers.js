@@ -10,6 +10,7 @@ import {completeRead,recoverySource,inspectReviews} from './group-writer-inspect
 import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
+import {advanceMerge,checkReadback,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
 
 export const writerWait='同一文件已有并行修改'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
@@ -170,6 +171,7 @@ export function initWriters(db){
       path TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(run,path));
     CREATE TEMP TABLE IF NOT EXISTS group_main_writes(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL);`)
+  initWriterDelivery(db)
 }
 
 // The queue records unstarted jobs, never an instruction to replay a tool.
@@ -669,10 +671,13 @@ export function reserveWriter(room,sid,run,write={}){
   if(write.preview)return
   if(write.supplement&&before){
     db.sql('UPDATE group_writer_claims SET paths=?,aliases=?,localAnchor=NULL WHERE run=?',JSON.stringify(paths),JSON.stringify(keys),run)
+    if(bound&&!write.observed)declareDelivery(db,run,root,resolved,{...write,text})
     return
   }
   db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor) VALUES(?,?,?,?,?)',
     run,key,JSON.stringify(paths),JSON.stringify(keys),local)
+  const inspecting=!inferred.writes&&(inspection.test(text)||readOnly.test(text)||inferred.advisory||['review','verify'].includes(write.kind))
+  if(bound&&!write.legacy&&!write.readOnly&&!inspecting)declareDelivery(db,run,root,resolved,{...write,text})
   if(waiting)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
   if(before&&write.reviewed&&write.replace!==run)db.sql('DELETE FROM group_writer_checks WHERE run=?',write.replace)
 }
@@ -702,13 +707,19 @@ export function waitForDeclaration(room,task,actor,signal){
 export function writerPrompt(db,run){
   const claim=db.get("SELECT paths FROM group_writer_claims WHERE run=?",run)
   if(claim)return (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
+    deliveryPrompt(db,run)+
     '修改前用本地 read 读取最新文件，优先用 edit 精确修改自己的部分。团队内同一文件可并行分工，互不重叠的改动会尝试自动合并。交付前核对合并后的调用和业务结果，说明未验证的部分。冲突时保留文件，向负责人报告位置及双方意图，勿强行覆盖。版本不明须重读，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
 }
 
 const failedWrite='共享文件写入失败，请核对已写入的部分，再补齐当前文件。'
-export function checkWriterDelivery(db,run){
+export function checkWriterDelivery(room,sid,run){
+  const {db}=room
   const pending=db.get('SELECT path,reason FROM group_merge_conflicts WHERE run=? ORDER BY path LIMIT 1',run)
   if(pending)throw new Notice((pending.reason===failedWrite?'文件写入待核对 · ':'文件合并待核对 · ')+pending.path+'。'+pending.reason)
+  verifyDelivery(db,run,()=>{
+    validateWriter(room,sid,run)
+    return writerRoot(room,sid)
+  })
 }
 
 export function validateWriter(room,sid,run){
@@ -930,7 +941,7 @@ export function writerGuard(room,cwd,ctx,canRead){
       const read=reads.get(exec)
       if(read){
         const result=await next()
-        try{await bridge.capture(read.p,exec,result,()=>describe(read.link,exec))}catch{}
+        try{read.text=await bridge.capture(read.p,exec,result,()=>describe(read.link,exec))}catch{}
         return result
       }
       const p=bridge.child(exec)||preparing.get(exec)
@@ -1013,6 +1024,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           p.guarded=!!bridge&&p.shared
           if(p.guarded)need(before?.authorized,invalid)
           claim(p,link,exec,false)
+          if(p.guarded&&!p.main)startMergeCheck(db,p)
           const paths=JSON.stringify(p.keys)
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
@@ -1055,13 +1067,16 @@ export function writerGuard(room,cwd,ctx,canRead){
           const p=describe(current,exec)
           if(p?.stamp===read.p.stamp&&p.key===read.p.key&&p.reader===read.p.reader&&p.mergeDomain===read.p.mergeDomain){
             remember(p)
-            bridge?.cover(p,exec,result)
+            if(bridge?.cover(p,exec,result))checkReadback(db,p,read.text)
             const wake=(read.checks.length||read.prior.length)&&completeRead(p,result)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
           }else remember(read.p)
         }else if(write?.token){
-          if(bridge&&bridge.record(write,exec,describe(current,exec))&&!write.main)
+          const post=bridge&&describe(current,exec)
+          if(bridge&&bridge.record(write,exec,post)&&!write.main){
+            if(write.merge)advanceMerge(db,write,post)
             db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
+          }
           if(!write.merge)seen.get(session)?.delete(fold(write.observed))
         }
       }catch{/* Unreadable or changing files remain unverified. */}

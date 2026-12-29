@@ -63,6 +63,7 @@ function Delegation58({sid,data,round,display,rows,trails}){
   }
   const render=m=>h('div',{key:m.key,className:'at58-result','data-group-message':m.key},
     box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
+    dispatchNotice154(m.dispatchCheck),
     h(DeliveryFiles,{sid,data,item:m}),
     box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
       h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
@@ -95,4 +96,10 @@ function Delegation58({sid,data,round,display,rows,trails}){
           'data-at86-issue':p.run,onClick:()=>openRun(sid,p)},
           (p.name||'成员')+' · '+(runIssue86(p)||p.execution?.monitor?.title||p.receipt?.label||statusName(p.status)))),
         ...rows)))
+}
+// The native turn tail is hidden while its acknowledgement is merged into
+// the delegation card. Keep the receipt warning with either copy of the text.
+function dispatchNotice154(check){
+  return check&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
+    h('strong',null,check.title),h('span',null,check.detail))
 }

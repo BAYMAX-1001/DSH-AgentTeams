@@ -21,15 +21,17 @@ function RunAlert80({sid,data,p}){
   }
   const recent=Number.isFinite(m.lastProgressAt)&&m.lastProgressAt>0?format(m.lastProgressAt):null
   const warning=m.level==='warning'
+  const writer=writerReview154(p)
   return h('section',{className:'at80-alert','data-check-run':p.run,'aria-label':p.name+' 执行提醒'},
     box('at80-row',glyph('clock'),h('b',null,p.name+' · '+(m.title||'执行提醒')),
       m.autoExtensions>0&&span('','已自动加时 '+m.autoExtensions+' 次'),m.manualMinutes>0&&span('','已手动加时 '+m.manualMinutes+' 分钟')),
-    m.detail&&box('',m.detail),
+    m.detail&&m.detail!==m.title&&box('',m.detail),
     recent&&box('','最近进展 '+recent+(!m.checkpoint&&m.lastSuccess?' · '+m.lastSuccess:'')),
     m.checkpoint&&workerCheckpoint(m),
-    !warning&&m.advice&&box('',m.advice),
+    !warning&&(writer?.advice||m.advice)&&box('',writer?.advice||m.advice),
     warning&&deadlineAction(sid,data,p),
     box('at80-row',
+      writer&&writerAction154(sid,data,p),
       r?.recovery?.allowed&&data.canPost&&btn('核对剩余工作',()=>openRun(sid,p),'at9-link at109-open'),
       btn(match?'收起核对':m.checkResults||r?.mayVerify?'核对修改':'查看执行日志',()=>setCheck(match?null:{run:p.run,version:r?.version}),'at9-link'),
       p.sessionId&&btn('查看成员会话',()=>viewRun(sid,p),'at9-link')),

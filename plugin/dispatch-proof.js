@@ -1,26 +1,11 @@
 import {dispatchReason,dispatchReasons} from './dispatch-reason.js'
-// Only receipt data can establish that the team submitted work. Wording
-// helps decide when to show a discrepancy. It never starts or retries a job.
-const claim=/(?:已(?:经)?|刚刚?|刚才|现在|我把|我将|我(?:这边)?(?:又|也)?(?:重新)?)(?:[^。！？\n]{0,32}?)(?:派发|派单|下发|委派|分派|派给|派出|派下去|分配给|交给|安排给|安排.{0,12}(?:处理|修|补|执行)|让.{1,16}(?:修改|修复|补齐|处理|执行))|(?:派发|派单|下发|委派|分派|派给|派出)(?:了|成功|完毕|下去)|\b(?:already |successfully )?(?:dispatched|delegated|assigned the task)\b/iu
-const reportedMail=/(?:已(?:经)?|刚|我).{0,24}(?:通知|告诉|发给|转告|联系).{0,24}(?:补齐|补交|修改|修复|重做|更新|处理|执行)/u
-const posted=/(?:分工|任务)(?:已|已经)(?:成功)?(?:提交|派发)(?:到|至|给)?后台|(?:已经?|刚刚?)让.{1,24}?(?:开跑|开始工作|开工)|(?:已经?|刚刚?)安排.{1,24}?(?:开跑|开始工作|开工)/u
-function claimsWork(text,data){
-  if(!text)return false
-  for(const line of text.slice(0,4096).replace(/「[^「」]*」|“[^“”]*”|\x60[^\x60]*\x60/g,'').split(/[。！？!?\n；]/u)){
-    // A later qualification ("如果有结果我会通知你") does not deny an
-    // explicit claim in the first clause. Keep corrections and quoted or
-    // conditional statements out of the missing-receipt indicator.
-    if(/更正|(?:实际上?|其实|但|却|结果)(?:仍|并|还|根本)?(?:没有|没|未|不曾|无法)(?:成功)?(?:派|提交|委派|交给)|(?:了|过)?吗\s*$|^\s*(?:你说|据说|假设|比如)/u.test(line))continue
-    const statement=line.split(/[，,](?=\s*(?:如果|若有|稍后|我会|我将|预计|等到|之前|尚未看到))/u,1)[0]
-    if(/^\s*>|如果|假如|若已|例如|举例|之前|上次|上轮|没有|未能|尚未|并未|未派|没派|无法|未实际|不能|不可|并非|不代表|未成功|失败|更正|是否|尚待|待确认|待审批|尚未接单|我会|我将|我打算|准备派|计划派|稍后|我可以|我建议|我还没|\b(?:not|never|if)\b/iu.test(statement))continue
-    if(claim.test(statement)||reportedMail.test(statement)||posted.test(statement))return true
-    const worker=/^\s*[@＠]?(.{1,64}?)\s*已(?:经)?(?:接单|开始执行|开始修改)(?:[，,\s]|$)/u.exec(statement)
-    if(worker&&data.members?.some(m=>m.id!==data.leader&&m.name===worker[1]))return true
-  }
-  return false
-}
+import {dispatchClaims} from './dispatch-claims.js'
+
 const messages={
   missing:['未查到派单','本轮没有新增分工记录。请让负责人核对任务进度后正式派单。'],
+  delivery:['交付待核对','负责人答复时，未查到对应成员的有效交付。请核对本轮分工和成员回复。'],
+  acceptance:['验收待核对','已有成员交付，未查到对应的验收记录。请核对交付和验收结果。'],
+  execution:['接单待核对','未查到对应成员的接单回执。请核对分工记录和执行日志。'],
   rejected:['派单未成功',dispatchReasons.dispatchFailed],
   misrouted:['未派单','负责人尝试用普通消息安排工作，成员没有收到新任务。请让负责人正式派单。'],
   followup:['后续分工未派发','未查到本次复核或返工的新任务。请核对原交付和处理结果。'],
@@ -77,15 +62,45 @@ function partial(turn,work){
   if(turn.mail&&[...turn.mail].some(name=>!work.some(p=>p.name===name)))return true
   return turn.denied?[...turn.denied].some(key=>!turn.submitted?.has(key)):turn.failed==='group_mention'
 }
+
+// workSummary already verifies the run, thread, author and unedited public
+// reply. A tool success or receipt of the request cannot prove delivery.
+function discrepancy(claims,answer,work,all,sources,replies){
+  const listed=new Set(answer.replySources)
+  const reports=sources?[...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]:work
+  for(const {kind,members} of claims){
+    // A review may report an original delivery, but only a new branch can
+    // substantiate an assignment made during that review.
+    const candidates=kind==='dispatch'?work:reports
+    for(const id of members.length?members:[null]){
+      const matches=id?candidates.filter(p=>p.member===id):candidates
+      if(kind==='dispatch'){
+        if(!matches.length)return sources?'followup':work.length?'partial':'missing'
+      }else if(kind==='execution'){
+        if(!matches.some(p=>p.receipt?.accepted))return sources?'followup':work.length?'execution':'missing'
+      }else{
+        const delivered=matches.filter(p=>{
+          const e=p.workStatus?.evidence
+          return p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
+            replies.get(e.source)?.time<=answer.time
+        })
+        if(!delivered.length)return 'delivery'
+        if(kind==='acceptance'&&!delivered.some(p=>p.workStatus.evidence.kind==='accepted'))return 'acceptance'
+      }
+    }
+  }
+}
 export function attachDispatchChecks(data,events){
   // The human turn and a later review share an anchor. Follow-ups must
   // have a new run linked to this particular receipt, never the author's.
-  const answers=new Map(),jobs=new Map(),plans=new Map(),notes=new Map()
+  const answers=new Map(),jobs=new Map(),plans=new Map(),notes=new Map(),replies=new Map()
   for(const m of data.group){
+    if(m.kind==='reply')replies.set(m.key,m)
     if(m.originKey&&!m.formerLeader&&!m.edited&&!m.deleted&&m.agent===data.leader)
       answers.set(m.key,m)
   }
   if(!answers.size)return
+  const roster=(data.members||[]).filter(m=>m.id!==data.leader&&m.name).sort((a,b)=>b.name.length-a.name.length)
   for(const p of data.projects)if(p.anchor&&!p.parent){
     if(!jobs.has(p.anchor))jobs.set(p.anchor,[])
     jobs.get(p.anchor).push(p)
@@ -119,7 +134,7 @@ export function attachDispatchChecks(data,events){
     anchor=null
     if(d?.reason?.kind!=='completed'||!answer||answer.originKey!==key||!!answer.replyTo!==!!sources)continue
     const all=jobs.get(key)||[]
-    const work=sources?all.filter(p=>sources.has(p.execution?.followupOf)):all
+    const work=all.filter(p=>!(p.created>answer.time)&&(sources?sources.has(p.execution?.followupOf):!p.execution?.followupOf))
     const plan=!sources&&plans.get(key)
     const failed=turn?.failed
     let state
@@ -129,14 +144,17 @@ export function attachDispatchChecks(data,events){
       else if(work.some(p=>p.receipt?.code==='writer_wait'))state='waiting'
       else if(work.some(p=>p.receipt?.state==='approval'&&!p.receipt.accepted))state='approval'
       else if(work.some(p=>['sending','queued','preparing'].includes(p.receipt?.state)&&!p.receipt.accepted))state='queued'
-    }else if(sources){
-      if(failed==='group_review'||claimsWork(answer.text,data))state='followup'
-    }else if(failed==='group_mention'||failed==='group_plan')state='rejected'
-    else if(plan&&claimsWork(answer.text,data)){
-      if(plan.draft?.length)state='draft'
-      else if(plan.state==='active')state='planned'
-    }else if(failed==='misrouted')state='misrouted'
-    else if(claimsWork(answer.text,data))state=notes.has(key)?'message':failed?'rejected':'missing'
+    }else if(sources&&failed==='group_review')state='followup'
+    else if(failed==='group_mention'||failed==='group_plan')state='rejected'
+    else if(failed==='misrouted')state='misrouted'
+    if(!state){
+      const claims=dispatchClaims(answer.text,roster)
+      if(!claims.length)continue
+      if(!work.length&&plan?.draft?.length)state='draft'
+      else if(!work.length&&plan?.state==='active')state='planned'
+      else if(!work.length&&!sources&&notes.has(key))state='message'
+      else state=discrepancy(claims,answer,work,all,sources,replies)
+    }
     if(!state)continue
     const [title,detail]=messages[state]
     const code=['rejected','followup','partial'].includes(state)&&turn?.reason

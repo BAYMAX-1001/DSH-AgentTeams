@@ -27,8 +27,11 @@ function problem(t,p){
       ['pending','sent'].includes(p.dispatchState))return
   const actions=receipt?.actions||[]
   if(failed[t.status]||receipt?.state==='unconfirmed'){
-    if(receipt?.operationOutcome?.state==='unknown')
-      return ['attention','操作结果未知，请先核对回执',receipt.mayRecheckWrites?['recheckWrites']:[]]
+    if(receipt?.operationOutcome?.state==='unknown'){
+      const detail=receipt.code==='writer_required'?'必改文件待核对':receipt.code==='merge_business'?'合并业务待核对':''
+      return ['attention',detail?detail+'，请先核对写入回执':'操作结果未知，请先核对回执',
+        receipt.mayRecheckWrites?['recheckWrites']:[]]
+    }
     return ['failed',receipt?.label||failed[t.status]||'交付待核对',actions]
   }
   if(t.status==='done'){

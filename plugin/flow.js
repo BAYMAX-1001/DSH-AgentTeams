@@ -500,7 +500,7 @@ export class Flow {
           deadline.check()
           timer.throwIfAborted()
           db.tx(()=>{
-            if(groupControl)checkWriterDelivery(db,run)
+            if(groupControl)checkWriterDelivery(this.team,task.parentSession,run)
             if(groupControl)this.team.group.workflow.materials.finish(run)
             if(groupControl)this.team.group.baseline.validate(run)
             if(inspect||resume){

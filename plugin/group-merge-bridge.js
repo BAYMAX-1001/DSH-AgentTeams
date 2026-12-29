@@ -202,6 +202,7 @@ export function mergeBridge(ctx,canRead){
     proofs.delete(id)
     proofs.set(id,proof)
     if(proofs.size>256)proofs.delete(proofs.keys().next().value)
+    return true
   }
   async function requireFull(p,exec,previous,base){
     const proof=proofs.get(slot(p))
@@ -238,6 +239,7 @@ export function mergeBridge(ctx,canRead){
     snapshots.set(id,{owner:p.owner,...snap,epoch,stamp:p.stamp})
     bytes+=snap.text.length*2
     while(bytes>16*limit||snapshots.size>256)drop(snapshots.keys().next().value)
+    return snap.text
   }
   function record(p,exec,post){
     const id=slot(p),before=snapshots.get(id)

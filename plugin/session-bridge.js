@@ -147,7 +147,7 @@ export class SessionBridge {
 
   // A room and two independently opened DSH preset conversations can all
   // share the same team. The receiving root, not the team, owns each feed.
-  async info(id,run){
+  async info(id,run,unchanged){
     const sessionId=field(id,128)
     const b=this.binding(sessionId)
     need(leaderBinding(b),denied)
@@ -158,6 +158,15 @@ export class SessionBridge {
     const team=this.room.team(b.owner)
     const room=!route&&this.room.room(b.owner)
     const task=route?.kind==='task'
+    const legacy=b.scope==='room'&&!!room&&!!this.db.get('SELECT 1 FROM messages WHERE thread=?',room.thread)
+    const windows=route&&session?.header&&!route.pending&&!route.denied&&this.room.flow?.windows?.listTasks({session:sessionId})
+    const manualProgress=canPost&&route?.kind==='team'&&route.active&&this.db.get(
+      'SELECT progress FROM team_session_progress WHERE session=? AND binding=? AND team=?',sessionId,route.bindingId,b.owner)?.progress
+    const header={...route,...windows,sessionId,team:b.owner,name:team?.name||'历史团队',leader:b.agent,thread:route?.thread||room?.thread,approval:!!team?.approval,
+      legacy,canPost,...manualProgress&&{manualProgress}}
+    // Only a previously authorized, entirely idle view can skip materializing
+    // database history. Always inspect the current owner and live windows first.
+    if(unchanged&&run===undefined&&canPost&&route?.kind==='team'&&unchanged(header))return header
     const args=task?[sessionId,b.owner,route.leader,route.thread,sessionId,b.owner]:[sessionId,b.owner]
     const filter=run===undefined?'':' AND s.run=?'
     if(filter)args.push(field(run,128))
@@ -221,12 +230,7 @@ export class SessionBridge {
         enabled:canPost&&a.enabled&&!!liveTeam.agents.find(m=>m.id===a.id)?.enabled,isLeader:lead,duty:a.duty,session:branch||null,
         state:running?'running':busy?.status||'idle',updated:latestProject?.updated||null}
     }):[]
-    const legacy=b.scope==='room'&&!!room&&!!this.db.get('SELECT 1 FROM messages WHERE thread=?',room.thread)
-    const windows=route&&session?.header&&!route.pending&&!route.denied&&this.room.flow?.windows?.listTasks({session:sessionId})
-    const manualProgress=canPost&&route?.kind==='team'&&route.active&&this.db.get(
-      'SELECT progress FROM team_session_progress WHERE session=? AND binding=? AND team=?',sessionId,route.bindingId,b.owner)?.progress
-    return {...route,...windows,sessionId,team:b.owner,name:team?.name||'历史团队',leader:b.agent,thread:route?.thread||room?.thread,approval:!!team?.approval,
-      members,messages,projects,legacy,canPost,...manualProgress&&{manualProgress}}
+    return {...header,members,messages,projects}
   }
 
   record(task,session,kind,member,request,fingerprint=null,write={}){

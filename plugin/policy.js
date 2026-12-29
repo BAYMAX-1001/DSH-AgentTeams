@@ -1,5 +1,5 @@
 import {need,Notice} from './notice.js'
-import {askDispatch,dispatchChoice,dispatchTool,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
+import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
 import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
@@ -685,15 +685,18 @@ export function installPolicy(ctx,db,health) {
       let host
       try{host=ctx.get?.('userQuestions')}catch{}
       if(!host?.ask)return decision
+      let scope
       try{
-        const scope=room.group.scope(exec.agent)
+        scope=room.group.scope(exec.agent)
         if(scope.notice||scope.parent)return decision
         need(scope.direct,'仅可按本轮用户的明确请求派发任务')
         await askDispatch(room.group,exec,scope,host)
         return decision
       }catch(error){
         const reason=error instanceof Notice?error.message:alertMessages.dispatchFailed
-        dispatchAlert(db,exec.agent.session.id,link.workspace.bindingId,link.owner,link.agent,exec.name,reason,false,dispatchTurn(exec.agent.session))
+        const anchor=dispatchTurn(exec.agent.session)
+        if(!scope||scope.anchor===anchor)
+          dispatchAlert(db,exec.agent.session.id,link.workspace.bindingId,link.owner,link.agent,exec.name,reason,false,anchor)
         return {kind:'deny',reason}
       }
     }
@@ -755,6 +758,10 @@ export function installPolicy(ctx,db,health) {
     if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
   },{global:true})
   ctx.on('session/event',(session,event)=>{
+    if(event.type==='turn/start'||event.type==='turn/end'||event.type==='user/message'&&event.data?.source?.kind==='user'){
+      const agent=ctx.agents?.get?.(session.id)
+      if(agent?.session===session)expireDispatch(agent)
+    }
     writers.event(session,event)
     if(event.type==='turn/end')billing.delete(session)
     if(event.type!=='assistant/message')return

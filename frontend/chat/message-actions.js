@@ -96,8 +96,7 @@ function NativeGroupActions({sid,messageId,mine}){
       item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
         item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
       notice,
-      !mine&&item.dispatchCheck&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':item.dispatchCheck.state},
-        h('strong',null,item.dispatchCheck.title),h('span',null,item.dispatchCheck.detail)),
+      !mine&&item.dispatchCheck&&dispatchNotice154(item.dispatchCheck),
       own&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
       contract&&h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
       mine?showFeed&&h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},

@@ -1,4 +1,4 @@
-import {approvedRun,dispatchChoice,forgetChoice} from './dispatch-confirm.js'
+import {approvedRun,dispatchChoice,forgetChoice,grantCommitted} from './dispatch-confirm.js'
 import {replyTag} from './prompt-replies.js'
 import {sampleRoute} from './review-routing.js'
 import {leaderRoute} from './leader-routing.js'
@@ -747,7 +747,7 @@ export class GroupChat{
       need(!proposalOnly(now.userText),draftOnly)
       need(!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     }
-    const revoked=!(choice&&dispatchChoice(this,exec,now))&&veto(now.actor,allowed,{})
+    const revoked=!(background&&!resume&&dispatchChoice(this,exec,now))&&veto(now.actor,allowed,{})
     need(!revoked,revoked)
     const cycle=background&&this.followups.cycle(agent.session,anchor)
     if(resume)need(cycle,stale)
@@ -774,7 +774,9 @@ export class GroupChat{
     if(background){
       this.intents.assertReady(now,agent.session)
       if(choice)now.dispatchChoice=choice
-      return JSON.stringify(this.dispatch.submit(now,tasks,catalog,cycle,!!resume))
+      const receipts=this.dispatch.submit(now,tasks,catalog,cycle,!!resume)
+      if(choice?.remember)grantCommitted(exec,now)
+      return JSON.stringify(receipts)
     }
     const results=await Promise.all(tasks.map(async({member,text,request,old,parts,hash,writeScopes})=>{
       const id=old?.thread||this.room.flow.start({owner:snap.id,target:member.id,targetName:member.name,
@@ -842,7 +844,7 @@ export class GroupChat{
           if(name==='group_mention'||name==='group_self_check')this.mail.assertNoForward(scope)
           if(!ctx&&name==='group_plan'&&dispatchChoice(this,exec,scope)?.remember){
             this.db.tx(()=>this.db.setSessionGrant(scope.sid,scope.binding,scope.snap,true))
-            forgetChoice(exec)
+            grantCommitted(exec,scope)
             Object.assign(scope,this.scope(agent,ctx))
           }
           const denial=veto(scope.actor,name,args)

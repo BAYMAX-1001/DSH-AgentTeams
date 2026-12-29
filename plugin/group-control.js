@@ -71,6 +71,8 @@ const operations={remaining:'仅继续剩余工作',verify:'保留修改并只�
 
 // Surface a diagnosis, never the host's raw error, a tool argument or a model trace.
 const failures=[
+  [/^必改文件待核对 · /,'writer_required','必改文件待核对','请在原会话核对必改文件的写入和当前版本，保留已完成的修改，只补齐漏项。'],
+  [/^合并业务待核对 · /,'merge_business','合并业务待核对','请在原会话重新读取合并文件，按验收条件核对并修正后再交付。'],
   [/^写入回执待核对/,'writer_check','写入回执待核对','请在原团队会话重新读取文件并核对实际修改，不要重复执行。'],
   [/^等待文件超时/,'writer_timeout','等待文件超时','本次未写入。请先核对持有者的执行状态和文件。'],
   [/^文件写入相互等待/,'writer_cycle','文件写入相互等待','本次未写入。请先完成已有分工，再安排其余修改。'],
@@ -276,7 +278,7 @@ export class GroupControl{
         AND json_extract(data,'$.run')=? AND json_extract(data,'$.kind')='notice' ORDER BY seq DESC LIMIT 1`,thread,run)?.message
       set('failed','调用失败')
       Object.assign(state,diagnose(reason||''))
-      if(['aborted','interrupted','timeout','read_changed'].includes(state.code))state.label=state.detail
+      if(['aborted','interrupted','timeout','read_changed','writer_required','merge_business'].includes(state.code))state.label=state.detail
     }else set('unconfirmed','待核对','缺少可验证的成员交付。','查看原会话，不要重复提交。')
     if(main)set('replaced','已交给负责人','接管要求已发到主会话，原分支记录保留。')
     else if(next)set('replaced','已另行处理','原记录已保留，请查看后续分支。')
@@ -321,7 +323,7 @@ export class GroupControl{
       if(outcome)state.operationOutcome=outcome
       if(outcome?.state==='unknown'){
         state.actions=state.actions.filter(a=>a==='reassign'&&outcome.scopedLocal||!['retry','reassign','takeover','remaining'].includes(a))
-        state.advice=outcome.label
+        state.advice=['writer_required','merge_business'].includes(state.code)?state.advice+outcome.label:outcome.label
         if(state.recovery)Object.assign(state.recovery,{allowed:false,reason:outcome.label})
       }
     }

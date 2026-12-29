@@ -103,6 +103,7 @@ const blockers={
   evidence:'无法确认安全的续跑条件。请检查原会话的结束原因和工具回执。'
 }
 const interruptions=new Map([
+  ['writer_required','必改文件待核对'],['merge_business','合并业务待核对'],
   ['permission','当前成员、模型授权或预算已变更'],['auth','模型授权失败'],['quota','模型额度不足'],
   ['aborted','原请求被中止'],['INTERRUPTED','服务重启，原请求已中断']
 ])
@@ -114,6 +115,8 @@ function recoveryInfo(log,e){
   // claim that it completed a step. The latest tool receipt outranks a later
   // stream or partial model message.
   if(c.writes?.drifted)c.next='核对变动文件与已有交付，确认保留的版本后再决定剩余工作。'
+  else if(code==='writer_required')c.next='在原会话核对必改文件的写入和当前版本，只补齐漏项。'
+  else if(code==='merge_business')c.next='重新读取合并文件，按验收条件核对并修正。'
   else if(c.blocked==='sideEffects'||c.blocked==='unconfirmed')c.next='先核对原会话中的工具结果，避免重复执行。'
   else if(code==='auth'||code==='quota'||code==='permission')c.next='核对成员的模型授权、可用额度和团队预算。'
   else if(c.blocked==='approval')c.next='处理原审批请求后再继续。'

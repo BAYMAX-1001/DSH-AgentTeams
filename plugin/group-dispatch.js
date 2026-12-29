@@ -144,7 +144,7 @@ export class GroupDispatch{
           // Independent receipt reviewers cannot write under the tool policy.
           // Their criteria describe the author's changes, not a write scope.
           room.sessions.record(t,sid,'group',member.id,request,hash,{text,writeScopes,replace,anchor,
-            readOnly:!!spec?.reviewOf})
+            readOnly:!!spec?.reviewOf,acceptance:spec?.acceptance})
           group.media.record(t,sid,parts)
           if(notice&&replace)group.workflow.materials.copy(replace,run)
           group.workflow.materials.bind(root,anchor,run,inputs[index])
