@@ -12171,7 +12171,7 @@ window.__ModuleLoader__.load({
         if(action.resumeToken&&!planContinuations144(data).some(t=>t.token===action.resumeToken))return
         if(action.fileReview){
           const plan=fileReviewPlan(data,action)
-          if(plan)return {id:'file-review:'+action.fileReview.token,title:'核对历史文件占用',plan,fileReview:action}
+          if(plan)return {id:'file-review:'+action.fileReview.token,title:action.fileReview.blocked?'检查文件占用':'核对历史文件占用',plan,fileReview:action}
           return
         }
         if(action.hold){
@@ -12299,7 +12299,7 @@ window.__ModuleLoader__.load({
             await refresh(sid,true)
             const fresh=current(),updated=fresh?.workflows?.find(row=>row.id===w.id)
             if(!updated)return
-            if(result?.fileReview){
+            if(result?.fileReview||result?.fileBlock){
               openFileReview(sid,fresh,result)
               return
             }
@@ -12419,13 +12419,18 @@ window.__ModuleLoader__.load({
       }
       function openFileReview(sid,data,result){
         if(!data)return
-        const action={workflow:result.id,version:result.version,fileReview:result.fileReview,
+        const block=result.fileBlock
+        // A blocked check has no approval token. Its UI identity must never be
+        // submitted as a decision, even if another click made the file reviewable.
+        const fileReview=block?{...block,blocked:true,token:JSON.stringify(['wait',result.id,block.node,block.fileTicket,block.code])}:result.fileReview
+        const action={workflow:result.id,version:result.version,fileReview,
           leader:data.leader,bindingId:data.bindingId,team:data.team}
         if(fileReviewPlan(data,action))requestAction143(sid,data,action)
         else facade(sid)?.notify?.('info','计划状态已变化，请重新检查文件占用。')
       }
       function FileReview({sid,data,action,offer,pick}){
         const lock=useRef(false),[busy,wait]=useState(false),[error,report]=useState('')
+        const [attempt,retry]=useState(0)
         const [log,showLog]=useState('')
         const r=action.fileReview
         const ids=new Set(r.owners),owners=data.projects.filter(p=>ids.has(p.run)&&p.thread)
@@ -12443,26 +12448,37 @@ window.__ModuleLoader__.load({
             if(!w)throw Error('计划或文件等待已变化，请重新检查。')
             const result=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,
               op:'resumePending',pendingOnly:true,confirmed:true,phase:w.focus?.phase,revision:w.focus?.revision,
-              fileNode:r.node,fileTicket:r.fileTicket,fileApproval:r.token})
+              fileNode:r.node,fileTicket:r.fileTicket,...!r.blocked&&{fileApproval:r.token}})
             await refresh(sid,true)
-            if(result?.fileReview&&current()){
-              openFileReview(sid,activeFlow75(sid,data),result)
-              facade(sid)?.notify?.('info','文件或分工记录已变化，请重新核对。')
+            const live=activeFlow75(sid,data)
+            const next=live&&display43(sid,live)?.action143
+            if((result?.fileReview||result?.fileBlock)&&live?.leader===action.leader&&
+               (!next||next.fileReview?.token===r.token)){
+              openFileReview(sid,live,result)
+              if(result.fileBlock&&current()){
+                report('仍需完成上面的核对，未重新派单。')
+                // DSH considers a resolved request consumed. Re-arm the check,
+                // never an approval, if the same blocker is still present.
+                retry(n=>n+1)
+              }
+              else if(!r.blocked)facade(sid)?.notify?.('info','文件或分工记录已变化，请重新核对。')
             }else if(current())report('仍在等待文件或调度条件，请重新检查。')
           }catch(e){report(e.message||'未能继续计划，请重新核对。');return false}
           finally{lock.current=false;wait(false)}
         }
-        const title='已核对文件，继续步骤 '+r.node+'？'
-        const description='解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
-        const label='已核对，继续计划'
+        const title=r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
+        const description=r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
+          '解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
+        const label=r.blocked?'重新检查':'已核对，继续计划'
         const fallback=box('at9-links',decisionButton146('取消',cancel,'at9-link',busy),
           decisionButton146(label,allow,'at9-primary',busy))
-        const decision=offer.approval?.({key:['file',r.token],title,description,allowLabel:label,
+        const decision=offer.approval?.({key:['file',r.token,attempt],title,description,allowLabel:label,
           ready:()=>!lock.current&&!!current(),allow,reject:cancel},fallback)
         return box('at26-fields',
           box('at9-plain','步骤 '+r.node+' · '+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
-          box('at9-plain',r.count+' 项旧分工已中断。'+r.actions+' 次工具调用已结束，实际修改仍需核对。请先查看原执行记录和当前文件。'),
-          owners.length<r.count&&box('at9-subtle','部分旧分工不在当前会话中，请回到原团队会话核对。'),
+          r.blocked?box('at9-plain at-file-block',r.reason):
+            box('at9-plain',r.count+' 项旧分工已中断。'+r.actions+' 次工具调用已结束，实际修改仍需核对。请先查看原执行记录和当前文件。'),
+          (r.blocked?!r.sameSession:owners.length<r.count)&&box('at9-subtle','部分旧分工不在当前会话中，请回到原团队会话核对。'),
           ...owners.map(p=>h('div',{key:p.run},box('at9-links',
             h('strong',null,p.name||'原分工'),btn(log===p.run?'收起执行日志':'查看执行日志',()=>showLog(log===p.run?'':p.run),'at9-link at-file-log'),
             btn('查看成员会话',async()=>{try{await viewRun(sid,p)}catch{report('无法打开原分工，请核对执行日志。')}},'at9-link')),
@@ -14975,7 +14991,7 @@ window.__ModuleLoader__.load({
             const creating=['draft','use'].includes(body.op)
             const result=await api('groupWorkflow',{...body,...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
               session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
-            if(result?.fileReview){
+            if(result?.fileReview||result?.fileBlock){
               await refresh(sid,true)
               openFileReview(sid,activeFlow75(sid,data),result)
               return
@@ -15873,7 +15889,7 @@ window.__ModuleLoader__.load({
           return box('at26-fields at66-proposal',
             h('strong',null,'调整计划'),
             area('输入调整建议，例如先分别检查前后端，再汇合复核',feedback,v=>{advise(v);propose(null)},3000,2),
-            !proposal&&box('at9-subtle','负责人将根据建议重排步骤与分工。预览期间原计划继续执行。'),
+            !proposal&&box('at9-subtle','可指定步骤和预计写入的具体文件。负责人将根据建议重排步骤与分工。预览期间原计划继续执行。'),
             box('at9-links',claim(pending&&!proposal?'处理中…':proposal?'重新生成':'根据建议生成预览',suggest,true,!feedback.trim()),
               proposal&&claim('放弃预览',()=>propose(null),true)),
             stale&&box('at9-error','原计划已变化，请重新生成。'),
@@ -15889,6 +15905,7 @@ window.__ModuleLoader__.load({
               h('details',{open:!!previewNode},h('summary',null,'核对全部新分工与验收条件'),
                 ...proposal.draft.map(t=>h('div',{className:'at63-prior',key:t.id},
                   h('strong',null,t.id+' · '+who(t.member)),box('at9-plain',t.task),t.duty&&box('at9-plain',t.duty),
+                  !!t.writeScopes?.length&&box('at9-subtle','预计写入范围 · '+t.writeScopes.map(path=>path==='.'?'整个工作区':path).join('、')),
                   t.acceptance.length>0&&box('at9-subtle',t.acceptance.join('、'))))),
               !draftOnly&&box('at9-subtle','确认后替换尚未启动的分工并按依赖执行，原审批要求保持有效。'),
               decision(draftOnly?'应用到草案':'确认调整并执行',()=>act({...action('applyRevision'),draftOnly,
@@ -18212,7 +18229,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.7',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.8',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

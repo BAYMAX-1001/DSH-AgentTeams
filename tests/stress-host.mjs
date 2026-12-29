@@ -15,6 +15,8 @@ const dir=mkdtempSync(join(here,'lane-'+lane+'-'))
 const port=39340+Number(lane)*2
 const cases={
   writerResume:'--progress97 --writerResume',
+  writerFailedRead:'--progress97 --writerResume --writerFailedRead',
+  writerBlocked:'--progress97 --writerResume --writerBlocked',
   dual145:'--progress97 --advice144 --nativePlan144 --dual145',
   type145:'--type145',
   direct145:'--direct145',

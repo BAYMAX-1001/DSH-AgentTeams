@@ -553,18 +553,27 @@ export function permissionView(ctx,db,agent,args={},control){
 
 // Evidence is local to an authorized team branch. Neither the recorder nor a
 // later recheck may turn permission to write into permission to inspect.
-function writeTarget(ctx,link,exec){
+function writeTarget(ctx,link,exec,writers){
   if(link.project?.kind!=='team'||!['write','edit'].includes(exec.name))return
   const name=exec.name,file=exec.arguments?.file_path??exec.arguments?.path
   if(typeof file!=='string'||!file||file.length>4096)return
+  let shared
   const authorized=current=>{
     if(!current||current.denied||current.project?.kind!=='team'||current.run!==link.run||exec.name!==name||
       current.agent!==link.agent||current.root!==link.root||exec.host||exec.parent?.host||exec.signal?.aborted||
       (exec.arguments?.file_path??exec.arguments?.path)!==file)return false
     if(veto(current.who,'read',{})||veto(current.a,'read',{})||veto(current.who,exec.name,exec.arguments))return false
+    if(shared)return shared.valid(current)
     return !fileVeto(link.root,ctx.workingDirectory?.get?.(exec.agent.session),{file_path:file})
   }
-  try{if(authorized(link))return {root:link.root,file,guard:fileVeto,authorized}}catch{}
+  try{
+    if(authorized(link))return {root:link.root,file,guard:fileVeto,authorized}
+    if(!exec.host&&!exec.parent?.host&&!exec.signal?.aborted&&!link.denied&&
+       !veto(link.who,'read',{})&&!veto(link.a,'read',{})&&!veto(link.who,name,exec.arguments)){
+      shared=writers.evidence(link,exec)
+      if(shared)return {root:shared.root,file:shared.file,guard:fileVeto,authorized,shared:true}
+    }
+  }catch{}
 }
 const safeDuringHold=new Set(['read','read_image','glob','grep','group_history','group_status',
   'group_read_attachment','group_progress','group_knowledge','group_project','group_permissions'])
@@ -701,7 +710,7 @@ export function installPolicy(ctx,db,health) {
     if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader)
       dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
         dispatchTurn(exec.agent.session))
-    trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec))
+    trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined

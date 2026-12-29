@@ -16,9 +16,15 @@ const service=ctx=>ctx?.get?ctx.get('fs'):ctx?.fs
 function sameLocal(path,target){
   if(!relative(path,target))return true
   if(process.platform!=='win32'||!path.includes('~'))return false
-  for(let file=path;file!==dirname(file);file=dirname(file))
-    if(lstatSync(file).isSymbolicLink())return false
-  return realpathSync.native(path)===target
+  // A new file has no directory entry yet. Expand the longest existing
+  // parent and keep the missing suffix, still rejecting every junction.
+  let parent
+  for(let file=path;file!==dirname(file);file=dirname(file)){
+    const info=lstatSync(file,{throwIfNoEntry:false})
+    if(info?.isSymbolicLink())return false
+    if(info&&!parent)parent=file
+  }
+  return !!parent&&resolve(realpathSync.native(parent),relative(parent,path))===target
 }
 
 // Only regular, single-link, already existing files in the same local root.
@@ -218,5 +224,14 @@ export function mergeBridge(ctx,canRead){
   function forget(run){
     for(const [id,item] of snapshots)if(item.owner===run)drop(id)
   }
-  return {capture,record,prepare,apply,child,eligible,forget,original,invalidate:p=>drop(slot(p))}
+  // A granted edit alone never authorizes a pre-image read. Only reuse the
+  // version observed through DSH for this run (including a verified rebase).
+  function evidence(p,exec,prior){
+    if(!p.root||p.main||resolve(p.root,p.observed)!==p.target||!sameLocal(p.original,p.target))return false
+    if(prior)return p.stamp.split('\0')[1]==='-'||snapshots.get(slot(p))?.stamp===p.stamp||
+      !!p.merge&&p.merge.current.version===p.stamp.split('\0')[1]
+    const version=witnessed(p,exec)
+    return !!version&&version===p.stamp.split('\0')[1]
+  }
+  return {capture,record,prepare,apply,child,eligible,forget,original,evidence,invalidate:p=>drop(slot(p))}
 }

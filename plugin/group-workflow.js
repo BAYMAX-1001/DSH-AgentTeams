@@ -18,7 +18,8 @@ import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
-import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterReview,writerHolding} from './group-writers.js'
+import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterBlocked,WriterReview,writerHolding} from './group-writers.js'
+import {fileReason,waitKey,queueWake,combineWake,WaitScopes} from './workflow-file-waits.js'
 import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
@@ -31,7 +32,7 @@ const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex
 // Existing databases only have the scheduler's reason. Bind the UI ticket
 // to this particular wait, never to a displayed filename or a member name.
 function fileWait(w,row){
-  if(row?.reason?.startsWith(writerWait)||row?.reason===missingWrite)
+  if(fileReason(row?.reason))
     return hash([w.id,w.version,row.node,row.rowid,row.reason])
 }
 const digest=(snap,a)=>hash([signature(snap,a),a.revision,a.vision,a.policy,a.tools,a.allowDelegate])
@@ -167,6 +168,7 @@ const toolProps={
 export class GroupWorkflow{
   constructor(group){
     this.writerWaiters=new Map()
+    this.waitScopes=new WaitScopes()
     this.group=group
     this.room=group.room
     this.db=group.db
@@ -694,6 +696,7 @@ export class GroupWorkflow{
         only.fileApproval=p.fileApproval
       }
       const fileReview=await this.wake(sid,only)
+      if(fileReview?.blocked)return {...result,fileBlock:fileReview}
       return fileReview?{...result,fileReview}:result
     }
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
@@ -1094,8 +1097,17 @@ export class GroupWorkflow{
     const f=this.focus.get(w)
     need(f?.phase===only.phase&&f?.revision===only.revision&&f?.notice!=='已归档',stale)
     this.verify(w)
-    if(only.files)for(const node of Object.keys(only.files))this.assertFileWait(w,only,node)
     const rows=this.runs(w.id).filter(r=>r.current)
+    if(only.files){
+      // Validate the entire selection before scheduling anything. Each real
+      // claim revalidates its own ticket under BEGIN IMMEDIATE as before.
+      const available=new Set(w.tasks.filter(t=>!t.supersededBy).map(t=>t.id))
+      const waits=new Map(this.db.all(`SELECT q.rowid,q.node,q.reason FROM group_workflow_wait q WHERE q.workflow=?
+        AND NOT EXISTS(SELECT 1 FROM group_workflow_runs r WHERE r.workflow=q.workflow AND r.node=q.node AND r.current=1)`,w.id)
+        .map(row=>[row.node,row]))
+      for(const [node,ticket] of Object.entries(only.files))
+        need(available.has(node)&&fileWait(w,waits.get(node))===ticket,stale)
+    }
     for(const r of rows){
       if(r.status==='done'){
         const writes=this.group.monitor?.log?.read(r.run)?.checkpoint?.writes
@@ -1106,22 +1118,25 @@ export class GroupWorkflow{
     }
     return w
   }
-  async wake(sid,only){
+  async wake(sid,only,target){
     const {room,db}=this
     if(!sid||room.closing||room.flow.closing)return
-    const active=()=>only?[this.pendingPlan(sid,only)]:db.all(readPlans+"session=? AND state='active' ORDER BY rowid",sid).map(decode)
     // Share only the pre-snapshot wait. After the catalog resolves every
     // workflow is read afresh. A wake caused by a launch/repair gets its own pass.
     const passes=only?this.pendingContinue:this.pendingCatalog
     const key=only?JSON.stringify([sid,only]):sid
     const pending=passes.get(key)
-    if(pending)return pending
+    if(pending){
+      pending.target=combineWake(pending.target,target)
+      return pending.pass
+    }
     if(!db.get("SELECT 1 FROM group_workflows WHERE session=? AND state='active' LIMIT 1",sid))return
     let source
     try{source=room.runtime.catalog()}catch{source=[]}
     // Resume on the catalog's first continuation. An extra promise chain can
     // leave the host's active job set empty before a ready successor launches.
-    const pass=(async()=>{
+    const entry={target}
+    entry.pass=(async()=>{
       let catalog
       try{catalog=await source}catch{catalog=[]}
       // A successful confirmation is already committed. Retry only the
@@ -1131,10 +1146,13 @@ export class GroupWorkflow{
       }
       passes.delete(key)
       if(room.closing||room.flow.closing)return
-      return this.schedule(sid,active(),catalog,only)
+      const ids=entry.target&&!entry.target.local?[...entry.target.files.keys()]:null
+      const active=only?[this.pendingPlan(sid,only)]:db.all(readPlans+"session=? AND state='active' "+
+        (ids?'AND id IN (SELECT value FROM json_each(?)) ':'')+'ORDER BY rowid',sid,...ids?[JSON.stringify(ids)]:[]).map(decode)
+      return this.schedule(sid,active,catalog,only,entry.target)
     })()
-    passes.set(key,pass)
-    return pass
+    passes.set(key,entry)
+    return entry.pass
   }
   complete(w,current=this.runs(w.id).filter(r=>r.current),excluded=this.excluded(w,current),progress=this.progress.inspect(w,current)){
     const finished=t=>{
@@ -1150,9 +1168,9 @@ export class GroupWorkflow{
     w.state='done'
     return true
   }
-  schedule(sid,active,catalog,pendingOnly=false){
+  schedule(sid,active,catalog,pendingOnly=false,target){
     const {room,db}=this
-    let review
+    let review,blocked
     for(let w of active){
       const current=this.runs(w.id).filter(r=>r.current)
       const policy=this.rules(w)
@@ -1177,10 +1195,12 @@ export class GroupWorkflow{
       if(this.complete(w,current,excluded,progress))continue
       // Check each selected file independently. A live owner must not hide
       // the next eligible file, nor discard other nodes' wake-up signals.
+      const selected=target?.files.get(w.id)
       const watched=this.writerWaiters.get(w.id)
       if(watched){
         if(pendingOnly?.files)for(const node of Object.keys(pendingOnly.files))watched.delete(node)
-        if(!pendingOnly?.files||!watched.size)this.writerWaiters.delete(w.id)
+        if(target)for(const node of selected||[])watched.delete(node)
+        if(!pendingOnly?.files&&!target||!watched.size)this.writerWaiters.delete(w.id)
       }
       // Named assignments get first choice. Each claim rechecks membership,
       // busy actors and edge results under BEGIN IMMEDIATE before launching.
@@ -1192,14 +1212,21 @@ export class GroupWorkflow{
       // Avoid a write transaction and a full validation for each known wait.
       // These hints can only postpone work. Every actual launch still goes
       // through claim() and revalidates the current DB state.
-      const prior=new Map(db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id).map(r=>[r.node,r.reason]))
-      const wait=(node,reason)=>{
-        if(prior.get(node.id)!==reason)db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
+      const prior=new Map(db.all('SELECT rowid,node,reason FROM group_workflow_wait WHERE workflow=?',w.id).map(r=>[r.node,r]))
+      const wait=(node,reason,scope,owner)=>{
+        let row=prior.get(node.id)
+        if(row?.reason!==reason){
+          const {lastInsertRowid}=db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
+          row={rowid:lastInsertRowid,node:node.id,reason}
+        }
+        this.waitScopes.remember(w,row,scope,owner)
+        return row
       }
       const focus=this.focus.get(w)
       const waiting=[]
       for(const node of w.tasks){
         if(pendingOnly?.files&&!Object.hasOwn(pendingOnly.files,node.id))continue
+        if(target&&!selected?.has(node.id)&&(!target.local||fileReason(prior.get(node.id)?.reason)))continue
         if(excluded.has(node.id)||byNode.has(node.id))continue
         // Pausing follow-up collection never releases a phase. This hint
         // also applies to replays, whose pinned dependencies need claim().
@@ -1219,6 +1246,7 @@ export class GroupWorkflow{
         return !this.materials.evaluate(w,current,done).some(x=>!x.kept)
       }
       let busy=this.busy(sid)
+      const deferred=new Map()
       for(const {node} of waiting.sort((a,b)=>b.rank-a.rank||Number(!!b.node.member)-Number(!!a.node.member))){
         if(room.closing||room.flow.closing)return
         if(!node.replay){
@@ -1237,61 +1265,89 @@ export class GroupWorkflow{
           wait(node,'暂时无法读取模型列表，请恢复连接后重新检查并继续')
           continue
         }
-        let launch
-        try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
+        const key=waitKey(node)
+        let launch,block,delay=deferred.get(key)
+        if(!delay)try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
         catch(e){
+          // Share only a postponement. Never cache a review, an approval,
+          // successful authorization, or anything across a launch/await.
+          delay={reason:e instanceof Notice?e.message:'调度未完成，请刷新后核对',
+            scope:e?.waitScope,owner:e?.owner,watch:e instanceof WriterBusy?e.watch:null}
           if(e instanceof WriterReview&&pendingOnly?.files){
-            // Preserve the exact wait and its ticket while the user checks.
-            // Other ready nodes can still progress independently.
             review??={...e.review,node:node.id,fileTicket:pendingOnly.files[node.id]}
-            continue
+            delay.preserve=true
+          }else if(e instanceof WriterBlocked&&pendingOnly?.files)block=e.block
+          if(key&&delay.scope&&fileReason(delay.reason))deferred.set(key,delay)
+        }
+        if(delay){
+          if(delay.preserve)this.waitScopes.remember(w,prior.get(node.id),delay.scope,delay.owner)
+          else{
+            const row=wait(node,delay.reason,delay.scope,delay.owner)
+            if(block)blocked??={blocked:true,...block,node:node.id,fileTicket:fileWait(w,row)}
           }
-          wait(node,e instanceof Notice?e.message:'调度未完成，请刷新后核对')
-          if(e instanceof WriterBusy){
+          if(delay.watch){
             if(!this.writerWaiters.has(w.id))this.writerWaiters.set(w.id,new Map())
-            this.writerWaiters.get(w.id).set(node.id,e.watch)
+            this.writerWaiters.get(w.id).set(node.id,delay.watch)
             this.watchWriters()
           }
         }
         if(launch){
+          deferred.clear()
+          this.waitScopes.forget(w.id,node.id)
           room.flow.launch(launch.task,launch.input)
           busy=this.busy(sid)
         }
       }
     }
-    return review
+    return review??blocked
   }
   watchWriters(){
     if(this.writerTimer||!this.writerWaiters.size||this.room.closing||this.room.flow.closing)return
     this.writerTimer=setTimeout(()=>{
       this.writerTimer=null
       if(this.room.closing||this.room.flow.closing)return
-      const sessions=new Set(),holding=new Map()
+      if(!this.writerWaiters.size)return
+      const sessions=new Map(),holding=new Map()
+      const active=new Map(this.db.all(`SELECT id,session FROM group_workflows WHERE state='active'
+        AND id IN (SELECT value FROM json_each(?))`,JSON.stringify([...this.writerWaiters.keys()])).map(w=>[w.id,w.session]))
       for(const [id,waits] of this.writerWaiters){
-        const w=this.db.get("SELECT session FROM group_workflows WHERE id=? AND state='active'",id)
-        if(!w){this.writerWaiters.delete(id);continue}
+        const sid=active.get(id)
+        if(!sid){this.writerWaiters.delete(id);continue}
         for(const [node,watch] of waits){
-          if(!holding.has(watch))holding.set(watch,writerHolding(this.db,watch))
-          if(holding.get(watch))continue
+          const key=watch.mainWrite??watch
+          if(!holding.has(key))holding.set(key,writerHolding(this.db,watch))
+          if(holding.get(key))continue
           waits.delete(node)
-          sessions.add(w.session)
+          queueWake(sessions,sid,id,node)
         }
         if(!waits.size)this.writerWaiters.delete(id)
       }
-      for(const sid of sessions)this.wake(sid).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
+      this.notifyWriters(sessions)
       this.watchWriters()
     },2000)
     this.writerTimer.unref()
   }
-  settle(run){
-    const row=this.db.get("SELECT s.session FROM team_session_runs s WHERE s.run=? AND EXISTS "+
-      "(SELECT 1 FROM group_workflows w WHERE w.session=s.session AND w.state='active')",run)
-    const sessions=new Set(row?[row.session]:[])
-    for(const other of this.db.all(`SELECT DISTINCT w.session FROM group_workflow_wait q JOIN group_workflows w ON q.workflow=w.id
-      WHERE w.state='active' AND (q.reason LIKE ? OR q.reason=?)
-        AND (? IS NULL OR EXISTS(SELECT 1 FROM group_writer_claims WHERE run=? AND paths!='[]'))`,writerWait+'%',missingWrite,run,run))
-      sessions.add(other.session)
-    if(sessions.size)return Promise.all([...sessions].map(sid=>this.wake(sid))).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
+  notifyWriters(sessions){
+    if(sessions.size)return Promise.all([...sessions].map(([sid,target])=>this.wake(sid,undefined,target)))
+      .catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
+  }
+  settle(run,released){
+    const sessions=new Map()
+    if(run){
+      const row=this.db.get(`SELECT s.session, c.root, c.aliases,
+        EXISTS(SELECT 1 FROM group_workflows w WHERE w.session=s.session AND w.state='active') local
+        FROM team_session_runs s LEFT JOIN group_writer_claims c ON c.run=s.run AND c.paths!='[]'
+        WHERE s.run=?`,run)
+      if(row?.local)queueWake(sessions,row.session)
+      if(!row?.root)return this.notifyWriters(sessions)
+      try{released={root:row.root,paths:JSON.parse(row.aliases)}}catch{released=null}
+    }
+    for(const row of this.db.all(`SELECT w.session,w.version,q.workflow,q.node,q.rowid,q.reason
+      FROM group_workflow_wait q JOIN group_workflows w ON q.workflow=w.id
+      WHERE w.state='active' AND (q.reason LIKE ? OR q.reason=?)`,writerWait+'%',missingWrite)){
+      if(this.waitScopes.affected(row,run,released))queueWake(sessions,row.session,row.workflow,row.node)
+    }
+    return this.notifyWriters(sessions)
   }
   async recover(){
     for(const {session} of this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'"))await this.wake(session)

@@ -604,6 +604,28 @@ test('chat jumps can return to an unsaved draft and its revision preview without
   assert.deepEqual(f.calls.filter(c=>c.action==='groupWorkflow').map(c=>c.op),['suggest'])
 })
 
+test('revision preview displays declared file scopes and submits the reviewed declaration unchanged',async t=>{
+  const f=planFixture42(t),panel=await f.mountPanel()
+  const tasks=[{id:'N',member:'甲',task:'更新订单',after:['E'],writeScopes:['src/orders.js','src/extra.js']}]
+  f.replies.groupWorkflow=p=>p.op==='suggest'?{
+    id:f.w.id,version:f.w.version,token:'scope-preview',locked:f.w.tasks.map(t=>t.id),goal:f.w.goal,tasks,
+    draft:tasks.map(t=>({...t,member:'writer',tools:[],acceptance:[]}))
+  }:f.w
+  const click=async label=>{
+    const button=panel.scope.nodes.find(n=>n.type==='button'&&n.label===label)
+    assert.ok(button&&!button.props.disabled,label)
+    await button.props.onClick();await flush();panel.render()
+  }
+  fill(panel,'输入调整建议，例如先分别检查前后端，再汇合复核','限制预计写入范围')
+  await click('根据建议生成预览')
+  assert.ok(panel.find('at66-proposal').label.includes('预计写入范围 · src/orders.js、src/extra.js'))
+  await click('确认调整并执行')
+  const calls=f.calls.filter(c=>c.action==='groupWorkflow')
+  assert.deepEqual(calls.map(c=>c.op),['suggest','applyRevision'])
+  assert.equal(calls[1].token,'scope-preview')
+  assert.deepEqual(calls[1].tasks,tasks)
+})
+
 test('large stage histories page the visible rounds only, preserve a pinned old turn and defer the link picker',async t=>{
   const f=planFixture42(t)
   f.w.turns=[]

@@ -68,7 +68,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       const creating=['draft','use'].includes(body.op)
       const result=await api('groupWorkflow',{...body,...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
         session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
-      if(result?.fileReview){
+      if(result?.fileReview||result?.fileBlock){
         await refresh(sid,true)
         openFileReview(sid,activeFlow75(sid,data),result)
         return
@@ -966,7 +966,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     return box('at26-fields at66-proposal',
       h('strong',null,'调整计划'),
       area('输入调整建议，例如先分别检查前后端，再汇合复核',feedback,v=>{advise(v);propose(null)},3000,2),
-      !proposal&&box('at9-subtle','负责人将根据建议重排步骤与分工。预览期间原计划继续执行。'),
+      !proposal&&box('at9-subtle','可指定步骤和预计写入的具体文件。负责人将根据建议重排步骤与分工。预览期间原计划继续执行。'),
       box('at9-links',claim(pending&&!proposal?'处理中…':proposal?'重新生成':'根据建议生成预览',suggest,true,!feedback.trim()),
         proposal&&claim('放弃预览',()=>propose(null),true)),
       stale&&box('at9-error','原计划已变化，请重新生成。'),
@@ -982,6 +982,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         h('details',{open:!!previewNode},h('summary',null,'核对全部新分工与验收条件'),
           ...proposal.draft.map(t=>h('div',{className:'at63-prior',key:t.id},
             h('strong',null,t.id+' · '+who(t.member)),box('at9-plain',t.task),t.duty&&box('at9-plain',t.duty),
+            !!t.writeScopes?.length&&box('at9-subtle','预计写入范围 · '+t.writeScopes.map(path=>path==='.'?'整个工作区':path).join('、')),
             t.acceptance.length>0&&box('at9-subtle',t.acceptance.join('、'))))),
         !draftOnly&&box('at9-subtle','确认后替换尚未启动的分工并按依赖执行，原审批要求保持有效。'),
         decision(draftOnly?'应用到草案':'确认调整并执行',()=>act({...action('applyRevision'),draftOnly,

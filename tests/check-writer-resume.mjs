@@ -28,7 +28,12 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
     assert.ok(old)
     db.exec('BEGIN IMMEDIATE')
     assert.equal(db.prepare("UPDATE threads SET status='interrupted',pid=NULL WHERE run=? AND status='done'").run(run).changes,1)
-    for(let i=0;i<5;i++)db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
+    const blocked=process.argv.includes('--writerBlocked')
+    const failedRead=blocked||process.argv.includes('--writerFailedRead')
+    let event
+    if(failedRead)event=db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
+      VALUES(?,?,'test',?,'','read',?,10,?)`).run(run,target,old.request,blocked?'running':'failed',blocked?null:11).lastInsertRowid
+    else for(let i=0;i<5;i++)db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
       VALUES(?,?,'test',?,'','pwsh','done',?,?)`).run(run,target,old.request,10+i,11+i)
     db.exec('COMMIT')
     const draft=await flow('draft',{stepwise:false,goal:'更新订单并复核',tasks:[
@@ -47,14 +52,36 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
     const button="document.querySelector('.at-native-dock .at144-continue')"
     const card="document.querySelector('.at-native-dock [data-approval-key]')"
     const cancel=card+"?.querySelector('button:first-child')",approve=card+"?.querySelector('button:last-child')"
-    const show=async()=>{
-      await until(button+'?.clientWidth>0')
-      await click(button)
-      await until(approve+'?.innerText==="已核对，继续计划"')
+    const expectCard=async label=>{
+      await until(approve+'?.innerText==='+JSON.stringify(label)+'&&!'+approve+'?.disabled')
       assert.equal(await read("document.querySelectorAll('.at-native-dock [data-approval-key]').length"),1)
       assert.equal(await read(button+'?.clientWidth>0'),false)
+      assert.equal(db.prepare('SELECT count(*) n FROM group_workflow_runs WHERE workflow=?').get(draft.id).n,0)
+      assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,0)
     }
-    await show()
+    const show=async(recheck=false)=>{
+      await until(button+'?.clientWidth>0&&!'+button+'?.disabled')
+      await click(button)
+      if(recheck){
+        await expectCard('重新检查')
+        const details="document.querySelector('[data-chat-flow] .at-file-block')"
+        await until(details+"?.innerText.includes('未结束')")
+        if(process.argv.includes('--screenshots'))writeFileSync('.sandbox/file-block.png',
+          Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        await click(approve)
+        await until("document.querySelector('[data-chat-flow] .at9-error')?.innerText.includes('未重新派单')")
+        await expectCard('重新检查')
+        assert.ok((await plan()).tasks.every(t=>!t.run))
+        // A late result closes the interrupted read. Recheck may now
+        // offer a decision, but must not count as approval of that decision.
+        assert.equal(db.prepare("UPDATE workspace_tool_events SET state='failed',ended=11 WHERE id=? AND run=? AND state='running'")
+          .run(event,run).changes,1)
+        await click(approve)
+      }
+      await expectCard('已核对，继续计划')
+      assert.equal(await read("!!document.querySelector('[data-chat-flow] .at-file-block')"),false)
+    }
+    await show(blocked)
     const logs="document.querySelector('[data-chat-flow] .at-file-log')"
     await until(logs+'?.clientWidth>0')
     await click(logs)
@@ -73,8 +100,12 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
     }
     assert.deepEqual((await plan()).tasks.map(t=>t.status),['done','done'])
     assert.equal(db.prepare("SELECT count(*) n FROM group_workflow_runs WHERE workflow=?").get(draft.id).n,2)
+    assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,1)
+    assert.equal(db.prepare("SELECT count(*) n FROM events WHERE action='核对并解除中断占用'").get().n,1)
+    assert.equal(db.prepare('SELECT count(*) n FROM group_deliveries WHERE run=?').get(run).n,1)
     assert.equal(db.prepare("SELECT status FROM threads WHERE run=?").get(run).status,'interrupted')
     await until('!'+card+'&&!'+button)
-    console.log('Historical wait, native dismissal, approval, two distinct steps, no replay OK')
+    console.log(blocked?'Unfinished read, recheck, late failed result':failedRead?'Historical failed read':'Historical commands',
+      'native dismissal, approval, two distinct steps, no replay OK')
   }finally{db.close()}
 }

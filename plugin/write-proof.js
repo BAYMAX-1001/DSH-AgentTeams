@@ -105,7 +105,7 @@ export function beginWrite(db,run,source){
       try{
         if(!source.authorized(current))return
         const after=inspect(root,file,guard,key)
-        if(after&&after!=='missing')
+        if(after&&after!=='missing'&&(!source.shared||source.authorized(current)))
           db.sql('INSERT OR IGNORE INTO workspace_write_proofs VALUES(?,?,?,?)',id,key,before,after)
       }catch{/* Missing proof remains unconfirmed. */}
     }

@@ -101,6 +101,7 @@ const instruction=[
   '总图按 phase 分组，同一步的 phaseTitle 一致。每步细化为有意义的实际动作，包含明确产出、核验和汇合，避免空泛的输入执行输出。能并行的动作独立分配。',
   'phase 和 id 只用英文数字、下划线和短横线，最长32位。每个 id 唯一。after 只引用动作 id，不引用 phase。跨步骤必须无环，每一步全部完成才进入后续步骤。',
   'member 填已启用成员完整姓名。多人共同执行一个动作时改用 members 和 duties 两个等长数组。保留原有验收条件、分工边界和明确的依赖。kind 仅 general、develop、fix、verify、review。',
+  '用户要求调整预计写入范围时，用 writeScopes 列出最多 16 个项目相对路径。保留原动作编号时省略该字段会沿用原范围。此声明不授予写入权限。',
   '新动作不能更改模型或工具权限。保留未涉及的待办。最多 budget 项分工，多人按人数计。'
 ].join('\n')
 
@@ -239,14 +240,15 @@ export class WorkflowRevisions{
       need(t&&typeof t==='object'&&typeof t.id==='string','每个动作都需要编号')
       const old=editable.find(o=>o.id===t.id)
       return {...t,model:old?.model||'',tools:old?.tools||[],kind:t.kind||old?.kind||'general',
+        writeScopes:t.writeScopes===undefined?old?.writeScopes:t.writeScopes,
         acceptance:t.acceptance??old?.acceptance??[]}
     })
     const draft=this.flow.prepare(snap,source,locked,catalog,true)
     const goal=w.tasks.length?w.goal:field(result.goal||w.goal,2000)
     const token=hash([stamp,goal,draft])
     return {prepared:draft,preview:{id:w.id,version:w.version,goal,token,locked:locked.map(t=>t.id),draft:draft.map(publicTask),
-      tasks:source.map(({id,member,members,duties,phase,phaseTitle,kind,acceptance,after,task})=>
-        ({id,member,members,duties,phase,phaseTitle,kind,acceptance,after,task})),
+      tasks:source.map(({id,member,members,duties,phase,phaseTitle,kind,acceptance,after,task,writeScopes})=>
+        ({id,member,members,duties,phase,phaseTitle,kind,acceptance,after,task,writeScopes})),
       summary:field(result.summary||'',1200,true)}}
   }
   async suggest(p,catalog,session,signal){

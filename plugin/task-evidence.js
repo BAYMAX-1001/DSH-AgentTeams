@@ -77,7 +77,7 @@ export function toolEvents(db,cwd){
         if(hint)db.sql('INSERT INTO workspace_operation_hints VALUES(?,?)',ref.id,hint)
       }
       if(!reason){
-        const operation=link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write)
+        const operation=link.project.kind==='team'&&link.run===row.run&&deliveryOperation(exec,write?.shared?undefined:write)
         active.set(exec,{...ref,probe,version:probe?.(true),operation,
           scope:link.project.kind==='team'&&link.run===row.run?watchScope(exec,link,cwd):undefined,
           verification:operation==='test'?beginVerification(exec,link,cwd):undefined,
