@@ -144,6 +144,8 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'channelGuide': return {text:await readFile(new URL('./CHANNEL_ADAPTER.md',import.meta.url),'utf8')}
     case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
+    case 'groupToolDefault': return env.team.group.monitor.toolGrants.change(p)
+    case 'groupToolApproval': return env.team.group.monitor.toolApproval(p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
     case 'groupExecutionLog': return groupExecutionLog(env.team.group,p)
     case 'groupExtendDeadline': return env.team.group.monitor.extend(p)
@@ -273,10 +275,11 @@ export function handler(call) {
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
       if(params.action==='approve'&&params.sessionGrant===true||
-        ['projectLookup','teamSettings','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+        ['projectLookup','teamSettings','groupToolDefault','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
+          params.action==='groupToolDefault'?'修改工具默认授权需在本机 DSH 中操作':
           params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
       if(params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
@@ -364,6 +367,7 @@ export function apply(ctx) {
     if(event.type==='turn/end')team.workspace.switching.delete(ctx.agents.get(session.id))
     team.group.monitor.observe(session,event)
   },{global:true})
+  ctx.on('approval/request',(req,next)=>team.group.monitor.toolGrants.answer(req,next),{global:true,prepend:true})
   ctx.on('agent/assistant-stream',event=>team.group.monitor.stream(event),{global:true})
   ctx.on('agent/inbox/claimed',event=>team.group.dispatch.claim(event),{global:true})
   ctx.on('agent/inbox/discarded',event=>team.group.dispatch.discard(event),{global:true})

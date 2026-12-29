@@ -3,7 +3,7 @@ import {currentDeadline} from './deadline.js'
 import {referenceScope} from './project-references.js'
 import {writerWaiting} from './group-writers.js'
 import {sessionHasWork} from './session-activity.js'
-import {pollVersion} from './poll-version.js'
+import {pollVersion,pollVersions} from './poll-version.js'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -194,9 +194,10 @@ async function readPacket(env,flow,sid,run,p){
     indicators(flow,sid,data)
     return roomSnapshot(env,data,p)
   }
-  const version=databaseVersion(room,sid)
+  const versions=pollVersions(room.db,sid),version=versions?.live
   const prior=states.get(env)?.get(p.revision)
-  const idle=version&&prior?.idle?.version===version&&performance.now()<prior.until?prior.idle:null
+  const matches=stamp=>stamp&&prior?.idle&&(prior.idle.version===stamp.live||prior.idle.completed===stamp.completed)
+  const idle=matches(versions)&&performance.now()<prior.until?prior.idle:null
   let matched
   let data=await room.sessions.info(sid,undefined,idle?header=>{
     indicators(flow,sid,header)
@@ -207,7 +208,7 @@ async function readPacket(env,flow,sid,run,p){
   if(matched){
     // The async session inspection can yield to another writer. Do not
     // mint a new proof or extend its lifetime from an unchanged poll.
-    if(matched===data&&data.canPost&&!data.denied&&version===databaseVersion(room,sid))
+    if(matched===data&&data.canPost&&!data.denied&&matches(pollVersions(room.db,sid)))
       return {format:'same',revision:p.revision}
     if(!data.canPost||data.denied)return data
     data=await room.sessions.info(sid)
@@ -220,6 +221,10 @@ async function readPacket(env,flow,sid,run,p){
   const packet=roomSnapshot(env,data,p)
   const entry=packet.revision&&states.get(env)?.get(packet.revision)
   if(entry&&proof&&!data.review59?.unavailable&&version===databaseVersion(room,sid)){
+    // Decide only after decoration. A session can have all current runs
+    // finished while its next step is still waiting for a peer's file.
+    if(proof.idle&&data.workflows?.length&&data.workflows.every(w=>w.state==='done'&&!w.draft?.length)&&
+       data.projects.every(p=>p.workflow&&p.status==='done'))proof.idle.completed=versions.completed
     entry.proof=proof.signature
     entry.idle=proof.idle
     entry.until=performance.now()+proof.ttl

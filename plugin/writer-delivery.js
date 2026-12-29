@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto'
 import {Notice} from './notice.js'
 import {requiredWrites} from './required-writes.js'
 import {mergeRules,mergeVerdict} from './merge-constraints.js'
-import {missingMember} from './merge-shape.js'
+import {mergeShape} from './merge-shape.js'
+import {saveWriterTarget} from './poll-version.js'
 
 export function initWriterDelivery(db){
   db.db.exec('CREATE TABLE IF NOT EXISTS group_writer_rules('+
@@ -77,7 +78,7 @@ export function deliveryPrompt(db,run){
 // binding to the same team domain. Never pass task text to another member.
 export function startMergeCheck(db,p,shared){
   const {owner,observed,merge,stamp,key}=p
-  const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,w.session,w.binding,a.workflow=b.workflow AS same,'+
+  const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,t.span,w.session,w.binding,a.workflow=b.workflow AS same,'+
     'a.node,b.node AS next,b.workflow '+
     'FROM group_writer_targets t INDEXED BY group_writer_target_stamp '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? '+
@@ -91,9 +92,10 @@ export function startMergeCheck(db,p,shared){
     'LEFT JOIN group_writer_rules r ON r.run=t.run '+
     "WHERE t.path=? AND t.stamp=? AND t.reviewed=1 AND t.run<>? AND w.state='active' AND v.state='active'",
     key,owner,observed,stamp.split('\0')[1],owner).filter(row=>row.same||shared?.(row.session,row.binding))
-  p.predecessors=new Map(peers.map(r=>[r.run,r.event]))
+  p.predecessors=new Map(peers.map(r=>[r.run,{event:r.event,span:r.span}]))
   const inherited=combineRules(...peers.filter(r=>r.business!=='unrelated').flatMap(r=>[JSON.parse(r.rules),JSON.parse(r.inherited)]))
-  const shape=Number(!!merge&&missingMember(observed,merge.text,false,true)===true)
+  if(merge)p.shapeProblem=shapeProblem(p,merge.text,changedSpan(merge.current.text,merge.text))
+  const shape=Number(!!p.shapeProblem)
   if(inherited.length&&peers.some(r=>r.same)){
     const {workflow,next}=peers[0]
     const tasks=JSON.parse(db.get('SELECT tasks FROM group_workflows WHERE id=?',workflow).tasks)
@@ -102,23 +104,22 @@ export function startMergeCheck(db,p,shared){
     const independent=new Set(tasks.filter(t=>!t.after.includes(next)).flatMap(t=>t.after))
     p.transferred=new Set(peers.filter(r=>r.same&&!independent.has(r.node)).map(r=>r.run))
   }
-  db.sql("INSERT INTO group_writer_targets(run,path,business,shape,inherited) SELECT ?,?,'pending',?,? "+
+  saveWriterTarget(db,owner,"INSERT INTO group_writer_targets(run,path,business,shape,inherited) SELECT ?,?,'pending',?,? "+
     "WHERE ? OR EXISTS(SELECT 1 FROM group_writer_rules WHERE run=?) "+
     "ON CONFLICT(run,path) DO UPDATE SET business='pending',shape=max(shape,excluded.shape),inherited=coalesce(excluded.inherited,inherited)",
     owner,observed,shape,inherited.length?JSON.stringify(inherited):null,shape||inherited.length,owner)
   // Non-mandatory JS writes can establish a producer/consumer relationship.
   // A receipt with neither a rule nor an obligation cannot gate settlement.
   if(peers.length||/\.[cm]?[jt]s$/i.test(observed))
-    db.sql('INSERT OR IGNORE INTO group_writer_targets(run,path) VALUES(?,?)',owner,observed)
+    saveWriterTarget(db,owner,'INSERT OR IGNORE INTO group_writer_targets(run,path) VALUES(?,?)',owner,observed)
 }
 
 function businessResult(row,path,text){
   if(!row.business)return null
   if(!text?.trim())return 'unknown'
   if(row.shape){
-    const missing=missingMember(path,text,true,true)
-    if(missing)return 'member'
-    if(missing!==false)return 'unknown'
+    const result=mergeShape(path,text)
+    if(result!=='passed')return result==='member'?'member':'unknown'
   }
   const rules=combineRules(JSON.parse(row.rules),JSON.parse(row.inherited))
   const status=rules.length?mergeVerdict(rules,path,text):'passed'
@@ -145,6 +146,21 @@ function preservedSpan(span,{from,removed,to}){
   if(a>removed)return JSON.stringify([a+to-removed,b+to-removed])
 }
 
+// Compare both writers' offsets in the final text, irrespective of order.
+// Only escalate opaque syntax if the two edits touch the linked functions.
+function shapeProblem(p,text,change){
+  if(!/\.[cm]?[jt]s$/i.test(p.observed))return null
+  const prior=[]
+  for(const {span} of p.predecessors.values()){
+    const kept=preservedSpan(span,change)
+    if(kept)prior.push(JSON.parse(kept))
+  }
+  const here=fn=>change.from<fn.to&&change.to>=fn.from
+  const earlier=fn=>prior.some(([a,b])=>a<fn.to&&b>=fn.from)
+  const status=mergeShape(p.observed,text,(a,b)=>here(a)&&earlier(b)||here(b)&&earlier(a))
+  return status==='member'||status==='unknown'?status:null
+}
+
 // The original writer still owns their receipt. Bind a retained edit to
 // the peer's actual before/after hashes and to this exact authorized chain.
 export function advanceMerge(db,p,post){
@@ -157,11 +173,12 @@ export function advanceMerge(db,p,post){
   if(!proof||proof.target!==receiptKey(p.owner,p.target)||proof.prior!==digest(proof.target,prior)||
     proof.result!==digest(proof.target,text))return
   const change=changedSpan(prior,text)
-  db.sql('UPDATE group_writer_targets SET span=? WHERE run=? AND path=?',
+  saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET span=? WHERE run=? AND path=?',
     JSON.stringify([change.from,change.to]),p.owner,p.observed)
   if(!p.predecessors.size)return
-  if(missingMember(p.observed,text,false,true))
-    db.sql("UPDATE group_writer_targets SET shape=1,business='member' WHERE run=? AND path=?",p.owner,p.observed)
+  const problem=p.merge?p.shapeProblem:shapeProblem(p,text,change)
+  if(problem)
+    saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET shape=1,business=? WHERE run=? AND path=?',problem,p.owner,p.observed)
   const rows=db.all('SELECT t.run,t.event,t.business,t.shape,t.inherited,t.span,t.mergeDigest,t.result,z.target,r.rules FROM group_writer_targets t '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? JOIN threads j ON j.run=t.run '+
     'JOIN workspace_write_proofs z ON z.event=t.event AND z.result=t.result '+
@@ -170,7 +187,7 @@ export function advanceMerge(db,p,post){
     p.key,before,p.observed,p.owner)
   const previous=rows.length&&digest(p.key,prior),merged=rows.length&&digest(p.key,text)
   for(const row of rows){
-    if(p.predecessors.get(row.run)!==row.event||row.target!==receiptKey(row.run,p.target)||
+    if(p.predecessors.get(row.run)?.event!==row.event||row.target!==receiptKey(row.run,p.target)||
       (row.mergeDigest?row.mergeDigest!==previous:row.result!==digest(row.target,prior)))continue
     const span=preservedSpan(row.span,change)
     if(!preserved&&!span)continue
@@ -208,10 +225,10 @@ export function deliveryTarget(db,run,root,file){
         // Rewriting the same bytes can refresh a proven version. It cannot
         // claim an external edit or manufacture a missing predecessor receipt.
         if(row.reviewed&&row.stamp===priorStamp)
-          db.sql('UPDATE group_writer_targets SET stamp=?,business=?,reviewed=1 WHERE run=? AND path=?',stamp,verdict,run,path)
+          saveWriterTarget(db,run,'UPDATE group_writer_targets SET stamp=?,business=?,reviewed=1 WHERE run=? AND path=?',stamp,verdict,run,path)
         return
       }
-      db.sql('UPDATE group_writer_targets SET event=?,initial=?,result=?,stamp=?,business=?,large=?,initialKey=?,finalDigest=?,mergeDigest=NULL,followups=NULL,span=NULL,reviewed=1 WHERE run=? AND path=?',
+      saveWriterTarget(db,run,'UPDATE group_writer_targets SET event=?,initial=?,result=?,stamp=?,business=?,large=?,initialKey=?,finalDigest=?,mergeDigest=NULL,followups=NULL,span=NULL,reviewed=1 WHERE run=? AND path=?',
         event,initial,after,stamp,verdict,Number(!!large),initialKey,finalDigest,run,path)
     }
   }
@@ -227,7 +244,7 @@ export function checkReadback(db,p,text,confirm){
   if(row.required&&row.event&&(!row.reviewed||row.stamp!==stamp)&&!confirm(row))return
   if(row.business&&!text)return
   const verdict=businessResult(row,p.observed,text)
-  db.sql('UPDATE group_writer_targets SET reviewed=1,business=?,stamp=? WHERE run=? AND path=?',
+  saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET reviewed=1,business=?,stamp=? WHERE run=? AND path=?',
     verdict,stamp,p.owner,p.observed)
 }
 

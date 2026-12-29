@@ -1,7 +1,7 @@
 import {need,Notice} from './notice.js'
 import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
 import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
-import {withReadProgress} from './poll-version.js'
+import {withToolProgress} from './poll-version.js'
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
 import {taskOperations,publicationTargets} from './operation-scope.js'
@@ -728,7 +728,8 @@ export function installPolicy(ctx,db,health) {
       }catch{return '本次授权确认已失效，请在主会话核对。'}
     }
     const reason=toolDenial(ctx,db,checked,exec,handoff(exec.agent))||
-      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||commands.check(link,exec)||writers.begin(link,exec)||issue?.()
+      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||commands.check(link,exec)||
+      (['write','edit'].includes(exec.name)?withToolProgress(db,link,exec,()=>writers.begin(link,exec)):writers.begin(link,exec))||issue?.()
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path
@@ -745,7 +746,7 @@ export function installPolicy(ctx,db,health) {
       !(exec.name==='group_plan'&&exec.arguments?.op==='list'))
       dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
         dispatchTurn(exec.agent.session))
-    withReadProgress(db,reason?undefined:link,exec,()=>{
+    withToolProgress(db,reason?undefined:link,exec,()=>{
       const recorded=trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
       const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
       audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':recorded==='merge-child'?'合并写入复核':'调用工具',exec.name+sub+(reason?' · '+reason:''))
@@ -758,7 +759,7 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     // Record the native proof while its reservation is live. Peer delivery
     // may only advance after this exact tool has a completed receipt.
-    withReadProgress(db,link,exec,()=>{
+    withToolProgress(db,link,exec,()=>{
       try{trace.end(exec,result.isError,link)}
       finally{writers.end(exec,result,link)}
       if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)

@@ -1,3 +1,4 @@
+import {MemberToolGrants,localEscalation} from './member-tool-grants.js'
 import {promptKey} from './prompt-replies.js'
 import {audit,charge,gate,signature,veto} from './policy.js'
 import {installEvidence} from './task-evidence.js'
@@ -82,6 +83,7 @@ export class GroupMonitor{
     this.active=new WeakMap()
     this.stop=new AbortController()
     this.compacting=new Map()
+    this.toolGrants=new MemberToolGrants(this)
     installEvidence(this.db)
     this.log=new ExecutionLog(this.db,markDeadlineProgress)
     this.db.db.exec(`CREATE TABLE IF NOT EXISTS group_samples(
@@ -90,7 +92,7 @@ export class GroupMonitor{
       CREATE INDEX IF NOT EXISTS group_delivery_branch ON group_deliveries(branch,request);
       CREATE INDEX IF NOT EXISTS group_runs_kind ON team_session_runs(kind,created);`)
   }
-  close(){this.stop.abort();this.log.close()}
+  close(){this.stop.abort();this.toolGrants.pending.clear();this.log.close()}
   deadline(event){
     if(!this.stop.signal.aborted)this.log.deadline(event)
   }
@@ -103,6 +105,8 @@ export class GroupMonitor{
       session.header.id&&session.header.id!==session.id)return
     try{
       const id=session.id,parent=session.header.parentSession
+      if(event.type==='approval/decided')this.toolGrants.decided(session,event.data)
+      if(event.type==='turn/end')this.toolGrants.withdraw(session)
       if(event.type==='compaction/summary'){
         const link=this.compacting.get(session)
         const {provider,model,usage}=event.data
@@ -135,6 +139,10 @@ export class GroupMonitor{
       const active=this.active.get(session)
       if(!active||event.seq<=active.seq)return
       active.seq=event.seq
+      // A request belongs to its live branch, even if another DSH window is
+      // handling the approval. Never restore an old prompt from persisted data.
+      if(event.type==='approval/asked'&&event.data?.id)(active.permissions??=new Set()).add(event.data.id)
+      if(event.type==='approval/decided')active.permissions?.delete(event.data?.id)
       if(event.type==='turn/end')this.active.delete(session)
       if(event.type!=='user/message')this.log.event(active,event.type,Date.now())
       if(!update(active.sample,event))return
@@ -226,10 +234,13 @@ export class GroupMonitor{
       const title=input.get(p.run),source=message.get(node.source)
       const task=title?.deleted||source?.deleted?null:short(title?.edited?title.text:p.todo||title?.text||source?.text,180)
       const quality=p.quality
-      const label=['stopping','paused'].includes(r.state)?r.label:pending?.phase==='waiting'?'等待请求重试':
+      const branch=p.status==='running'&&p.sessionId&&this.active.get(this.ctx.agents?.get?.(p.sessionId)?.session)
+      const permission=!!(branch&&branch.run===p.run&&branch.request===r.request&&branch.permissions?.size)
+      const label=['stopping','paused'].includes(r.state)?r.label:permission?'待工具授权':pending?.phase==='waiting'?'等待请求重试':
         pending?.phase==='retrying'?'请求重试中':children.length?'等待回复':r.label
       const parentNames=upstream.map(id=>projects.get(id)?.name).filter(Boolean)
-      const reason=label===r.label&&r.state==='queued'&&parentNames.length?'等待 '+parentNames.join('、')+' 交付':
+      const reason=label==='待工具授权'?'请在主会话核对成员申请的工具操作，若由其他 DSH 窗口接收，请到接收窗口处理。':
+        label===r.label&&r.state==='queued'&&parentNames.length?'等待 '+parentNames.join('、')+' 交付':
         label==='等待回复'?'等待 '+children.map(id=>projects.get(id)?.name).join('、')+' 回复':
         pending?.reason||short(r.detail)
       p.execution={run:p.run,goal:node.goal,task,member:p.member,name:p.name,status:p.status,state:r.state,
@@ -414,6 +425,43 @@ export class GroupMonitor{
     if(!locked&&pool.locks.has(id)||agent.status!=='idle'||agent.inbox?.nextStep?.length||agent.inbox?.nextTurn?.length||
       this.ctx.workspaceRegistry?.archivedSessionIds?.includes(id))return {reason:busy}
     return {allowed:true,seq:agent.session.seq}
+  }
+  // Owner-only, read-only preview. The DSH pending interaction remains the
+  // only authority that can answer. Do not persist command text in team data.
+  toolApproval(p,internal=false){
+    const sid=field(p.session,128),run=field(p.run,128)
+    const source=this.group.current(sid,field(p.bindingId,128))
+    need(source.team===p.team&&p.branch!==sid&&!this.stop.signal.aborted,stale)
+    const row=this.db.get(`SELECT d.request FROM group_deliveries d
+      JOIN team_session_runs r ON r.run=d.run AND r.session=? AND r.team=? AND r.member=?
+      JOIN links l ON l.thread=r.thread AND l.agent=r.member AND l.session=d.branch
+      JOIN stages s ON s.run=d.run AND s.agent=r.member AND s.request=d.request AND s.state='running'
+      JOIN threads t ON t.id=r.thread AND t.owner=r.team AND t.run=r.run AND t.status='running'
+      WHERE d.run=? AND d.branch=? AND d.accepted IS NOT NULL`,sid,p.team,field(p.member,128),run,field(p.branch,128))
+    const session=row&&this.ctx.agents?.get(p.branch)?.session,h=session?.header
+    need(h?.origin==='side'&&!h.isSeeded&&h.id===p.branch&&h.parentSession===sid&&session.id===p.branch,stale)
+    const events=session.snapshotEvents()
+    const decided=new Set()
+    let ask,call
+    for(let i=events.length-1;i>=0;i--){
+      const {type,data}=events[i]
+      if(type==='turn/end')break
+      if(type==='approval/decided')decided.add(data.id)
+      if(type==='approval/asked'&&!decided.has(data.id)&&data.toolName===p.tool&&
+        (data.callId??null)===(p.callId??null)&&!ask)ask=data
+      if(type==='tool/call'&&ask?.callId&&data.callId===ask.callId&&data.name===p.tool&&!call)call=data
+      if(type!=='user/message'||!data.source?.rpcId)continue
+      need(data.source.rpcId===row.request&&ask&&typeof ask.id==='string',stale)
+      let args=call?.arguments
+      if(typeof args==='string')try{args=JSON.parse(args)}catch{args=null}
+      const value=p.tool==='terminal_send'?args?.text:args?.command??args?.file_path
+      // Never display a truncated command as the basis for a grant.
+      const detail=typeof value==='string'&&value.length<=8192?value:''
+      const preview={ticket:ask.id,detail,needsOriginal:!detail&&/^(?:bash|pwsh|powershell|shell|exec|terminal_send|write|edit|read)$/i.test(p.tool)}
+      if(internal)return {...preview,reason:ask.reason,mode:detail&&localEscalation(p.tool,args,ask)}
+      return this.toolGrants.offer(p,preview)
+    }
+    throw new Notice(stale)
   }
   async compact(p){
     need(p.confirmed===true&&count(p.seq)!==null,'请确认压缩本次成员分支')

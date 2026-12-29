@@ -14,10 +14,10 @@ const equal=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i])
 // repeated lines into unambiguous smaller gaps. Never select an arbitrary
 // LCS path when an anchor is crossed or a duplicate cannot be located.
 function changes(base,next,work,lines){
-  const edits=[]
+  const edits=[],limit=work.journalLimit??Infinity
   const gap=(i,end,j,stop,depth)=>{
     work.left-=end-i+stop-j
-    if(depth>12||work.left<0)throw size
+    if(depth>12||work.left<0||edits.length>=limit)throw size
     const counts=new Map()
     let shared=0
     if(i<end&&j<stop){
@@ -33,6 +33,7 @@ function changes(base,next,work,lines){
         // Split consecutive line replacements so that a sibling's change
         // to just one of these lines can be compared on its own.
         if(lines&&end-i===stop-j){
+          if(edits.length+end-i>limit)throw size
           const block=end-i>1
           for(;i<end;i++,j++)edits.push({from:i,to:i+1,add:[next[j]],block})
         }else edits.push({from:i,to:end,add:next.slice(j,stop)})
@@ -49,13 +50,40 @@ function changes(base,next,work,lines){
       i=a+1
       j=++b
     }
-    if(!matches)throw ambiguous
+    if(!matches){
+      // A journal can protect the *entire* ambiguous interval between
+      // anchors. A three-way merge must never choose among repeated rows.
+      if(!work.journalLimit)throw ambiguous
+      edits.push({from:i,to:end,add:next.slice(j,stop)})
+      return shared
+    }
     if(i!==end||j!==stop)matches+=gap(i,end,j,stop,depth+1)
     if(matches!==shared)throw ambiguous
     return matches
   }
   gap(0,base.length,0,next.length,0)
   return edits
+}
+
+// The writer journal needs exact offsets, including the line terminators.
+// Keep the last unterminated row distinct and bound allocation before split.
+export function journalChanges(before,after,journalLimit){
+  function rows(text){
+    const list=[]
+    for(let i=0;i<text.length;){
+      if(list.length>=maxLines)throw size
+      const lf=text.indexOf('\n',i),end=lf<0?text.length:lf+1
+      list.push(text.slice(i,end))
+      i=end
+    }
+    return list
+  }
+  try{
+    const base=rows(before)
+    return {base,edits:changes(base,rows(after),{left:1000000,journalLimit},true)}
+  }catch(reason){
+    if(reason!==size&&reason!==ambiguous)throw reason
+  }
 }
 
 // Do not splice competing changes to a single number, word, or operator.
@@ -128,5 +156,34 @@ export function mergeText(base,local,current){
   }catch(reason){
     if(typeof reason!=='string')throw reason
     return {ok:false,reason}
+  }
+}
+
+// After a verified refresh the caller may already have copied a changed
+// block and edited the very next line. Against the old base these look
+// like one growing replacement. Accept only one-for-one substitutions in
+// the refreshed version, outside every row the peer added or replaced.
+// No content is synthesized here. Unrefreshed drafts still use mergeText.
+export function mergeRefreshed(base,local,current){
+  const result=mergeText(base,local,current)
+  if(result.reason!==overlap||!base.trim()||!local.trim()||!current.trim())return result
+  const a=base.split('\n'),b=local.split('\n'),c=current.split('\n')
+  if(b.length!==c.length||a.length===c.length)return result
+  try{
+    const work={left:1000000},replacements=new Set()
+    for(const {from,to,add} of changes(c,b,work,true)){
+      if(add.length!==to-from)return result
+      for(const line of add)replacements.add(line)
+    }
+    let shift=0
+    for(const {from,to,add} of changes(a,c,work,true)){
+      if(add.some((line,n)=>line!==b[from+shift+n]))return result
+      for(let i=from;i<to;i++)if(replacements.has(a[i]))return result
+      shift+=add.length-(to-from)
+    }
+    return {ok:true,text:local}
+  }catch(reason){
+    if(reason!==size&&reason!==ambiguous)throw reason
+    return result
   }
 }

@@ -795,54 +795,71 @@ const writeTool=exec=>exec.name==='write'||exec.name==='edit'
 // not retained results or the total number of branches. Readers keep their
 // own native calls, authorization, observed versions and proof windows.
 function readBudget(){
-  const limit=4*1024*1024,queue=new Set()
-  let used=0,page
+  const limit=4*1024*1024,parallel=16,small=32*1024
+  const queue=new Set(),quick=new Set()
+  let used=0,active=0,page
   function drain(){
-    for(const waiter of queue){
-      if(used+waiter.bytes>limit)break
+    while(queue.size&&active<parallel){
+      let waiter=queue.values().next().value
+      if(used+waiter.bytes>limit){
+        // Spend spare capacity on short reads while a large one waits.
+        // Limit overtakes per head so steady small traffic cannot starve it.
+        const next=quick.values().next().value
+        if(!next||waiter.passes>=4||used+next.bytes>limit)break
+        waiter.passes++
+        waiter=next
+      }
       queue.delete(waiter)
+      quick.delete(waiter)
       waiter.start()
     }
   }
   const schedule=(bytes,signal,run)=>{
-    if(!(bytes>=256*1024))return run(false)
-    bytes=Math.min(bytes,1024*1024)
+    if(bytes===undefined)return run(false)
+    bytes=Math.min(bytes||0,1024*1024)
     const enter=async delayed=>{
       used+=bytes
+      active++
       try{
         signal?.throwIfAborted()
         return await run(delayed)
       }finally{
         used-=bytes
+        active--
         drain()
-        if(!used)page=undefined
+        if(!active)page=undefined
       }
     }
-    if(!queue.size&&used+bytes<=limit)return enter(false)
+    if(!queue.size&&active<parallel&&used+bytes<=limit)return enter(false)
     signal?.throwIfAborted()
     return new Promise((resolve,reject)=>{
       const cancel=()=>{
         if(queue.delete(waiter)){
+          quick.delete(waiter)
           reject(signal.reason)
           drain()
         }
       }
-      const waiter={bytes,start(){
+      const waiter={bytes,passes:0,start(){
         signal?.removeEventListener('abort',cancel)
         resolve(enter(true))
       }}
       queue.add(waiter)
       signal?.addEventListener('abort',cancel,{once:true})
+      if(bytes<=small){
+        quick.add(waiter)
+        drain()
+      }
     })
   }
   // DSH renders a numbered text page per read. During a fan-out, reuse only
   // an identical immutable string, never another reader's result or metadata.
-  // Keep one bounded page only until the outstanding large reads have drained.
+  // Keep one bounded page only while there are other reads in flight.
   function present(p,result,decision){
-    if(!used||!p?.shared||p.main||result.isError||decision.kind!=='accept'||
+    if(!active||!p?.shared||p.main||result.isError||decision.kind!=='accept'||
        Object.hasOwn(decision,'value')||Object.hasOwn(decision,'content'))return decision
     const item=result.content?.length===1&&result.content[0]
-    if(item?.type!=='text'||typeof item.text!=='string'||item.text.length<256*1024||item.text.length>1088*1024)return decision
+    if(item?.type!=='text'||typeof item.text!=='string'||item.text.length<small||item.text.length>1088*1024)return decision
     if(page&&page.target===p.target&&page.stamp===p.stamp&&page.text===item.text){
       return {...decision,content:[{...item,text:page.text}]}
     }
@@ -879,7 +896,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     const reader=JSON.stringify([session.id,link.agent,link.workspace?.bindingId??link.project?.bindingId])
     return {session,sid,main,name:link.who?.name,key,root,observed,keys,stamp,original,target,
       shared:!!path,reader,
-      mergeDomain:!main&&bridge?mergeDomain(room,sid,root):undefined,owner:main?'main:'+sid:link.run}
+      mergeDomain:bridge?mergeDomain(room,sid,root):undefined,owner:main?'main:'+sid:link.run}
   }
   // A refused shared edit must not turn into a successful delivery just
   // because the member sent a text reply. Mark the refusal outside the
@@ -923,7 +940,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     preparing.delete(p.exec)
     if(p.token){
       active.delete(p.token)
-      if(confirmed)db.sql('DELETE FROM group_writer_checks WHERE id=?',p.token)
+      if(confirmed)db.sql('DELETE FROM group_writer_checks WHERE id=? AND run IS ?',p.token,p.main?null:p.owner)
       if(p.main)db.sql('DELETE FROM group_main_writes WHERE id=?',p.mainToken)
     }
     wakeWriters(db,p.owner)
@@ -1023,12 +1040,13 @@ export function writerGuard(room,cwd,ctx,canRead){
       if(read){
         const {p}=read
         // The local version tuple contains the source byte size after dev/ino.
-        const size=p.shared&&!p.main?Number(p.stamp.split('\0')[1].split(':')[2]):0
+        const size=p.shared?Number(p.stamp.split('\0')[1].split(':')[2]):undefined
         return budget.schedule(size,exec.signal,async delayed=>{
           if(delayed){
             const now=describe(read.link,exec)
             need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
               now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
+            need(now.stamp===p.stamp,changed)
           }
           const result=await next()
           try{read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))}catch{}

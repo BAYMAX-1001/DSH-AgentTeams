@@ -1,3 +1,5 @@
+import {journalChanges} from './group-text-merge.js'
+
 // The last DSH observation proves which version can be replaced. It does not
 // prove that the submitted draft kept changes made before that observation.
 // Keep a bounded journal of positions, never additional copies of file text.
@@ -11,25 +13,24 @@ function ranges(before,after){
   if(typeof before!=='string'||typeof after!=='string'||
     before.length>bytesLimit||after.length>bytesLimit)return
   if(before===after)return []
-  const out=[]
-  let a=0,b=0
-  while(a<before.length||b<after.length){
-    if(out.length>=changesLimit)return
-    if(a===before.length||b===after.length){
-      out.push({start:a,oldEnd:before.length,newEnd:a+after.length-b})
-      break
+  const aligned=journalChanges(before,after,changesLimit)
+  if(!aligned)return
+  const {base,edits}=aligned,out=[]
+  let row=0,offset=0
+  for(const {from,to,add} of edits){
+    while(row<from)offset+=base[row++].length
+    const start=offset
+    while(row<to)offset+=base[row++].length
+    let length=0,prefix=0,suffix=0
+    for(const line of add)length+=line.length
+    // Preserve independent columns within one row. For shifted blocks,
+    // including ambiguous repetitions, protect the entire aligned gap.
+    if(to===from+1&&add.length===1){
+      const left=base[from],right=add[0],n=Math.min(left.length,right.length)
+      while(prefix<n&&left[prefix]===right[prefix])prefix++
+      while(suffix<n-prefix&&left.at(-1-suffix)===right.at(-1-suffix))suffix++
     }
-    const x=before.indexOf('\n',a),y=after.indexOf('\n',b)
-    const end=x<0?before.length:x+1,next=y<0?after.length:y+1
-    if(end-a!==next-b||before.slice(a,end)!==after.slice(b,next)){
-      let prefix=0,suffix=0
-      while(a+prefix<end&&b+prefix<next&&before[a+prefix]===after[b+prefix])prefix++
-      while(end-suffix>a+prefix&&next-suffix>b+prefix&&before[end-suffix-1]===after[next-suffix-1])suffix++
-      const start=a+prefix
-      out.push({start,oldEnd:end-suffix,newEnd:start+next-b-prefix-suffix})
-    }
-    a=end
-    b=next
+    out.push({start:start+prefix,oldEnd:offset-suffix,newEnd:start+length-suffix})
   }
   return out.reverse()
 }
@@ -84,7 +85,7 @@ export function writerHistory(){
     return {stamp,epoch:Symbol(),offset:0,log:[]}
   }
   function observe(p,id){
-    if(!p.session||p.main)return
+    if(!p.session)return
     let book=readers.get(p.session)
     if(!book)readers.set(p.session,book=new Map())
     const first=book.get(id)
@@ -102,7 +103,7 @@ export function writerHistory(){
   function prepare(p,id,exec,before,after){
     const edits=ranges(before,after)
     pending.set(exec,edits)
-    if(p.main||exec.name==='edit')return true
+    if(exec.name==='edit')return true
     const first=readers.get(p.session)?.get(id),file=files.get(p.target)
     if(!first||!file||first.epoch!==file.epoch||first.seq<file.offset||file.stamp!==p.stamp)return false
     return disjoint(file.log,first.seq-file.offset,p.owner,edits)

@@ -133,6 +133,7 @@ window.__ModuleLoader__.load({
       // @part composer/evidence-images.js
       // @part composer/recovery.js
       // @part composer/continue-plan.mjs
+      // @part composer/member-approval.js
       // @part composer/approvals.js
       // @part composer/dock.js
       // @part tasks/controls.js
@@ -237,7 +238,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.15',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.16',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

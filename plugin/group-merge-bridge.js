@@ -2,7 +2,7 @@ import {realpathSync,statSync,lstatSync} from 'node:fs'
 import {dirname,relative,resolve} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {need} from './notice.js'
-import {mergeText} from './group-text-merge.js'
+import {mergeRefreshed,mergeText} from './group-text-merge.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
 import {observeDocument} from './document-read.js'
 import {writerHistory} from './writer-history.js'
@@ -173,7 +173,10 @@ export function mergeBridge(ctx,canRead){
   // The first uncommitted version survives a refresh, even if the bounded
   // cache later drops its text. A stamp alone can deny, never authorize.
   const starts=new WeakMap()
-  const eligible=p=>p&&!p.main&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
+  const snapshotFile=p=>p&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
+  // A leader can compare a refreshed draft with its own first read. It
+  // still needs an exclusive reservation and a read of the current version.
+  const eligible=p=>p&&!p.main&&snapshotFile(p)
   function retain(id,body){
     if(!body.slots.size)bytes+=body.text.length*2
     body.slots.add(id)
@@ -195,6 +198,12 @@ export function mergeBridge(ctx,canRead){
     release(id,old.body)
     if(old.origin)release(id,old.origin)
   }
+  function trim(){
+    while(snapshots.size>256)drop(snapshots.keys().next().value)
+    // Evict by distinct base, not by reader. Dropping a single reference to
+    // a busy file would not release its bytes and could evict unrelated runs.
+    while(bytes>16*limit)for(const reader of bodies.values().next().value.slots)drop(reader)
+  }
   function mark(path,stamp,epoch,body){
     heads.delete(path)
     heads.set(path,{stamp,epoch,body})
@@ -208,7 +217,7 @@ export function mergeBridge(ctx,canRead){
     signal.throwIfAborted()
     // Cordis returns a fresh proxy for the same provider on each get.
     const fs=service(ctx)
-    need(fs?.readBytes&&fs?.processPath&&eligible(p)&&canRead(p,exec),reread)
+    need(fs?.readBytes&&fs?.processPath&&snapshotFile(p)&&canRead(p,exec),reread)
     const target=await fs.resolve(p.original,{signal})
     need(sameLocal(fs.processPath(target),p.target),reread)
     const info=await fs.stat(target,signal)
@@ -235,6 +244,10 @@ export function mergeBridge(ctx,canRead){
     history.observe(p,id)
     const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader?{...old}:
       {owner:p.owner,reader:p.reader,stamp:p.stamp,total:totalLines,parts:[],longest:0}
+    if(p.main){
+      proof.path=key(p)
+      proof.targetKey=observed.get(exec).target.targetKey
+    }
     addWindow(proof,{offset,lines})
     proofs.delete(id)
     proofs.set(id,proof)
@@ -250,8 +263,8 @@ export function mergeBridge(ctx,canRead){
       need(await matches(proof,[base.text]),incomplete)
       return base.text
     }
-    // Non-mergeable files and main-session writes have no cached source.
-    // Stream once on a whole-file attempt, never once per read window.
+    // Always verify a leader's current bytes independently of the cached
+    // comparison point. Stream once on a whole-file attempt.
     const fs=service(ctx),signal=exec.signal,version=p.stamp.split('\0')[1]
     need(previous===p.stamp&&fs?.streamText,reread)
     const target=await fs.resolve(p.original,{signal})
@@ -305,11 +318,28 @@ export function mergeBridge(ctx,canRead){
     retain(id,body)
     mark(path,p.stamp,epoch,body)
     snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,origin,epoch,stamp:p.stamp})
-    while(snapshots.size>256)drop(snapshots.keys().next().value)
-    // Evict by distinct base, not by reader. Dropping a single reference to
-    // a busy file would not release its bytes and could evict unrelated runs.
-    while(bytes>16*limit)for(const reader of bodies.values().next().value.slots)drop(reader)
+    trim()
     return body.text
+  }
+  // Ordinary leader reads keep just their own row digests. Only a witnessed
+  // member commit can supply the old bytes, under the existing cache limits.
+  // Verify those digests at write time before using the body for comparison.
+  function retainLeaderBases(p,before){
+    if(before.stamp!==p.stamp&&!p.merge)return
+    const path=key(p)
+    let body
+    for(const [id,proof] of proofs){
+      if(proof.path!==path||proof.stamp!==p.stamp||snapshots.has(id)||!fullCoverage(proof))continue
+      if(!body){
+        const current=p.merge?.current
+        body=before.stamp===p.stamp?before.body:
+          {path,targetKey:current.target.targetKey,text:current.text,slots:new Set()}
+      }
+      if(!proof.targetKey||proof.targetKey!==body.targetKey)continue
+      retain(id,body)
+      snapshots.set(id,{owner:proof.owner,stamp:p.stamp,epoch:before.epoch,body,proof})
+    }
+    if(body)trim()
   }
   function record(p,exec,post){
     const id=slot(p),before=snapshots.get(id)
@@ -322,8 +352,8 @@ export function mergeBridge(ctx,canRead){
       return
     }
     history.record(p,exec,post)
-    if(p.main)return
     starts.get(p.session)?.delete(id)
+    if(p.main)return
     // A native, version-guarded correction can resolve a rejected write even
     // for a new, empty or large file. Never use it as a merge base.
     if(!eligible(post)||!before)return !p.merge
@@ -332,11 +362,13 @@ export function mergeBridge(ctx,canRead){
     // missing receipt. A new successful read establishes a fresh epoch.
     const continuous=before&&head?.stamp===p.stamp&&head.epoch===before.epoch
     if(continuous){
+      retainLeaderBases(p,before)
       mark(key(p),post.stamp,head.epoch)
       try{
         const prior=p.merge?.current.text??before.text
         const text=p.merge?.text??(exec.name==='write'?exec.arguments.content:literal(prior,exec.arguments))
-        const preserved=!!p.merge||!!before.origin&&mergeText(before.origin.text,text,prior).text===text
+        const compare=exec.name==='write'?mergeRefreshed:mergeText
+        const preserved=!!p.merge||!!before.origin&&compare(before.origin.text,text,prior).text===text
         p.continuity={prior,text,preserved}
       }catch{/* Nonliteral edits do not prove preservation. */}
     }
@@ -352,15 +384,21 @@ export function mergeBridge(ctx,canRead){
     }
     need(lstatSync(p.target).nlink===1,reread)
     need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
-    const id=slot(p),base=snapshots.get(id),head=heads.get(key(p))
+    const id=slot(p),saved=snapshots.get(id),head=heads.get(key(p))
     const edit=exec.name==='edit',args=exec.arguments
-    let local=args.content,prior
+    let local=args.content,prior,base=p.main?undefined:saved
     if(!edit){
       prior=await requireFull(p,exec,previous,base)
-      const first=starts.get(p.session)?.get(id)
-      if(first&&first!==previous&&eligible(p)){
+      const first=p.main?saved?.stamp:starts.get(p.session)?.get(id)
+      if(first&&first!==previous&&snapshotFile(p)){
+        if(p.main){
+          const targetKey=proofs.get(id)?.targetKey
+          need(targetKey===saved.body.targetKey&&await matches(saved.proof,[saved.body.text]),superseded)
+          base={origin:saved.body,epoch:saved.epoch,text:prior,stamp:previous,version:previous.split('\0')[1],target:{targetKey}}
+        }
         need(base?.origin&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,superseded)
-        const checked=mergeText(base.origin.text,local,base.text)
+        const compare=previous===p.stamp?mergeRefreshed:mergeText
+        const checked=compare(base.origin.text,local,base.text)
         need(checked.ok,superseded+' '+(checked.reason||''))
         need(checked.text!==base.text||local===base.text,superseded)
         local=checked.text
@@ -374,7 +412,7 @@ export function mergeBridge(ctx,canRead){
       need(history.prepare(p,id,exec,prior,local),superseded)
       return
     }
-    need(eligible(p),reread)
+    need(snapshotFile(p)&&(!p.main||previous===p.stamp),reread)
     need(base&&!base.invalid&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
     const current=await read(p,exec)
     need(current.version===p.stamp.split('\0')[1]&&base.target.targetKey===current.target.targetKey&&

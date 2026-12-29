@@ -73,8 +73,9 @@ try {
   }else{
   const member=(name,model='coder')=>save({kind:'agent',name,provider:'lab',model,
     ...(process.argv.includes('--delivery-search')||process.argv.includes('--delivery99'))&&name==='看图'&&{policy:'custom',tools:['read','write']},
+    ...process.argv.includes('--branchApproval16')&&['看图','开发'].includes(name)&&{policy:'inherit'},
     ...process.argv.includes('--picker')&&name==='看图'&&{policy:'read'}})
-  const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发'),c=await member('编辑')
+  const lead=await member('总监'),a=await member('看图','vision'),b=await member('开发',process.argv.includes('--branchApproval16')?'vision':'coder'),c=await member('编辑')
   const team=await save({kind:'team',dispatchMode:'direct',name:'工作组',leader:lead,members:[lead,a,b,c].map(id=>({id}))})
   const caps=(await api('list')).native
   console.log('caps',caps)

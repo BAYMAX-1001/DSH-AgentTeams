@@ -197,13 +197,14 @@ function nativeComposer144(sid){
 function useNativeComposer144(sid,context){
   const seat=React.useMemo(()=>{
     let blocked=nativeComposer144(sid)
-    const snapshot=()=>blocked||nativeComposer144(sid)
+    const snapshot=()=>blocked||nativeComposer144(sid)||
+      (typeof pendingActions55!=='undefined'&&pendingActions55?.getSnapshot?.())||false
     const subscribe=publish=>{
       if(!context)return ()=>{}
       let open=blocked,serial=0,off
       const sync=async()=>{
         const next=nativeComposer144(sid)
-        if(open===next)return
+        if(open===next){if(!open)publish();return}
         open=next
         const ticket=++serial
         blocked=true;publish()
@@ -231,7 +232,7 @@ function useNativeComposer144(sid,context){
   if(React.useSyncExternalStore)return React.useSyncExternalStore(seat.subscribe,seat.snapshot)
   const [blocked,wait]=useState(seat.snapshot())
   onLayout(()=>seat.subscribe(()=>wait(seat.snapshot())),[sid,context])
-  return blocked||seat.snapshot()
+  return blocked===true||seat.snapshot()
 }
 
 // Keep a single compact entry next to the main composer, even after “later”.
@@ -314,7 +315,11 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const review=data.nativePlanReview
   const draft=review?.id&&review.version!=null&&items.find(it=>it.plan?.draft?.length&&
     it.plan.id===review.id&&it.plan.version===review.version)
-  const paused=useNativeComposer144(sid,context)||streams.get(sid)?.view.data!==data||review?.state==='asking'&&
+  const registry=useNativeComposer144(sid,context)
+  const matches=streams.get(sid)?.view.data===data
+  const queue=matches&&registry?.size?memberApprovals16(sid,data,registry):[]
+  const permission=queue.length?h(MemberApproval16,{sid,data,queue,renderFactorySlot}):null
+  const paused=registry===true||!!permission||!matches||review?.state==='asking'&&
     data.workflows?.some(w=>w.id===review.id&&w.version===review.version&&w.draft.length)
   onLayout(()=>{
     if(!context||paused)return
@@ -336,14 +341,14 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
     items.find(it=>!seen.has(it.id))
   // Keep an existing editor mounted under the same key so text, image
   // selections and plan edits survive. Do not open a new card underneath.
-  if(paused&&!settings&&(!item||item.id!==context.auto143))return null
+  if(paused&&!settings&&(!item||item.id!==context.auto143))return permission
   context.auto143=item?.id
   const later=()=>{
     if(item&&active.has(item.id))seen.add(item.id)
     pick(null)
   }
   const editor=settings&&h(SettingsCenter90,{sid,data,initialScope:item?.create?'session':'team',close:()=>configure(false)})
-  if(settings&&!item?.create)return editor
+  if(settings&&!item?.create)return permission?h(React.Fragment,null,editor,permission):editor
   // Reuse the existing decision row when it already shows this plan.
   const one=plans.length===1?plans[0]:null
   const related=one&&item&&(item.plan===one.w||item.project&&item.project===one.p||item.work&&item.work===one.work)
@@ -362,7 +367,8 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const dialog=h(DispatchDialog,{key:item.id,renderFactorySlot,sid,data,item,later,pick,useAccess,items,paused,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
     next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
     count:items.length,index:position+1,configure:()=>configure(true)})
-  return item.create?h(React.Fragment,null,dialog,editor):resume&&!inline?h(React.Fragment,null,resume,dialog):dialog
+  const decision=item.create?h(React.Fragment,null,dialog,editor):resume&&!inline?h(React.Fragment,null,resume,dialog):dialog
+  return permission?h(React.Fragment,null,decision,permission):decision
 }
 
 // A branch and the work containing it can each be stopped. While the host

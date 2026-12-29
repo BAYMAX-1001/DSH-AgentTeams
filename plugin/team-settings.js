@@ -98,7 +98,7 @@ function describe(room,r,snap){
   const {timeout,totalTimeout,idleTimeout,retries}=snap
   return summarize({team,workspace,session,planning,progress:policy.progress,version,approval:!!snap.approval,delegated,lean,
     leaderGrant:!!leader?.teamGrant,leaderName:leader?.name,canGrant:!!leader?.enabled&&leader.policy!=='none',
-    sessionGrant:!!leader?.sessionGrant,
+    sessionGrant:!!leader?.sessionGrant,toolDefaults:room.group.monitor?.toolGrants?.list(r,snap),
     profileDelegates:!!leader?.enabled&&!veto({...leader,teamGrant:false,sessionGrant:false},'team_dispatch',{}),
     answer:answer.mode,timeout,totalTimeout,idleTimeout,retries})
 }

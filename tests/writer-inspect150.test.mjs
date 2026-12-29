@@ -140,7 +140,9 @@ test('count and aggregate limits can narrow to one known file, never to an unkno
     const b=inspect(root,review(names,[many[0]]))
     assert.deepEqual(b.paths,[many[0]])
     assert.equal(b.canInspect,true)
-    assert.equal(inspect(root,review(names,names)).canInspect,undefined)
+    const all=inspect(root,review(names,names))
+    assert.equal(all.canInspect,names.length>64?undefined:true)
+    assert.deepEqual(all.paths,names)
     assert.equal(inspect(root,review(names,['unknown'])).code,'target')
   }
   fs.linkSync(join(root,many[0]),join(root,'alias'))

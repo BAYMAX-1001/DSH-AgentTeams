@@ -70,17 +70,49 @@ function currentRuns(rows){
   const runs=new Map(rows.map(p=>[p.run,p]))
   return [...runs.values()].filter(p=>!runs.has(p.receipt?.nextRun))
 }
-function discrepancy(claims,answer,work,all,sources,replies,user,roster){
+// Only use the recorded assignment for a named task. A member can mention
+// another job in a reply, which is never evidence that it was assigned.
+const normalized=text=>typeof text==='string'?text.slice(0,2048).normalize('NFKC').replace(/\s+/gu,''):''
+function assignedTask(p,inputs){
+  const input=inputs.get(p.run)
+  if(input&&(input.edited||input.deleted||input.thread!==p.thread||input.anchor!==p.anchor))return ''
+  const execution=p.execution
+  if(execution&&(execution.run!==p.run||execution.member&&execution.member!==p.member))return ''
+  const task=normalized(execution?execution.task:input?.text||p.title||p.workStatus?.goal)
+  // An exclusion or a reference to another job is not an assignment.
+  return task.split(/无需|不要|不用|不负责|不涉及|不包含|不包括|交由|另由|仅供参考/u,1)[0]
+}
+function* namedClaims(claims){
+  for(const c of claims){
+    const labels=c.topic?.split(/以及|和|与|、/u).map(s=>s.trim())
+    if(labels?.length>1&&labels.every(s=>s.length>=2)&&
+       (c.members.length===1||c.respective&&c.members.length===labels.length)){
+      for(const [i,topic] of labels.entries())
+        yield {...c,topic,members:[c.members.length===1?c.members[0]:c.members[i]]}
+    }else yield c
+  }
+}
+function discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs){
   const listed=sources&&new Set(answer.replySources)
   const assigned=currentRuns(work)
   const reports=sources?currentRuns([...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]):assigned
   let requested
-  for(const {kind,members,people,jobs,each,all:collective} of claims){
+  const names=new Map()
+  for(const {kind,members,people,jobs,ordinal,each,all:collective,topic} of namedClaims(claims)){
     // A review may report an original delivery, but only a new branch can
     // substantiate an assignment made during that review.
     const scope=kind==='dispatch'?assigned:reports
     // A second member's receipt cannot satisfy "two jobs for A".
-    const candidates=members.length?scope.filter(p=>members.includes(p.member)):scope
+    const related=members.length?scope.filter(p=>members.includes(p.member)):scope
+    const subject=normalized(topic)
+    const candidates=subject?related.filter(p=>{
+      if(!names.has(p.run))names.set(p.run,assignedTask(p,inputs))
+      return names.get(p.run).includes(subject)
+    }):related
+    // With several indistinguishable assignments, an unqualified claim
+    // cannot borrow the sole successful receipt. Explicit counts and
+    // ordinal lists continue to use their own thresholds.
+    const ambiguous=!jobs&&!ordinal&&members.length>0&&candidates.length>new Set(candidates.map(p=>p.member)).size
     let expected=members
     if(user&&!members.length&&(people||collective)){
       requested??=requestedActors(userInstruction(user),roster)
@@ -89,7 +121,7 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster){
     // "two members" requires two identities. "two assignments" may be
     // handled by one member. "all" requires every current branch.
     const enough=rows=>{
-      if(!rows.length||jobs&&rows.length<jobs||collective&&rows.length<candidates.length)return false
+      if(!rows.length||jobs&&rows.length<jobs||(collective||ambiguous)&&rows.length<candidates.length)return false
       if(!people&&!expected.length)return true
       if(each&&expected.some(id=>rows.filter(p=>p.member===id).length<jobs))return false
       const ids=new Set(rows.map(p=>p.member))
@@ -101,7 +133,10 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster){
       const accepted=delivered.filter(p=>p.workStatus.evidence.kind==='accepted')
       // The existing notice displays only the counts for this claim. Never
       // expose internal run IDs, tool output or another request's receipts.
-      const counts='相关分工登记 '+candidates.length+' 项，已接单 '+received.length+' 项，已交付 '+delivered.length+' 项，已验收 '+accepted.length+' 项。'
+      const note=ambiguous||subject&&!candidates.length?'任务对应关系未核实。':''
+      const other=related.length-candidates.length
+      const counts=note+'相关分工登记 '+candidates.length+' 项，已接单 '+received.length+' 项，已交付 '+delivered.length+' 项，已验收 '+accepted.length+' 项。'+
+        (other?'同一成员本轮另有 '+other+' 项分工。':'')
       return {state,counts}
     }
     if(kind==='dispatch'||candidates.length&&(people||collective)){
@@ -118,15 +153,18 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster){
 }
 function deliveredBy(p,answer,replies){
   const e=p.workStatus?.evidence
-  return p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
-    replies.get(e.source)?.time<=answer.time
+  const reply=replies.get(e?.source)
+  return p.receipt?.accepted&&p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
+    reply?.time<=answer.time&&!reply.deleted&&!reply.edited&&(!reply.run||reply.run===p.run)&&
+    (!reply.agent||reply.agent===p.member)&&(!reply.thread||reply.thread===p.thread)
 }
 export function attachDispatchChecks(data,events){
   // The human turn and a later review share an anchor. Follow-ups must
   // have a new run linked to this particular receipt, never the author's.
-  const answers=new Map(),jobs=new Map(),plans=new Map(),notes=new Map(),replies=new Map()
+  const answers=new Map(),jobs=new Map(),plans=new Map(),notes=new Map(),replies=new Map(),inputs=new Map()
   for(const m of data.group){
     if(m.kind==='reply')replies.set(m.key,m)
+    if(m.kind==='user'&&m.run)inputs.set(m.run,m)
     if(m.originKey&&!m.formerLeader&&!m.edited&&!m.deleted&&m.agent===data.leader)
       answers.set(m.key,m)
   }
@@ -193,7 +231,7 @@ export function attachDispatchChecks(data,events){
       if(!work.length&&plan?.draft?.length)state='draft'
       else if(!work.length&&plan?.state==='active')state='planned'
       else if(!work.length&&!sources&&notes.has(key))state='message'
-      else ({state,counts}=discrepancy(claims,answer,work,all,sources,replies,user,roster)||{})
+      else ({state,counts}=discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs)||{})
     }
     if(!state)continue
     const [title,detail]=messages[state]

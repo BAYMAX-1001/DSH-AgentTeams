@@ -143,6 +143,23 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
     if(body.current)body.current.scrollTop=0
     setScope(target)
   }
+  async function revokeTool(entry){
+    if(!matches()||request.current||!shown?.toolDefaults)return
+    const controller=new AbortController()
+    request.current=controller
+    const timeout=setTimeout(()=>controller.abort(),15000)
+    wait('revoke');report('');tell('')
+    try{
+      const defaults=await api('groupToolDefault',{session:sid,team,bindingId,op:'revoke',confirmed:true,
+        version:shown.toolDefaults.version,id:entry.id},controller.signal)
+      if(request.current!==controller||!matches())return
+      if(!defaults?.version||defaults.entries.some(x=>x.id===entry.id))throw Error('请刷新核对撤销结果。')
+      const update=v=>v&&({...v,toolDefaults:defaults})
+      setCurrent(update);setPreview(update)
+      tell('已撤销'+entry.name+'的 '+entry.tool+' 默认授权')
+    }catch(e){if(request.current===controller)report(e.message||'请刷新核对撤销结果。')}
+    finally{clearTimeout(timeout);if(request.current===controller){request.current=null;wait('')}}
+  }
   const directory=directoryName(data)
   const name=directory&&directory!==data.name?directory+' · '+data.name:data.name
   const disabled=!!pending||ask==='grant'
@@ -164,6 +181,16 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
       scope==='session'&&box('at95-fields',
         shown.canGrant&&typeof shown.sessionGrant==='boolean'&&settingsFields95({shown,draft,edit,disabled}).toggle('sessionGrant','本会话默认允许负责人委派'),
         shown.canGrant&&typeof shown.sessionGrant==='boolean'&&box('at9-subtle','只影响本会话后续委派。保留交付审批和单独要求的确认，其他会话不变。'),
+        shown.toolDefaults&&box('at16-grants',
+          h('strong',null,'子智能体工具授权'),
+          box('at9-subtle',shown.toolDefaults.entries.length?'仅限本主会话。撤销立即生效，已执行的操作不会撤回。':
+            '暂无默认授权。成员申请提权时可在主会话选择授权范围。'),
+          ...shown.toolDefaults.entries.map(entry=>h('div',{key:entry.id,className:'at9-row'},
+            box('at9-fill',h('strong',null,entry.name),span('',' · '+entry.tool+' · '+
+              (entry.mode==='danger-full-access'?'完全访问':'工作区内修改')),
+              box('at9-subtle',entry.inactive?'授权已失效':entry.member?'仅此成员的后续分工':'含后续新委派的成员')),
+            h('button',{type:'button',className:'at9-link',disabled:disabled||!!ask,
+              'aria-label':'撤销'+entry.name+'的 '+entry.tool+' 默认授权',onClick:()=>revokeTool(entry)},'撤销')))),
         h('strong',null,'回答模式'),
         h('div',{className:'at95-answers',role:'group','aria-label':'回答模式'},...
           [['fast','快速'],['auto','智能'],['deep','深度']].map(([mode,label])=>

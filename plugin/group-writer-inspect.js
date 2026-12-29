@@ -66,32 +66,43 @@ function attributes(root,name){
   return {name,path:real,stamp:signature(stat),size:Number(stat.size),mtime:Number(stat.mtimeMs)}
 }
 
-// A large file must never be scanned in the synchronous claim transaction.
-// Roll it back, read a single descriptor, then run the normal claim again,
-// including the current binding, permissions, ledger, paths and version.
+// Roll back an over-budget claim before reading any contents. The whole
+// batch shares a buffer and deadline, with only one descriptor open at once.
+// The claim then repeats all binding, permission, ledger and version checks.
 export class LargeInspection extends Error {
-  constructor(token,root,file){
+  constructor(token,root,files){
     super(changed)
     this.token=token
     this.root=root
-    this.file=file
+    this.files=files
   }
   async scan(signal){
-    const {file,root}=this
     const end=performance.now()+30000
+    const check=()=>{
+      signal?.throwIfAborted()
+      need(performance.now()<=end,'大文件核对超时，未解除占用。请检查磁盘与文件可读性，待写入停止后重新核对。')
+    }
+    const hashes=new Map(),buffer=Buffer.allocUnsafe(64*1024)
+    for(const file of this.files)if(file.stamp){
+      check()
+      hashes.set(file.name,await this.scanFile(file,buffer,check))
+    }
+    check()
+    return hashes
+  }
+  async scanFile(file,buffer,check){
     const handle=await open(file.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0))
     try{
       const verify=async()=>{
         const stat=await handle.stat({bigint:true})
-        const actual=attributes(root,file.name)
+        const actual=attributes(this.root,file.name)
         if(!stat.isFile()||stat.nlink!==1n||signature(stat)!==file.stamp||
           actual.path!==file.path||actual.stamp!==file.stamp)throw Error()
       }
       await verify()
-      const buffer=Buffer.allocUnsafe(64*1024),hash=createHash('sha256')
+      const hash=createHash('sha256')
       for(let at=0;at<file.size;){
-        signal?.throwIfAborted()
-        need(performance.now()<=end,'大文件核对超时，未解除占用。请检查磁盘与文件可读性，待写入停止后重新核对。')
+        check()
         const {bytesRead:n}=await handle.read(buffer,0,Math.min(buffer.length,file.size-at),at)
         if(!n)throw Error()
         hash.update(buffer.subarray(0,n))
@@ -134,16 +145,17 @@ export async function withInspection(attempt,signal){
     const {token}=error
     // Deduplicate concurrent clicks only for the same exact inspection.
     // No result is cached for an approval or a later request.
-    let hash
-    try{hash=await acquire(error,signal)}
+    let hashes
+    try{hashes=await acquire(error,signal)}
     catch(e){
       signal?.throwIfAborted()
       throw e instanceof Notice?e:new Notice(changed)
     }
     signal?.throwIfAborted()
-    const reading={token,signal}
-    verified.set(reading,hash)
-    return attempt(reading)
+    const reading=Object.freeze({token,signal})
+    verified.set(reading,hashes)
+    try{return await attempt(reading)}
+    finally{verified.delete(reading)}
   }
 }
 function scan(root,file,visit){
@@ -260,10 +272,7 @@ export function inspectReviews(sid,root,check,reviews){
       files=describe()
     }
     if(!files)return {...base,reason:'待核对文件过多，请将本步写入范围缩小到具体文件。'}
-    const large=files.length===1&&files[0].size>maxBytes
-    if(large&&!Number.isSafeInteger(files[0].size))throw Error()
-    if(!files.length||!large&&overBudget(files))
-      return {...base,reason:'多文件核对总量上限为 12 MiB。请缩小范围，单独核对大文件。'}
+    if(!files.length||files.some(f=>!Number.isSafeInteger(f.size)))throw Error()
     for(const {source} of pending)source.missing=files.filter(f=>!f.stamp&&source.required.includes(f.name)).map(f=>f.name)
     const inspectToken=digest([sid,check.ticket,root,files,reviews.map(r=>[
       r.row.generation,r.row.updated,r.stamp,r.inspection?.identity,r.source?.required,
@@ -272,17 +281,19 @@ export function inspectReviews(sid,root,check,reviews){
       reason:base.code==='conflict'?'原分工曾发生合并冲突。请先核对文件现状，确认已解决冲突后再继续。':
         uncertain?'旧分工已中断，部分工具结果不完整。请先核对文件，并确认相关操作已停止。不会重发原分工。':
         '原写入缺少完整回执。可只读检查文件版本和缺失情况，原分工不会重发。'}
-    const hashes=new Map()
-    for(const file of files)if(file.stamp){
-      if(large){
-        if(!check.reading)throw new LargeInspection(inspectToken,root,file)
-        if(check.reading.token!==inspectToken||check.reading.signal?.aborted||!verified.has(check.reading))throw Error()
-        hashes.set(file.name,verified.get(check.reading))
-        continue
+    let hashes
+    if(overBudget(files)){
+      if(!check.reading)throw new LargeInspection(inspectToken,root,files)
+      hashes=verified.get(check.reading)
+      if(check.reading.token!==inspectToken||check.reading.signal?.aborted||!hashes||
+        files.some(f=>f.stamp&&!hashes.has(f.name)))throw Error()
+    }else{
+      hashes=new Map()
+      for(const file of files)if(file.stamp){
+        const hash=createHash('sha256')
+        scan(root,file,bytes=>hash.update(bytes))
+        hashes.set(file.name,hash.digest('hex'))
       }
-      const hash=createHash('sha256')
-      scan(root,file,bytes=>hash.update(bytes))
-      hashes.set(file.name,hash.digest('hex'))
     }
     if(files.some(f=>attributes(root,f.name).stamp!==f.stamp))throw Error()
     for(const review of pending){

@@ -379,6 +379,15 @@ export const mock=http.createServer(async(req,res)=>{
     res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
     return res.end('data: [DONE]\n\n')
   }
+  if(process.argv.includes('--branchApproval16')&&/TICKET16-[A-I]/u.test(recent)&&names?.includes('pwsh')&&model==='vision'){
+    const outcome=input.messages.slice(input.messages.findLastIndex(m=>m.role==='user')).find(m=>m.role==='tool')
+    const flag=recent.match(/TICKET16-([A-I])/u)[1]
+    if(!outcome)return call('pwsh',{description:'输出测试标记',command:"Write-Output 'TEAM-APPROVAL-TEST-16-"+flag+"'",sandbox_permissions:'danger-full-access',justification:'仅在隔离测试环境打印审批验证标记'})
+    const output=JSON.stringify(outcome.content)
+    const ok=flag==='A'?/rejected/i.test(output):output.includes('TEAM-APPROVAL-TEST-16-'+flag)&&!output.includes('Error:')
+    if(!ok)throw Error('Unexpected outcome for '+flag+': '+output.slice(0,230))
+    console.log('branch approval tool response',flag,flag==='A'?'rejected':'allowed once')
+  }
   if(liveStep===0)return call('group_knowledge',{query:'订单导出 PRIVATE-LOOKUP'})
   if(liveStep===1)return call('group_progress',{text:'已核对知识库，正在比对订单导出规则。',steps:[
     {title:'核对知识库',state:'done'},{title:'比对订单导出规则',state:'active'},{title:'回归验证',state:'next'}]})

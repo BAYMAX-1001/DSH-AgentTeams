@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {cp,mkdir,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,seedHistory}){
-  const workers=process.argv.includes('--tabs1424=20')?[a,b,c]:[a]
+  const workers=process.argv.includes('--branchApproval16')?[a,b]:process.argv.includes('--tabs1424=20')?[a,b,c]:[a]
   await save({kind:'team',dispatchMode:'direct',name:'界面测试组',leader:lead,members:[lead,...workers].map(id=>({id})),reviewEnabled:process.argv.includes('--focus77')})
   assert.ok((await api('workspacePairs')).pairs.some(p=>p.preset==='agentteams-team-'+team))
   await withChrome(async({send,listen})=>{
@@ -206,6 +206,148 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await until("document.querySelector('.at26-members button[aria-label=\"点名 看图\"]')!=null")
       await until("document.querySelector('.at60-today')!=null")
       assert.equal(await read("document.querySelector('.at60-mode')==null"),true)
+      if(process.argv.includes('--branchApproval16')){
+        const ask=(target,tag)=>api('sessionPost',{session:to,team:child.team,bindingId:child.bindingId,
+          target,text:'TICKET16-'+tag+' 需要运行命令输出验证标记',requestId:'branch-test-16-'+tag})
+        const card="document.querySelector('[data-member-permission] [data-approval-key]')"
+        const picker="document.querySelector('[data-member-permission] select[aria-label=待授权的成员操作]')"
+        const verify=async(name,tag)=>{
+          await until(card+"?.innerText.includes("+JSON.stringify('TEAM-APPROVAL-TEST-16-'+tag)+")")
+          const txt=await read(card+".innerText")
+          assert.ok(txt.includes(name+' 申请工具权限')&&txt.includes('pwsh')&&txt.includes('拒绝')&&txt.includes('允许一次'))
+          assert.equal(await read("document.querySelectorAll('[data-approval-key]').length"),1)
+          assert.equal(await read(sid),to)
+        }
+        if(process.argv.includes('--branchDefaults')){
+          const defaults="document.querySelector('.at16-scope select')"
+          const settings=async(session=to,info=child)=>api('teamSettings',
+            {session,team:info.team,bindingId:info.bindingId,workspaceId:info.workspaceId,op:'status'})
+          const grants=async(...args)=>(await settings(...args)).toolDefaults.entries
+          const shot=async label=>{
+            if(process.argv.includes('--screenshots')){
+              await wait(240)
+              await writeFile('.sandbox/'+label+'.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+            }
+          }
+          const allow=async(name,tag,choice='once')=>{
+            await verify(name,tag)
+            await until(defaults+"?.options.length===3")
+            assert.equal(await read(defaults+'.value'),'once')
+            const press=label=>click("[...("+card+").querySelectorAll('button')].find(b=>b.innerText==='"+label+"')")
+            if(choice!=='once'){
+              await read("(()=>{const e="+defaults+";e.value="+JSON.stringify(choice)+";e.dispatchEvent(new Event('change',{bubbles:true}))})()")
+              await until(card+"?.innerText.includes('允许并记住')")
+              await shot('scope-'+choice)
+              await press('允许并记住')
+            }else await press('允许一次')
+            await until(card+"===null")
+          }
+          const finish=async(job,session=to)=>{
+            for(let i=0;i<60;i++){
+              const item=(await api('sessionInfo',{session})).projects.find(x=>x.run===job.run)
+              if(item?.status==='done')return item.sessionId
+              if(i===28)console.log('waiting',item?.status,item?.execution?.label,await read("document.querySelector('[data-member-permission]')?.innerText"))
+              await wait(150)
+            }
+            throw Error('Did not complete '+job.run)
+          }
+          const navigate=async id=>{
+            await click('document.querySelector('+JSON.stringify('[data-row-key="session:'+id+'"]')+')')
+            await until(sid+'==='+JSON.stringify(id))
+          }
+          const revoke=async(name)=>{
+            await panelView('tools')
+            await click("document.querySelector('.at9-side .at90-open')")
+            const list="document.querySelector('dialog.at90-center[open] .at16-grants')"
+            await until(list+'?.innerText.includes('+JSON.stringify(name)+')')
+            await shot('settings-'+name)
+            await click(list+".querySelector('button')")
+            await until(list+"?.innerText.includes('暂无默认授权')")
+            await click("document.querySelector('button[aria-label=关闭配置中心]')")
+            assert.equal((await grants()).length,0)
+          }
+          const first=await ask(a,'B')
+          await allow('看图','B','member')
+          const initial=await finish(first)
+          const personal=await grants()
+          assert.equal(personal.length,1)
+          assert.equal(personal[0].member,a)
+          assert.equal(personal[0].mode,'danger-full-access')
+          assert.notEqual(await finish(await ask(a,'C')),initial)
+          const other=await ask(b,'D')
+          await allow('开发','D')
+          await finish(other)
+          assert.equal((await grants()).length,1)
+          console.log('Member remembered in new assignment, peer still required consent')
+          await revoke('看图')
+          const every=await ask(a,'E')
+          await allow('看图','E','all')
+          await finish(every)
+          const all=await grants()
+          assert.equal(all.length,1)
+          assert.equal(all[0].member,null)
+          const more=await Promise.all([ask(a,'F'),ask(b,'G')])
+          assert.equal(new Set(await Promise.all(more.map(job=>finish(job)))).size,2)
+          assert.equal((await grants(from,parent)).length,0)
+          await navigate(from)
+          const foreign=await api('sessionPost',{session:from,team:parent.team,bindingId:parent.bindingId,
+            target:a,text:'TICKET16-H 需要运行命令输出验证标记',requestId:'branch-test-16-H'})
+          await until(card+"?.innerText.includes('TEAM-APPROVAL-TEST-16-H')")
+          assert.equal(await read(defaults+'.value'),'once')
+          await click("[...("+card+").querySelectorAll('button')].find(b=>b.innerText==='允许一次')")
+          await finish(foreign,from)
+          await navigate(to)
+          await revoke('所有成员')
+          const last=await ask(b,'I')
+          await allow('开发','I')
+          await finish(last)
+          assert.equal((await grants()).length,0)
+          console.log('All new branches inherited, same-team peer session isolated, both settings revocations effective')
+          return
+        }
+        const first=await ask(a,'A')
+        await verify('看图','A')
+        const active=async run=>(await api('sessionInfo',{session:to})).projects.find(p=>p.run===run)
+        assert.equal((await active(first.run)).execution.label,'待工具授权')
+        // Pending permissions must never follow a user into another
+        // conversation of the very same team, nor disappear on return.
+        const openTeam=async id=>{
+          await click('document.querySelector('+JSON.stringify('[data-row-key="session:'+id+'"]')+')')
+          await until(sid+'==='+JSON.stringify(id))
+        }
+        await openTeam(from)
+        await wait(350)
+        assert.equal(await read(card+'===null'),true)
+        await openTeam(to)
+        await verify('看图','A')
+        const second=await ask(b,'B')
+        await until(picker+"?.options.length===2")
+        const switchTo=async name=>read("(()=>{const p="+picker+";p.selectedIndex=[...p.options].findIndex(o=>o.text.includes('"+name+"'));p.dispatchEvent(new Event('change',{bubbles:true}))})()")
+        await switchTo('开发');await verify('开发','B')
+        await switchTo('看图');await verify('看图','A')
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/approval16.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        const pressDecision=label=>click("[...("+card+").querySelectorAll('button')].find(b=>b.innerText==='"+label+"')")
+        await pressDecision('拒绝')
+        await verify('开发','B')
+        assert.equal(await read(picker+"===null"),true)
+        const projects=async()=> (await api('sessionInfo',{session:to})).projects
+        assert.equal((await projects()).find(p=>p.run===second.run)?.status,'running')
+        await pressDecision('允许一次')
+        await until(card+"===null")
+        for(let i=0;i<80;i++){
+          const rows=await projects()
+          if([first,second].every(job=>rows.find(p=>p.run===job.run)?.status==='done'))break
+          await wait(150)
+        }
+        const rows=await projects()
+        for(const job of [first,second]){
+          const item=rows.find(p=>p.run===job.run)
+          assert.equal(item?.status,'done')
+          assert.notEqual(item?.execution?.label,'待工具授权')
+        }
+        console.log('Parent native approval verified with two branches, switching, reject, allow once and dismissal')
+        return
+      }
       if(process.argv.includes('--direct145')){
         await click(`document.querySelector('.at26-members button[aria-label="点名 看图"]')`)
         await click(edit58)
