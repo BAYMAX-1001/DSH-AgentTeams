@@ -1,6 +1,7 @@
 const mentionCommand='agentteams-mention',sideId='local-agent-teams.session',sideKind='agentteams'
-let MarkdownText,MarkdownDelegateProvider
-try{({MarkdownText,MarkdownDelegateProvider}=require('@deepseek-ai/dsh-client-ui-primitives/client'))}catch{/* Older clients show plain text. */}
+let teamUi146={}
+try{teamUi146=require('@deepseek-ai/dsh-client-ui-primitives/client')||{}}catch{/* Older clients show plain text. */}
+const {MarkdownText,MarkdownDelegateProvider}=teamUi146
 const markdownLabels={code:{copyLabel:'复制',copiedLabel:'已复制',toolbarLabels:{codeLabel:'代码',wrapLabel:'自动换行',unwrapLabel:'取消换行'}},footnotes:'脚注'}
 const parseObject=text=>{
   try{

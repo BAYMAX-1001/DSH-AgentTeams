@@ -11,7 +11,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
   assert.equal(updated.idleTimeout,15)
   assert.equal(updated.totalTimeout,60)
   const chat='document.querySelector(".at18-feed .at55-log")',tree='document.querySelector(".at65-detail .at55-log")'
-  const calls='document.querySelector(".at19-tree .at26-fold")',members='document.querySelector(".at26-members .at26-fold")'
+  const calls='document.querySelector(".at19-tree [data-progress-group=active]")',members='document.querySelector(".at26-members .at26-fold")'
   const folded=section=>section+'?.getAttribute("aria-expanded")==="false"'
   try{
     await click("document.querySelector('button[aria-label=团队面板]')")
@@ -39,7 +39,7 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     await until(tree+'?.clientHeight>0')
     await click(calls)
     await until(folded(calls))
-    assert.equal(await read(tree+'.clientHeight'),0)
+    assert.equal(await read(tree+'?.clientHeight||0'),0)
     await click("document.querySelector('.at18-feed .at18-execution')")
     await until('document.querySelector(".at19-tree .at19-info")?.clientHeight>0')
     await until(tree+'?.clientHeight>0')
@@ -55,22 +55,47 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
         const image=await send('Page.captureScreenshot',{format:'png'})
         await writeFile('.sandbox/worker-'+name+'77.png',Buffer.from(image.data,'base64'))
       }
-      const control=chat+'.querySelector(\'button[data-extend-minutes="15"]\')'
+      const deadline='document.querySelector(".at143-approval[data-team-controls=dsh] .at-deadline")'
+      const control=deadline+'?.querySelector(\'button[data-team-control][data-extend-minutes="15"]\')'
       await wait(5500)
       await until(chat+'?.dataset.level==="warning"')
       await until(control+'?.clientWidth>0')
+      assert.equal(await read(deadline+'.dataset.extendRun'),run)
+      assert.deepEqual(await read('Array.from('+deadline+'.querySelectorAll("button[data-team-control]"),b=>+b.dataset.extendMinutes)'),[15,30,60])
+      assert.deepEqual(await read('Array.from('+chat+'.querySelectorAll("[data-extend-minutes]"),b=>+b.dataset.extendMinutes)'),[15,30,60])
       await read(control+'.scrollIntoView({block:"center"})')
       await shot('warning')
       await click(control)
-      await until(chat+'?.innerText.includes("已延长 15 分钟")')
+      await until('!'+deadline)
       await until(chat+'?.dataset.level==="info"')
       await shot('extended')
+      // The two stop scopes share one seat. A refusal must restore the
+      // choices, leave the running branch untouched and never send a reply.
+      const modal='document.querySelector(".at143-approval")'
+      await click('document.querySelector(".at19-info .at143-manage")')
+      for(const [selector,label] of [['.at26-stop','确认停止执行'],['.at31-halt','确认停止本次分工']]){
+        await click(modal+'?.querySelector("'+selector+'")')
+        const approval=modal+'?.querySelector("[data-approval-key]")'
+        await until(approval+'?.querySelector("button:last-child")?.innerText==='+JSON.stringify(label))
+        assert.equal(await read(modal+'.querySelectorAll("[data-approval-key]").length'),1)
+        assert.equal(await read(modal+'.querySelectorAll(".at26-stop,.at31-halt").length'),0)
+        await shot(selector==='.at26-stop'?'stop':'halt')
+        if(selector==='.at26-stop')await click(approval+'.querySelector("button:first-child")')
+        else{
+          await read(approval+'.querySelector("[data-approval-scroll]").focus()')
+          for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+        }
+        await until('!'+approval+'&&'+modal+'?.querySelector(".at26-stop")?.clientWidth>0')
+        assert.equal(await read(chat+'.dataset.logRun'),run)
+      }
+      await click(modal+'.querySelector(".at143-later")')
       // Keep the worker waiting past its original 15 s idle cutoff.
       await wait(5100)
       assert.equal(await read(chat+'.dataset.logRun'),run)
       assert.ok(await read(badge('waiting')))
       await click(chat+'.querySelector(".at55-toggle")')
       await until(chat+'?.innerText.includes("用户延长时限")')
+      assert.match(await read(chat+'.innerText'),/15 分钟/)
       letProjectsFinish()
       await until('document.querySelector(".at18-feed")?.innerText.includes("已执行完毕")')
       const done='document.querySelector(\'.at18-feed [data-log-run="'+run+'"]\')'
@@ -174,10 +199,10 @@ export async function checkWorkerMonitor({send,read,click,until,api,save,a}){
     assert.equal(await read('document.querySelector(".at59-worker .at55-log").dataset.logRun'),run)
     console.log('Original task and timeout advice linked to the same run OK')
     if(!await read(progress+'?.clientWidth>0'))await click("document.querySelector('button[aria-label=团队面板]')")
-    // Reload starts on overview. The saved fold persists. Opening a tab
-    // explicitly reveals the requested section while leaving storage alone.
+    // The dedicated progress tab resets its active group when reopened.
+    // The independent members section on overview persists its own fold.
     await until(home+"?.getAttribute('aria-pressed')==='true'")
-    const savedFold='Object.keys(localStorage).some(k=>k.startsWith("agentteams.panel.fold.")&&JSON.parse(k.slice("agentteams.panel.fold.".length)).at(-1)==="calls"&&localStorage.getItem(k)==="closed")'
+    const savedFold='Object.keys(localStorage).some(k=>k.startsWith("agentteams.panel.fold.")&&JSON.parse(k.slice("agentteams.panel.fold.".length)).at(-1)==="members"&&localStorage.getItem(k)==="closed")'
     assert.ok(await read(savedFold))
     await until(folded(members))
     await click(members)

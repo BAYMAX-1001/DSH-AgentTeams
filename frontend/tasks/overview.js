@@ -97,14 +97,17 @@ function TaskView({sid,data,project:p,approvalOnly=false,offer=node=>node}){
   const waiting=mismatch?null:d?.waiting
   const sending=useRef(false)
   const [note,showNote]=useState(false)
-  const grantVersion=approvalOnly&&waiting?.sessionGrantVersion
+  // The host's generic "remember" checkbox also applies to rejection.
+  // Only this explicit, versioned plan action may grant future delegations.
+  const grantVersion=approvalOnly&&waiting?.slot==='plan'&&!waiting.controlHeld&&waiting.sessionGrantVersion
   const post=async(yes,remember=false)=>{
-    if(remember&&(!yes||!grantVersion||waiting.slot.startsWith('final')))return
+    if(remember&&(!yes||!grantVersion))return false
     if(!waiting||busy||sending.current||!data.canPost||yes&&waiting.controlHeld)return false
     if(approvalOnly){
       const live=activeFlow75(sid,data)
       const now=live?.projects.find(job=>job.run===p.run&&job.thread===p.thread)
-      if(!live?.canPost||nativeComposer144(sid)||!now||now.status!=='approval'||now.waiting?.slot!==waiting.slot){
+      if(!live?.canPost||nativeComposer144(sid)||!now||now.status!=='approval'||now.waiting?.slot!==waiting.slot||
+        remember&&(live.leader!==data.leader||live.workspaceId!==data.workspaceId||live.sessionGrant)){
         setIssue('审批已变化，请核对最新任务。');refresh(sid,true);return false
       }
     }
@@ -125,7 +128,7 @@ function TaskView({sid,data,project:p,approvalOnly=false,offer=node=>node}){
       btn(allowLabel,()=>post(true),'at9-primary at143-option',busy||waiting.controlHeld),
       btn('拒绝本次',()=>post(false),'at9-action at143-option',busy))
     const card=!waiting.controlHeld&&offer.approval?.({
-      key:[waiting.slot,waiting.controlRevision,d.collab?.revision,d.collab?.round],
+      key:[waiting.slot,waiting.controlRevision,d.collab?.revision,d.collab?.round,grantVersion],
       title:final?'是否接受成员交付？':'是否允许负责人委派？',allowLabel,
       description:(p.name||'执行成员')+' · '+String(p.execution?.task||p.title||waiting.title).slice(0,40),
       ready:()=>!sending.current&&!busy,
@@ -133,10 +136,10 @@ function TaskView({sid,data,project:p,approvalOnly=false,offer=node=>node}){
     },fallback)
     return offer(box('at9-approval at143-consent',
       box('at9-links at145-extra',
-        grantVersion&&!final&&h('button',{type:'button',className:'at9-link at143-session',
+        grantVersion&&h(TeamButton146,{type:'button',variant:'outline',size:'sm',className:TeamButton146==='button'?'at9-link at143-session':'at143-session',
           title:'允许本次及本会话后续同类委派，交付和单独要求的审批保持不变',
           disabled:busy||waiting.controlHeld,onClick:()=>post(true,true)},'本会话默认允许'),
-        note?h('input',{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}):
+        note?h(TeamInput146,{type:'text',value:memo,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',onChange:e=>setMemo(e.target.value)}):
           btn('添加备注',()=>showNote(true),'at9-link at143-note',busy)),
       card||fallback))
   }

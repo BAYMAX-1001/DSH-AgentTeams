@@ -1,0 +1,34 @@
+/* Keep native multiline editors in the same grid track as the fallback. */
+.at146-answer-field{display:contents}
+.at9 .at143-input .at146-answer-field textarea{field-sizing:fixed;width:100%;min-width:0}
+.at143-approval[data-team-controls=dsh] .at143-input:focus-within{
+  border-color:var(--dsw-alias-state-business-primary,var(--at9-sea))}
+.at9 .at143-input>.at143-send[data-team-control=primary]{corner-shape:round;
+  background:var(--dsw-alias-button-info-fill,var(--at9-sea));color:var(--dsw-alias-label-on-color,white)}
+.at9 .at143-input>.at143-send[data-team-control=primary]:enabled:hover{
+  background:var(--dsw-alias-button-info-hover,var(--at9-sea))}
+.at9 .at143-upload>button[data-team-control]{corner-shape:round;
+  color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-specific-selector,var(--at9-wash))}
+.at9 .at143-upload>button[data-team-control]:enabled:hover{
+  background:var(--dsw-alias-interactive-bg-hover-solid,var(--at9-wash))}
+.at9 .at143-approval .at144-item button.at146-choice{height:auto;box-sizing:border-box;
+  border-radius:var(--dsw-radius-sm,8px);border-color:var(--dsw-alias-border-l3,var(--at9-border))}
+.at9 .at143-approval .at144-item button.at146-choice:not(:disabled):hover{
+  background:var(--dsw-alias-interactive-bg-hover,var(--at9-wash))}
+.at9 .at143-approval .at144-item button.at146-choice[aria-pressed=true]{
+  color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-button-ghost-active-fill,var(--at9-wash))}
+.at143-approval .at144-recommended[data-tone]{border-radius:999px;
+  color:var(--dsw-alias-state-success-primary,var(--at9-sea));
+  background:color-mix(in srgb,currentColor 10%,transparent)}
+.at143-approval .at144-summary .at146-index{width:22px}
+/* A fully folded list contains DSH disclosure rows with role=button. */
+.at143-approval .at143-body:has(.at144-batch .at144-summary){display:flex}
+.at143-approval .at144-summary .at146-summary-text{flex:1;min-width:0}
+.at143-approval .at144-summary .at146-summary-text :is(.at144-preview,.at144-stem){
+  color:var(--dsw-alias-label-secondary,inherit)}
+.at143-approval .at144-summary .at146-summary-layout{display:grid;align-items:center;gap:7px;
+  grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto}
+.at143-approval .at144-summary[role=button]:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+.at9 .at143-approval .at143-thumbs button[data-variant=thumbnail] img{width:100%;height:100%;border:0}
+.at9 .at143-approval .at143-thumbs button.at143-remove{padding:0;width:18px;height:18px;min-height:0}
+.at9 .at143-approval .at143-thumbs button.at9-link{height:auto;padding:0}

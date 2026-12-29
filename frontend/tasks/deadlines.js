@@ -195,13 +195,13 @@ function deadlineTarget(sid,data,p){
     p.receipt?.request&&p.receipt.request!==target.request||p.status!=='running'||p.receipt?.nextRun||p.execution.task===null)return
   return target
 }
-function deadlineAction(sid,data,p,visible=true){
+function deadlineAction(sid,data,p,visible=true,offer){
   const target=deadlineTarget(sid,data,p)
-  return target&&h(DeadlineControl,{key:target.request,sid,data,p,visible})
+  return target&&h(DeadlineControl,{key:target.request,sid,data,p,visible,offer})
 }
 // Logs, the task bar and alerts share the same in-flight action.
 const deadlineUpdates=new Map()
-function DeadlineControl({sid,data,p,visible=true}){
+function DeadlineControl({sid,data,p,visible=true,offer=node=>node}){
   const target=deadlineTarget(sid,data,p)
   const key=JSON.stringify([sid,data.team,data.bindingId,p.run,target?.request])
   const [,redraw]=useState(0),owner=useRef(null)
@@ -251,12 +251,14 @@ function DeadlineControl({sid,data,p,visible=true}){
   }
   const at=update?.deadlineAt||p.execution.monitor.deadlineAt,left=at-Date.now()
   const title='仅延长当前分工的本次请求，适用于单步、无进展和总时限。团队与成员配置保持不变，上游请求和模型服务仍可能独立超时。'
-  return h('div',{className:'at-deadline',role:'group',title,'aria-label':'延长本次请求 · '+p.name,'data-extend-run':p.run},
+  // Keep the countdown and its three exact durations together. The composer
+  // and existing log entry share the same request lock and revision check.
+  return offer(h('div',{className:'at-deadline',role:'group',title,'aria-label':'延长本次请求 · '+p.name,'data-extend-run':p.run},
     visible&&h('strong',{className:'at-deadline-time'},glyph('clock'),'延长本次请求'),
     state?.deadlineAt?h('span',{role:'status'},success(state.minutes,at)):
       visible&&Number.isFinite(at)&&span('','本次截止 '+clock(at)+(left>0?' · 剩余 '+elapsed(Math.ceil(left/1000)*1000):'')),
     visible&&box('at-deadline-options',...[15,30,60].map(minutes=>h('button',{key:minutes,type:'button',className:'at9-action',title,
       'data-extend-minutes':minutes,disabled:locked(update),onClick:()=>extend(minutes)},
       update?.pending===minutes?'延长中…':'+'+minutes+' 分钟'))),
-    state?.error&&h('div',{className:'at9-error',role:'alert'},state.error))
+    state?.error&&h('div',{className:'at9-error',role:'alert'},state.error)))
 }

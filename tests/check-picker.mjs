@@ -103,7 +103,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await wait(380)
     }
     // A late preset refresh on Windows can close the menu after the first click.
-    if(!await read(options+'.length'))await click(button('团队 · '+first))
+    if(!await read(options+'.length')){
+      const trigger=process.argv.includes('--conversation58')?'标准模式':'团队 · '+first
+      await click(button(trigger))
+    }
     await click(option('团队 · '+second))
     await until(paired(second))
     console.log('Preset → workspace OK',second)

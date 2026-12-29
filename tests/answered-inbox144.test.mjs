@@ -14,6 +14,7 @@ function mount(data){
   const component=runInNewContext(source+';({DispatchApprovals,answered143,dispatchRequests,requestAction143,contract93,runIssue86})',{
     h,box:(className,...children)=>h('div',{className},...children),
     btn:(title,onClick,className)=>h('button',{title,onClick,className}),
+    decisionButton146:(title,onClick,className)=>h('button',{title,onClick,className}),
     React:{useMemo:fn=>fn()},useState:initial=>[initial,()=>{}],onLayout(){},fire(){},streams,
     currentRun:s=>s==='running',recoverableQuality:()=>false,failedExecution:()=>false
   })

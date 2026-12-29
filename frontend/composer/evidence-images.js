@@ -24,7 +24,23 @@ async function evidencePicture143(file){
   }finally{frame.close()}
 }
 
-function EvidenceImages143({images=[],onChange,disabled,onBusy,compact=false}){
+// The attachment factory's preview arm accepts a browser-local URL. Never
+// register a durable attachment or add it to the ordinary draft on preview.
+function AnswerThumbnail146({picture,index,renderFactorySlot,large,expand}){
+  return React.useMemo(()=>{
+    const url='data:image/jpeg;base64,'+picture.data,name='回答图片 '+(index+1)
+    const fallback=h(AnswerButton146,{type:'button',className:'at9-link','aria-label':'查看'+name,
+      onClick:()=>expand(large?null:picture)},h('img',{alt:name,src:url}))
+    if(typeof renderFactorySlot!=='function')return fallback
+    try{
+      return renderFactorySlot('conversation.images.content',{
+        images:[{preview:{url,name}}],loadImage:async()=>url,align:'start',thumbnail:true
+      },{fallback})||fallback
+    }catch{return fallback}
+  },[picture,index,renderFactorySlot,large,expand])
+}
+
+function EvidenceImages143({images=[],onChange,disabled,onBusy,compact=false,renderFactorySlot}){
   const picker=useRef(null),working=useRef(false)
   const [busy,lock]=useState(false),[error,warn]=useState(''),[large,expand]=useState(null)
   useEffect(()=>()=>{working.current=false},[])
@@ -70,15 +86,15 @@ function EvidenceImages143({images=[],onChange,disabled,onBusy,compact=false}){
   if(compact)return box('at143-upload',
     h('input',{type:'file',hidden:true,multiple:true,ref:picker,accept:'image/png,image/jpeg',
       disabled:disabled||busy||images.length>=3,'aria-label':'选择回答图片',onChange:e=>{add(Array.from(e.target.files));e.target.value=''}}),
-    h('button',{type:'button','aria-label':'添加回答图片',title:'添加图片或直接粘贴 · PNG / JPEG · 最多 3 张',className:'at9-link',
-      disabled:disabled||busy||images.length>=3,onClick:()=>picker.current?.click()},glyph('image')),
+    h(AnswerButton146,{type:'button','aria-label':'添加回答图片',title:'添加图片或直接粘贴 · PNG / JPEG · 最多 3 张',className:'at9-link',
+      disabled:disabled||busy||images.length>=3,onClick:()=>picker.current?.click()},
+      answerUi146.IconPlusOutlineRegular?h(answerUi146.IconPlusOutlineRegular,{size:16}):glyph('image')),
     (images.length>0||error||busy)&&box('at143-thumbs',
       ...images.map((picture,i)=>h('div',{key:i,className:large===picture?'at143-zoom':''},
-        h('button',{type:'button',className:'at9-link','aria-label':'查看回答图片 '+(i+1),
-          onClick:()=>expand(large===picture?null:picture)},
-          h('img',{alt:'回答图片 '+(i+1),src:'data:image/jpeg;base64,'+picture.data})),
-        h('button',{type:'button',disabled:disabled||busy,className:'at143-remove','aria-label':'移除回答图片 '+(i+1),
-          onClick:()=>{expand(null);warn('');onChange(images.filter((_,n)=>n!==i))}},'×'))),
+        h(AnswerThumbnail146,{picture,index:i,renderFactorySlot,large:large===picture,expand}),
+        h(AnswerButton146,{type:'button',disabled:disabled||busy,className:'at143-remove','aria-label':'移除回答图片 '+(i+1),
+          onClick:()=>{expand(null);warn('');onChange(images.filter((_,n)=>n!==i))}},
+          answerUi146.IconCloseOutlineMedium?h(answerUi146.IconCloseOutlineMedium,{size:12}):'×'))),
       busy&&span('at9-subtle','正在处理图片…'),error&&h('div',{role:'alert',className:'at9-error'},error)))
   return box('at26-fields at143-evidence-images',
     h('input',{type:'file',hidden:true,multiple:true,ref:picker,accept:'image/png,image/jpeg',

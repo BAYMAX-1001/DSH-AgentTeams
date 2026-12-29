@@ -14,6 +14,9 @@ export const finishLookup62=()=>lookup62.resolve()
 export const finishFirst41=()=>firstWorker41.resolve()
 export const dispatch41={waiting:false,overlap:false}
 export const answerCalls143=[]
+const duringBatch146=Promise.withResolvers()
+export const askDuringBatch146=()=>duringBatch146.resolve()
+export const batchUploads146=[]
 export const leaderTurns=[]
 export const supplements99=[]
 export const skillChecks=[]
@@ -298,7 +301,16 @@ export const mock=http.createServer(async(req,res)=>{
     const question=count?items.slice(0,count).map((q,i)=>(i+1)+'. '+q).join(' '):
       process.argv.includes('--advice144')?'1. 检查订单用哪种格式？A. PDF B. CSV。推荐 B，因为可直接导入表格。 2. 是否整理汇总？':'1. 是否检查订单？ 2. 是否整理汇总？'
     invoke62=asked||received?undefined:['group_intent',{kind:'unclear',goal:'核对订单和汇总',question,scope:[],acceptance:[],prohibitions:[],next:[]}]
-    if(asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
+    if(count&&received){
+      const answered=input.messages.findLast(m=>m.role==='user'&&read(m).includes('【答复 #'))
+      const parts=Array.isArray(answered?.content)?answered.content:[]
+      batchUploads146.push(parts.filter(p=>p.type==='image_url').map(p=>p.image_url.url))
+    }else if(count&&input.messages.slice(k+1).filter(m=>m.role==='tool').length===1){
+      // Let the browser finish its partial team answer before DSH takes over.
+      await Promise.race([duringBatch146.promise,new Promise(resolve=>setTimeout(resolve,25000).unref())])
+      invoke62=['ask_user_question',{questions:[{id:'return146',question:'是否保留当前回答？',
+        options:[{label:'保留并返回'},{label:'暂停核对'}]}]}]
+    }else if(!count&&asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
     reply41=received?'BATCH1441-accepted':question
   }
   if(process.argv.includes('--proof144')&&recent.includes('PROOF144')){

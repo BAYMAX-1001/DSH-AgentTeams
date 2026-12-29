@@ -46,7 +46,7 @@ function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
     disabled:busy,onClick:()=>show(op),title:actions[op]},glyph(icon),
     inline&&!approval?(op==='release'?'继续':'暂停'):actions[op])
   const submit=async(decision=form)=>{
-    if(busy||submitting.current)return false
+    if(busy||submitting.current||decision.version!==work.version)return false
     submitting.current=true;lock(true)
     try{
       await api('groupWork',{session:sid,bindingId:data.bindingId,team:data.team,anchor,confirmed:true,...decision})
@@ -72,6 +72,23 @@ function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
       ready:()=>!busy&&!submitting.current,allow:release
     },control('release','play'))))
   }
+  const stop='中止本次成员分支，未启动的工作将停止调度。已写文件和外部操作会保留。'
+  const confirmation=()=>{
+    const reject=()=>{edit(null);report('')}
+    const buttons=box('at9-links',btn('取消',reject,'at9-link',busy),
+      btn('确认'+actions[form.op],()=>submit(),'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run))
+    if(form.op!=='halt'||stale||!offer.operation)return buttons
+    return offer.operation({
+      key:['halt',anchor,form.version],title:'停止本次分工？',description:stop,allowLabel:'确认停止本次分工',
+      ready:()=>!busy&&!submitting.current,reject,allow:()=>{
+        const current=activeFlow75(sid,data)?.workControls?.find(w=>w.anchor===anchor)
+        if(!current||current.version!==form.version||current.mode==='halt'){
+          report('分工有变化，请取消后重新核对。');return false
+        }
+        return submit()
+      }
+    },buttons)
+  }
   return h('div',{className:inline?'at78-control':'at26-controls at26-fields','data-confirm':!!form},
     !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':work.message||'本次分工已暂停，执行中的模型请求会先结束'),
     !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
@@ -84,13 +101,12 @@ function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
       h('strong',null,actions[form.op]),
       form.op==='wake'&&opts([['','选择分支'],...choice.map(p=>[p.run,p.name+' · '+(p.todo||p.title||p.run).slice(0,28)])],
         form.run||'',run=>edit({...form,run}),'选择单独继续的分支'),
-      box('at9-subtle',form.op==='halt'?'中止本次成员分支，未启动的工作将停止调度。已写文件和外部操作会保留。':
+      box('at9-subtle',form.op==='halt'?stop:
         form.op==='wake'?'仅放行所选分支，仍需满足前置条件和独立审批。':
         form.op==='hold'?'当前模型请求可先结束，暂停后续分工。同群其他请求不受影响。':
         approval?'批准后，本次分工可按原范围继续修改。其他分工和独立审批不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
       stale&&box('at9-error','分工有变化，请取消后重新核对。'),
-      offer(box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
-        btn('确认'+actions[form.op],()=>submit(),'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run)))),
+      offer(confirmation())),
     error&&box('at9-error',error))
 }
 function QualityReview({sid,data,p,plan,disabled=false,compact=false,recovery=false,offer=node=>node}){
@@ -102,13 +118,15 @@ function QualityReview({sid,data,p,plan,disabled=false,compact=false,recovery=fa
   const missing=q.criteria.filter(r=>r.passed!==true)
   const changed=draft&&(draft.version!==q.version||draft.planVersion!==w?.version||draft.run!==p.run)
   const blocked=disabled||!!w?.held||!!w?.draft?.length||w&&w.state!=='active'
+  const invalid=!draft||busy||!data.canPost||draft.loading||changed||blocked||
+    (draft.review||!manual)&&draft.evidence.some((v,i)=>!q.criteria[i]?.passed&&!v?.trim())
   const begin=review=>{
     report('')
     set({run:p.run,version:q.version,planVersion:w?.version,review,
       evidence:q.criteria.map(r=>r.passed?r.evidence:'')})
   }
   const submit=async()=>{
-    if(saving.current||busy||!draft||draft.loading||changed||blocked)return
+    if(saving.current||invalid)return
     saving.current=true;lock(true)
     try{
       await api('groupQuality',{session:sid,bindingId:data.bindingId,team:data.team,run:p.run,
@@ -144,8 +162,7 @@ function QualityReview({sid,data,p,plan,disabled=false,compact=false,recovery=fa
         '确认后将记录为用户核验通过，并放行满足条件的后续任务。'),
         changed&&box('at9-error','计划或验收版本已变化，请取消后重新核对。'),
         offer(box('at9-links',btn('取消',()=>{set(null);report('')},'at9-link',busy),
-        btn(draft.review?(busy?'正在复验…':'提交复验'):manual?'确认验收并继续':'确认逐项通过',submit,'at9-primary at143-submit',busy||blocked||changed||draft.loading||
-          (draft.review||!manual)&&draft.evidence.some((v,i)=>!q.criteria[i]?.passed&&!v?.trim())))))))
+        btn(draft.review?(busy?'正在复验…':'提交复验'):manual?'确认验收并继续':'确认逐项通过',submit,'at9-primary at143-submit',invalid))))))
 }
 function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>node}){
   const r=p.receipt
@@ -155,6 +172,7 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
   const remaining=op==='remaining',review=r.recovery
   const reuse=recovery&&p.workflow&&review?.allowed&&review.writes>0&&r.actions?.includes('remaining')
   const actions=(r.actions||[]).filter(a=>Object.hasOwn(groupOps,a)&&
+    (a!=='retry'||r.operationOutcome?.state!=='unknown')&&
     (!reuse||!['retry','takeover','reassign'].includes(a))&&
     (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
   const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
@@ -177,14 +195,14 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
     edit({...ticket,op:command.op})
   },[command])
   const run=async values=>{
-    if(lock.current||!available||invalid)return
+    if(lock.current||!available||invalid)return false
     lock.current=true;working(true);report('')
     try{
       const result=await api('groupControl',{...values,confirmed:true})
       edit(null)
       await refresh(sid,true)
       if(!recovery&&result?.run&&result.run!==p.run)openRun(sid,result)
-    }catch(e){report(e.message||'操作未确认，请核对任务进度。');refresh(sid,true)}
+    }catch(e){report(e.message||'操作未确认，请核对任务进度。');refresh(sid,true);return false}
     finally{lock.current=false;working(false)}
   }
   const begin=op=>{
@@ -196,13 +214,42 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
   if(recovery&&fallback&&!op&&(!available||!actions.length))return fallback
   const recipient=op==='takeover'?data.members?.find(a=>a.id===data.leader||a.isLeader)?.name||'负责人':
     candidates.find(a=>a.id===form?.target)?.name||(op==='reassign'?'选择接手人':p.name)
+  const warning=op==='stop'?'停止此分支。已执行的工具操作和文件修改将保留。':
+    r.warning||'请先核对原会话。确认后会发起新的模型请求，并保留原分支。'
+  const confirmation=()=>{
+    const reject=()=>{edit(null);report('')}
+    const buttons=box('at9-links',btn('取消',reject,'at9-link',busy),
+      btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',invalid))
+    if(!offer.operation||!['stop','retry'].includes(op)||stale)return buttons
+    return offer.operation({
+      key:[op,form.run,form.thread,form.version],title:groupOps[op]+' · '+p.name+'？',
+      description:warning,allowLabel:'确认'+groupOps[op],ready:()=>!busy&&!lock.current,
+      reject,allow:()=>{
+        const current=activeFlow75(sid,data)?.projects?.find(row=>row.run===form.run&&row.thread===form.thread)
+        const receipt=current?.receipt
+        if(!receipt||receipt.nextRun||receipt.version!==form.version||!receipt.actions?.includes(op)||
+          op==='retry'&&receipt.operationOutcome?.state==='unknown'){
+          report('执行状态已变化，请取消并重新选择。');return false
+        }
+        return run(form)
+      }
+    },buttons)
+  }
+  const reviewed=()=>{
+    const label='我已核对回执和文件，只继续上述剩余工作。'
+    const checked=!!form.reviewed,disabled=!!(busy||stale||!form.text?.trim())
+    const onChange=value=>edit({...form,reviewed:value})
+    return typeof teamUi146!=='undefined'&&teamUi146?.Checkbox?
+      h(teamUi146.Checkbox,{label,checked,disabled,onChange}):
+      h('label',null,h('input',{type:'checkbox',checked,disabled,onChange:e=>onChange(e.target.checked)}),label)
+  }
   return box(recovery?'at26-fields':'at26-fields at26-controls',
     !recovery&&box('at9-subtle',[r.detail,r.advice].filter(Boolean).join(' ')),
     !recovery&&r.resumes>0&&box('at9-subtle','原会话自动续跑 '+r.resumes+' 次'+(r.resumeReason?' · '+r.resumeReason:'')),
     ...(recovery?[]:r.supplements||[]).map((n,i)=>h('div',{key:n.id||i,className:'at9-small'},'补充 · '+noteStatus[n.status]+'　'+n.text)),
     error&&box('at9-error',error),
     !recovery&&!op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
-    !recovery&&!op&&deadlineAction(sid,data,p),
+    !recovery&&!op&&deadlineAction(sid,data,p,true,offer),
     data.canPost&&!op&&offer(box(recovery?'at143-choices':'at9-links',
       ...(available?actions:[]).map(a=>h('button',{key:a,type:'button',className:'at9-action at26-'+a+(recovery?' at143-option':''),
         disabled:busy,onClick:()=>begin(a)},groupOps[a])))),
@@ -223,20 +270,17 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
       !['stop','pause','continue'].includes(op)&&h('textarea',{rows:recovery?2:3,maxLength:4000,value:form.text||'',disabled:busy,
         'aria-label':groupOps[op],placeholder:remaining?'只填写尚未完成的工作及交付要求（必填）':op==='supplement'?'补充本次执行要求':op==='rework'?'需要修订哪些内容？':'补充说明（可选）',
         onChange:e=>edit({...form,text:e.target.value,...remaining&&{reviewed:false}})}),
-      op==='stop'?box('at9-subtle','停止此分支。已执行的工具操作和文件修改将保留。'):
-        op==='pause'?box('at9-subtle','暂停本分工的后续执行。'):
+      op==='pause'?box('at9-subtle','暂停本分工的后续执行。'):
         op==='continue'?box('at9-subtle','恢复本分工的后续执行。'):
         op==='supplement'?box('at9-subtle','在当前分支的下一步送达。如果本轮已结束，成员会在原分支继续处理。'):
         remaining?box('at26-fields',
           box('at9-subtle','确认后新建分支，保留原分工。仅转交本次填写的范围和已核验交付快照，不转发原指令或附件。新分支不能执行命令、外发或转派。'),
-          h('label',null,h('input',{type:'checkbox',checked:!!form.reviewed,disabled:busy||stale||!form.text?.trim(),
-            onChange:e=>edit({...form,reviewed:e.target.checked})}),'我已核对回执和文件，只继续上述剩余工作。')):
-        box('at9-subtle',r.warning||'请先核对原会话。确认后会发起新的模型请求，并保留原分支。'),
+          reviewed()):
+        box('at9-subtle',warning),
       stale&&box('at9-error','执行状态已变化，请取消并重新选择。'),
-      offer(box('at9-links',btn('取消',()=>{edit(null);report('')},'at9-link',busy),
-        btn('确认'+groupOps[op],()=>run(form),'at9-primary at26-apply',invalid)))))
+      offer(confirmation())))
 }
-function ExecutionDetails({sid,data,p}){
+function ExecutionDetails({sid,data,p,offer=node=>node}){
   const [ask,confirm]=useState(null),[notice,report]=useState(''),[working,wait]=useState(false)
   const lock=useRef(false)
   const stale=ask&&(p.receipt.version!==ask.version||ask.seq!==p.compact?.seq||!p.compact.allowed)
@@ -253,12 +297,12 @@ function ExecutionDetails({sid,data,p}){
     branch:p.sessionId,version:p.receipt.version,seq:p.compact.seq})
   return h('section',{'aria-label':'上下文管理',className:'at26-fields at35-execution'},
     data.canPost&&p.compact&&!currentRun(p.status)&&p.status!=='queued'&&
-      (ask?box('at26-fields',
+      (ask?offer(box('at26-fields',
         box('at9-subtle','仅汇总该分支的旧上下文，保留群消息和原始记录。DSH 可能发起计费的摘要请求。'),
         stale&&box('at9-error','分支已变化，请刷新后再试。'),
         box('at9-links',btn('取消',()=>confirm(null),'at9-link',working),
-          btn(working?'正在压缩…':'确认压缩',submit,'at9-primary at35-confirm',working||stale))):
-        p.compact.allowed?box('at9-links',btn('压缩分支上下文',begin,'at9-action at35-compact',working)):
+          btn(working?'正在压缩…':'确认压缩',submit,'at9-primary at35-confirm',working||stale)))):
+        p.compact.allowed?offer(box('at9-links',btn('压缩分支上下文',begin,'at9-action at35-compact',working))):
           box('at9-subtle',p.compact.reason)),
     notice&&h('div',{className:'at9-subtle',role:'status'},notice))
 }

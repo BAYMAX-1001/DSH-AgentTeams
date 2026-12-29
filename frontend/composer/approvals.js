@@ -275,7 +275,7 @@ function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
   const note=issue?.token===token?issue.text:reason
   if(inline)return h(React.Fragment,null,
     issue?.token===token&&h('span',{className:'at9-error',role:'alert'},note),
-    h('button',{type:'button',className:'at9-primary at144-continue',disabled:busy,
+    h(TeamButton146,{type:'button',className:'at9-primary at144-continue',disabled:busy,
       'data-step-next':target.kind==='advance'?w.focus.next[0].id:undefined,
       title:reason,onClick:proceed},busy?'检查中…':'继续计划'))
   return h('div',{className:'at143-controls at144-resume',role:'group','aria-label':'中断计划',
@@ -284,7 +284,7 @@ function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
       ...plans.map(t=>h('option',{key:t.w.id,value:t.w.id},label(t)+' · '+t.reason))):
       h('span',{className:'at144-goal',title:w.goal},label(target)),
     h('span',{className:issue?.token===token?'at9-error':'at9-subtle',role:'status',title:note},note),
-    btn(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
+    decisionButton146(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
 }
 
 function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
@@ -342,8 +342,8 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen,paused}):null
   if(!item){
     if((!items.length||reopen)&&!data.sessionGrant)return resume
-    const controls=box('at9-links at143-controls',
-      !reopen&&items.length>0&&btn('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
+    const controls=h('div',{className:'at9-links at143-controls',...paused&&{hidden:true,style:{display:'none'}}},
+      !reopen&&items.length>0&&decisionButton146('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
       data.sessionGrant&&h(SessionGrant143,{sid,data}))
     return resume?h(React.Fragment,null,resume,controls):controls
   }
@@ -354,9 +354,28 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   return item.create?h(React.Fragment,null,dialog,editor):resume&&!inline?h(React.Fragment,null,resume,dialog):dialog
 }
 
+// A branch and the work containing it can each be stopped. While the host
+// shows one confirmation, keep sibling editors mounted but remove their
+// actions. Unmount also releases the seat after an external status change.
+function RunApproval146({owner,select,children}){
+  onLayout(()=>{
+    select(owner)
+    return ()=>select(current=>current===owner?null:current)
+  },[owner,select])
+  return children
+}
+function runOffer146(offer,owner,current,select){
+  if(!offer.approval)return offer
+  const show=node=>current&&current!==owner?null:offer(node)
+  show.dialog=true
+  show.operation=show.approval=(args,fallback)=>h(RunApproval146,{owner,select},offer.approval(args,fallback))
+  return show
+}
 function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,configure,continuation}){
   const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
   const [error,report]=useState('')
+  const [confirming,select]=useState(null)
+  const controls=owner=>item.approval||p?.status==='approval'||p?.workflow?offer:runOffer146(offer,owner,confirming,select)
   const manage=(run,op,version)=>pick({run,command:op?{run,op,version}:null})
   const original=async row=>{
     try{await viewRun(sid,row);later()}catch{report('当前无法打开成员会话，请刷新后再试。')}
@@ -369,7 +388,7 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
       onSaved:workflow=>pick({workflow}),manage,openSource:original}))
   if(item.summaryKey||item.deliveryKey)return h(DeliveryDecision143,{sid,data,offer,summaryKey:item.summaryKey,
     deliveryKey:item.deliveryKey,useAccess,onDone:later})
-  if(work)return h(WorkControls,{sid,data,offer,anchor:work.anchor,inline:work.confirmation&&work.scope==='writes'})
+  if(work)return h(WorkControls,{sid,data,offer:controls('work'),anchor:work.anchor,inline:work.confirmation&&work.scope==='writes'})
   if(choice)return h(ResolveRequirement135,{sid,data,offer,q:choice})
   if(notice)return h(WorkNotice1201,{sid,data,offer,source:notice})
   if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
@@ -399,13 +418,14 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
   const hold=data.workControls?.find(c=>c.anchor===p.anchor||c.allRuns?.includes(p.run))
   return box('at26-fields',error&&box('at9-error',error),
     p.status==='approval'&&h(TaskView,{sid,data,offer,project:p,approvalOnly:true}),
-    failure&&h(ExecutionRecovery143,{sid,data,offer,p,later,answerRef}),
-    !failure&&p.quality&&h(QualityReview,{sid,data,offer,p}),
-    !failure&&(!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,offer,p,command:item.command}),
-    hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,offer,anchor:hold.anchor}),
+    failure&&h(ExecutionRecovery143,{sid,data,offer:controls('branch'),p,later,answerRef}),
+    !failure&&p.quality&&h(QualityReview,{sid,data,offer:controls('quality'),p}),
+    !p.receipt&&item.title==='执行即将超时'&&deadlineAction(sid,data,p,true,offer),
+    !failure&&(!item.approval||p.receipt?.paused)&&p.receipt&&h(GroupControls,{sid,data,offer:controls('branch'),p,command:item.command}),
+    hold&&(!item.approval||hold.mode!=='release')&&h(WorkControls,{sid,data,offer:controls('work'),anchor:hold.anchor}),
     !failure&&item.id==='manage:'+p.run&&p.execution?.monitor&&h(WorkerLog,{sid,data,p}),
     item.id==='manage:'+p.run&&h(ProjectReferences,{sid,data,run:p.run}),
-    !item.approval&&p.compact?.allowed&&h(ExecutionDetails,{sid,data,p}),
+    !item.approval&&p.compact?.allowed&&h(ExecutionDetails,{sid,data,p,offer:controls('compact')}),
     p.sessionId&&btn('查看成员会话',()=>original(p),'at9-link'),
     !item.approval&&p.workflow&&btn('处理所属计划',()=>pick({workflow:p.workflow}),'at9-link'))
 }
@@ -461,7 +481,7 @@ function useChatSeat143(sid,card,summary,explicit){
 function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit,resumeAction,continuation,paused}){
   // This slot lives immediately above the native composer. Do not take
   // focus, trap the keyboard or block a user who is still writing.
-  const answerRef=useRef(null),card=useRef(null)
+  const answerRef=useRef(null),card=useRef(null),answering=useRef(false)
   const {seat,locate}=useChatSeat143(sid,card,false,explicit)
   const hidden=paused?{hidden:true,style:{display:'none'}}:null
   onLayout(()=>{
@@ -476,22 +496,29 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
   })
   // The same versioned handlers own both surfaces. Only actual decisions
   // are portalled back into the composer, never a report or an editor.
-  const offer=node=>node?createPortal(node,slot):null
+  const offer=node=>node?createPortal(decisionContent146(node),slot):null
   offer.dialog=true
   // The host owns button layout, keyboard handling and in-flight submission.
   // Only binary decisions use its approval factory. Never publish a second
   // request through the model's question channel or grant a remembered denial.
-  if(typeof renderFactorySlot==='function'&&(item.approval||item.work?.confirmation)){
+  if(typeof renderFactorySlot==='function'){
     offer.approval=({key,allow,reject,ready,...copy},fallback)=>{
-      const canAnswer=()=>!paused&&card.current?.isConnected&&!card.current.hidden&&
+      const canAnswer=()=>!answering.current&&!paused&&card.current?.isConnected&&!card.current.hidden&&
         !nativeComposer144(sid)&&!!activeFlow75(sid,data)?.canPost&&ready()
       const answer=async fn=>{
-        if(!canAnswer()||await fn()===false)throw Error('审批未完成，请核对最新状态。')
+        if(!canAnswer())throw Error('审批已变化，请核对最新状态。')
+        answering.current=true
+        try{
+          if(await fn()===false)throw Error('审批未完成，请核对最新状态。')
+        }finally{answering.current=false}
       }
-      return renderFactorySlot('conversation.approval.card',{
-        requestKey:JSON.stringify(['team',sid,item.id,key]),...copy,canAnswer,
-        onAllow:()=>answer(allow),onReject:()=>answer(reject||later)
-      },{fallback})
+      const alternate=decisionContent146(fallback)
+      const props={requestKey:JSON.stringify(['team',sid,item.id,key]),...copy,canAnswer,
+        onAllow:()=>answer(allow),onReject:()=>answer(reject||later)}
+      // Older hosts may lack this factory even when they expose other slots.
+      if(paused)return alternate
+      try{return renderFactorySlot('conversation.approval.card',props,{fallback:alternate})??alternate}
+      catch{return alternate}
     }
   }
   const done=()=>pick(null)
@@ -517,6 +544,7 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
       h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done,continuation}),
       item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),seat),
     h('section',{...hidden,ref:card,className:'at143-approval','aria-label':title,
+    'data-team-controls':TeamButton146!=='button'?'dsh':undefined,
     'data-warning':!!(item.alert||item.denial||item.summaryKey||item.deliveryKey||item.title==='执行即将超时'),
     'data-step-choice':step||undefined,'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
     onKeyDown:e=>{
@@ -527,10 +555,10 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
     box('at143-head',
       h('strong',{className:'at9-fill','aria-live':'polite'},
         span('at143-title',title),step&&span('at143-back-title','回退到上一步？')),
-      btn('查看详情',locate,'at9-link at143-locate'),
-      next&&btn((index?index+' / '+count+' · 下一项':'待处理 · '+count),next,'at9-link at143-next'),
-      grant&&btn('团队设置',configure,'at9-link at143-settings'),
-      btn('稍后处理',later,'at9-link at143-later')),
+      decisionButton146('查看详情',locate,'at9-link at143-locate'),
+      next&&decisionButton146((index?index+' / '+count+' · 下一项':'待处理 · '+count),next,'at9-link at143-next'),
+      grant&&decisionButton146('团队设置',configure,'at9-link at143-settings'),
+      decisionButton146('稍后处理',later,'at9-link at143-later')),
     h('div',{className:'at143-body',tabIndex:0,role:'group','aria-label':'处理选项'},
       count>1&&h('select',{'aria-label':'选择待处理事项',className:'at143-choose',value:index?item.id:'',
         onChange:e=>e.target.value&&pick({id:e.target.value})},
@@ -540,7 +568,7 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
             entry.ask?.reason?.slice(0,30)||entry.clarify?.text?.slice(0,30)||entry.project?.name].filter(Boolean).join(' · ')))),
       h('div',{ref:node=>{if(node&&slot.parentNode!==node)node.appendChild(slot)}})),
     data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify||item.ask)&&
-      h(RecoveryFooter143,{sid,data,item,later,answerRef,offer,useAccess})))
+      h(RecoveryFooter143,{sid,data,item,later,answerRef,offer,useAccess,renderFactorySlot,paused})))
 }
 
 // A denied tool call has no approval slot to consume. Save a preference
@@ -554,7 +582,7 @@ function SessionGrant143({sid,data,denial}){
     const params={session:sid,bindingId:data.bindingId,team:data.team,workspaceId:data.workspaceId}
     const stillCurrent=()=>{
       const live=activeFlow75(sid,data)
-      return live&&live.leader===data.leader&&live.workspaceId===data.workspaceId&&
+      return live?.canPost&&!nativeComposer144(sid)&&live.leader===data.leader&&live.workspaceId===data.workspaceId&&
         (enable?live.canGrant&&!live.sessionGrant&&live.dispatchAlerts?.some(a=>
           a.canGrant&&a.tool===denial.tool&&a.ts===denial.ts):live.sessionGrant)
     }
@@ -574,6 +602,8 @@ function SessionGrant143({sid,data,denial}){
   }
   return box(enable?'at143-choices':'at9-links at143-granted',
     !enable&&span('at9-subtle','已允许本会话委派'),
-    btn(enable?'本会话默认允许':'撤销本会话授权',change,enable?'at143-option at143-session':'at9-link at143-revoke',busy),
+    h(TeamButton146,{type:'button',variant:'outline',size:'sm',className:enable?'at143-option at143-session':'at9-link at143-revoke',
+      title:enable?'只允许本会话后续普通委派，保留交付审批和单独确认。不会重放未派发的请求。':'仅撤销本会话对后续普通委派的默认允许',
+      disabled:busy,onClick:change},enable?'本会话默认允许':'撤销本会话授权'),
     error&&box('at9-error',error))
 }

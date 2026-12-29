@@ -26,16 +26,16 @@ button.at-native-sender,.at-native-dock button{cursor:pointer}
 .at9 .at9-error{color:var(--at9-warn);font-size:12px;font-weight:400;white-space:pre-wrap;overflow-wrap:anywhere;margin:7px 0}
 .at9 .at9-plain{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .at9 .at9-small{font-size:12.5px;line-height:1.6;white-space:pre-wrap}
-.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-primary,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention){cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-align:start;border-radius:8px;padding:6px 9px;transition:background .15s}
-.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-primary,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention):focus-visible,.at9-side :is(input,textarea):focus-visible{outline:2px solid var(--at9-sea);outline-offset:2px}
-.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention):hover{background:var(--at9-wash)}
-.at9 :is(.at9-launch,.at9-primary,.at9-at,.at9-action):disabled{opacity:.5;cursor:default}
-.at9 .at9-primary{background:light-dark(#147a66,#148775);color:white;min-height:32px;font-weight:550;white-space:nowrap;padding:6px 12px}
-.at9 .at9-primary:hover:not(:disabled){background:#116c5b}
+.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-primary,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention):where(:not([data-team-control])){cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;display:inline-flex;align-items:center;justify-content:center;gap:5px;text-align:start;border-radius:8px;padding:6px 9px;transition:background .15s}
+.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-primary,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention):where(:not([data-team-control])):focus-visible,.at9-side :is(input,textarea):focus-visible{outline:2px solid var(--at9-sea);outline-offset:2px}
+.at9 :is(.at9-face,.at9-link,.at9-icon,.at9-at,.at9-action,.at9-taskTitle,.at9-launch,.at9-toggle,.at9-mention):where(:not([data-team-control])):hover{background:var(--at9-wash)}
+.at9 :is(.at9-launch,.at9-primary,.at9-at,.at9-action):where(:not([data-team-control])):disabled{opacity:.5;cursor:default}
+.at9 .at9-primary:where(:not([data-team-control])){background:light-dark(#147a66,#148775);color:white;min-height:32px;font-weight:550;white-space:nowrap;padding:6px 12px}
+.at9 .at9-primary:where(:not([data-team-control])):hover:not(:disabled){background:#116c5b}
 .at9 .at9-wide{width:100%;margin-top:12px}
 .at9 .at9-icon{width:27px;height:27px;padding:3px;color:var(--at9-dim)}
-.at9 .at9-action{border:1px solid var(--at9-border)}
-.at9 .at9-link{padding:2px 4px;font-size:12px;color:var(--at9-sea)}
+.at9 .at9-action:where(:not([data-team-control])){border:1px solid var(--at9-border)}
+.at9 .at9-link:where(:not([data-team-control])){padding:2px 4px;font-size:12px;color:var(--at9-sea)}
 :is([data-chat-flow-kind="turn-trigger"],[data-chat-flow-kind="context"]):has(> .at41-reply)>[data-slot="conversation.chat.node"]{display:none!important}
 .at9.at41-reply{padding:6px 10px;background:var(--at9-wash);border-radius:9px}
 .at41-reply .at9-subtle{white-space:nowrap}

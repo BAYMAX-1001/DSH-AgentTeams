@@ -117,7 +117,7 @@ function RecoveryDetails143({sid,data,p,t}){
 
 // Only a real decision goes through the plan, approval or verification APIs.
 // These choices and the free-form field are replies to the leader.
-function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess}){
+function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess,renderFactorySlot,paused}){
   const {plan,project,clarify,ask}=item
   const [target,choose]=useState('')
   const prompt=useAccess?.('session/prompt'),upload=useAccess?.('fileUploads/upload')
@@ -128,12 +128,17 @@ function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess}){
   const t=tasks.find(t=>t.run===target)||tasks[0]
   const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
     (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
-  return h(RecoveryReply143,{sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload})
+  return h(RecoveryReply143,{sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload,renderFactorySlot,paused})
 }
 
+// The host QuestionComposer only accepts the host's own PendingQuestion.
+// Team prompts use its public controls and a separate draft per answer.
+const answerUi146=typeof teamUi146!=='undefined'&&teamUi146||{}
+const AnswerButton146=typeof TeamButton146!=='undefined'?TeamButton146:'button'
 function recommendedOption144(label,reason){
   return h('span',{className:'at144-option-copy'},
-    h('span',{className:'at144-option-title'},label,h('span',{className:'at144-recommended'},'推荐')),
+    h('span',{className:'at144-option-title'},label,
+      h(answerUi146.Tag||'span',{className:'at144-recommended',...answerUi146.Tag&&{tone:'success'}},'推荐')),
     reason&&h('span',{className:'at144-option-reason'},reason))
 }
 
@@ -243,9 +248,26 @@ function currentQuestions144(live,entries){
 // A popup can remount while DSH admits a prompt. Share only in-flight
 // identities across views, never the answers or the ordinary draft.
 const pendingAnswers144=new WeakMap()
+// InlineEditor autofocuses on mount. A disabled fieldset keeps the ordinary
+// composer focused while one or many answers mount. DSH owns resize and IME.
+function AnswerEditor146({field,label,placeholder,value,disabled,onFocus,onChange,onSave}){
+  const group=useRef(null)
+  const [mounted,enable]=useState(false)
+  onLayout(()=>{
+    const input=group.current.querySelector('textarea')
+    input.placeholder=placeholder
+    input.maxLength=4000
+    if(field)field.current=input
+    enable(true)
+    return ()=>{if(field)field.current=null}
+  },[field,placeholder])
+  return h('fieldset',{ref:group,className:'at146-answer-field',disabled:!mounted||disabled,onFocus,
+    onKeyDown:e=>{if(e.key==='Enter'&&e.defaultPrevented)e.stopPropagation()}},
+    h(answerUi146.InlineEditor,{label,value,onChange,onSave,onCancel:()=>{}}))
+}
 // Keep each editor independent. A keystroke should not recreate the image
 // pickers or rebind the paste handlers for all the other questions.
-function replyFields144({i,q,value={},batch,upload,sending,busy,actions,submit,field,put}){
+function replyFields144({i,q,value={},batch,upload,sending,busy,actions,submit,field,put,renderFactorySlot}){
   const {choices,multiple}=q
   const {selected=[],text='',images=[]}=value
   const select=answer=>{
@@ -254,25 +276,30 @@ function replyFields144({i,q,value={},batch,upload,sending,busy,actions,submit,f
     const next=selected.includes(answer)?selected.filter(v=>v!==answer):multiple?[...selected,answer]:[answer]
     actions.change(i,{selected:next},!multiple)
   }
-  const options=box('at143-choices',...choices.map(([label,answer,reason])=>h('button',{
-    type:'button',key:answer,className:'at143-option at144-answer',
+  const pill=batch&&answerUi146.Pill
+  const options=box('at143-choices',...choices.map(([label,answer,reason])=>h(pill||AnswerButton146,{
+    type:'button',key:answer,className:pill?'at144-answer at146-choice':'at143-option at144-answer',
+    ...pill&&{active:selected.includes(answer)},
     'aria-description':batch?reason:undefined,
     'aria-pressed':batch||multiple?selected.includes(answer):undefined,
     onClick:()=>select(answer),disabled:busy||sending||!batch&&!multiple&&(!!text.trim()||images.length>0)},
     reason?recommendedOption144(label,batch?null:reason):label)))
   const label=batch?'第 '+(i+1)+' 题的回答':'自定义回答'
+  const placeholder=batch?'请输入'+label:'请输入回答'
+  const onFocus=batch?()=>actions.edit(i):undefined
+  const onChange=text=>actions.change(i,{text})
+  const onSave=()=>batch?actions.advance(i):put()
   const input=box('at143-input',
-    h(EvidenceImages143,{key:i,compact:true,disabled:sending||upload===false,images,
+    h(EvidenceImages143,{key:i,compact:true,disabled:sending||upload===false,images,renderFactorySlot,
       onChange:next=>actions.change(i,{images:next}),onBusy:active=>actions.uploading(i,active)}),
+    answerUi146.InlineEditor&&typeof ResizeObserver==='function'?
+    h(AnswerEditor146,{field,label,value:text,disabled:sending,placeholder,onFocus,onChange,onSave}):
     h('textarea',{ref:field,disabled:sending,rows:1,maxLength:4000,value:text,
-      'aria-label':label,placeholder:batch?'请输入'+label:'请输入回答',
-      onFocus:batch?()=>actions.edit(i):undefined,
-      onChange:e=>actions.change(i,{text:e.target.value}),
+      'aria-label':label,placeholder,onFocus,onChange:e=>onChange(e.target.value),
       onKeyDown:e=>{
         if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent?.isComposing&&!e.isComposing&&e.keyCode!==229){
           e.preventDefault();e.stopPropagation()
-          if(batch)actions.advance(i)
-          else put()
+          onSave()
         }
       }}),
     !batch&&submit)
@@ -289,30 +316,38 @@ function AnswerRow144(props){
   if(fold){
     const summary=[...(value.selected||[]).map(answer=>q.choices.find(c=>c[1]===answer)?.[0]||answer),
       value.text?.trim(),value.images?.length?value.images.length+' 张图':''].filter(Boolean).join(' · ')
-    return h('section',row,h('button',{type:'button',className:'at144-summary',disabled:sending,
+    const preview=h('span',{className:'at144-preview',title:summary},summary)
+    const edit=h('span',{className:'at144-edit'},'修改')
+    if(answerUi146.DisclosureRow)return h('section',{...row,title},h(answerUi146.DisclosureRow,{
+      title,icon:number,open:false,expandable:!sending,expandOnRowClick:true,previewChevron:false,onToggle:()=>actions.locate(i),
+      rowClassName:'at144-summary',leadingClassName:'at146-index',titleClassName:'at144-stem',
+      contentClassName:'at146-summary-text',contentLayoutClassName:'at146-summary-layout',
+      collapsedContent:h(React.Fragment,null,preview,edit)}))
+    return h('section',row,h(AnswerButton146,{type:'button',className:'at144-summary',disabled:sending,
       'aria-expanded':false,'aria-label':'修改第 '+(i+1)+' 题，'+title+'，已答 '+summary,
       onClick:()=>actions.locate(i)},number,
       h('span',{className:'at144-stem',title},title),
-      h('span',{className:'at144-preview',title:summary},summary),
-      h('span',{className:'at144-edit'},'修改')))
+      preview,edit))
   }
   const advice=q.choices.find(choice=>choice[2])
   const {input,options}=replyFields144(props)
   return h('section',{...row,
     onBlur:e=>{
+      // DSH portals the image lightbox and its menu outside this row.
+      if(e.target.closest?.('.at143-thumbs')&&e.relatedTarget?.closest?.('[role="dialog"],[role="menu"]'))return
       // Let the target button receive the click before changing row heights.
       if(!e.currentTarget.closest('.at144-batch')?.contains(e.relatedTarget))actions.finish(i)
     }},
     h('div',{className:'at144-question',title:q.question},number,
       h('span',{className:'at9-fill'},title),
-      answered&&h('button',{type:'button',className:'at9-link at144-done',disabled:sending||busy,
+      answered&&h(AnswerButton146,{type:'button',className:'at9-link at144-done',disabled:sending||busy,
         onClick:()=>actions.finish(i)},'收起')),
     options,
     advice&&box('at144-hint',h('span',null,advice[0]),h('span',{className:'at144-option-reason'},advice[2])),
     box('at143-reply',input))
 }
 
-function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer=node=>node,upload}){
+function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer=node=>node,upload,renderFactorySlot,paused}){
   const [answers,save]=useState({}),[active,setActive]=useState(null),[error,report]=useState('')
   const [busy,setBusy]=useState(0),[sending,wait]=useState(false)
   const field=useRef(null),lock=useRef(false),origin=useRef(null)
@@ -320,6 +355,7 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
   const questions=React.useMemo(()=>replyQuestions144(entries),[item])
   const draftsRef=useRef(answers),pendingImages=useRef(new Set())
   const batch=questions.length>1
+  const gallery=paused?undefined:renderFactorySlot
   const Row=React.useMemo(()=>batch?React.memo(AnswerRow144):null,[batch])
   const {question,stem,multiple}=questions[0]
   const {text='',images=[]}=answers[0]||{}
@@ -375,7 +411,9 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
     const scroller=row?.closest('.at143-body')
     if(!scroller)return
     const target=row.querySelector('textarea, .at144-summary')
-    target?.focus({preventScroll:true})
+    // A newly reopened InlineEditor enables itself in its layout effect.
+    if(target?.matches(':disabled'))queueMicrotask(()=>{if(target.isConnected)target.focus({preventScroll:true})})
+    else target?.focus({preventScroll:true})
     // Only move the questions, never the conversation behind the card.
     const bounds=scroller.getBoundingClientRect(),rect=row.getBoundingClientRect()
     if(rect.height>bounds.height&&target){
@@ -466,19 +504,21 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
   const disabled=!!busy||sending
   const status=sending?h('div',{role:'status',className:'at9-subtle'},'正在发送回答…'):
     error&&h('div',{role:'alert',className:'at9-error'},error)
-  const submit=h('button',{type:'button',className:batch?'at9-primary at144-submit-all':'at143-send',
+  const submit=h(AnswerButton146,{type:'button',variant:'primary',className:batch?'at9-primary at144-submit-all':'at143-send',
     'aria-label':batch?'统一发送':'发送回答',title:batch?'答完所有问题后统一发送':'发送给负责人，Shift + Enter 换行',
-    onClick:()=>put(),disabled:disabled||ready!==questions.length},batch?'统一发送':glyph('send'))
+    onClick:()=>put(),disabled:disabled||ready!==questions.length},
+    batch?'统一发送':answerUi146.IconSendOutlineMedium?h(answerUi146.IconSendOutlineMedium,{size:16}):glyph('send'))
   if(batch)return h(React.Fragment,null,
     offer(h('div',{className:'at144-batch',ref:field},...questions.map((q,i)=>
       h(Row,{key:i,i,q,batch,value:answers[i],editing:active?.index===i,
-        busy:pendingImages.current.has(i),sending,upload,actions})))),
+        busy:pendingImages.current.has(i),sending,upload,actions,renderFactorySlot:gallery})))),
     box('at144-bottom',status,box('at144-footer',
       h('span',{className:'at9-fill','aria-live':'polite'},'已答 '+ready+' / '+questions.length+' 题'),
-      ready<questions.length&&btn('定位未答题',()=>actions.locate(questions.findIndex((_,i)=>!hasAnswer144(answers[i]))),
-        'at9-link at144-locate',sending),
+      ready<questions.length&&h(AnswerButton146,{type:'button',className:'at9-link at144-locate',
+        onClick:()=>actions.locate(questions.findIndex((_,i)=>!hasAnswer144(answers[i]))),disabled:sending},'定位未答题'),
       submit)))
-  const {input,options}=replyFields144({i:0,q:questions[0],value:answers[0],batch,upload,sending,busy:disabled,actions,submit,field,put})
+  const {input,options}=replyFields144({i:0,q:questions[0],value:answers[0],batch,upload,sending,busy:disabled,
+    actions,submit,field,put,renderFactorySlot:gallery})
   return h(React.Fragment,null,
     (ask||clarify||blocked)&&offer(box('at26-fields',
       !!(ask||clarify)&&question&&h('div',{className:'at144-question',title:question},stem||question),
@@ -499,7 +539,7 @@ function BlockedOptions143({sid,data,p,t,plan,later,answerRef,offer=node=>node})
   const begin=op=>{report('');select({op,run:p?.run,version:r?.version,anchor,stamp:mark?.version,revision:mark?.revision})}
   const cancel=()=>{report('');select(null)}
   const submit=async()=>{
-    if(lock.current)return
+    if(lock.current)return false
     setBusy(true);lock.current=true;report('')
     try{
       const live=activeFlow75(sid,data),row=live?.projects?.find(x=>x.run===choice.run&&x.thread===p.thread)
@@ -518,16 +558,25 @@ function BlockedOptions143({sid,data,p,t,plan,later,answerRef,offer=node=>node})
       }
       await refresh(sid,true)
       if(activeFlow75(sid,data))later?.()
-    }catch(e){report(e.message||'提交失败，请重新核对。')}
+    }catch(e){report(e.message||'提交失败，请重新核对。');return false}
     finally{lock.current=false;setBusy(false)}
   }
   if(choice){
     const dismiss=choice.op==='archive'
+    const description=dismiss?'将收起这个问题下的所有待办。保留失败记录，不会标记成功、停止执行或重试。可在「已归档」恢复。':
+      '原成员只读核对本次交付目录的文件快照，可能产生模型费用。不会执行命令或重试写入，外部结果仍需另行核实。'
+    const buttons=box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':dismiss?'确认归档':'确认只读核对',submit,'at9-primary at143-resolve',busy))
+    // Rejecting a new model request returns to the recovery choices. It
+    // never archives the original failure or replays an interrupted write.
+    const decision=!plan&&!p?.workflow&&offer.approval?.({
+      key:[choice.op,choice.run,choice.version,choice.stamp,choice.revision],
+      title:dismiss?'不再跟进并归档这个问题下的待办？':'允许原成员只读核对交付文件？',
+      description,allowLabel:dismiss?'确认归档':'确认只读核对',ready:()=>!busy&&!lock.current,allow:submit,reject:cancel
+    },buttons)
     return box('at26-fields at143-body-expanded',
-      box('',dismiss?'将收起这个问题下的所有待办。保留失败记录，不会标记成功、停止执行或重试。可在「已归档」恢复。':
-        '原成员只读核对本次交付目录的文件快照，可能产生模型费用。不会执行命令或重试写入，外部结果仍需另行核实。'),
+      box('',description),
       error&&h('div',{className:'at9-error',role:'alert'},error),
-      offer(box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':dismiss?'确认归档':'确认只读核对',submit,'at9-primary at143-resolve',busy))))
+      offer(decision?box('at143-resolve',decision):buttons))
   }
   return box('at26-fields',
     offer(box('at143-choices',

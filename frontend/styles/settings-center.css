@@ -82,7 +82,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
   .at95-field input[role=switch]:before{display:none}
 }
 
-.at143-reopen,.at143-check-alert,.at143-checks{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid light-dark(#ebd6aa,#806231);border-radius:10px;background:light-dark(#fff8ea,#30281e);color:light-dark(#794707,#f6c685);flex-wrap:wrap}
+.at143-check-alert,.at143-checks{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid light-dark(#ebd6aa,#806231);border-radius:10px;background:light-dark(#fff8ea,#30281e);color:light-dark(#794707,#f6c685);flex-wrap:wrap}
 .at143-checks{align-items:stretch;flex-direction:column}
 .at143-check{display:grid;gap:7px;min-width:0;overflow-wrap:anywhere;border-top:1px solid var(--at9-border);padding-block:8px}
 .at143-check textarea{width:100%;box-sizing:border-box}
@@ -117,8 +117,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 .at143-text{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--at9-dim)}
 .at143-choose{width:100%;min-width:0;max-width:100%;font:inherit;color:inherit;background:var(--at9-wash);padding:4px;border:1px solid var(--at9-border);border-radius:8px}
 .at143-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;margin-bottom:4px}
-.at143-choices{display:grid;gap:2px;min-width:0;counter-reset:option}
-.at143-options:has(.at144-question) .at143-choices{grid-template-columns:minmax(0,1fr)}
+.at143-choices{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .at144-question{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .at143-approval .at143-body:has(.at144-question){max-height:min(32dvh,240px)}
 .at143-approval .at143-body:has(.at144-batch){max-height:min(40dvh,370px);scroll-padding-block:4px;margin-inline-end:-8px;padding-inline-end:8px}
@@ -172,12 +171,9 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 .at9 .at143-approval button.at144-answer[aria-pressed=true]::after{content:"✓";color:var(--at9-sea)}
 .at9 .at143-approval button.at144-answer{white-space:normal;overflow-wrap:anywhere}
 .at9 .at143-approval button.at144-answer:disabled{opacity:.55;cursor:default}
-.at9 .at143-approval button.at143-option{counter-increment:option;display:flex;align-items:center;gap:10px;
-  width:100%;min-height:31px;padding:5px 10px;justify-content:flex-start;border:0;border-radius:8px;background:transparent;
-  font:inherit;font-weight:500;color:inherit;text-align:start;box-shadow:none}
-.at9 .at143-approval .at143-option::before{content:counter(option) ".";color:var(--at9-dim);font-variant-numeric:tabular-nums}
-.at9 .at143-approval .at143-option::after{content:"›";margin-inline-start:auto;font-size:17px;line-height:1;color:var(--at9-dim)}
-.at9 .at143-approval .at143-option:not(.at144-answer):first-of-type{background:var(--at9-wash)}
+.at143-approval button.at143-option{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.at143-approval button.at143-option:not([data-team-control]){border:1px solid var(--at9-border);
+  padding:4px 10px;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .at143-approval .at144-option-copy{display:grid;min-width:0;gap:1px;text-align:start}
 .at143-approval .at144-option-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 7px}
 .at143-approval .at144-recommended{display:inline-flex;align-items:center;white-space:nowrap;flex:none;padding:0 5px;
@@ -186,7 +182,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
   font-weight:400;white-space:normal;overflow-wrap:anywhere;color:light-dark(#525c63,#c3cbcf)}
 .at143-approval .at144-plan-options{display:grid;gap:3px;min-width:0}
 .at143-approval .at144-plan-options>.at9-links{padding-inline:6px}
-.at9 .at143-approval .at143-option:is(:hover,:focus-visible):enabled{background:light-dark(#eaeaea,#414141)}
+.at143-approval .at143-option:not([data-team-control]):is(:hover,:focus-visible):enabled{background:var(--at9-wash)}
 .at143-approval :is(button,summary,select):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 
 /* While a choice is open keep duplicates out of the composer, without
@@ -197,6 +193,11 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 .at-native-dock:has(>.at143-approval[data-topic=plan])>.at143-check-alert{display:none}
 
 .at-native-dock>.at143-controls{margin:0 0 3px;gap:2px 9px;font-size:12px}
+.at-native-dock>.at143-controls:has(>.at143-reopen:not(.at144-continue)){margin-bottom:7px}
+.at143-controls>.at143-reopen:not(.at144-continue){display:inline-flex;align-items:center;justify-content:center;
+  box-sizing:border-box;min-height:28px;height:auto;padding:4px 10px;line-height:18px;white-space:nowrap;
+  border:1px solid light-dark(#ebd6aa,#806231);border-radius:var(--dsw-radius-sm,8px);
+  background:light-dark(#fff8ea,#30281e);color:light-dark(#794707,#f6c685)}
 .at143-controls .at143-granted{padding:0;margin:0}
 .at143-approval .at97-stage{padding:0;background:transparent;gap:2px}
 .at143-approval .at97-stage .at9-action{border-radius:12px}
@@ -330,7 +331,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 /* A composer overlay can mount before its registry notification. Yield in
    the same paint, scoped to this seat and excluding our own native card. */
 [data-composer-seat]:has(:is([data-question-key],[data-plan-review-key],[data-approval-key]):not(.at-native-dock *,[hidden],[hidden] *))
-  .at-native-dock>.at143-approval{display:none!important}
+  .at-native-dock>:is(.at143-approval,.at143-controls){display:none!important}
 /* Only strip the plugin card when the DSH factory actually mounted.
    Older hosts keep the original controls and frame. */
 .at143-approval:has([data-approval-key]){

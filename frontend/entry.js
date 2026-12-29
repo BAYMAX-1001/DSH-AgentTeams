@@ -67,6 +67,8 @@ window.__ModuleLoader__.load({
       // @part styles/settings-center.css
       // @part styles/main-delivery.css
       // @part styles/task-window.css
+      // @part styles/decision-controls.css
+      // @part styles/answers.css
     `
     const changes=new EventTarget()
     let repositoryUi
@@ -77,6 +79,7 @@ window.__ModuleLoader__.load({
     // @part projects/repository-editor.js
     // @part sessions/workspace-picker.js
     // @part shared/host.js
+    // @part shared/decision-controls.js
     // @part media/image-input.js
     const inlineCSS=`
       // @part styles/pictures.css
@@ -234,7 +237,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.6',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

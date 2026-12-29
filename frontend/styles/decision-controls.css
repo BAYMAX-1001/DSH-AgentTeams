@@ -1,0 +1,38 @@
+/* The transcript keeps the text. The same controls stay above the DSH
+   composer, and a mounted approval owns its entire frame. */
+.at143-approval[data-team-controls=dsh]:not(:has([data-approval-key])){
+  background:var(--dsw-specific-input-major,Canvas);color:var(--dsw-alias-label-primary,CanvasText);
+  box-shadow:var(--dsw-shadow-lv2,0 1px 6px #0001);
+  border:1px solid var(--dsw-alias-border-l3,var(--at9-border));border-radius:var(--dsw-radius-xl,16px);
+  margin:4px auto 6px;padding:8px 12px}
+.at143-approval[data-team-controls=dsh] .at143-head{column-gap:2px;row-gap:4px}
+.at143-approval[data-team-controls=dsh] .at143-head strong{padding-inline:4px 6px}
+.at143-approval[data-team-controls=dsh][data-warning=true]:not(:has([data-approval-key])){
+  border-color:var(--dsw-alias-state-warn-secondary,var(--at9-warn))}
+.at143-approval[data-team-controls=dsh][data-warning=true] .at143-title{color:var(--dsw-alias-state-warn-primary,var(--at9-warn))}
+.at143-approval[data-team-controls=dsh] .at143-head button[data-team-control]{
+  font-size:12px;line-height:18px;padding:0 6px;color:var(--dsw-alias-label-secondary);
+  border:0;border-radius:var(--dsw-radius-sm,8px);white-space:nowrap}
+.at143-approval[data-team-controls=dsh] .at143-options .at9-links{gap:5px 6px}
+.at143-approval[data-team-controls=dsh] button[data-team-control]{
+  box-sizing:border-box;max-width:100%;height:auto;min-height:28px;overflow-wrap:anywhere}
+.at143-approval[data-team-controls=dsh] .at143-choices:has(>button.at143-option[data-team-control]){
+  padding:2px 4px}
+.at143-approval[data-team-controls=dsh] button.at143-option[data-team-control]{padding-block:4px}
+.at143-approval[data-team-controls=dsh] button[data-team-control=primary]:not(.at143-option,.at143-send){
+  background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);
+  border:0;min-height:30px;padding:4px 12px;font-size:13px}
+.at143-approval[data-team-controls=dsh] button[data-team-control=primary]:not(.at143-option,.at143-send):hover:enabled{
+  background:var(--dsw-alias-button-primary-hover)}
+.at143-approval[data-team-controls=dsh] .at145-extra:has(input){align-items:center}
+.at143-approval[data-team-controls=dsh] .at145-extra>span:has(input){min-width:0;flex:1 1 160px}
+.at143-approval[data-team-controls=dsh] .at145-extra input{width:0;min-width:0;flex:1;margin:0}
+.at143-approval:has([data-approval-key])>.at143-reply{display:none}
+.at143-approval:has([data-approval-key]) .at143-options{max-width:100%}
+.at143-approval:has([data-approval-key]):not(:has(.at145-extra)) .at143-head{grid-column:1/-1}
+.at143-approval:has([data-approval-key]) .at143-body{margin-inline-start:0;min-width:0}
+.at143-approval:has([data-approval-key]) .at143-body :is(.at143-resolve,.at143-confirm-row):has([data-approval-key]){grid-column:1/-1;width:100%}
+.at143-approval:has([data-approval-key]) [data-approval-key]{width:100%;box-sizing:border-box}
+@media(forced-colors:active){
+  .at143-approval[data-team-controls=dsh] button[data-team-control]{border:1px solid ButtonText}
+}

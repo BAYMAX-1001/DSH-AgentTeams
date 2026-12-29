@@ -22,16 +22,29 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   const kinds=[['general','一般'],['develop','开发'],['fix','修复'],['verify','验证'],['review','评审']]
   const w=chain?.workflow
   const [backToken,askBack]=useState(null),[destination,selectTarget]=useState(null)
+  // A new selection, edit or cancellation invalidates handlers from the
+  // previous local form, even when the server's plan version is unchanged.
+  const request=ask||replay||draftChange||assessment||backToken
+  const displayed=useRef(request)
+  const commit=typeof onLayout==='function'?onLayout:useEffect
+  commit(()=>{
+    displayed.current=request
+    return ()=>{displayed.current=null}
+  },[request])
   const stepwise=!!w&&!w.tasks.length&&(stepOption&&stepOption.version===w.version?stepOption.checked:w.policy?.stepwise??!!w.stepwiseDefault)
   const people=data.members.filter(a=>a.enabled)
   const memberLimit=16
   const who=id=>id?data.members.find(a=>a.id===id)?.name||'原成员':'空闲成员领取'
-  const claim=(label,fn,secondary=false,disabled=false)=>btn(label,fn,secondary?'at9-link':'at9-action',pending||disabled)
+  const DecisionButton=dialog&&typeof TeamButton146!=='undefined'?TeamButton146:'button'
+  const decision=dialog&&typeof decisionButton146==='function'?decisionButton146:btn
+  const claim=(label,fn,secondary=false,disabled=false)=>decision(label,fn,secondary?'at9-link':'at9-action',pending||disabled)
   const input=(label,value,change,maxLength=100)=>h('input',{'aria-label':label,placeholder:label,maxLength,value,
     disabled:pending,onChange:e=>change(e.target.value)})
   const area=(label,value,change,maxLength,rows=3)=>h('textarea',{'aria-label':label,placeholder:label,maxLength,rows,
     value,disabled:pending,onChange:e=>change(e.target.value)})
-  const tick=(label,on,change,disabled=false)=>h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending||disabled,onChange:e=>change(e.target.checked)}),label)
+  const tick=(label,on,change,disabled=false)=>dialog&&typeof teamUi146!=='undefined'&&teamUi146.Checkbox?
+    h(teamUi146.Checkbox,{label,checked:on,disabled:pending||disabled,onChange:change}):
+    h('label',null,h('input',{type:'checkbox',checked:on,disabled:pending||disabled,onChange:e=>change(e.target.checked)}),label)
   const clear=()=>{edit(null);confirm(null);report('');highlight(null);review(null);tell(null);choose(null);peekExecution(false)}
   useEffect(()=>{
     if(!adjust||!w||graphOnly)return
@@ -48,7 +61,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     return ()=>cancelAnimationFrame(timer)
   },[focus,nav,w?.id])
   const act=async body=>{
-    if(lock.current)return
+    if(lock.current)return false
     const stepCommand=['stageChange','stageCheck','notifyStage','followStep','pauseStep','acceptStep','backStep','advanceStep','finishStep'].includes(body.op)
     lock.current=true;wait(true);report('')
     try{
@@ -95,23 +108,54 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         report(error)
         if(stepCommand)refresh(sid,true)
       }
+      return false
     }
     finally{lock.current=false;wait(false)}
   }
   const action=(op,plan=w)=>({op,id:plan?.id,version:plan?.version})
+  const ticket=plan=>JSON.stringify([plan.id,plan.version,plan.focus?.phase,plan.focus?.revision,plan.focus?.stamp])
+  // The sticky composer can cover the middle of a narrow conversation
+  // when its approval card opens. Reveal the explanation above the card.
+  const showInChat=selector=>{
+    if(dialog)requestAnimationFrame(()=>root.current?.querySelector?.(selector)?.scrollIntoView?.({block:'start',behavior:'instant'}))
+  }
+  const askPlan=request=>{confirm(request);showInChat('.at143-plan-request')}
+  // ApprovalCard has a fixed reject action. Only use it for an explicit
+  // confirmation whose negative result cancels this local request. Keep
+  // independent choices (edit, skip, review only, advance) as buttons.
+  const consent=({key,title,allowLabel,allow,reject,description,disabled=false,cancel='取消',back=false,valid,buttonClass=''})=>{
+    const fallback=box('at9-links at143-confirm-row',claim(cancel,reject,true),
+      decision(back&&pending?'回退中…':allowLabel,allow,'at9-primary'+(back?' at143-confirm-back':'')+buttonClass,pending||disabled))
+    if(!offer.approval||!dialog||!w||!data.canPost||disabled||w.held)
+      return offer(fallback)
+    const token=ticket(w)
+    const ready=()=>{
+      if(pending||lock.current||displayed.current!==request)return false
+      const room=activeFlow75(sid,data),plan=room?.workflows?.find(row=>row.id===w.id)
+      return !!room?.canPost&&room.leader===data.leader&&!!plan&&!plan.archived&&!plan.held&&
+        plan.anchor===w.anchor&&ticket(plan)===token&&(!valid||valid(plan,room))
+    }
+    return offer(offer.approval({key:[token,...key],title,description,allowLabel,ready,
+      allow:()=>ready()&&allow(),reject:()=>ready()&&reject()},fallback))
+  }
   const executors=people.filter(m=>m.id!==data.leader)
-  const canSkip=w&&!w.tasks.length&&!w.basis&&!w.policy?.fromQuestion&&w.anchor.startsWith('u:')&&executors.length>0
+  const skippable=plan=>plan.state==='draft'&&plan.draft.length>0&&!plan.tasks.length&&!plan.basis&&
+    !plan.policy?.fromQuestion&&plan.anchor.startsWith('u:')&&!plan.held
+  const canSkip=w&&skippable(w)&&executors.length>0
   const skipPreview=()=>{
     const member=executors.find(m=>m.id===w.draft[0].member)||executors[0]
     const text=[w.goal,...(w.editTasks||w.draft).map(t=>[t.id+' · '+t.task,...(t.duties||[]),t.after.length?'前置步骤 '+t.after.join('、'):'',
       ...t.acceptance.map(a=>'验收要求 · '+a)].filter(Boolean).join('\n'))].join('\n\n')
-    confirm({...action('skip'),member:member.id,memberRevision:member.revision,text})
+    askPlan({...action('skip'),member:member.id,memberRevision:member.revision,text})
   }
   const skipping=ask?.op==='skip'
   const skipForm=()=>{
     const current=executors.find(m=>m.id===ask.member)
-    const stale=w.version!==ask.version||!current||current.revision!==ask.memberRevision||!data.groupDelegate
-    return box('at26-fields at9-approval',h('strong',null,'本次跳过计划'),
+    const valid=(plan,room)=>skippable(plan)&&room.canPost&&room.groupDelegate&&room.members.some(m=>
+      m.id===ask.member&&m.id!==room.leader&&m.enabled&&m.revision===ask.memberRevision)
+    const stale=w.id!==ask.id||w.version!==ask.version||!valid(w,data)
+    const cancel=()=>confirm(null)
+    return box('at26-fields at9-approval at143-plan-request',h('strong',null,'本次跳过计划'),
       box('at9-subtle','整项交给一位成员。确认后移除这份草案，会话设置保持不变。'),
       h('select',{'aria-label':'本次执行成员',value:ask.member,disabled:pending,onChange:e=>{
         const m=executors.find(a=>a.id===e.target.value)
@@ -121,8 +165,11 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       stale&&box('at9-error','计划或成员已变化，请返回后重新选择。'),
       ask.text.length>16000&&box('at9-error','合并后的要求超过 16000 字，请精简后再委派。'),
       data.approval&&box('at9-subtle','仍需团队审批。'),
-      offer(box('at9-links',btn('确认委派',()=>act(ask),'at9-primary',pending||stale||!ask.text.trim()||ask.text.length>16000),
-        claim('返回计划',()=>confirm(null),true))))
+      offer.approval&&claim('返回计划',cancel,true),
+      consent({key:['skip',ask.member,ask.memberRevision],title:'跳过本次计划，委派给「'+current?.name+'」？',
+        description:'确认后移除草案。拒绝后保留草案，不会委派。',allowLabel:'确认委派',
+        disabled:stale||!ask.text.trim()||ask.text.length>16000,valid,allow:()=>act(ask),reject:cancel,
+        cancel:offer.approval?'取消委派':'返回计划'}))
   }
   const tasks=w?[...w.tasks,...w.draft]:[]
   const relations=workflowRelations(tasks,node)
@@ -148,7 +195,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   const preview=async(t,v,includeSource=false,note='',recheck=false)=>{
     if(lock.current||!v.available)return
     const body={...action('previewRerun'),session:sid,team:data.team,bindingId:data.bindingId,run:v.run,includeSource}
-    const frame={...body,node:t.id,note,recheck}
+    const frame={...body,node:t.id,head:t.run,ordinal:v.ordinal,quality:t.quality?.version,note,recheck}
     lock.current=true;wait(true);highlight(t.id);review(frame);tell(null);report('');confirm(null)
     try{
       const p=await api('groupWorkflow',body)
@@ -165,7 +212,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     finally{lock.current=false;wait(false)}
   }
   useEffect(()=>{
-    if(replay)previewBox.current?.scrollIntoView?.({block:'nearest'})
+    if(replay)previewBox.current?.scrollIntoView?.({block:dialog?'start':'nearest'})
   },[replay?.run,replay?.includeSource,replay?.preview,replay?.error])
   const files=v=>(v.files||[]).map((f,i)=>h('div',{key:i,className:'at42-file'},f.name,' · ',bytes(f.bytes),' · ',
     h('code',{title:f.digest},f.digest.slice(0,12))))
@@ -177,19 +224,31 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     const p=projectOf(source,ref.run),label='基于 '+source.id+' · 第 '+ref.ordinal+' 版'
     return p?btn(label+' ↗',()=>openRun(sid,p),'at9-link at42-source'):box('at9-subtle',label)
   }
-  const versionStamp=v=>JSON.stringify([v?.run,v?.ordinal,v?.status,v?.excerpt,v?.files])
-  const rerunBox=(t,v)=>{
-    const {preview:p,includeSource,note,error}=replay
-    const stale=w.version!==replay.version||!v.available||p&&(versionStamp(p.source)!==versionStamp(v)||
-      p.affected.some(x=>{
-        const step=w.tasks.find(s=>s.id===x.id)
-        return step?.run!==x.run||versionStamp(step.versions.find(r=>r.run===x.run))!==versionStamp(x)
-      }))
-    const ready=p?.token&&!stale&&!p.blocked&&data.groupDelegate
-    const submit=()=>ready&&act({...action('rerun'),run:v.run,includeSource,token:p.token,note:note.trim()})
+  const versionStamp=v=>JSON.stringify([v?.run,v?.ordinal,v?.status,v?.current,v?.available,v?.excerpt,v?.files])
+  const rerunBox=()=>{
+    const {preview:p,includeSource,note,error,node,ordinal,run,recheck}=replay
+    const t=w.tasks.find(row=>row.id===node),v=t?.versions?.find(row=>row.run===run)
+    const matches=plan=>{
+      const task=plan.tasks.find(row=>row.id===node),source=task?.versions?.find(row=>row.run===run)
+      if(plan.id!==replay.id||plan.version!==replay.version||task?.run!==replay.head||!source?.available||
+         source.ordinal!==ordinal||recheck&&(!includeSource||!source.current||!recoverableQuality(task)||
+           task.quality.version!==replay.quality))return false
+      if(!p)return true
+      if(versionStamp(source)!==versionStamp(p.source))return false
+      return p.affected.every(x=>{
+        const step=plan.tasks.find(row=>row.id===x.id)
+        return step?.run===x.run&&versionStamp(step.versions?.find(row=>row.run===x.run))===versionStamp(x)
+      })
+    }
+    const stale=!matches(w)
+    const valid=(plan,room)=>room.canPost&&room.groupDelegate&&!plan.draft.length&&!plan.held&&matches(plan)
+    const ready=!!p?.token&&!p.blocked&&valid(w,data)
+    const submit=()=>ready&&act({...action('rerun'),run,includeSource,token:p.token,note:note.trim()})
     return h('div',{className:'at42-preview at26-fields',ref:previewBox,'aria-label':'确认重跑范围'},
-      h('strong',null,'重跑范围 · '+t.id+' 第 '+v.ordinal+' 版'),
-      replay.recheck?h('strong',null,'重新执行可能重复已完成的操作，请先核对范围。'):tick('连本步一起重做',includeSource,on=>preview(t,v,on,note)),
+      box('at9-row',h('strong',{className:'at9-fill'},'重跑范围 · '+node+' 第 '+ordinal+' 版'),
+        claim('重新预览',()=>preview(t,v,includeSource,note,recheck),true,!v?.available||recheck&&(!v.current||!recoverableQuality(t)))),
+      recheck?h('strong',null,'重新执行可能重复已完成的操作，请先核对范围。'):
+        tick('连本步一起重做',includeSource,on=>preview(t,v,on,note),!v?.available),
       box('at9-subtle',includeSource?'把选中交付作为修订参考，重新执行本步及已执行的下游。':
         '直接沿用所选版本，只重跑已执行的下游。'),
       stale?box('at9-error','计划或交付已变化，请重新预览。'):error?box('at9-error',error):!p?
@@ -205,10 +264,10 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           box('at42-consequence',p.approval?'仍须按原要求审批。':'沿用原有工具权限和审批规则。',
             '将产生新的模型调用。保留历史交付，不撤销已执行的操作。'),
           p.blocked&&box('at9-error',p.blocked)),
-      area(replay.recheck?'补充信息或核验方法':'重跑说明（可选）',note,value=>review({...replay,note:value}),2000,2),
-      offer(box('at9-links',btn('取消',()=>review(null),'at9-link',pending),
-        btn('重新预览',()=>preview(t,v,includeSource,note,replay.recheck),'at9-action',pending||!v.available),
-        btn('确认重跑'+(ready?' '+p.affected.length+' 步':''),submit,'at9-primary at42-confirm',pending||!ready))))
+      area(recheck?'补充信息或核验方法':'重跑说明（可选）',note,value=>review({...replay,note:value}),2000,2),
+      consent({key:['rerun',node,run,ordinal,includeSource,recheck],title:'按 '+node+' 第 '+ordinal+' 版重跑'+(includeSource?'本步及相关下游':'已执行的下游')+'？',
+        description:'将产生新的模型调用。拒绝后取消本次重跑。',buttonClass:' at42-confirm',
+        allowLabel:'确认重跑'+(ready?' '+p.affected.length+' 步':''),disabled:!ready,valid,allow:submit,reject:()=>review(null)}))
   }
   const blank=used=>{
     let n=1
@@ -264,7 +323,8 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     const stale=form.id&&!plans.some(x=>x.id===form.id&&x.version===form.version)
     const valid=form.goal.trim()&&form.tasks.every(t=>t.task.trim()&&(t.kind==='general'||t.acceptance.trim()))
     const saveButton=!form.id&&data.groupDelegate===false&&data.workspaceId&&configure?
-      h('button',{type:'button',className:'at9-primary at144-grant',title:'保存草案需要负责人委派权限',onClick:configure},'设置委派权限'):btn('保存草案',save,'at9-primary',pending||data.groupDelegate===false||invalid||stale||!valid)
+      h(DecisionButton,{type:'button',className:'at9-primary at144-grant',title:'保存草案需要负责人委派权限',onClick:configure},'设置委派权限'):
+      decision('保存草案',save,'at9-primary',pending||data.groupDelegate===false||invalid||stale||!valid)
     const goal=(title,placeholder,value,write,maxLength)=>h('textarea',{'aria-label':title,placeholder,rows:1,value,maxLength,
       disabled:pending,onChange:e=>write(e.target.value)})
     return box('at26-fields at144-editor',
@@ -350,8 +410,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           ...v.available?files(v):[],
           box('at9-links',record(t,v.run),
             v.available&&data.canPost&&h('button',{type:'button',className:'at9-action at42-preview-button',
-              disabled:pending||!data.groupDelegate,onClick:()=>preview(t,v)},'从此版重跑')),
-          !replay?.recheck&&replay?.id===w.id&&replay.node===t.id&&replay.run===v.run&&rerunBox(t,v)))))
+              disabled:pending||!data.groupDelegate||!!ask||!!stepEditing||backing,onClick:()=>preview(t,v)},'从此版重跑'))))))
   }
   const [form,edit]=useState(()=>!chain&&!graphOnly?{op:'draft',goal:(origin?.text||'').trim().slice(0,2000),
     autoRepair:false,prior:[],tasks:[blank([])]}:null)
@@ -392,7 +451,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     const submit=()=>act({...action('confirm'),stepwise:w.tasks.length?undefined:stepwise})
     const edit=()=>start('edit')
     const other=[canSkip&&claim('本次跳过计划',skipPreview,true,!data.groupDelegate),
-      claim('丢弃草案',()=>confirm(action('discard')),true)]
+      claim('丢弃草案',()=>askPlan(action('discard')),true)]
     if(!advice)return box('at9-links',btn(title,submit,'at9-primary',disabled),claim('调整分工',edit),...other)
     const option=(name,label,fn,off=false)=>btn(advice.action===name?recommendedOption144(label,advice.reason):label,
       fn,'at143-option at144-answer',off)
@@ -595,6 +654,15 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           h('strong',null,'负责人建议 · 版本 '+a.version+' · '+(a.applied?'已应用到版本 '+a.applied:'未应用')),
           box('at9-subtle',format(a.at)+' · 调整意见 '+a.feedback),box('at9-plain',a.summary||'已生成分工预览。')))))
   }
+  const impactKey=(f,it,version)=>JSON.stringify([w.id,w.version,f.phase,f.revision,f.stamp,it.id,it.run,it.seq,version])
+  const editing=w&&draftChange?.id===w.id&&draftChange.phase===w.focus?.phase?draftChange:null
+  const checking=assessment&&w?.focus?.changeImpact?.some(it=>{
+    const t=w.tasks.find(row=>row.id===it.id)
+    return t&&impactKey(w.focus,it,projectOf(t,it.run)?.receipt?.version)===assessment.key
+  })
+  const stepEditing=!!(w?.focus?.following&&w.focus.stageReview&&(checking||editing))
+  const backing=!!(backToken&&w?.focus?.following&&w.focus.canBack&&backToken===ticket(w))
+  const deciding=!!(ask||replay||backing||stepEditing)
   const impactView=f=>{
     if(!f.changeImpact?.length)return null
     const labels={recheck:'已交付，需重新核对',notify:'执行中，等待签收',kept:'核对后沿用',adjust:'需要调整',
@@ -605,14 +673,16 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       if(!t)return null
       const version=p?.receipt?.version
       const change=f.changes.find(c=>c.seq===it.seq)
-      const key=JSON.stringify([w.id,w.version,f.revision,f.stamp,it.id,it.run,it.seq,version])
+      const key=impactKey(f,it,version)
       const chosen=key===assessment?.key&&assessment
       const choose=choice=>{assess({key,choice,evidence:''});showInChat('.at143-assess-form')}
       const send=()=>stepAction('notifyStage',{seq:it.seq,node:it.id,run:it.run,member:t.member,thread:t.thread,receiptVersion:version})
       const check=()=>stepAction('stageCheck',{seq:it.seq,node:it.id,run:it.run,choice:chosen.choice,evidence:chosen.evidence})
       const canEdit=f.following&&!w.held&&!w.draft.length&&f.notice!=='已归档'
       const available=canEdit&&['recheck','adjust'].includes(it.state)
-      const remind=canEdit&&it.state==='notify'&&!it.notice&&change&&version&&p.member===t.member&&p.receipt.actions.includes('supplement')
+      const remind=canEdit&&it.state==='notify'&&!it.notice&&change&&version&&p.member===t.member&&p.receipt.actions?.includes('supplement')
+      const notifying=chosen?.choice==='notify'
+      const label=notifying?'确认提醒':chosen?.choice==='kept'?'确认沿用':'确认需调整'
       return h('div',{key:JSON.stringify([it.seq,it.id,it.run]),className:'at63-prior','data-change-phase':it.phase,'data-change-state':it.state},
         h('strong',null,it.id+' · '+(t.phaseTitle||t.task)),
         box('at9-subtle',[it.seq&&'变更 #'+it.seq,who(t.member),it.notice&&it.state==='notify'?'执行中':labels[it.state],
@@ -620,62 +690,65 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         it.staleProof&&box('at9-error','交付依据有变化，请核对最新版本。'),
         it.evidence&&box('at9-plain',it.evidence),
         box('at9-links',p&&claim('查看分工',()=>openRun(sid,p),true),
-          !chosen&&available&&h('button',{type:'button','data-change-keep':'',className:'at9-link',disabled:pending,onClick:()=>choose('kept')},'核对后沿用'),
-          !chosen&&available&&it.state==='recheck'&&claim('标记需调整',()=>choose('adjust'),true),
-          !chosen&&remind&&claim('提醒成员',()=>choose('notify'),true),
-          !chosen&&canRevise&&it.state==='adjust'&&claim('带入调整意见',()=>{
+          !deciding&&available&&h(DecisionButton,{type:'button','data-change-keep':'',className:'at9-link',disabled:pending,onClick:()=>choose('kept')},'核对后沿用'),
+          !deciding&&available&&it.state==='recheck'&&claim('标记需调整',()=>choose('adjust'),true),
+          !deciding&&remind&&claim('提醒成员',()=>choose('notify'),true),
+          !deciding&&canRevise&&it.state==='adjust'&&claim('带入调整意见',()=>{
             advise([change.note,change.deliverable,change.condition,it.id+' · '+it.evidence].filter(Boolean).join('\n'))
             propose(null)
             requestAnimationFrame(()=>root.current?.querySelector('.at66-proposal textarea')?.focus())
           },true)),
-        chosen&&box('at26-fields at143-assess-form',
-          chosen.choice==='notify'?box('at9-plain','将以下变更补充到 '+who(t.member)+' 的原分工，可能产生后续调用。无需重派。\n',
-            [change.note,change.deliverable,change.condition].filter(Boolean).join('\n')):
+        chosen&&!editing&&!ask&&!replay&&!backing&&box('at26-fields at143-assess-form',
+          notifying?box('at9-plain','将以下变更补充到 '+who(t.member)+' 的原分工，可能产生后续调用。无需重派。\n',
+            [change?.note,change?.deliverable,change?.condition].filter(Boolean).join('\n')):
             area('核对依据',chosen.evidence,evidence=>assess({...chosen,evidence}),300,2),
-          offer(box('at9-links at143-confirm-row',claim('取消',()=>assess(null),true),
-            chosen.choice==='notify'?claim('确认提醒',send):claim(chosen.choice==='kept'?'确认沿用':'确认需调整',check,false,!chosen.evidence.trim())))))
+          consent({key:['impact',it.seq,it.id,it.run,version,chosen.choice],title:'变更 #'+it.seq+' · '+it.id+' · '+label,
+            description:notifying?'拒绝后不会向原成员发送提醒。':'拒绝后取消本次核对，原交付不变。',
+            allowLabel:label,allow:notifying?send:check,reject:()=>assess(null),
+            disabled:notifying?!remind:!available||chosen.choice==='adjust'&&it.state!=='recheck'||!chosen.evidence.trim(),
+            valid:(plan,room)=>plan.focus.following&&plan.focus.changeImpact?.some(row=>
+              row.seq===it.seq&&row.id===it.id&&row.run===it.run&&row.state===it.state&&
+              (!notifying||!row.notice&&room.projects.some(job=>job.run===it.run&&job.member===t.member&&
+                job.thread===t.thread&&job.receipt?.version===version&&job.receipt.actions?.includes('supplement'))))})))
     }
     return h('div',{className:'at26-fields','data-change-impact':''},
       h('strong',null,'变更影响'),box('at9-subtle',f.following?'按步骤依赖核对。沿用记录不代替验收，标记需调整后须核对解决才能确认本步骤。':'按步骤依赖展示新要求的影响。旧版交付需重新核对，成员收到的版本可在签收记录中查看。'),
       ...f.changeImpact.map(row))
   }
   const pendingCheck=f=>f.changeImpact?.some(it=>it.state==='adjust'||it.staleProof)
-  const showInChat=selector=>{
-    if(!dialog)return
-    requestAnimationFrame(()=>root.current?.querySelector?.(selector)?.scrollIntoView?.({block:'center',behavior:'instant'}))
-  }
   const stageControl=()=>{
     const f=w.focus
     if(!data.canPost||!f?.following||w.held==='本次工作已停止')return null
-    const token=JSON.stringify([w.id,w.version,f.phase,f.revision,f.stamp])
+    const token=ticket(w)
     const move=(op,target)=>act({...action(op),phase:f.phase,revision:f.revision,stamp:f.stamp,...(target?{target}:{})})
     const ids=[...new Set(w.tasks.map(t=>t.phase||t.stageId||t.id))]
     const last=w.state==='done'&&!f.returning&&!f.next.length
     const choice=!w.held&&!w.draft?.length&&stepDecision(w)
     const pendingOwner=w.snapshot?.todos?.some(todo=>todo.choice)
-    const backing=backToken===token&&f.canBack
     const status=backing?'待确认回退':choice?'变更待确认':f.accepted?(last?'待归档':'待推进'):f.ready?'待验收':w.held?'已暂停':pendingCheck(f)?'需核对变更':'等待交付'
     return box('at97-stage',
       box('at9-row',h('strong',{className:'at9-fill'},'第 '+(ids.indexOf(f.phase)+1)+' / '+ids.length+' 步 · '+f.stage),
         span('at9-role',status)),
       offer(box('at9-links at143-stage-actions',
-        (overview||pinned!==f.phase)&&claim('返回当前步骤',()=>changeView(null),true),
-        f.previous&&!dialog&&claim('回退至'+f.previous.name,()=>askBack(token),true,!f.canBack),
-        dialog&&f.previous&&f.canBack&&backToken!==token&&!choice&&!pendingOwner&&!assessment&&!draftChange&&
+        (overview||pinned!==f.phase||inspectingHistory)&&claim('返回当前步骤',()=>changeView(null),true),
+        f.previous&&!dialog&&!deciding&&claim('回退至'+f.previous.name,()=>askBack(token),true,!f.canBack),
+        dialog&&f.previous&&f.canBack&&!deciding&&!choice&&!pendingOwner&&
           h('button',{type:'button',className:'at9-action at143-step-back',disabled:pending,
             onClick:()=>{askBack(token);showInChat('.at143-back-note')}},glyph('backStep'),'回退上一步'),
-        choice||pendingOwner||!f.accepted||backToken===token||w.draft.length||w.held?null:
+        choice||pendingOwner||!f.accepted||deciding||w.draft.length||w.held?null:
           last?btn('完成并归档',()=>move('finishStep'),'at9-primary at143-finish',pending):
           continuation||f.next.map(n=>h('button',{key:n.id,type:'button',className:'at9-primary',disabled:pending,
             'data-step-next':n.id,onClick:()=>move('advanceStep',n.id)},dialog?(f.next.length===1?'推进下一步':'推进至 '+n.id):'推进至'+n.name)))),
-      choice&&h(IncludeStepQuestion,{sid,data,w,offer,source:choice.source,decision:true,key:token+choice.source}),
+      choice&&!deciding&&h(IncludeStepQuestion,{sid,data,w,offer,source:choice.source,decision:true,key:token+choice.source}),
       pendingOwner&&box('at9-subtle','请先在原消息下确认补充要求的归属。'),
       dialog&&!choice&&!pendingOwner&&f.next.length>0&&(f.accepted||f.ready)&&box('at9-plain','下一步 · '+f.next.map(n=>n.id+' '+n.name).join('、')),
       !choice&&!backing&&!f.ready&&!f.accepted&&box('at9-subtle','当前步骤交付并验收后可推进。'),
       f.previous&&!f.canBack&&box('at9-subtle','请先处理执行中的任务、审批或计划调整，再回退。'),
       backing&&box('at26-fields at143-back-note',
         box('at9-plain','回退到「'+f.previous.name+'」后需重新验收。保留文件和历史轮次，不自动重跑。'),
-        offer(box('at9-links at143-confirm-row',claim('取消',()=>askBack(null),true),btn(pending?'回退中…':'确认回退',()=>move('backStep',f.previous.id),'at9-primary at143-confirm-back',pending)))))
+        consent({key:['backStep',f.previous.id],title:'回退到「'+f.previous.name+'」？',allowLabel:'确认回退',back:true,
+          description:'回退后需重新验收。拒绝后留在当前步骤。',allow:()=>move('backStep',f.previous.id),reject:()=>askBack(null),
+          valid:plan=>plan.focus.following&&plan.focus.canBack&&plan.focus.previous?.id===f.previous.id})))
   }
   const reviewStep=()=>{
     const f=w.focus
@@ -731,7 +804,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           !sheet?.loading&&glyph('check'),sheet?.loading?'正在核对资料…':last?'验收并完成':'验收并继续'),
         h('button',{type:'button',className:combined?'at9-link':'at9-primary','data-step-only':'',
           disabled:!canAccept,onClick:()=>accept(true)},'仅验收')))
-    const editing=draftChange?.id===w.id&&draftChange.phase===f.phase?draftChange:null
+    const staleChange=editing&&editing.token!==ticket(w)
     const set=(key,value)=>changeStage({...editing,[key]:value})
     const impact=f.impact?.slice(1)||[]
     const status=!f.following?'已暂停归入':f.accepted?'已验收':f.ready?'待验收':pendingCheck(f)?'需核对变更':'等待交付'
@@ -739,21 +812,20 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       f.accepted?followHint:pendingCheck(f)?'请在下方变更影响中逐项核对需调整或已变化的交付。':!f.ready?'暂停归入只影响新消息，不会启动后续步骤。':
       !seen?'请展开验收单，核对最新交付。':!combined?'暂时没有可推进的步骤，可以先验收本步。':
       last?'全部交付核对无误后可完成计划。':targets.length>1?'请选择要继续的步骤，或仅验收本步。':'选择仅验收时，计划会等待你推进。'
-    const backing=backToken===JSON.stringify([w.id,w.version,f.phase,f.revision,f.stamp])
     if(backing)return null
     const canReview=data.canPost&&!w.held&&!w.draft.length&&!choice&&!w.snapshot?.todos?.some(todo=>todo.choice)&&
-      !editing&&!ask&&!assessment&&f.following&&!f.accepted&&f.ready
+      !deciding&&f.following&&!f.accepted&&f.ready
     return box('at26-fields at-step-review',
       box('at9-row',h('strong',{className:'at9-fill'},'验收文件 · '+status),
-        f.following?claim('暂停归入',()=>stepAction('pauseStep'),true):
-          claim('继续归入',()=>stepAction('followStep'),true,!!w.held)),
+        !deciding&&(f.following?claim('暂停归入',()=>stepAction('pauseStep'),true):
+          claim('继续归入',()=>stepAction('followStep'),true,!!w.held))),
       f.notice&&box('at9-error',f.notice),
-      !choice&&f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
-      !choice&&box('at9-subtle',hint),
+      !choice&&!deciding&&f.following&&f.accepted&&box('at75-guide','可在上方操作，也可'+advanceHint(w)),
+      !choice&&!deciding&&box('at9-subtle',hint),
       f.stageReview&&box('at26-fields at100-stage',
         box('at9-row',h('strong',{className:'at9-fill'},'阶段资料和影响'),
           claim(sheet?.loading?'核对中…':summary?'重新核对':'核对资料',inspectSources,true,sheet?.loading),
-          f.following&&!editing&&claim('登记变更',()=>{changeStage({id:w.id,phase:f.phase,note:'',condition:'',deliverable:''});showInChat('.at143-change-form')},true)),
+          f.following&&!deciding&&!choice&&claim('登记变更',()=>{changeStage({id:w.id,phase:f.phase,token:ticket(w),note:'',condition:'',deliverable:''});showInChat('.at143-change-form')},true)),
         box('at9-subtle',impact.length?'涉及后续步骤 · '+impact.map(i=>i.id+' '+i.name+(i.started?'（已有执行）':'')).join('、'):'无依赖本阶段的后续步骤'),
         sheet?.error&&box('at9-error',sheet.error),
         summary&&h('details',{key:summary.stamp,open:summary.drift||summary.partial||summary.items.some(x=>x.status!=='current')||undefined},
@@ -773,8 +845,11 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           input('预期交付物（可选）',editing.deliverable,v=>set('deliverable',v),180),
           area('补充验收条件（可选）',editing.condition,v=>set('condition',v),300,2),
           box('at9-subtle','保存后需重新验收，后续相关分工按权限获取变更。已派任务不会重跑，可单独提醒执行中的成员。'),
-          offer(box('at9-links at143-confirm-row',claim('取消变更',()=>changeStage(null),true),
-            claim('保存变更',()=>stepAction('stageChange',{note:editing.note,condition:editing.condition,deliverable:editing.deliverable}),false,!editing.note.trim()))))),
+          staleChange&&box('at9-error','步骤已更新，请核对最新交付后重新登记。'),
+          consent({key:['stageChange'],title:'保存「'+f.stage+'」的变更？',allowLabel:'保存变更',
+            description:'拒绝后丢弃本次未保存的变更，原计划不变。',cancel:'取消变更',reject:()=>changeStage(null),
+            disabled:staleChange||!editing.note.trim(),valid:plan=>plan.focus.following&&plan.focus.stageReview,
+            allow:()=>stepAction('stageChange',{note:editing.note,condition:editing.condition,deliverable:editing.deliverable})}))),
       ...files.map(item=>h(DeliveryFiles,{key:item.key,sid,data,item})),
       h('details',{key:token,'data-step-review':'',onToggle:e=>{if(e.currentTarget.open){markReviewed(token);if(f.stageReview)inspectSources()}}},
         h('summary',null,name),
@@ -904,7 +979,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
             h('strong',null,t.id+' · '+who(t.member)),box('at9-plain',t.task),t.duty&&box('at9-plain',t.duty),
             t.acceptance.length>0&&box('at9-subtle',t.acceptance.join('、'))))),
         !draftOnly&&box('at9-subtle','确认后替换尚未启动的分工并按依赖执行，原审批要求保持有效。'),
-        btn(draftOnly?'应用到草案':'确认调整并执行',()=>act({...action('applyRevision'),draftOnly,
+        decision(draftOnly?'应用到草案':'确认调整并执行',()=>act({...action('applyRevision'),draftOnly,
           token:proposal.token,goal:proposal.goal,tasks:proposal.tasks}),'at9-primary',pending)))
   }
   const outcomes=w?.state==='done'?w.tasks.filter(t=>t.run&&!t.supersededBy&&!w.tasks.some(x=>x.after.includes(t.id))):[]
@@ -925,9 +1000,11 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   const failures=w?.state==='active'&&!w.archived?w.tasks.filter(failedExecution):[]
   const recovery=checks.length>0||failures.length>0
   const compact=dialog&&!additional&&!previewing&&!ask&&!skipping
-  const recoveryOptions=t=>checks.length+failures.length===1?offer:node=>offer(
+  // Keep recovery forms mounted so their text and evidence survive. Only
+  // the selected confirmation may publish actions to the composer.
+  const recoveryOptions=t=>deciding?()=>null:checks.length+failures.length===1?offer:node=>offer(
     box('at143-step-options',h('b',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),node))
-  const controls=w?.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,offer:w.held?offer:undefined,anchor:w.anchor})
+  const controls=w?.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,offer:deciding?()=>null:w.held?offer:undefined,anchor:w.anchor})
   const unclaimed=w?.state==='active'&&w.snapshot?.todos?.find(t=>t.node&&!t.run&&t.actions?.includes('resumePending'))
   // The multi-plan switcher can have another plan selected. A button on
   // this plan must only submit the file tickets belonging to this revision.
@@ -939,9 +1016,10 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   }
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
-    unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
+    replay&&rerunBox(),
+    !deciding&&unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
       unclaimed.reason,offer(continuation||btn(unclaimed.reason?.includes('文件')?'继续计划':'重新检查并继续',checkPending,'at9-primary',pending))),
-    legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
+    !deciding&&legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
       h('strong',null,'请确认旧计划的推进方式'),
       box('at9-plain',w.policy.reason||'缺少旧计划的推进记录。确认前不会派发后续步骤。'),
       box('at9-subtle','逐步验收需要你确认每步交付。自动推进会按依赖继续，仍需原有审批。'),
@@ -949,7 +1027,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         offer(box('at9-links',claim('逐步验收并继续',()=>act({...action('resumePending'),stepwise:true})),
           claim('按依赖自动继续',()=>act({...action('resumePending'),stepwise:false}))))),
     adjust&&!canRevise&&!legacy&&box('at9-subtle',w.held?'计划已暂停，恢复后可以调整后续步骤。':'请先核对团队委派权限。'),
-    !compact&&canRevise&&(dialog?h('details',{className:'at143-edit',open:adjust||proposal?true:undefined},
+    !deciding&&!compact&&canRevise&&(dialog?h('details',{className:'at143-edit',open:adjust||proposal?true:undefined},
       h('summary',null,w.tasks.length?'调整后续步骤':'调整计划草案'),revision()):revision()),
     !previewing&&failures.length>0&&h('section',{className:'at143-checks','aria-label':'处理执行失败'},
       h('strong',null,'执行未完成 · '+failures.length),
@@ -971,10 +1049,9 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
           h('strong',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),
           !compact&&box('at9-plain',t.duty||t.task),
           h(RecoveryDetails143,{sid,data,p:projectOf(t,t.run),t}),
-          h(QualityReview,{sid,data,p:t,plan:w,offer:recoveryOptions(t),compact:false,disabled:!canAct||pending,recovery:true}),
-          !compact&&canAct&&v?.available&&btn('重新执行本步',()=>preview(t,v,true,'',true),'at9-action',pending||!data.groupDelegate),
-          (!v?.available||!data.groupDelegate)&&box('at9-subtle',!v?.available?'当前版本已无法读取，请先核对原交付。':'请先为负责人开启成员委派权限。'),
-          replay?.recheck&&replay.node===t.id&&v&&rerunBox(t,v))
+          h(QualityReview,{sid,data,p:t,plan:w,offer:recoveryOptions(t),compact:false,disabled:deciding||!canAct||pending,recovery:true}),
+          !deciding&&!compact&&canAct&&v?.available&&decision('重新执行本步',()=>preview(t,v,true,'',true),'at9-action',pending||!data.groupDelegate),
+          (!v?.available||!data.groupDelegate)&&box('at9-subtle',!v?.available?'当前版本已无法读取，请先核对原交付。':'请先为负责人开启成员委派权限。'))
       })),
     (!compact||w.held)&&recovery&&controls,
     !w.held&&w.progress?.blocked&&h('section',{className:'at140-progress','data-progress-owner':w.progress.owner,role:'status'},
@@ -989,14 +1066,14 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     !compact&&!previewing&&!inactive&&w.tasks.some(t=>t.run&&!t.supersededBy)&&h(PlanMaterialVersions,{
       key:JSON.stringify([sid,data.bindingId,data.team,w.id,w.version,w.tasks.map(t=>[t.run,t.status])]),
       sid,data,w,who}),
-    (!compact||!recovery)&&!previewing&&!ask&&!w.draft.length&&stageControl(),
-    dialog&&data.canPost&&!legacy&&!previewing&&!ask&&!w.draft.length&&!w.held&&w.focus&&!w.focus.following&&w.focus.notice!=='已归档'&&
+    (!compact||!recovery||deciding)&&!previewing&&!ask&&!replay&&!w.draft.length&&stageControl(),
+    dialog&&data.canPost&&!legacy&&!previewing&&!deciding&&!w.draft.length&&!w.held&&w.focus&&!w.focus.following&&w.focus.notice!=='已归档'&&
       box('at26-fields',box('at9-subtle','新消息暂不归入「'+w.focus.stage+'」。'+
         (w.focus.accepted?'已保留验收结果，继续归入后可手动推进或归档。':
           w.focus.ready?'请先继续归入，再核对并验收本步。':'本步仍按原设置执行，继续归入不会自动验收或推进。')),
         offer(claim('继续归入',()=>act({...action('followStep'),phase:w.focus.phase,revision:w.focus.revision})))),
-    (!compact||!recovery)&&dialog&&!previewing&&!ask&&!w.draft.length&&!inspectingHistory&&w.focus?.following&&
-      (!compact||!w.focus.accepted)&&pinned===w.focus.phase&&w.held!=='本次工作已停止'&&reviewStep(),
+    (!compact||!recovery||stepEditing)&&dialog&&!previewing&&!ask&&!replay&&!w.draft.length&&!inspectingHistory&&w.focus?.following&&
+      (!compact||!w.focus.accepted||stepEditing)&&pinned===w.focus.phase&&w.held!=='本次工作已停止'&&reviewStep(),
     w.autoRepair&&box('at9-subtle','已允许一次自动修复与复审，最多 '+planCapacity+' 项。'),
     started&&h('div',{className:'at9-subtle',role:'status'},started),
     !compact&&!previewing&&(dialog&&!w.draft.length?h('details',{className:'at143-flow'},h('summary',null,'查看流程图与历史版本'),execution()):execution()),
@@ -1013,18 +1090,19 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         box('at9-subtle',stepwise?'本计划每步等你验收，核对后可直接继续或仅验收。':'本计划按依赖自动推进。团队审批和工具权限仍然生效。')),
       !data.groupDelegate&&box('at9-error','请先在团队设置中允许负责人委派，再确认分工。'),
       w.basis?.error&&box('at9-error',w.basis.error),
-      data.canPost&&!proposal&&!ask&&offer(draftActions())),
+      data.canPost&&!proposal&&!ask&&!replay&&offer(draftActions())),
     !compact&&outcomes.length>0&&h('details',{className:'at63-graph'},h('summary',null,'查看最终交付 · '+outcomes.length+' 项'),
       ...outcomes.map(t=>h('div',{key:t.id,className:'at63-prior'},
         box('at9-row',h('strong',{className:'at9-fill'},who(t.member)),record(t,t.run)),
         box('at9-small',t.versions?.find(v=>v.run===t.run)?.excerpt||t.task)))),
     dialog&&btn(additional?'收起其他操作':'其他操作与计划详情',()=>more(!additional),'at9-link at143-more',pending),
-    !compact&&data.canPost&&!proposal&&!legacy&&box('at9-links',!w.draft.length&&w.tasks.length<planCapacity&&claim('追加步骤',()=>start('append')),
+    !deciding&&!compact&&data.canPost&&!proposal&&!legacy&&box('at9-links',!w.draft.length&&w.tasks.length<planCapacity&&claim('追加步骤',()=>start('append')),
       !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',checkPending,true),
-      claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
+      claim('存为模板',()=>{rename('');askPlan(action('saveTemplate'))},true)),
     !compact&&w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))
   const planning=!w&&!chain
   if(inactive||!w&&!planning)return null
+  const staleAsk=ask?.id&&(ask.id!==w?.id||ask.version!==w.version)
   return h('section',{ref:root,className:'at63-plan at26-fields'+(additional?' at143-body-expanded':''),'aria-label':w?'执行计划':'制定计划', 'data-plan-id':w?.id},
     issue&&box('at9-error',issue),
     box('at26-fields',
@@ -1042,15 +1120,19 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       planning&&templates.length>0&&h('details',null,h('summary',null,'团队模板 · '+templates.length),
         box('at9-subtle','选择模板会替换下方步骤，保留已填目标。'),
         ...templates.map(t=>h('div',{key:t.id,className:'at9-links'},claim(t.name,()=>start('draft',t),true),
-          claim('移除',()=>confirm({op:'removeTemplate',template:t.id}),true)))),
+          claim('移除',()=>askPlan({op:'removeTemplate',template:t.id}),true)))),
       peek&&w&&(form||proposal)?box('at26-fields',
         box('at9-links',claim(form?'返回草案编辑':'返回调整预览',()=>peekExecution(false),true)),execution()):
       form?editor():selectedPlan,
-      ask&&!skipping&&box('at9-approval',ask.op==='saveTemplate'?box('at26-fields',
+      ask&&!skipping&&box('at9-approval at143-plan-request',ask.op==='saveTemplate'?box('at26-fields',
         input('模板名称',name,rename,60),box('at9-subtle','分工、成员、验收和依赖将在该团队各会话共享。请移除敏感内容。不会共享目标、回执或执行记录。')):
         ask.op==='removeTemplate'?'确认移除这份团队模板？':'确认丢弃待确认的草案？已启动的工作会保留。',
-        offer(box('at9-links',btn(ask.op==='discard'?'确认丢弃':ask.op==='removeTemplate'?'确认移除':'确认保存',()=>act({...ask,name}),'at9-primary',pending||ask.op==='saveTemplate'&&!name.trim()),
-          claim('取消',()=>confirm(null),true))))))
+        staleAsk&&box('at9-error','计划已更新，请取消后重新核对。'),
+        consent({key:[ask.op,ask.template],title:ask.op==='discard'?'丢弃待确认的草案？':ask.op==='removeTemplate'?'移除团队模板？':'保存为团队模板？',
+          description:ask.op==='discard'?'已启动的工作会保留。拒绝后保留草案。':'拒绝后团队模板保持不变。',
+          allowLabel:ask.op==='discard'?'确认丢弃':ask.op==='removeTemplate'?'确认移除':'确认保存',
+          disabled:staleAsk||ask.op==='saveTemplate'&&!name.trim(),valid:plan=>ask.op!=='discard'||plan.draft.length>0,
+          allow:()=>act({...ask,name}),reject:()=>confirm(null)}))))
 }
 
 function PlanMaterialVersions({sid,data,w,who}){
@@ -1093,6 +1175,7 @@ function PlanMaterialVersions({sid,data,w,who}){
 }
 function MaterialReview({sid,data,w,review,inspect}){
   const [state,show]=useState(null)
+  const decision=typeof decisionButton146==='function'?decisionButton146:btn
   const query={session:sid,bindingId:data.bindingId,team:data.team,id:w.id,version:w.version,run:review.run,
     materialStamp:review.stamp}
   const run=async op=>{
@@ -1125,15 +1208,15 @@ function MaterialReview({sid,data,w,review,inspect}){
     review.unavailable&&box('at9-error','请先核对资料、仓库绑定和读取权限，再重新检查待办。'),
     state?.error&&box('at9-error',state.error),
     change&&!keep&&!preview&&box('at9-links',
-      btn('按新版调整',()=>run('previewRerun'),'at9-action',state?.busy),
-      !review.unread&&btn('沿用本次版本',()=>show({keep:true}),'at9-link',state?.busy)),
+      decision('按新版调整',()=>run('previewRerun'),'at9-action',state?.busy),
+      !review.unread&&decision('沿用本次版本',()=>show({keep:true}),'at9-link',state?.busy)),
     change&&(preview||keep)&&box('at26-fields',
       keep?box('at9-plain','确认原交付仍适用？相关分工将按原依赖和审批继续。资料再次变化时需重新核对。'):
         box('at26-fields',box('at9-plain','重新读取新版并调整 · '+preview.affected.map(t=>t.id).join('、')),
           box('at9-subtle','将产生新的模型调用，保留原有审批和历史交付。重跑不会撤销已经发生的操作。'),
           preview.blocked&&box('at9-error',preview.blocked)),
-      box('at9-links',btn('取消',()=>show(null),'at9-link'),
-        btn(keep?'确认沿用':'确认按新版重跑',()=>run(keep?'keepMaterial':'rerun'),'at9-primary',!!preview?.blocked))))
+      box('at9-links',decision('取消',()=>show(null),'at9-link'),
+        decision(keep?'确认沿用':'确认按新版重跑',()=>run(keep?'keepMaterial':'rerun'),'at9-primary',!!preview?.blocked))))
 }
 
 // The request can be expensive for a large repository. Resolve versions

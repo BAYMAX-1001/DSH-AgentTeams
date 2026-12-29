@@ -18,7 +18,7 @@ for(const n of [16,17,19])test('plan size '+n,async t=>{
 
 // Render the actual plan editor with a minimal element tree. Exercise
 // checkbox events and save state without starting a browser for every cycle.
-test('单步多人协作 · 前端人数限制',()=>{
+for(const dialog of [false,true])test('单步多人协作 · 前端人数限制 · '+(dialog?'DSH 原生控件':'兼容控件'),()=>{
  const source=name=>readFileSync(new URL('../frontend/'+name+'.js',import.meta.url),'utf8')
  const plan=source('workflow/plan')
  const part=(a,b)=>{assert.ok(plan.indexOf(a)>=0&&plan.indexOf(b)>plan.indexOf(a));return plan.slice(plan.indexOf(a),plan.indexOf(b))}
@@ -26,13 +26,14 @@ test('单步多人协作 · 前端人数限制',()=>{
  const code=[lines(source('shared/controls'),['btn','box','opts']),lines(source('workflow/rounds'),['phaseOf']),
   lines(plan,['planCapacity','kinds']),part('const people=data.members','const clear=()=>'),part('const blank=used','const step=(t,draft=false)'),
   'form={prior:[],tasks:[{...blank([]),task:"核对订单",members:[],duties:[]}],goal:"核对导出"}',';({editor})'].join(String.fromCharCode(10))
- const env={offer:node=>node,glyph:name=>name,expandedSteps:new Set(),plans:[],pending:false,data:{members:Array.from({length:19},(_,i)=>({name:'成员'+i,id:'m'+i,enabled:true,model:'test'}))},
+ const env={dialog,teamUi146:{Checkbox:Symbol('Checkbox')},offer:node=>node,glyph:name=>name,expandedSteps:new Set(),plans:[],pending:false,data:{members:Array.from({length:19},(_,i)=>({name:'成员'+i,id:'m'+i,enabled:true,model:'test'}))},
    edit:v=>{env.form=v},h:(type,props,...children)=>({type,props,children})}
  const {editor}=runInNewContext(code,env)
  const all=x=>Array.isArray(x)?x.flatMap(all):x?.type?[x,...x.children.flatMap(all)]:[]
- const control=i=>all(editor()).find(x=>x.type==='label'&&x.children.includes('成员'+i)).children[0]
+ const control=i=>dialog?all(editor()).find(x=>x.type===env.teamUi146.Checkbox&&x.props.label==='成员'+i):
+   all(editor()).find(x=>x.type==='label'&&x.children.includes('成员'+i)).children[0]
  const save=()=>all(editor()).find(x=>x.type==='button'&&x.children.includes('保存草案'))
- const toggle=(i,checked)=>control(i).props.onChange({target:{checked}})
+ const toggle=(i,checked)=>control(i).props.onChange(dialog?checked:{target:{checked}})
  const cycles=Number(process.env.EDITOR_PRESSURE||4)
  assert.ok(Number.isSafeInteger(cycles)&&cycles>0&&cycles<=4096)
  assert.equal(save().props.disabled,true)

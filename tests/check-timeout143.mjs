@@ -64,14 +64,80 @@ export async function checkTimeout143({home,api,send,click,read,until,session,ch
     await until(pick('.at143-ask')+'?.clientWidth>0')
     await until(pick('.at143-archive')+'?.clientWidth>0')
     assert.equal(await read(pick('.at26-retry,.at26-takeover,.at26-reassign')+'===null'),true)
-    assert.equal(await read('getComputedStyle('+dialog+').borderTopWidth'),'2px')
+    assert.equal(await read(dialog+'.dataset.teamControls'),'dsh')
+    for(const selector of ['.at143-ask','.at143-archive']){
+      const button=pick(selector)
+      assert.equal(await read(button+'.matches("button[data-team-control]")'),true)
+      await until('(()=>{const b='+button+',r=b.getBoundingClientRect();return !b.disabled&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})()')
+    }
+    await click(pick('.at143-later'))
+    const pending=query('.at-native-dock .at143-controls .at143-reopen:not(.at144-continue)')
+    await until(pending+'?.clientWidth>0')
+    await wait(200)
+    const badge=await read(`(()=>{
+      const b=${pending},range=document.createRange(),r=b.getBoundingClientRect()
+      range.selectNodeContents(b)
+      const t=range.getBoundingClientRect()
+      return {offset:(t.top+t.bottom-r.top-r.bottom)/2,height:r.height,
+        clip:{x:r.x-6,y:r.y-6,width:r.width+12,height:r.height+12,scale:2}}
+    })()`)
+    writeFileSync('.sandbox/timeout-pending.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip:badge.clip})).data,'base64'))
+    console.log('Pending button geometry',badge)
+    await click(pending)
+    await until(pick('.at143-ask')+'?.clientWidth>0')
     await click(pick('.at143-later'))
     const inbox="document.querySelector('[data-at81-list=pending] .at81-question')"
     const link="[..."+inbox+".querySelectorAll('button')].find(x=>x.innerText.includes('在主会话处理'))"
     await until(inbox+'?.clientWidth>0')
     await click(link)
     await until(pick('.at143-ask')+'?.clientWidth>0')
+    if(process.argv.includes('--answer143')){
+      await send('Page.reload',{ignoreCache:true})
+      await wait(1100)
+      const row=query('[data-row-key="session:'+session+'"]')
+      await until(row+'?.clientWidth>0')
+      await click(row)
+      await until('!!('+pending+'?.clientWidth||'+pick('.at143-ask')+'?.clientWidth)')
+      if(await read(pending+'?.clientWidth>0'))await click(pending)
+      await until(pick('.at143-archive')+'?.clientWidth>0')
+      assert.equal((await data()).projects.length,based,'opening history must not replay the interrupted run')
+    }
     await wait(240)
+    const measureChoices=()=>read(`(()=>{
+      const a=${pick('.at143-ask')},b=${pick('.at143-archive')},parent=a.parentElement
+      return {variant:a.dataset.teamControl,after:getComputedStyle(a,'::after').content,
+        before:getComputedStyle(a,'::before').content,top:a.offsetTop,other:b.offsetTop,
+        width:parent.clientWidth,overflow:parent.scrollWidth-parent.clientWidth}
+    })()`)
+    const actions=await measureChoices()
+    console.log('Reopened timeout choices',actions)
+    assert.ok(Math.abs(badge.offset)<=1.5,'pending text should sit in the vertical center')
+    assert.equal(actions.variant,'outline')
+    assert.doesNotMatch(actions.before+actions.after,/counter\(|›/)
+    if(actions.width>=320)assert.equal(actions.top,actions.other)
+    assert.ok(actions.overflow<=1)
+    if(process.argv.includes('--answer143')){
+      await send('Emulation.setDeviceMetricsOverride',{width:2000,height:1000,deviceScaleFactor:1,mobile:false})
+      try{
+        await wait(350)
+        const wide=await measureChoices()
+        assert.ok(wide.width>=650)
+        assert.equal(wide.top,wide.other)
+        await read(dialog+".style.maxWidth='260px'")
+        const narrow=await measureChoices()
+        assert.ok(narrow.width<260&&narrow.overflow<=1&&narrow.other>narrow.top)
+        console.log('History: wide and narrow prompt layout OK',wide.width,narrow.width)
+      }finally{
+        await read(dialog+".style.removeProperty('max-width')")
+        await send('Emulation.clearDeviceMetricsOverride')
+        await wait(350)
+      }
+    }
+    if(process.argv.includes('--screenshots')){
+      const clip=await read(`(()=>{const r=${dialog}.getBoundingClientRect()
+        return {x:r.x-6,y:r.y-6,width:r.width+12,height:r.height+12,scale:1.5}})()`)
+      writeFileSync('.sandbox/timeout-actions.png',Buffer.from((await send('Page.captureScreenshot',{format:'png',clip})).data,'base64'))
+    }
     writeFileSync('.sandbox/blocked.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
     await click(pick('.at143-view-log'))
     await until(pick('.at143-log [role=listitem]')+'?.clientWidth>0')
@@ -94,7 +160,16 @@ export async function checkTimeout143({home,api,send,click,read,until,session,ch
       await paste()
       const shot=pick('.at143-thumbs img')
       await until(shot+'?.naturalWidth>0')
+      assert.equal(await read(shot+".closest('button').dataset.variant"),'thumbnail')
       await click(shot)
+      const preview=query('[role="dialog"][aria-modal="true"] img[alt="回答图片 1"]')
+      await until(preview+'?.naturalWidth>0')
+      assert.ok(await read(preview+'.src==='+shot+'.src'))
+      if(process.argv.includes('--screenshots'))writeFileSync('.sandbox/answer-preview.png',
+        Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+      await until('!'+preview)
+      assert.ok(await read(shot+".closest('button')===document.activeElement"))
       await click(pick('.at143-remove'))
       await until('!'+shot)
       await paste()
@@ -112,9 +187,16 @@ export async function checkTimeout143({home,api,send,click,read,until,session,ch
       return
     }
     await click(pick('.at143-archive'))
-    await until(pick('.at143-resolve')+'?.clientWidth>0')
+    const approve=pick('[data-approval-key] button:last-child'),reject=pick('[data-approval-key] button:first-child')
+    await until(approve+'?.innerText==="确认归档"')
+    assert.equal(await read(dialog+'.querySelectorAll("[data-approval-key]").length'),1)
+    assert.ok(await read(dialog+'.innerText.includes("保留失败记录")'))
+    await click(reject)
+    await until(pick('.at143-archive')+'?.clientWidth>0')
     assert.equal((await data()).inboxArchive[anchor].archived,false)
-    await click(pick('.at143-resolve'))
+    await click(pick('.at143-archive'))
+    await until(approve+'?.innerText==="确认归档"')
+    await click(approve)
     await until('!'+dialog)
     const current=await data()
     assert.ok(current.inboxArchive[anchor].archived)

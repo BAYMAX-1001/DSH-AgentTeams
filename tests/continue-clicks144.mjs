@@ -18,7 +18,7 @@ for(const variation of ['room','leader','version','closed','replaced','newHold',
  const component=runInNewContext('function ContinuePlan144'+code+';ContinuePlan144',{
     planContinuations144,continueAction144,useState:v=>[v,()=>{}],useRef:current=>({current}),display43:()=>context,activeFlow75:()=>live,
     planHosts144:hosts,dispatchRequests:()=>[],facade:()=>({}),h:(type,props,...children)=>({type,props,children}),
-    btn:(name,click)=>({name,click}),api:async(name,fields)=>{calls++;request=fields;assert.equal(fields.op,'resumePending')},
+    decisionButton146:(name,click)=>({name,click}),api:async(name,fields)=>{calls++;request=fields;assert.equal(fields.op,'resumePending')},
     refresh:()=>{refreshes++;return gate.promise}
  })
  const node=component({sid,data,plans}),button=node.children.at(-1)
