@@ -157,9 +157,9 @@ export class Flow {
           const leader=snap.agents.find(a=>a.id===snap.leader)
           const origin=dispatchOrigin(this.db,input.parentSession,task,snap)
           if(origin&&leader?.enabled&&leader.policy!=='none'&&
-            this.db.sessionGrant(input.parentSession,origin.binding,snap,leader)?.enabled){
+            (internal.authorizedOnce||this.db.sessionGrant(input.parentSession,origin.binding,snap,leader)?.enabled)){
             this.db.sql("INSERT INTO decisions VALUES(?,'plan','approve','')",task.run)
-            audit(this.db,task.id,'用户','本会话默认允许委派',target.name)
+            audit(this.db,task.id,'用户',internal.authorizedOnce?'仅允许本次委派':'本会话默认允许委派',target.name)
           }
         }
         if(lobby)this.db.sql('UPDATE threads SET snapshot=?,title=? WHERE id=?',JSON.stringify(snap),snap.name,task.id)

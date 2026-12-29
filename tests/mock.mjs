@@ -29,6 +29,7 @@ export const finishNativeStep=()=>followWaiter.resolve()
 export let waitingNative=false
 export const progress=()=>stepWaiter.resolve()
 const batch=new Set(), ready=Promise.withResolvers()
+let sent152=0
 export const mock=http.createServer(async(req,res)=>{
   const chunks=[]
   for await(const chunk of req) chunks.push(chunk)
@@ -312,6 +313,11 @@ export const mock=http.createServer(async(req,res)=>{
         options:[{label:'保留并返回'},{label:'暂停核对'}]}]}]
     }else if(!count&&asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
     reply41=received?'BATCH1441-accepted':question
+  }
+  if(process.argv.includes('--dispatch152')&&model==='coder'&&recent.includes('PERMIT152')){
+    const asked=sent152++>=(process.argv.includes('--retry152')?2:1)
+    invoke62=asked?undefined:['group_mention',{tasks:[{member:'看图',task:'核对订单列数'}]}]
+    reply41='已收到工具回执。'
   }
   if(process.argv.includes('--proof144')&&recent.includes('PROOF144')){
     const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PROOF144'))

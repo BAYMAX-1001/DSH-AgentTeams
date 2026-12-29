@@ -85,3 +85,22 @@ test('a process exiting in an open SQLite transaction preserves only committed r
   }
   t.diagnostic('SQLite WAL interruptions: '+attempts)
 })
+
+test('a full database reports SQLITE_FULL after automatic rollback and accepts later transactions',t=>{
+  const {home}=paths(t)
+  const db=new Store(join(home,'state'))
+  try{
+    const n=db.get('PRAGMA page_count').page_count
+    db.db.exec('PRAGMA max_page_count='+n)
+    const insert=id=>db.sql('INSERT INTO profiles VALUES(?,?,?,?,?)',id,'agent',id,1,'{}')
+    assert.throws(()=>db.tx(()=>{
+      insert('first')
+      db.sql("INSERT INTO profiles VALUES('large','agent','large',1,zeroblob(2097152))")
+    }),e=>e.errcode===13)
+    assert.equal(db.get("SELECT 1 FROM profiles WHERE id='first'"),undefined)
+    db.db.exec('PRAGMA max_page_count='+(n+100))
+    db.tx(()=>insert('restored'))
+    assert.equal(db.get("SELECT revision FROM profiles WHERE id='restored'").revision,1)
+    assert.equal(db.get('PRAGMA integrity_check').integrity_check,'ok')
+  }finally{db.close()}
+})

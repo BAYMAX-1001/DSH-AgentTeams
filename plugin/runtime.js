@@ -66,31 +66,78 @@ function ownsTurn(agent,request){
 }
 
 export class DshRuntime {
-  constructor(ctx, db, presets = null) { this.ctx = ctx; this.db = db; this.presets = presets; this.branches=new Branches(ctx,db) }
+  constructor(ctx,db,presets=null){
+    this.ctx=ctx
+    this.db=db
+    this.presets=presets
+    this.branches=new Branches(ctx,db)
+    this.catalogCalls=new Map()
+    // An adapter can be replaced under its previous id. Never let its
+    // obsolete probes occupy the new adapter's slots or publish old models.
+    ctx.on?.('llm/adapters-updated',()=>{
+      this.catalogCalls=new Map()
+      this.lookup=null
+    })
+  }
   async catalog() {
     // Coalesce only overlapping lookups. A subsequent dispatch must always
     // observe provider edits, revocation and updated capabilities.
-    if(!this.lookup)this.lookup=this.readCatalog().finally(()=>{this.lookup=null})
-    return (await this.lookup).map(row=>({...row,efforts:row.efforts.map(e=>({...e}))}))
+    const calls=this.catalogCalls
+    if(!this.lookup){
+      const lookup=this.readCatalog().finally(()=>{if(this.lookup===lookup)this.lookup=null})
+      if(this.catalogCalls!==calls)return lookup.then(()=>[])
+      this.lookup=lookup
+    }
+    const rows=await this.lookup
+    return this.catalogCalls===calls?rows.map(row=>({...row,efforts:row.efforts.map(e=>({...e}))})):[]
   }
   async readCatalog(){
-    const { llm } = this.ctx
+    const {llm}=this.ctx
     const list=raw=>Array.isArray(raw)?raw:Array.isArray(raw?.items)?raw.items:[]
-    const providers=list(await llm.listProviders())
-    const groups = await Promise.all(providers.filter(p=>typeof p?.id==='string'&&p.id).map(async p => {
-      try {
-        const entries = list(await llm.listModels(p.id)).filter(m=>typeof m?.id==='string'&&m.id)
-        return await Promise.all(entries.map(async m => {
-          try {
-            const info = await llm.resolveModelInfo(p.id, m.id)
-            return {provider:p.id, providerName:p.name || p.id, model:m.id, name:m.name || m.id,
-              image:!!info.inputModalities?.includes('image'),
-              efforts:list(info.reasoning?.efforts).map(x=>typeof x==='string'?{id:x,name:x}:{id:x?.id,name:x?.name||x?.id}).filter(x=>x.id)}
-          } catch { return null }
-        }))
-      } catch { return [] }
-    }))
-    return groups.flat().filter(Boolean)
+    // The catalog is shared by active plans. A single provider that never
+    // replies must not trap every consumer in the same lookup forever.
+    const calls=this.catalogCalls
+    const controller=new AbortController()
+    const expired=Promise.withResolvers()
+    const timer=setTimeout(()=>{
+      expired.resolve()
+      controller.abort()
+    },4000)
+    const read=(key,fn)=>{
+      // listModels has no cancellation API. Allow one fresh probe after a
+      // timeout but never accumulate unlimited abandoned calls to that key.
+      const n=calls.get(key)||0
+      if(controller.signal.aborted||this.catalogCalls!==calls||n>=2)return
+      calls.set(key,n+1)
+      const pending=(async()=>{
+        try{return await fn()}
+        finally{
+          const left=calls.get(key)-1
+          if(left)calls.set(key,left)
+          else calls.delete(key)
+        }
+      })()
+      return Promise.race([pending,expired.promise])
+    }
+    try{
+      const providers=list(await read('providers',()=>llm.listProviders()))
+      const groups=await Promise.all(providers.filter(p=>typeof p?.id==='string'&&p.id).map(async p=>{
+        try{
+          const models=await read(JSON.stringify([p.id]),()=>llm.listModels(p.id))
+          const entries=list(models).filter(m=>typeof m?.id==='string'&&m.id)
+          return await Promise.all(entries.map(async m=>{
+            try{
+              const info=await read(JSON.stringify([p.id,m.id]),()=>llm.resolveModelInfo(p.id,m.id,controller.signal))
+              if(!info)return null
+              return {provider:p.id,providerName:p.name||p.id,model:m.id,name:m.name||m.id,
+                image:!!info.inputModalities?.includes('image'),
+                efforts:list(info.reasoning?.efforts).map(x=>typeof x==='string'?{id:x,name:x}:{id:x?.id,name:x?.name||x?.id}).filter(x=>x.id)}
+            }catch{return null}
+          }))
+        }catch{return []}
+      }))
+      return groups.flat().filter(Boolean)
+    }finally{clearTimeout(timer)}
   }
   async capabilities() {
     let skills=[], tools=[]

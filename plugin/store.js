@@ -107,7 +107,15 @@ export class Store {
   tx(fn) {
     this.db.exec('BEGIN IMMEDIATE')
     try { const result = fn(); this.db.exec('COMMIT'); return result }
-    catch (err) { this.db.exec('ROLLBACK'); throw err }
+    catch (err) {
+      // SQLITE_FULL can already have rolled back this transaction.
+      if(this.db.isTransaction!==false){
+        try{this.db.exec('ROLLBACK')}catch(rollback){
+          if(this.db.isTransaction)throw new AggregateError([err,rollback],err.message,{cause:err})
+        }
+      }
+      throw err
+    }
   }
   // Display-only data must stay out of runtime snapshots, prompts and preset signatures.
   portrait(id) {

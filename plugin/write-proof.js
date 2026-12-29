@@ -22,7 +22,8 @@ const problems={
 export function writeIssue(writes,code){
   if(!writes||writes.verified)return
   if(writes.drifted)return problems.drift
-  if(writes.unconfirmed)return writes.changed+writes.unchanged+writes.unconfirmed>limit?problems.limit:problems.receipt
+  if(writes.changed+writes.unchanged+writes.unconfirmed>limit)return problems.limit
+  if(writes.unconfirmed)return problems.receipt
   return typeof code==='string'&&Object.hasOwn(problems,code)?problems[code]:problems.missing
 }
 const write="name IN ('write','edit') AND state<>'denied'"
@@ -92,21 +93,55 @@ export function checkedOutputs(db,run,root,files,guard,destination){
   if(!expected.size)return copies
 }
 
+// A successful, witnessed write outside the hash budget gives us its
+// destination only. A live peer on a different concrete file may proceed.
+// Never treat this as proof of bytes, persist it, or use it for recovery.
+const recentTargets=new WeakMap(),maxTargets=256
+function rememberLarge(db,run,id,file){
+  if(!recentTargets.has(db))recentTargets.set(db,new Map())
+  const targets=recentTargets.get(db)
+  targets.set(run+':'+id,target(run,file.normalize('NFC').toLowerCase()))
+  if(targets.size>maxTargets)targets.delete(targets.keys().next().value)
+}
+export function missingPeerWrite(db,run,root,paths){
+  const targets=recentTargets.get(db)
+  const rows=db.all(`SELECT e.id FROM workspace_tool_events e
+    LEFT JOIN workspace_write_proofs p ON p.event=e.id
+    WHERE e.run=? AND e.name IN ('edit','write') AND e.state='done'
+      AND (p.target IS NULL OR p.prior IS NULL OR p.result IS NULL) LIMIT ?`,run,(targets?.size||0)+1)
+  if(!rows.length)return false
+  if(!targets||rows.length>targets.size)return true
+  const incoming=new Set(paths.map(path=>target(run,resolve(root,path).normalize('NFC').toLowerCase())))
+  return rows.some(row=>{
+    const path=targets.get(run+':'+row.id)
+    return !path||incoming.has(path)
+  })
+}
+
 // Pin the original target in memory until DSH returns. Only store hashes
 // after a successful completion and after rechecking current authority.
 export function beginWrite(db,run,source){
   if(!source)return
   try{
-    if(db.get('SELECT 1 FROM workspace_tool_events WHERE run=? AND '+write+' LIMIT 1 OFFSET ?',run,limit))return
+    // A bounded private-output review cannot cap the receipts needed for
+    // live, shared-file admission. Keep only the hashes of guarded shared
+    // writes, still checked on both sides of each native operation.
+    if(!source.shared&&db.get('SELECT 1 FROM workspace_tool_events WHERE run=? AND '+write+' LIMIT 1 OFFSET ?',run,limit))return
     const {root,file,guard}=source
     const key=target(run,resolve(root,file))
     const before=inspect(root,file,guard,key)
+    const large=()=>source.shared&&!guard(root,root,{file_path:file})&&lstatSync(file).size>bytes
+    if(!before&&large())
+      return (id,current)=>{
+        try{if(source.authorized(current))rememberLarge(db,run,id,file)}catch{}
+      }
     if(before)return (id,current)=>{
       try{
         if(!source.authorized(current))return
         const after=inspect(root,file,guard,key)
         if(after&&after!=='missing'&&(!source.shared||source.authorized(current)))
           db.sql('INSERT OR IGNORE INTO workspace_write_proofs VALUES(?,?,?,?)',id,key,before,after)
+        else if(!after&&large()&&source.authorized(current))rememberLarge(db,run,id,file)
       }catch{/* Missing proof remains unconfirmed. */}
     }
   }catch{/* Evidence collection must never grant or deny the actual tool. */}
@@ -116,6 +151,18 @@ export function writeCheckpoint(db,run,review){
   const summary={changed:0,unchanged:0,unconfirmed:0,verified:false,checked:0,drifted:0}
   const n=db.get('SELECT count(*) n FROM workspace_tool_events WHERE run=? AND '+write,run).n
   if(!n)return summary
+  if(n>limit){
+    // Totals must include late shared receipts without loading every row
+    // or treating a partial transcript review as verification.
+    const complete="e.state='done' AND p.target<>'' AND p.prior<>'' AND p.result<>''"
+    const totals=db.get(`SELECT count(*) FILTER (WHERE ${complete} AND p.prior!=p.result) AS changed,
+      count(*) FILTER (WHERE ${complete} AND p.prior=p.result) AS unchanged
+      FROM workspace_tool_events e LEFT JOIN workspace_write_proofs p ON p.event=e.id
+      WHERE e.run=? AND ${write}`,run)
+    Object.assign(summary,totals,{unconfirmed:n-totals.changed-totals.unchanged})
+    review?.issue?.('limit')
+    return summary
+  }
   const rows=db.all('SELECT e.request,e.name,e.state,p.target,p.prior,p.result FROM workspace_tool_events e '+
     'LEFT JOIN workspace_write_proofs p ON p.event=e.id WHERE e.run=? AND '+write+' ORDER BY e.id LIMIT ?',run,limit)
   for(const row of rows){

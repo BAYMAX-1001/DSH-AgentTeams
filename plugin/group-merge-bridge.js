@@ -10,7 +10,7 @@ const limit=1024*1024
 const incomplete='请完整读取同一版本的文件后再替换整份内容。若有缺页或行被截断，请补读或用 edit 精确修改。'
 const reread='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并保留已有修改。'
 const conflict='同一文件的修改有冲突，未覆盖现有内容。请重新读取文件，将冲突位置和需要保留的改动交给负责人协调。'
-const complete='已自动合并其他成员的修改。继续修改前请重新读取最新文件。'
+export const mergeNotice='已自动合并其他成员的修改。业务结果尚未验证，交付前请核对受影响的调用和测试。继续修改前请重新读取最新文件。'
 const service=ctx=>ctx?.get?ctx.get('fs'):ctx?.fs
 
 // Windows %TEMP% and DSH may expose an 8.3 spelling of the same path.
@@ -243,7 +243,12 @@ export function mergeBridge(ctx,canRead){
     const id=slot(p),before=snapshots.get(id)
     proofs.delete(id)
     drop(id)
-    if(!post||!eligible(post)||witnessed(post,exec)!==post.stamp.split('\0')[1])return
+    if(!post||!p.guarded||p.main||p.owner!==post.owner||p.reader!==post.reader||
+       p.target!==post.target||p.mergeDomain!==post.mergeDomain||!post.shared||
+       witnessed(post,exec)!==post.stamp.split('\0')[1])return
+    // A native, version-guarded correction can resolve a rejected write even
+    // for a new, empty or large file. Never use it as a merge base.
+    if(!eligible(post)||!before)return !p.merge
     const head=heads.get(key(p))
     // Never bridge an unobserved gap, a write outside the shared domain, or a
     // missing receipt. A new successful read establishes a fresh epoch.
@@ -333,7 +338,7 @@ export function mergeBridge(ctx,canRead){
     const result=await guarded(exec,snap,next)
     if(result.isError)return result
     if(exec!==p.exec)observed.set(p.exec,observed.get(exec))
-    return {...result,content:[...result.content,{type:'text',text:complete}]}
+    return result
   }
   function forget(run){
     for(const [id,item] of snapshots)if(item.owner===run)drop(id)
@@ -343,8 +348,13 @@ export function mergeBridge(ctx,canRead){
   // version observed through DSH for this run (including a verified rebase).
   function evidence(p,exec,prior){
     if(!p.root||p.main||resolve(p.root,p.observed)!==p.target||!sameLocal(p.original,p.target))return false
-    if(prior)return p.stamp.split('\0')[1]==='-'||snapshots.get(slot(p))?.stamp===p.stamp||
-      !!p.merge&&p.merge.current.version===p.stamp.split('\0')[1]
+    if(prior){
+      // Large-file reads keep only row digests, never a merge snapshot.
+      const proof=proofs.get(slot(p))
+      return p.stamp.split('\0')[1]==='-'||snapshots.get(slot(p))?.stamp===p.stamp||
+        proof?.stamp===p.stamp&&proof.reader===p.reader||
+        !!p.merge&&p.merge.current.version===p.stamp.split('\0')[1]
+    }
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }

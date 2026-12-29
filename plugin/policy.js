@@ -1,3 +1,6 @@
+import {need,Notice} from './notice.js'
+import {askDispatch,dispatchChoice,dispatchTool,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
+import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
 import {taskOperations,publicationTargets} from './operation-scope.js'
@@ -12,6 +15,7 @@ import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
+import {commandWrites} from './command-writes.js'
 import {writerGuard,writerRoot} from './group-writers.js'
 import {documentReads} from './document-read.js'
 import {createHash} from 'node:crypto'
@@ -466,18 +470,6 @@ function toolDenial(ctx,db,link,exec,switching){
   return reason||undefined
 }
 
-const alertMessages={
-  interruptedFile:'同一文件的原分工已中断，本次派单未提交。请先核对原分工和文件。若属于计划，请在主会话点「继续计划」。',
-  pendingWrite:'写入回执缺失，本次派单未提交。请先在原团队会话重新读取并核对文件。',
-  busyFile:'其他分工正在修改文件，本次派单未提交。请核对任务进度和文件占用。',
-  dispatchFailed:'本次委派未提交。请核对成员、任务范围和已有分工。',
-  conversation:'负责人处于仅对话模式，请先在智能体档案中调整工具权限。',
-  grant:'负责人尚未获得本团队的委派权限。',
-  operation:'提交、推送、发布或外发需要单独授权，请核对原问题中允许的操作和目标。',
-  forbidden:'用户已明确禁止本次操作。默认委派授权不会改变这项限制。',
-  confirmation:'本次操作需要你确认，请在原问题下明确可执行的范围。',
-  permission:'本次委派受权限或审批规则限制，请核对原问题与负责人权限。'
-}
 const turnKey=anchor=>anchor?createHash('sha256').update(String(anchor)).digest('hex'):''
 function dispatchTurn(session){
   try{
@@ -493,14 +485,8 @@ export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=fal
   // These already have a scoped decision in the main chat. A second alert
   // would have no action that could resolve that decision.
   if(/^(?:变更还有待确认的部分|计划有待确认的草案)/.test(reason))return
-  let code=/^同一文件已有并行修改/.test(reason)?(/原分工已中断/.test(reason)?'interruptedFile':'busyFile'):
-    /^写入回执待核对/.test(reason)?'pendingWrite':
-    /仅允许文本|仅文本和图片对话|仅对话/.test(reason)?'conversation':
-    /未授权委派|未获委派权限|未授权唤醒空闲成员|委派授权已失效/.test(reason)?'grant':
-    /^用户已禁止/.test(reason)?'forbidden':
-    /发布|推送|提交|外发/.test(reason)&&/获准|授权|批准|目标环境|目标不明确|等待你确认/.test(reason)?'operation':
-    /待确认|等待明确批准|等待你确认|请用户确认/.test(reason)?'confirmation':
-    /权限|未授权|未获准|授权已|审批|批准|禁止切换远程执行主机/.test(reason)?'permission':''
+  let code=dispatchReason(reason)
+  if(['duplicate','planned','draft','refused','cancelled','pending'].includes(code))return
   try{
     // Review deliberately collapses stale receipt and authority checks into
     // one refusal. A revocation during its async lookup still needs a notice.
@@ -509,7 +495,7 @@ export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=fal
       const actor=snap.leader===leader&&snap.agents.find(a=>a.id===leader)
       if(actor?.enabled&&veto(actor,'group_review',{}))code=actor.policy==='none'?'conversation':'grant'
     }
-    if(!code&&tool==='group_mention'&&!/已提交相同分工|同一成员已有相同分工|本次请求已有计划|重复请求内容不一致/.test(reason))code='dispatchFailed'
+    if(!code&&tool==='group_mention')code='dispatchFailed'
     if(!code)return
     db.sql(`INSERT INTO group_dispatch_alerts(session,tool,binding,team,leader,reason,ts,turnKey,dismissed)
       VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(session,binding,team,leader,tool) DO UPDATE SET
@@ -526,8 +512,8 @@ export function clearDispatchAlert(db,scope,tool){
 export function dispatchAlerts(db,{sessionId,bindingId,team,leader,groupDelegate,canGrant}){
   return db.all('SELECT tool,reason,ts FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND dismissed=0 AND ts>? ORDER BY ts',
     sessionId,bindingId,team,leader??null,Date.now()-600000)
-    .filter(a=>Object.hasOwn(alertMessages,a.reason)&&(!groupDelegate||!['conversation','grant'].includes(a.reason)))
-    .map(a=>({...a,canGrant:!!canGrant&&a.reason==='grant',confirmation:a.reason==='confirmation',reason:alertMessages[a.reason]}))
+    .filter(a=>Object.hasOwn(alertMessages,a.reason)&&(!groupDelegate||!['conversation','grant','unavailable'].includes(a.reason)))
+    .map(a=>({...a,canGrant:!!canGrant&&['grant','unavailable'].includes(a.reason),confirmation:['confirmation','direct','scope'].includes(a.reason),code:a.reason,reason:alertMessages[a.reason]}))
 }
 // Dry run only: reuse the actual guard, without writing audit or usage records.
 // DSH and other guards retain the final decision, including interactive approval.
@@ -545,6 +531,10 @@ export function permissionView(ctx,db,agent,args={},control){
     const parameters={name:args.skill,file_path:file,path:args.file}
     const exec={name,agent,arguments:parameters}
     const reason=toolDenial(ctx,db,link,exec)||workToolDenial(control,link,exec)
+    if(isLeader(link)&&!receipt&&!link.automation&&['group_mention','group_plan'].includes(name)&&
+        dispatchReason(reason)==='grant'&&link.who.policy!=='none')
+      return {name,registered:registered?registered.includes(name):null,permitted:false,canRequest:true,
+        reason:'未开启默认委派。收到本轮明确任务时可提交分工或计划，系统会询问用户，确认前不得声明已派单。'}
     return {name,registered:registered?registered.includes(name):null,permitted:!reason,reason:reason||undefined}
   })
   return {member:link.who.name,policy:link.who.policy,dshMode:dshMode(ctx,agent.session),
@@ -667,7 +657,9 @@ export function installPolicy(ctx,db,health) {
   const billing=new WeakMap()
   const handoff=agent=>health?.team?.workspace?.switching?.has(agent)?'负责人配置已更新，请在下一轮继续':null
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
-  const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
+  const room=health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}}
+  const commands=commandWrites(room,identity)
+  const writers=writerGuard(room,session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
     if(!link||link.denied)return false
     if(p.main?(!isLeader(link)||p.owner!=='main:'+p.session.id):link.run!==p.owner)return false
@@ -679,10 +671,33 @@ export function installPolicy(ctx,db,health) {
     if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
        !workToolDenial(health?.team?.group?.control,link,exec))return link
   })
-  ctx.on('tools/execute',(exec,next)=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next),{global:true})
+  ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next)),{global:true})
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
-    if(!['allow','ask'].includes(decision.kind)||!['write','edit'].includes(exec.name)||exec.host||exec.parent?.host)return decision
+    if(!['allow','ask'].includes(decision.kind)||exec.host||exec.parent?.host)return decision
+    if(room.group&&exec.signal&&exec.callId&&dispatchTool(exec)){
+      const link=identity(exec.agent?.session)
+      if(!isLeader(link)||link.denied||link.who?.policy==='none'||!veto(link.who,'team_dispatch',{}))return decision
+      // All independent vetoes remain in force. DSH still processes its
+      // original allow/ask decision and every guard after this question.
+      if(toolDenial(ctx,db,{...link,who:{...link.who,sessionGrant:true}},exec,handoff(exec.agent))||
+         workToolDenial(room.group.control,link,exec))return decision
+      let host
+      try{host=ctx.get?.('userQuestions')}catch{}
+      if(!host?.ask)return decision
+      try{
+        const scope=room.group.scope(exec.agent)
+        if(scope.notice||scope.parent)return decision
+        need(scope.direct,'仅可按本轮用户的明确请求派发任务')
+        await askDispatch(room.group,exec,scope,host)
+        return decision
+      }catch(error){
+        const reason=error instanceof Notice?error.message:alertMessages.dispatchFailed
+        dispatchAlert(db,exec.agent.session.id,link.workspace.bindingId,link.owner,link.agent,exec.name,reason,false,dispatchTurn(exec.agent.session))
+        return {kind:'deny',reason}
+      }
+    }
+    if(!['write','edit'].includes(exec.name))return decision
     if(exec.signal?.aborted)return {kind:'cancel'}
     const authorized=()=>{
       const link=identity(exec.agent?.session)
@@ -702,8 +717,14 @@ export function installPolicy(ctx,db,health) {
     if(!link)return
     const who=link.who
     let issue
-    const reason=toolDenial(ctx,db,link,exec,handoff(exec.agent))||
-      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||writers.begin(link,exec)||issue?.()
+    let checked=link
+    if(room.group&&hasDispatchChoice(exec)){
+      try{
+        if(dispatchChoice(room.group,exec,room.group.scope(exec.agent)))checked={...link,who:{...who,sessionGrant:true}}
+      }catch{return '本次授权确认已失效，请在主会话核对。'}
+    }
+    const reason=toolDenial(ctx,db,checked,exec,handoff(exec.agent))||
+      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||commands.check(link,exec)||writers.begin(link,exec)||issue?.()
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
       const target=['glob','grep'].includes(exec.name)?exec.arguments?.path??'.':exec.arguments?.file_path
@@ -716,7 +737,8 @@ export function installPolicy(ctx,db,health) {
       const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
       if(!fileVeto(link.root,cwd,exec.arguments))probe=metadata=>readStamp(link.root,exec.arguments,fileVeto,metadata)
     }
-    if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader)
+    if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader&&
+      !(exec.name==='group_plan'&&exec.arguments?.op==='list'))
       dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
         dispatchTurn(exec.agent.session))
     const recorded=trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
@@ -724,7 +746,9 @@ export function installPolicy(ctx,db,health) {
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':recorded==='merge-child'?'合并写入复核':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined
   })
+  ctx.on('tools/post-execute',async(exec,result,next)=>writers.present(exec,result,await next()),{global:true})
   ctx.on('tools/result',(exec,result)=>{
+    forgetChoice(exec)
     const link=identity(exec.agent?.session)
     writers.end(exec,result,link)
     trace.end(exec,result.isError,link)

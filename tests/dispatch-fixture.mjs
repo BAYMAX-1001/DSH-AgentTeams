@@ -137,5 +137,5 @@ export function fixture(t,{approval=false,extras=[],dispatchMode='direct'}={}){
   }
   f.state=r=>f.db.get('SELECT * FROM group_dispatches WHERE run=?',r.run)
   t.after(async()=>{await close();rmSync(path,{recursive:true,force:true})})
-  return Object.assign(f,{main,team,a,b,leader,log})
+  return Object.assign(f,{main,team,a,b,leader,log,tools})
 }

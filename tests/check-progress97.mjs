@@ -328,6 +328,44 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     if(process.argv.includes('--screenshots'))await writeFile('.sandbox/native-plan.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
     return view.nativePlanReview
   }
+  if(process.argv.includes('--dispatch152')){
+    const once=process.argv.includes('--once152'),decline=process.argv.includes('--decline152')
+    assert.equal((await data()).groupDelegate,false)
+    await api('sessionPost',{...scope,target:lead,text:'PERMIT152 请让看图核对订单列数',requestId:'dispatch152'})
+    const question="document.querySelector('[data-question-key]')"
+    try{await until(question+"?.innerText.includes('本会话默认允许')")}
+    catch(error){const v=await data();console.log(v.group.map(m=>m.text),v.dispatchAlerts,v.projects.length);throw error}
+    assert.equal(await read("!!document.querySelector('.at143-approval')?.clientWidth"),false)
+    assert.equal((await data()).projects.length,0)
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/dispatch152.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    await click(question+".querySelectorAll('[role=radio]')["+(decline?2:once?0:1)+"]")
+    await click(question+".querySelector('footer button:last-child:not(:disabled)')")
+    await until('!'+question)
+    if(decline){
+      await until("document.querySelector('[data-dispatch-check=rejected]')?.innerText.includes('拒绝')")
+      const v=await data()
+      assert.equal(v.sessionGrant,false)
+      assert.equal(v.projects.length,0)
+      assert.equal(v.dispatchAlerts?.length||0,0)
+      return
+    }
+    let v
+    for(let i=0;i<100;i++){
+      v=await data()
+      if(v.projects.length&&v.projects[0].receipt?.accepted)break
+      await wait(100)
+    }
+    if(process.argv.includes('--retry152')){
+      await wait(900)
+      v=await data()
+      assert.equal(await read('!!'+question),false)
+    }
+    assert.equal(v.sessionGrant,!once)
+    assert.equal(v.dispatchAlerts?.length||0,0)
+    assert.equal(v.projects.length,1)
+    assert.equal(v.projects[0].receipt?.accepted,true,JSON.stringify(v.projects[0].receipt))
+    return
+  }
   if(process.argv.includes('--proof144')){
     await api('sessionPost',{...scope,target:lead,text:'PROOF144 请让看图补齐文件并修改订单',requestId:'proof144'})
     const element="document.querySelector('[data-dispatch-check=misrouted]')"

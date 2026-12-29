@@ -276,14 +276,16 @@ export async function exerciseHistory(t,data,events,stats){
   weak.push(...view.memory)
   mounts.push(view.initialMs)
   const first=await collect()
-  for(let i=0;i<1000;i++){
+  const hours=Number(process.env.PLAN_UI_HOURS||8)
+  assert.ok(Number.isInteger(hours)&&hours>=8&&hours<=72)
+  for(let i=0;i<hours*125;i++){
     const [filter,page,both]=view.select(i)
     history.push(filter);paging.push(page);combined.push(both)
     peak=Math.max(peak,mb())
     if((i+1)%125===0)hourly.push(await collect())
   }
   const elapsedHours=(ui.now()-start)/3600000
-  assert.equal(elapsedHours,8)
+  assert.equal(elapsedHours,hours)
   view.close()
   view=null
   const closed=await checkRelease(t,'close',weak)

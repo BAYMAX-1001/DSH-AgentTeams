@@ -2833,6 +2833,7 @@ test('a confirmation alert can be closed in the main conversation without approv
   await flush();dock.render();await flush();dock.render()
   const prompts=childView(f,dock,'DispatchApprovals'),dialog=childView(f,prompts,'DispatchDialog')
   assert.equal(dialog.find('at143-approval').props['aria-label'],'需要你确认执行范围')
+  assert.match(childView(f,dialog,'ActionBody143').scope.text,/请在原问题下确认范围/)
   await press(childView(f,dialog,'ActionBody143'),'at143-dismiss')
   await flush();dock.render()
   assert.deepEqual(f.calls.filter(c=>c.action==='dismissDispatchAlert'),[{

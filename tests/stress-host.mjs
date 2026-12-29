@@ -26,6 +26,8 @@ const cases={
   direct145:'--direct145',
   delegates145:'--delegates145',
   nativePlan144:'--progress97 --advice144 --nativePlan144',
+  decline152:'--progress97 --dispatch152 --decline152',retry152:'--progress97 --dispatch152 --once152 --retry152',
+  dispatch152:'--progress97 --dispatch152',dispatchOnce152:'--progress97 --dispatch152 --once152',
   proof144:'--progress97 --proof144',
   archive144:'--archive144',
   continueMany:'--progress97 --continueMany',continue144:'--progress97 --continue144',

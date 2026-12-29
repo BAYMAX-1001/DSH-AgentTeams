@@ -128,7 +128,8 @@ function RecoveryFooter143({sid,data,item,later,answerRef,offer,useAccess,render
   const t=tasks.find(t=>t.run===target)||tasks[0]
   const p=t?data.projects.find(p=>p.run===t.run&&(!t.thread||p.thread===t.thread)&&
     (!p.workflow||p.workflow===plan.id)&&(!p.node||p.node===t.id)):project
-  return h(RecoveryReply143,{sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload,renderFactorySlot,paused})
+  return h(RecoveryReply143,{key:JSON.stringify([sid,data.team,data.bindingId,data.leader,item.id]),
+    sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer,upload,renderFactorySlot,paused})
 }
 
 // The host QuestionComposer only accepts the host's own PendingQuestion.
@@ -207,9 +208,12 @@ function replyQuestions144(entries){
   return entries.flatMap(entry=>{
     const raw=entry.ask?.reason||entry.clarify?.intent?.question||entry.task||''
     const blocked=entry.clarify?.scheduler?.state==='blocked'||entry.plan?.progress?.blocked
-    return (entry.ask||entry.clarify?splitQuestions144(raw):['']).map(question=>{
+    return (entry.ask||entry.clarify?splitQuestions144(raw):['']).map((question,i)=>{
       const options=replyOptions144(question,blocked)
-      return {...options,multiple:/多选|可同时选择/u.test(question)&&options.choices[0][1].startsWith('我选择 ')}
+      const key=entry.replyScope&&replyKeyOf144(entry)
+      const draftKey=key&&JSON.stringify([entry.replyScope,key,entry.askRun,
+        entry.clarify?.key,entry.clarify?.version,entry.clarify?.intent?.updatedAt,i,question])
+      return {...options,draftKey,multiple:/多选|可同时选择/u.test(question)&&options.choices[0][1].startsWith('我选择 ')}
     })
   })
 }
@@ -245,8 +249,31 @@ function currentQuestions144(live,entries){
   }
 }
 
-// A popup can remount while DSH admits a prompt. Share only in-flight
-// identities across views, never the answers or the ordinary draft.
+// A new sibling question changes the batch key and remounts the dialog.
+// Preserve only versioned replies inside this live room, bounded by size
+// and count. Never persist pictures, ordinary chat drafts or approvals.
+function replyDrafts151(sid,data,questions){
+  if(!questions.some(q=>q.draftKey))return
+  const view=display43(sid,data)
+  if(!view)return
+  if(!view.replyDrafts||view.replyDrafts.leader!==data.leader)
+    view.replyDrafts={leader:data.leader,rows:new Map(),size:0}
+  return view.replyDrafts
+}
+function rememberReply151(store,key,row){
+  if(!store||!key)return
+  const {rows}=store
+  store.size-=rows.get(key)?.size||0
+  rows.delete(key)
+  if(!hasAnswer144(row))return
+  const size=key.length+(row.text?.length||0)+(row.selected||[]).reduce((n,x)=>n+x.length,0)+
+    (row.images||[]).reduce((n,x)=>n+(x.data?.length||0),0)
+  if(size>8*1024*1024)return
+  rows.set(key,{row,size})
+  store.size+=size
+  while(rows.size>256||store.size>8*1024*1024)rememberReply151(store,rows.keys().next().value)
+}
+// Remounted cards must share pending identities until DSH admits the message.
 const pendingAnswers144=new WeakMap()
 // InlineEditor autofocuses on mount. A disabled fieldset keeps the ordinary
 // composer focused while one or many answers mount. DSH owns resize and IME.
@@ -348,11 +375,16 @@ function AnswerRow144(props){
 }
 
 function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,answerRef,offer=node=>node,upload,renderFactorySlot,paused}){
-  const [answers,save]=useState({}),[active,setActive]=useState(null),[error,report]=useState('')
+  const [saved,save]=useState(null),[active,setActive]=useState(null),[error,report]=useState('')
   const [busy,setBusy]=useState(0),[sending,wait]=useState(false)
-  const field=useRef(null),lock=useRef(false),origin=useRef(null)
+  const field=useRef(null),lock=useRef(false)
   const entries=item.questions||[item],keys=entries.map(replyKeyOf144).filter(Boolean)
   const questions=React.useMemo(()=>replyQuestions144(entries),[item])
+  const store=replyDrafts151(sid,data,questions)
+  const answers=saved??Object.fromEntries(questions.flatMap(({draftKey},i)=>{
+    const row=store?.rows.get(draftKey)?.row
+    return row?[[i,row]]:[]
+  }))
   const draftsRef=useRef(answers),pendingImages=useRef(new Set())
   const batch=questions.length>1
   const gallery=paused?undefined:renderFactorySlot
@@ -365,6 +397,7 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
     '分工「'+roundExcerpt37(p?.execution?.task||p?.title||p?.name||'')+'」'
   const ticket=JSON.stringify([sid,data.bindingId,data.team,data.leader,p?.run,p?.thread,p?.receipt?.version,
     item.id,keys,clarify?.key,clarify?.version,clarify?.intent?.updatedAt,plan?.id,plan?.version,t?.run,t?.quality?.version])
+  const origin=useRef(ready?ticket:null)
   // The list remains mounted even after the final editor folds. It also
   // guards the async DSH send against a detached conversation.
   const actions=React.useMemo(()=>{
@@ -388,6 +421,7 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
       const rows=draftsRef.current
       const next={...rows,[i]:{...rows[i],...patch}}
       draftsRef.current=next
+      rememberReply151(store,questions[i].draftKey,next[i])
       if(!Object.values(next).some(hasAnswer144))origin.current=null
       else if(!origin.current)origin.current=ticket
       if(batch&&!('images' in patch)){
@@ -404,7 +438,7 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
       setBusy(pendingImages.current.size)
     }
     return {edit,finish,locate,advance,change,uploading}
-  },[ticket,questions])
+  },[ticket,questions,store])
   onLayout(()=>{
     if(active?.focus==null)return
     const row=field.current?.querySelector('[data-answer-index="'+active.focus+'"]')
@@ -450,7 +484,11 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
       const block=service.blocks?.storeFor(sid).getSnapshot()
       if(block)throw Error(block.reason||'当前会话暂时无法发送。')
       if(origin.current&&origin.current!==ticket)throw Error('分工已更新，请清空后重新核对。')
-      if(ask||clarify)currentQuestions144(live,entries)
+      if(ask||clarify){
+        currentQuestions144(live,entries)
+        if(item.replyScope&&keys.length&&!dispatchRequests(live).some(q=>q.id===item.id&&q.replyScope===item.replyScope))
+          throw Error('问题列表已更新，请核对后统一发送。')
+      }
       if(plan&&!live.workflows?.some(w=>w.id===plan.id&&w.version===plan.version&&(!t||w.tasks.some(a=>
         a.run===t.run&&!a.supersededBy&&a.quality?.version===t.quality?.version))))throw Error('计划已更新，请重新核对。')
       if(p&&!live.projects.some(x=>x.run===p.run&&x.thread===p.thread&&x.receipt?.version===p.receipt?.version&&!x.receipt?.nextRun))
@@ -489,6 +527,7 @@ function RecoveryReply143({sid,data,item,p,t,plan,clarify,tasks,choose,later,ans
       const outcome=await service.sendSession(session,message,drafts.map(a=>a.id),mode)
       if(outcome?.kind!=='success')throw Error('回答未送达，内容已保留，请重试。')
       sent=true
+      for(const q of questions)rememberReply151(store,q.draftKey)
       answered143(sid,data,item)
       if(field.current&&activeFlow75(sid,data))later?.()
     }catch(e){report(e.message||'回答未送达，请重试。')}

@@ -71,6 +71,7 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
     const outcome=entry.kind==='dispatch'?await pipeline.dispatch(entry.exec):entry
     return pipeline.complete(entry.exec,outcome)
   }
+  f.invokeNative=invoke
   ctx.tools.execute=async input=>{
     for(const call of input.calls)record('nested',{name:call.name,callId:call.id,agent:input.agent})
     return executeToolBatch(input,pipeline)

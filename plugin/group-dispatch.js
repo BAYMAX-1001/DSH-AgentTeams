@@ -1,3 +1,4 @@
+import {onceKey} from './dispatch-confirm.js'
 import {replyTag} from './prompt-replies.js'
 import {textOf} from './group-followups.js'
 import {command,readTask} from './work-intent.js'
@@ -88,6 +89,7 @@ export class GroupDispatch{
   // call, including two identical calls racing each other, owns the same runs.
   submit(from,tasks,catalog,cycle,scheduled=false){
     return this.transaction(from,catalog,reserve=>{
+      if(from.dispatchChoice?.remember)this.db.setSessionGrant(from.sid,from.binding,from.snap,true)
       const receipts=reserve(tasks)
       if(tasks[0].spec?.cycle&&!tasks[0].old)this.group.followups.register(from,cycle)
       if(scheduled)this.group.scheduler.started(from,receipts[0].run)
@@ -108,7 +110,7 @@ export class GroupDispatch{
     for(const {task,input} of launches)room.flow.launch(task,input)
     return receipts
   }
-  reserve({sid,binding,anchor,snap,actor,notice,userText},tasks,catalog,launches){
+  reserve({sid,binding,anchor,snap,actor,notice,userText,dispatchChoice},tasks,catalog,launches){
     const {room,db,group}=this
     if(!tasks.length)return []
     const rules=group.instructions.list(sid,anchor,binding)
@@ -136,7 +138,7 @@ export class GroupDispatch{
       if(!old){
         let task
         thread=room.flow.start({owner:snap.id,target:member.id,targetName:member.name,
-          text,approval,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,confirmPlan,defer:true,onBegin:t=>{
+          text,approval,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,confirmPlan,authorizedOnce:dispatchChoice?.remember===false,defer:true,onBegin:t=>{
           run=t.run
           task={...t,title:text.slice(0,60)}
           // Independent receipt reviewers cannot write under the tool policy.
@@ -155,7 +157,8 @@ export class GroupDispatch{
             const session=this.ctx.sessions?.get?.(sid)||this.ctx.agents?.get?.(sid)?.session
             const {id,enabled,policy,tools}=actor
             if(session)db.sql('INSERT INTO group_receipt_grants VALUES(?,?,?)',run,
-              dshMode(this.ctx,session),JSON.stringify({id,enabled,policy,tools}))
+              dshMode(this.ctx,session),JSON.stringify({id,enabled,policy,tools,
+                ...dispatchChoice?.remember===false&&{once:onceKey(run,sid,binding,snap)}}))
           }else{
             db.sql(`INSERT INTO group_receipt_grants SELECT ?,g.mode,g.leader FROM group_receipt_grants g
               JOIN group_dispatches d ON d.run=g.run WHERE d.session=? AND d.anchor=? AND d.message=?

@@ -150,7 +150,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
     home&&pinned.length>0&&box('at18-board',h('strong',null,'置顶消息'),
       ...pinned.map(m=>h('div',{key:m.key,className:'at9-row'},h('button',{type:'button',className:'at9-link at9-fill at9-ell',
         onClick:()=>openPanel(sid,{message:m.key})},m.name+' · '+messageText(m).slice(0,80)),h(GroupMenu,{sid,data,item:m})))),
-    home&&!data.groupDelegate&&box('at9-subtle','负责人委派未开启。可在智能体设置中启用「担任负责人时允许委派成员」。'),
+    home&&!data.groupDelegate&&box('at9-subtle',data.canGrant?'默认委派已关闭。负责人派单时会在主会话请求确认。':'负责人委派未开启。请在智能体设置中核对负责人权限。'),
     h('div',{'data-at88-tool':'calls',className:'at88-calls',
       hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!data.workflows?.some(w=>w.state==='active')&&!selected&&!options?.workflow&&!focusFlow,
       onClickCapture:e=>{if(home&&!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},

@@ -34,7 +34,7 @@ function rawRequests144(data){
   for(const a of data.dispatchAlerts||[]){
     if(!a.ts||Date.now()-a.ts>600000)continue
     const names={group_plan:'安排多步计划',group_review:'复核并安排后续',group_self_check:'检测成员响应',group_send:'向成员求助'}
-    add(['denial',a.tool,a.ts],a.confirmation?'需要你确认执行范围':'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
+    add(['denial',a.tool,a.ts],a.canGrant?'允许负责人在本会话委派？':a.code==='direct'?'请补充本轮任务':a.confirmation?'需要你确认执行范围':'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
   }
   for(const a of data.summaryAlerts||[])if(a.run&&!archived(a.anchor)){
     summaries.add(a.run)
@@ -519,9 +519,10 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
         await refresh(sid,true)
       }catch(e){report(e.message||'未能关闭提醒，请刷新后重试。')}
     }
-    return offer(box('at9-links',item.denial.canGrant&&data.canGrant&&!data.sessionGrant&&
+    return offer(box('at26-fields',box('at9-plain',item.denial.reason),
+      box('at9-links',item.denial.canGrant&&data.canGrant&&!data.sessionGrant&&
       h(SessionGrant143,{sid,data,denial:item.denial}),
-      btn('关闭提醒',dismiss,'at9-action at143-dismiss'),error&&box('at9-error',error)))
+      btn('关闭提醒',dismiss,'at9-action at143-dismiss'),error&&box('at9-error',error))))
   }
   if(!p)return null
   if(item.check)return box('at26-fields',error&&box('at9-error',error),

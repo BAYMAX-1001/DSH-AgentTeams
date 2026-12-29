@@ -50,7 +50,7 @@ function mount(data){
     deadlineTarget:()=>null,currentRun:s=>s==='running',recoverableQuality:()=>false,failedExecution:()=>false,
     EvidenceImages143(){}
   })
-  const item=component.dispatchRequests(data).find(q=>q.ask||q.clarify)
+  let item=component.dispatchRequests(data).find(q=>q.ask||q.clarify)
   const render=()=>{
     i=0
     const footer=component.RecoveryFooter143({sid,data,item,later:()=>f.later++,answerRef:{current:null}})
@@ -66,6 +66,13 @@ function mount(data){
   const input=i=>(i==null?render():row(i)).find(n=>n.type==='textarea')
   const picker=i=>(i==null?render():row(i)).find(n=>n.type.name==='EvidenceImages143')
   return Object.assign(f,component,{item,render,find,click,row,input,picker,
+    remount(next){
+      // DispatchDialog has a new React key when the batch changes, but a
+      // room stream survives as long as the same team conversation is open.
+      view.data=data=next
+      hooks.length=0
+      this.item=item=component.dispatchRequests(next).find(q=>q.ask||q.clarify)
+    },
     reopen:i=>row(i).find(n=>n.props.className==='at144-summary').props.onClick(),
     fill:(value,i)=>input(i).props.onChange({target:{value}}),
     paste:i=>picker(i).props.onChange([{mediaType:'image/jpeg',data:'YWJj'}])})
@@ -421,4 +428,84 @@ test('all rows folded still support error recovery, reopening and resubmission',
   await ui.click('统一发送')
   assert.equal(ui.calls.length,1)
   assert.match(ui.calls[0].message,/13\. 问题 12？\n答：修改第十三题/)
+})
+
+test('a changing review batch preserves text, choices and pictures by question, then clears them on admission',async()=>{
+  const input=n=>{
+    const d=room(n)
+    d.projects[0].execution.leaderReview.reason='格式？A. PDF B. CSV'
+    return d
+  }
+  const ui=mount(input(2))
+  await ui.click('CSV')
+  ui.fill('保留完整备注',1)
+  ui.paste(1)
+  const next=input(3)
+  next.projects.reverse()
+  ui.remount(next)
+  assert.equal(ui.input(0).props.value,'')
+  assert.equal(ui.find('统一发送').props.disabled,true)
+  ui.reopen(1)
+  assert.equal(ui.input(1).props.value,'保留完整备注')
+  assert.equal(ui.picker(1).props.images[0].data,'YWJj')
+  ui.reopen(2)
+  assert.equal(ui.find('CSV').props['aria-pressed'],true)
+  ui.fill('新问题的答案',0)
+  await ui.click('统一发送')
+  assert.equal(ui.calls.length,1)
+  assert.deepEqual(ui.calls[0].ids,['image0'])
+  assert.deepEqual(replyTag(ui.calls[0].message),[key(2),key(1),key(0)])
+  ui.remount(input(2))
+  assert.equal(ui.input(1).props.value,'')
+  assert.equal(ui.picker(1).props.images.length,0)
+})
+
+test('a new question during admission prevents a partial send and keeps the answers on retry',async()=>{
+  const ui=mount(room(2))
+  ui.fill('A',0)
+  ui.fill('B',1)
+  ui.check=()=>{ui.view.data=room(3)}
+  await ui.click('统一发送')
+  assert.equal(ui.calls.length,0)
+  assert.ok(ui.find('alert'))
+  ui.remount(ui.view.data)
+  ui.check=null
+  ui.fill('C',2)
+  await ui.click('统一发送')
+  assert.equal(ui.calls.length,1)
+  assert.deepEqual(replyTag(ui.calls[0].message),[key(0),key(1),key(2)])
+})
+
+test('a retained reply cannot follow the same index into another question, binding or leader',()=>{
+  for(const change of [
+    d=>{d.bindingId='new'},
+    d=>{d.leader='new'},
+    d=>{d.team='new'},
+    d=>{d.projects[0].execution.leaderReview.replyKey144=key(7)},
+    d=>{d.projects[0].execution.leaderReview.reason='改成其他事项？'},
+    d=>{d.projects[0].run='other-run'}
+  ]){
+    const ui=mount(room(2))
+    ui.fill('范围只限原始任务',0)
+    ui.paste(0)
+    const d=room(2)
+    change(d)
+    ui.remount(d)
+    assert.equal(ui.input(0).props.value,'')
+    assert.equal(ui.picker(0).props.images.length,0)
+    assert.equal(ui.calls.length,0)
+  }
+})
+
+test('256 changing questions keep all drafts after a reorder and send a single grouped answer',async()=>{
+  const ui=mount(room(256))
+  for(let i=0;i<256;i++)ui.fill('回答'+i,i)
+  const d=room(256)
+  d.projects.reverse()
+  ui.remount(d)
+  assert.equal(ui.find('统一发送').props.disabled,false)
+  await ui.click('统一发送')
+  assert.equal(ui.calls.length,1)
+  assert.match(ui.calls[0].message,/1\. 问题 255？\n答：回答255\n2\. 问题 254？\n答：回答254/)
+  assert.match(ui.calls[0].message,/256\. 问题 0？\n答：回答0$/)
 })

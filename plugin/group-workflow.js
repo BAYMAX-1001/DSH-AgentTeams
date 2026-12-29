@@ -1365,7 +1365,15 @@ export class GroupWorkflow{
     return this.notifyWriters(sessions)
   }
   async recover(){
-    for(const {session} of this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'"))await this.wake(session)
+    // Recover independent sessions together. DshRuntime coalesces their
+    // catalog reads, and a failed session must not discard later wakeups.
+    const sessions=this.db.all("SELECT DISTINCT session FROM group_workflows WHERE state='active'")
+    let failure
+    for(let i=0;i<sessions.length&&!this.room.closing&&!this.room.flow.closing;i+=32){
+      const settled=await Promise.allSettled(sessions.slice(i,i+32).map(({session})=>this.wake(session)))
+      failure??=settled.find(r=>r.status==='rejected')
+    }
+    if(failure)throw failure.reason
   }
   list(sid,team,ids){
     const view=this.projection?.sid===sid&&this.projection.team===team?this.projection.plans:null
