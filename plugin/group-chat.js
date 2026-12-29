@@ -37,6 +37,7 @@ import {deliveryView} from './main-delivery.js'
 import {GroupIntent,intentGuide} from './group-intent.js'
 import {cycleHint,cycleIntent} from './leader-cycle.js'
 import {inboxVersions} from './inbox-archive.js'
+import {activityRevision,rememberActivity} from './session-activity.js'
 import {attachTaskSnapshots} from './task-snapshot.js'
 import {attachAcceptance} from './delivery-close.js'
 import {GroupReview,acceptance} from './group-review.js'
@@ -256,6 +257,7 @@ export class GroupChat{
   }
   async decorate(data,reviewWorkspace,estimate=false){
     if(data.kind!=='team'||!data.active||!data.canPost)return data
+    const stamp=activityRevision(this.room,data)
     const {group,events}=await this.readFeed(data.sessionId,data.bindingId)
     data.mainUsage=mainSessionUsage(events)
     const delivery=deliveryView(this.db,data.sessionId,data.bindingId,events)
@@ -320,6 +322,7 @@ export class GroupChat{
       catch{data.review59={unavailable:true}}
     }
     attachTaskSnapshots(data)
+    if(stamp)rememberActivity(this.room,data,stamp,events)
     return data
   }
   async mark(p){

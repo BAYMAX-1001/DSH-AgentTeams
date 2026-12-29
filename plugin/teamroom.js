@@ -7,7 +7,6 @@ import { need, field, Notice } from './store.js'
 import { access, audit, bindSession, canDelegate, gate, signature } from './policy.js'
 import { GroupChat } from './group-chat.js'
 import { SessionBridge } from './session-bridge.js'
-import {activityRevision,rememberActivity} from './session-activity.js'
 import { TeamWorkspaces } from './workspace.js'
 import { mainModel } from './group-model.js'
 
@@ -37,10 +36,7 @@ export class TeamRoom {
     return this.decorateInfo(result,reviewWorkspace,estimate)
   }
   async decorateInfo(result,reviewWorkspace,estimate=false){
-    const stamp=activityRevision(this,result)
-    await this.group.decorate(result,reviewWorkspace,estimate)
-    if(stamp)rememberActivity(this,result,stamp)
-    return result
+    return this.group.decorate(result,reviewWorkspace,estimate)
   }
   sessionPost(session,p){return this.sessions.post(session,p)}
   installCommands(agent,teamId){return this.sessions.install(agent,teamId)}

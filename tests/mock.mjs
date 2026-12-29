@@ -68,7 +68,7 @@ export const mock=http.createServer(async(req,res)=>{
     res.writeHead(401,{'content-type':'application/json'})
     return res.end(JSON.stringify({error:{message:'Fixture test failed',type:'invalid_api_key',code:'invalid_api_key'}}))
   }
-  if (model==='denied') {
+  if (model==='denied'||process.argv.includes('--archive144')&&model==='vision'&&recent.includes('ARCHIVE-MEMBER-144')) {
     res.writeHead(401,{'content-type':'application/json'})
     return res.end(JSON.stringify({error:{message:'Test credential rejected',type:'invalid_api_key',code:'invalid_api_key'}}))
   }

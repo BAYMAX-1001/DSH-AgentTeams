@@ -156,6 +156,37 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       console.log('Fork',child.kind,child.canPost,child.team===parent.team,child.workspaceId===parent.workspaceId)
       assert.equal(child.kind,'team')
       assert.ok(child.canPost&&child.team===parent.team&&child.workspaceId===parent.workspaceId&&child.bindingId!==parent.bindingId)
+      if(process.argv.includes('--archive144')){
+        const scope={session:to,team:child.team,bindingId:child.bindingId}
+        const status=async()=> (await api('sessionActivity',{sessions:[to],includeIdle:true})).entries[0]
+        const info=()=>api('sessionInfo',{session:to})
+        const marker="document.querySelector("+JSON.stringify('[data-row-key="session:'+to+'"] [data-at56-status]')+")"
+        const job=await api('sessionPost',{...scope,target:a,text:'ARCHIVE-MEMBER-144 核对记录',requestId:'old-failure'})
+        await until(marker+"?.dataset.at56Status==='failed'")
+        const anchor='r:'+job.run
+        await api('archiveInbox',{...scope,anchor,op:'archive',...(await info()).inboxArchive[anchor]})
+        await until(marker+"==null")
+        assert.equal((await status()).state,'idle')
+        await click(edit58)
+        await send('Input.insertText',{text:'请直接回答，今天的订单清单有什么变化？'})
+        for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+        const done=async()=>{
+          await until(marker+"?.dataset.at56Status==='done'")
+          assert.equal(await read(marker+".innerText"),'已完成')
+          assert.equal((await status()).state,'done')
+          const data=await info()
+          assert.ok(data.inboxArchive[anchor].archived)
+          assert.equal(data.projects.length,1)
+          assert.equal(data.projects[0].status,'blocked')
+        }
+        await done()
+        await send('Page.reload',{ignoreCache:true})
+        await until("document.querySelector('[data-conversation-session]')?.dataset.conversationSession==="+JSON.stringify(to))
+        await done()
+        if(process.argv.includes('--screenshots'))await writeFile('.sandbox/archive-after-reload.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+        console.log('Archived member failure stayed archived, new direct answer retained its done badge after reload')
+        return
+      }
       if(process.argv.includes('--session143')){
         const {checkSession143}=await import('./check-progress97.mjs')
         const profiles=(await api('list')).profiles

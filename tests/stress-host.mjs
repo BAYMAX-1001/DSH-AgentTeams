@@ -14,6 +14,7 @@ mkdirSync(folder,{recursive:true})
 const dir=mkdtempSync(join(here,'lane-'+lane+'-'))
 const port=39340+Number(lane)*2
 const cases={
+  archive144:'--archive144',
   continueMany:'--progress97 --continueMany',continue144:'--progress97 --continue144',
   read143:'--read143',
   session143:'--session143',

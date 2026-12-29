@@ -107,7 +107,7 @@ export function activityRevision(room,data){
   if(data?.kind==='team'&&data.active&&data.canPost&&data.bindingId)
     return revision(room,data.sessionId,data.team,data.bindingId)
 }
-export function rememberActivity(room,data,stamp){
+export function rememberActivity(room,data,stamp,events){
   if(!data?.canPost||!data.group||data.kind!=='team'||!data.bindingId||!data.active)return
   const {sessionId,team,bindingId}=data
   const current=revision(room,sessionId,team,bindingId)
@@ -119,16 +119,22 @@ export function rememberActivity(room,data,stamp){
     if(!w.snapshot||w.archived||w.snapshot.state==='done')continue
     plans.set(w.id,planBadge(w.snapshot))
   }
-  const failures=new Set()
+  const failures=new Set(),archived=new Set()
+  let after=0
   for(const p of data.projects){
     const key=p.anchor||'r:'+p.run
-    if(!p.workflow&&data.inboxArchive?.[key]?.archived&&
-      (p.status!=='done'||p.dispatchState==='failed'||p.receipt?.state==='unconfirmed'))failures.add(key)
+    if(p.workflow||!data.inboxArchive?.[key]?.archived)continue
+    archived.add(p.run)
+    after=Math.max(after,p.created,p.updated)
+    if(p.status!=='done'||p.dispatchState==='failed'||p.receipt?.state==='unconfirmed')failures.add(key)
   }
   // Archive an entire question's reminder. Neither its failure nor a
   // successful sibling should become a new session result.
   for(const p of data.projects)if(!p.workflow&&failures.has(p.anchor||'r:'+p.run))hidden.add(p.run)
-  cache.set(sessionId,{stamp:current,...pendingActivity(data),plans,hidden})
+  cache.set(sessionId,{stamp:current,...pendingActivity(data),plans,hidden,archived,after})
+  // Reuse the feed already read on a cold sidebar lookup. Retain no events.
+  if(archived.size&&events&&!room.ctx.agents?.get?.(sessionId))
+    rememberTurn(room,sessionId,stamp,terminalTurn(events,{after}))
 }
 
 // Keep all unfinished delegations, including older parallel turns. When idle
@@ -311,16 +317,20 @@ export function summarizeActivity(rows,workflows,leader,inbox){
 // A leader can answer without creating a thread. Only a completed host
 // turn with a final public answer qualifies. Never retain message bodies.
 function terminalTurn(events,scan={}){
-  let {ended=false,answered=false}=scan
+  let {ended=false,answered=false,outcome}=scan
   scan.more=false
   for(let i=events.length-1;i>=0;i--){
-    const {type,data}=events[i]
+    const {type,data,time}=events[i]
+    // After an archive, even errors and stops must belong to a newer user
+    // question. An automatic receipt or an older answer cannot revive it.
+    if(scan.after!==undefined&&time<=scan.after)return
     if(type==='turn/end'){
       if(ended)return
       const kind=data?.reason?.kind
-      if(kind==='aborted')return 'stopped'
-      if(kind==='error'||kind==='blocked')return 'failed'
-      if(kind!=='completed')return
+      if(kind==='aborted')outcome='stopped'
+      else if(kind==='error'||kind==='blocked')outcome='failed'
+      else if(kind!=='completed')return
+      if(outcome&&scan.after===undefined)return outcome
       ended=true
     }else if(type==='assistant/message'){
       if(!ended)return
@@ -328,9 +338,12 @@ function terminalTurn(events,scan={}){
       if(!data?.interrupted&&!content?.some(b=>b.type==='tool-call')&&
         content?.some(b=>b.type==='text'&&b.text?.trim()))answered=true
     }else if(type==='turn/start')return
-    else if(type==='user/message'&&data?.source?.kind==='user')return answered?'done':undefined
+    else if(type==='user/message'&&data?.source?.kind==='user'){
+      if(scan.after!==undefined&&!(Number.isSafeInteger(time)&&time>scan.after))return
+      return outcome||(answered?'done':undefined)
+    }
   }
-  Object.assign(scan,{ended,answered,more:true})
+  Object.assign(scan,{ended,answered,outcome,more:true})
 }
 const terminals=new WeakMap()
 function terminalCache(room){
@@ -343,7 +356,7 @@ function rememberTurn(room,sid,stamp,state,ttl=60000){
   cache.set(sid,{stamp,state,until:Date.now()+ttl})
   return state
 }
-async function readTerminal(room,sid,stamp){
+async function readTerminal(room,sid,stamp,after){
   const ob=await room.ctx.sessionQuery.observeSession(sid)
   try{
     if(ob?.header?.id!==sid||!Number.isSafeInteger(ob.cursor)||!ob.data?.readEvents)
@@ -351,7 +364,7 @@ async function readTerminal(room,sid,stamp){
     // A single tool-heavy turn can exceed a page. Carry two flags across
     // reads, never retain messages or cross an earlier turn boundary.
     let end=ob.cursor+1,state
-    const scan={}
+    const scan={after}
     while(end>0&&!room.closing&&!room.ctx.agents?.get?.(sid)){
       const start=Math.max(0,end-512)
       const page=await ob.data.readEvents(start,end)
@@ -402,26 +415,31 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
       missing.push({session,stamp})
       if(summary?.state==='done')summary.state='checking'
     }
-    if(summary)entries.push({...scope,...summary})
-    else if(rows.length&&inbox?.hidden?.size){
-      if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
-    }else if(!rows.length&&!workflows.length){
+    // Only a fully archived, inactive question can yield to a newer direct
+    // turn. Active members, unresolved gates and unarchived results win.
+    const archived=rows.length&&!workflows.length&&inbox?.archived?.size&&
+      (!summary||summary.state==='done')&&rows.every(r=>!r.live&&inbox.archived.has(r.run))
+    if(archived||(!summary&&!rows.length&&!workflows.length)){
+      const after=archived?inbox.after:undefined
       const live=agent?.session||room.ctx.sessions?.get?.(session)
       const saved=terminalCache(room).get(session)
       let state
-      if(live?.snapshotEvents)state=rememberTurn(room,session,stamp,terminalTurn(live.snapshotEvents()))
+      if(live?.snapshotEvents)state=rememberTurn(room,session,stamp,terminalTurn(live.snapshotEvents(),{after}))
       else{
         const until=saved?.stamp===stamp?saved.until:0
         if(until>Date.now())state=saved.state
         if(missing&&room.ctx.sessionQuery?.observeSession&&
           (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000))
-          missing.push({session,stamp,terminal:true,until})
+          missing.push({session,stamp,terminal:true,until,after})
       }
       if(state){
         const detail={done:'已完成',failed:'执行失败',stopped:'已停止'}[state]
         entries.push({...scope,state,count:1,total:1,done:Number(state==='done'),items:[{state,name:'负责人',detail}]})
-      }else if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
+        continue
+      }
     }
+    if(summary)entries.push({...scope,...summary})
+    else if(includeIdle||manualProgress)entries.push({...scope,state:'idle',count:0,total:0,done:0,items:[]})
     if(leader)terminalCache(room).delete(session)
   }
   return {entries}
@@ -443,13 +461,13 @@ export async function listActivity(room,sessions,includeIdle=false){
   const queue=[...new Map(missing.map(x=>[x.session,x])).values()]
     .sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal)||a.until-b.until)
   let full=0
-  for(const {session,stamp,terminal} of queue.slice(0,10)){
+  for(const {session,stamp,terminal,after} of queue.slice(0,10)){
     if(!terminal&&full++>=2)continue
     if(loads.has(session)){waiting.push(loads.get(session));continue}
     if(loads.size>=2&&terminal&&waiting.length)await Promise.all(waiting.splice(0))
     if(loads.size>=2||room.closing)break
     const data=activityCache(room)
-    const request=(terminal?readTerminal(room,session,stamp).catch(()=>rememberTurn(room,session,stamp,undefined,4000)):
+    const request=(terminal?readTerminal(room,session,stamp,after).catch(()=>rememberTurn(room,session,stamp,undefined,4000)):
       room.sessionInfo(session).then(snapshot=>{
       if(!snapshot.canPost||snapshot.kind!=='team'||!snapshot.active)
         data.set(session,{stamp,pending:0})
