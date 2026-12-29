@@ -15,6 +15,29 @@ export function waitKey(node){
   }catch{return} // Validate malformed legacy declarations in claim().
 }
 
+// Share a negative decision about an overlapping interrupted owner for
+// this synchronous pass only. Never reuse an approval or skip a fresh claim
+// for an unrelated or already released file. Any SQLite write invalidates it.
+export function ownerDelays(db){
+  const version=()=>db.get("SELECT total_changes() || ':' || data_version stamp FROM pragma_data_version").stamp
+  let rules=[],stamp
+  const valid=()=>rules.length&&stamp===version()
+  return {
+    remember(error){
+      if(!error.deferrals?.length)return
+      if(!valid())rules=[]
+      rules.push(...error.deferrals)
+      stamp=version()
+    },
+    holds(node){
+      if(!valid())return false
+      const paths=writePaths(node.task,node.writeScopes)
+      return rules.some(test=>test(paths))
+    },
+    clear(){rules=[]}
+  }
+}
+
 // A settlement in the same session can also free a member/slot or satisfy a
 // dependency. Other sessions need only revisit the affected file waits.
 export function queueWake(sessions,sid,id,node){

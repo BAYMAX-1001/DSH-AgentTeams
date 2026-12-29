@@ -3,39 +3,65 @@
 const activity56=new Map()
 const mountedActivity144=new Set()
 let activityTimer56,activityPoll56,activityAgain56=false
-function scheduleActivity56(delay=60){
+function scheduleActivity56(delay=60,deadline=0){
   clearTimeout(activityTimer56)
   if(document.hidden||!activity56.size)return
   if(activityPoll56){activityAgain56=true;return}
-  activityTimer56=setTimeout(pollActivity56,delay)
+  activityTimer56=setTimeout(()=>pollActivity56(deadline),delay)
 }
 function publishActivity56(sub,row){
   if(JSON.stringify(sub.value)===JSON.stringify(row))return
   sub.value=row
   for(const update of sub.listeners)update(row)
 }
-async function pollActivity56(){
-  const list=[...activity56.keys()]
+// A cold sidebar can have dozens of dormant rooms. Between regular polls
+// ask only for rows deferred by the server, in one bounded batch. No
+// second observer or retained list of session IDs survives an unmount.
+function activityBatch149(extra){
+  const key=document.querySelector?.('[role=treeitem][data-row-key^="session:"][aria-selected=true]')?.dataset?.rowKey
+  const selected=key?.slice(8)
+  const ids=[...activity56.keys()]
+  const i=ids.indexOf(selected)
+  if(i>0)ids.unshift(...ids.splice(i,1))
+  if(!extra)return ids
+  const batch=[]
+  let rooms=0
+  for(const id of ids){
+    const kind=activity56.get(id).deferred
+    if(kind==='tail'||kind==='room'&&rooms++<2)batch.push(id)
+    if(batch.length===10)break
+  }
+  return batch
+}
+async function pollActivity56(deadline=0){
+  const extra=Date.now()<deadline
+  const list=activityBatch149(extra)
+  if(!extra)deadline=Date.now()+1600
   const ctrl=activityPoll56=new AbortController()
-  let busy=false
+  let progress=false
   try{
     for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
       const sessions=list.slice(start,start+80)
       // A manual save may finish while this batch is reading an older label.
-      const before=new Map(sessions.map(id=>[id,activity56.get(id)?.value]))
+      const before=new Map(sessions.map(id=>{
+        const sub=activity56.get(id)
+        return [id,{sub,value:sub?.value}]
+      }))
       const timer=setTimeout(()=>ctrl.abort(),9000)
-      let entries
-      try{entries=(await api('sessionActivity',{sessions,includeIdle:true},ctrl.signal)).entries||[]}
+      let response
+      try{response=await api('sessionActivity',{sessions,includeIdle:true},ctrl.signal)}
       catch{}finally{clearTimeout(timer)}
       if(ctrl!==activityPoll56)return
       // A timeout did not supply a replacement snapshot. A successful
       // response that omits a session still clears an invalid binding.
-      if(!entries)continue
-      const batch=new Map(entries.map(row=>[row.session,row]))
+      if(!response||ctrl.signal.aborted)continue
+      const batch=new Map((response.entries||[]).map(row=>[row.session,row]))
+      const deferred=new Map(response.deferred||[])
       for(const id of sessions){
         const sub=activity56.get(id),row=batch.get(id)
-        if(!sub||sub.value!==before.get(id))continue
-        if(row&&!['done','stopped','failed','idle'].includes(row.state))busy=true
+        if(!sub||sub!==before.get(id).sub||sub.value!==before.get(id).value)continue
+        sub.deferred=deferred.get(id)
+        if(!sub.deferred&&row&&row.state!=='checking')progress=true
         // Only refresh a room already mounted in this window. Fast plans
         // can change from idle to review between two room reads.
         const prior=sub.value
@@ -47,7 +73,13 @@ async function pollActivity56(){
   }finally{
     if(ctrl===activityPoll56){
       activityPoll56=null
-      scheduleActivity56(activityAgain56?60:busy?1600:5000)
+      const subs=[...activity56.values()]
+      const pending=subs.some(sub=>sub.deferred)
+      const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle'].includes(value.state))
+      // Yield to ordinary polling after a failed/stalled page. Enforce
+      // a full pass at the usual busy interval so live changes stay fresh.
+      const more=!activityAgain56&&pending&&progress
+      scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
       activityAgain56=false
     }
   }

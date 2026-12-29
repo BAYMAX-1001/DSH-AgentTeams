@@ -177,6 +177,16 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
     (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
   const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
   const available=data.canPost&&!!r.version&&!r.nextRun
+  const summary=!recovery&&!command&&available&&!op&&p.summaryChoice
+  const resolveSummary=async op=>{
+    if(lock.current||!summary)return
+    lock.current=true;working(true);report('')
+    try{
+      await api('groupSummaryWake',{...ticket,leader:data.leader,version:summary.version,op,confirmed:true})
+      await refresh(sid,true)
+    }catch(e){report(e.message||'汇总状态已变化，请刷新后核对。');refresh(sid,true)}
+    finally{lock.current=false;working(false)}
+  }
   const stale=form&&(!available||!actions.includes(op)||Object.keys(ticket).some(k=>ticket[k]!==form[k])||
     form.target&&!(remaining&&form.target===p.member)&&!candidates.some(a=>a.id===form.target))
   const invalid=busy||stale||op==='reassign'&&!form.target||remaining&&!form.reviewed||
@@ -250,7 +260,12 @@ function GroupControls({sid,data,p,command,recovery=false,fallback,offer=node=>n
     error&&box('at9-error',error),
     !recovery&&!op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
     !recovery&&!op&&deadlineAction(sid,data,p,true,offer),
+    summary&&box('at9-subtle',summary.reread?'原文可能被截断。补读仅使用已授权的原文和交付。':'成员已完成交付，可只请负责人修正汇总。',
+      ' 采用本次汇总只收起本版提醒，保留差异记录，不会验收或推进计划。'),
     data.canPost&&!op&&offer(box(recovery?'at143-choices':'at9-links',
+      summary&&summary.reread&&btn('只读补读并重新汇总',()=>resolveSummary('reread'),'at9-primary at149-reread',busy),
+      summary&&btn('仅重新汇总',()=>resolveSummary('summary'),(summary.reread?'at9-action':'at9-primary')+' at149-summary',busy),
+      summary&&btn('采用本次汇总（不验收）',()=>resolveSummary('adopt'),'at9-action at149-adopt',busy),
       ...(available?actions:[]).map(a=>h('button',{key:a,type:'button',className:'at9-action at26-'+a+(recovery?' at143-option':''),
         disabled:busy,onClick:()=>begin(a)},groupOps[a])))),
     op&&box('at26-fields',

@@ -77,6 +77,7 @@ export function pendingActivity(data){
 const revisionSQL=`SELECT
   (SELECT max(rowid) FROM group_prompt_replies WHERE session=?1 AND binding=?3) replies,
   (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun,
+     CASE WHEN d.state='done' THEN (SELECT version FROM group_summary_choices WHERE run=s.run) END,
      (SELECT max(version) FROM group_verdicts WHERE run=s.run)))
      FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
      LEFT JOIN group_controls c ON c.run=s.run LEFT JOIN group_dispatches d ON d.run=s.run
@@ -468,14 +469,24 @@ export async function listActivity(room,sessions,includeIdle=false){
   // Prioritize uncached rooms. A batch can contain 80 rows, so resolve
   // up to ten small tails per poll without ever opening more than two at
   // once. Full team projections retain their two-per-request limit.
+  // SQLite IN does not preserve sidebar order. Keep the selected row at
+  // the head of each class, without starving older terminal refreshes.
+  const order=new Map(sessions.map((id,i)=>[id,i]))
   const queue=[...new Map(missing.map(x=>[x.session,x])).values()]
-    .sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal)||a.until-b.until)
-  let full=0
-  for(const {session,stamp,terminal,after} of queue.slice(0,10)){
-    if(!terminal&&full++>=2)continue
+    .sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal)||a.until-b.until||order.get(a.session)-order.get(b.session))
+  const deferred=[]
+  let full=0,started=0
+  for(const {session,stamp,terminal,after,until} of queue){
+    if(started>=10||!terminal&&full++>=2){
+      // Do not accelerate refreshes of still-valid results. Only pending
+      // IDs from this request can be returned, never transcript data.
+      if(includeIdle&&!(until>Date.now()))deferred.push([session,terminal?'tail':'room'])
+      continue
+    }
     if(loads.has(session)){waiting.push(loads.get(session));continue}
     if(loads.size>=2&&terminal&&waiting.length)await Promise.all(waiting.splice(0))
     if(loads.size>=2||room.closing)break
+    started++
     const data=activityCache(room)
     const request=(terminal?readTerminal(room,session,stamp,after).catch(()=>rememberTurn(room,session,stamp,undefined,4000)):
       room.sessionInfo(session).then(snapshot=>{
@@ -490,5 +501,7 @@ export async function listActivity(room,sessions,includeIdle=false){
     waiting.push(request)
   }
   await Promise.all(waiting)
-  return sessionActivity(room,sessions,[],includeIdle)
+  const result=sessionActivity(room,sessions,[],includeIdle)
+  if(started&&deferred.length)result.deferred=deferred
+  return result
 }

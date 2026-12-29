@@ -131,13 +131,16 @@ const refresh=async(sid,force=false)=>{
   if(document.hidden&&!force)return
   st.loading=true
   const ctrl=st.controller=typeof AbortController==='undefined'?null:new AbortController()
-  const deadline=ctrl&&setTimeout(()=>ctrl.abort(),30000)
-  const previous=st.view
+  st.deadline=ctrl&&setTimeout(()=>ctrl.abort(),30000)
+  let result
   try{
-    const workspace=previous.data?.workspaceId
+    // Only the stream holds the previous snapshot while waiting for DSH.
+    // A closed room can drop it even if the transport ignores abort().
+    const workspace=st.view.data?.workspaceId
     const reviewWorkspace=enabled59(workspace)?workspace:undefined
-    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
-    const data=unpack49(previous,packet)
+    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
+    if(disposed||streams.get(sid)!==st||!st.listeners.size)return
+    const data=unpack49(st.view,packet)
     if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
     if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
     if(isWorkspace(data)&&data.kind==='task'){
@@ -149,30 +152,31 @@ const refresh=async(sid,force=false)=>{
         throw Error('任务窗口已变更，请重新打开。')
       Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
     }
-    if(packet.format!=='same'){
-      st.view={sid,data,revision:packet.format?packet.revision:undefined}
-      if(data.kind==='team'&&typeof activity56!=='undefined'&&activity56.has(sid))scheduleActivity56()
-    }
+    if(packet.format!=='same')result={sid,data,revision:packet.format?packet.revision:undefined}
     st.failures=0
   }catch(e){
     st.failures=Math.min((st.failures||0)+1,4)
-    st.view={sid,error:ctrl?.signal.aborted?'读取超时，将自动重试。':e.message||'无法读取团队会话。'}
+    result={sid,error:ctrl?.signal.aborted?'读取超时，将自动重试。':e.message||'无法读取团队会话。'}
   }
   finally{
-    clearTimeout(deadline)
+    clearTimeout(st.deadline);st.deadline=null
     const next=st.nextRead
     st.nextRead=null
     st.loading=false;st.controller=null
     if(next){
       if(!disposed&&streams.get(sid)===st&&st.listeners.size){
-        st.view=previous
         next.resolve(refresh(sid,true))
       }else next.resolve()
       return
     }
     if(!disposed&&streams.get(sid)===st&&st.listeners.size){
       st.last=Date.now()
-      if(st.view!==previous)for(const notify of st.listeners)notify(st.view)
+      if(result){
+        st.view=result
+        if(result.data?.kind==='team'&&typeof activity56!=='undefined'&&activity56.has(sid))scheduleActivity56()
+        for(const notify of st.listeners)notify(st.view)
+        if(disposed||streams.get(sid)!==st||!st.listeners.size)return
+      }
       const current=st.view.data
       if(force&&current?.workflows?.some(w=>w.state==='active'||w.draft?.length))
         st.warm=Math.max(st.warm||0,Date.now()+7000)
@@ -184,10 +188,17 @@ const refresh=async(sid,force=false)=>{
     }
   }
 }
+function releaseStream149(st){
+  clearTimeout(st.timer);clearTimeout(st.nativeTimer);clearTimeout(st.deadline)
+  st.listeners.clear()
+  st.nextRead?.resolve();st.nextRead=null
+  st.display43=null;st.view={sid:st.sid}
+  st.controller?.abort()
+}
 function useRoom(sid){
   const [view,setView]=useState(()=>sid?streams.get(sid)?.view:null)
   useEffect(()=>{
-    if(!sid)return
+    if(!sid){setView(null);return}
     const st=streamFor(sid)
     st.listeners.add(setView);setView(st.view)
     // Prepending history mounts many action slots at once. Reuse the
@@ -195,7 +206,7 @@ function useRoom(sid){
     if(!st.last||Date.now()-st.last>3000&&!st.display43?.jump?.pending)refresh(sid)
     return ()=>{
       st.listeners.delete(setView)
-      if(!st.listeners.size){clearTimeout(st.timer);clearTimeout(st.nativeTimer);st.controller?.abort();streams.delete(sid)}
+      if(!st.listeners.size&&streams.get(sid)===st){streams.delete(sid);releaseStream149(st)}
     }
   },[sid])
   return view?.sid===sid?view:{sid}
@@ -220,7 +231,7 @@ ctx.effect(()=>{
     changes.removeEventListener('profiles',invalidate)
     changes.removeEventListener('entered',invalidate)
     document.removeEventListener('visibilitychange',visible)
-    for(const st of streams.values()){clearTimeout(st.timer);st.controller?.abort()}
+    for(const st of streams.values())releaseStream149(st)
     cache.clear();streams.clear();pending.clear();intents.clear()
   }
 },'teams.sessionCache')

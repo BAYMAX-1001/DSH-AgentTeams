@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 
 // Recreate a pre-ledger interruption in a disposable DSH profile only.
-export async function checkWriterResume({home,api,send,click,read,until,session,child,target}){
+export async function checkWriterResume({home,api,send,click,read,until,from,parent,session,child,target}){
   assert.equal(dirname(home),realpathSync.native(tmpdir()))
   assert.match(basename(home),/^dsh-agent-teams-test-[a-zA-Z0-9]+$/)
   const paths=globSync('**/teams.sqlite',{cwd:home,exclude:['**/node_modules/**']})
@@ -16,9 +16,11 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
   const scope={session,team:child.team,bindingId:child.bindingId}
   const flow=(op,p)=>api('groupWorkflow',{...scope,op,...p})
   const data=()=>api('sessionInfo',{session})
-  const {run}=await api('sessionPost',{...scope,target,text:'修改 src/orders.js',requestId:'old-writer'})
+  const cross=process.argv.includes('--writerCross')
+  const owner=cross?{session:from,team:parent.team,bindingId:parent.bindingId}:scope
+  const {run}=await api('sessionPost',{...owner,target,text:'修改 src/orders.js',requestId:'old-writer'})
   for(let n=0;n<120;n++){
-    if((await data()).projects.find(p=>p.run===run)?.status==='done')break
+    if((await api('sessionInfo',{session:owner.session})).projects.find(p=>p.run===run)?.status==='done')break
     await wait(160)
   }
   const db=new DatabaseSync(dbPath)
@@ -30,6 +32,8 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
     assert.equal(db.prepare("UPDATE threads SET status='interrupted',pid=NULL WHERE run=? AND status='done'").run(run).changes,1)
     const blocked=process.argv.includes('--writerBlocked')
     const failedRead=blocked||process.argv.includes('--writerFailedRead')
+    const inspect=process.argv.includes('--writerInspect')
+    if(inspect)db.prepare('INSERT INTO group_merge_conflicts VALUES(?,?,?)').run(run,'src/orders.js','已中断的冲突')
     let event
     if(failedRead)event=db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
       VALUES(?,?,'test',?,'','read',?,10,?)`).run(run,target,old.request,blocked?'running':'failed',blocked?null:11).lastInsertRowid
@@ -59,9 +63,11 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
       assert.equal(db.prepare('SELECT count(*) n FROM group_workflow_runs WHERE workflow=?').get(draft.id).n,0)
       assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,0)
     }
-    const show=async(recheck=false)=>{
-      await until(button+'?.clientWidth>0&&!'+button+'?.disabled')
-      await click(button)
+    const show=async(recheck=false,restored=false)=>{
+      if(!restored||!await read(card+'?.clientWidth>0')){
+        await until(button+'?.clientWidth>0&&!'+button+'?.disabled')
+        await click(button)
+      }
       if(recheck){
         await expectCard('重新检查')
         const details="document.querySelector('[data-chat-flow] .at-file-block')"
@@ -78,15 +84,33 @@ export async function checkWriterResume({home,api,send,click,read,until,session,
           .run(event,run).changes,1)
         await click(approve)
       }
+      if(inspect){
+        await expectCard('核对当前文件')
+        await until("document.querySelector('[data-chat-flow] .at149-source')?.innerText.includes('合并冲突')")
+        await click(approve)
+      }
       await expectCard('已核对，继续计划')
       assert.equal(await read("!!document.querySelector('[data-chat-flow] .at-file-block')"),false)
     }
     await show(blocked)
     const logs="document.querySelector('[data-chat-flow] .at-file-log')"
-    await until(logs+'?.clientWidth>0')
-    await click(logs)
-    await until("document.querySelector('[data-chat-flow] .at143-log')?.clientWidth>0")
-    await click(logs)
+    if(cross){
+      const origin="document.querySelector('[data-chat-flow] .at149-origin')"
+      const back="document.querySelector('.at149-back')"
+      await until(origin+'?.clientWidth>0')
+      await click(origin)
+      await until(back+'?.clientWidth>0')
+      await click(back)
+      await until("!document.querySelector('.at149-back') && ("+card+"?.clientWidth>0 || "+button+"?.clientWidth>0)")
+      if(await read(approve+"?.innerText!=='已核对，继续计划'"))await show(false,true)
+      await expectCard('已核对，继续计划')
+    }else{
+      await until(logs+'?.clientWidth>0')
+      await click(logs)
+      await until("document.querySelector('[data-chat-flow] .at143-log')?.clientWidth>0")
+      await click(logs)
+    }
+    if(inspect)assert.equal(await read("document.querySelectorAll('[data-chat-flow] .at149-source').length"),1)
     if(process.argv.includes('--screenshots'))writeFileSync('.sandbox/file-review.png',
       Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
     await click(cancel)

@@ -64,6 +64,12 @@ export function toolEvents(db,cwd){
       const row=db.get("SELECT s.run,s.slot,s.request FROM stages s JOIN threads t ON t.run=s.run "+
         "WHERE t.id=? AND s.agent=? AND s.state='running' AND s.request IS NOT NULL AND t.status='running' ORDER BY s.ts DESC LIMIT 1",link.thread,link.agent)
       if(!row)return
+      // The DSH bridge re-authorizes a rebased write in a nested native
+      // call. Its outer execution owns the only physical version change.
+      // Trust only the bridge's live parent identity, never a callId prefix.
+      const outer=write?.parent&&active.get(write.parent)
+      if(!reason&&outer?.name==='write'&&exec.name==='write'&&outer.run===row.run&&
+        outer.request===row.request&&exec.agent===write.parent.agent)return 'merge-child'
       const now=Date.now()
       const {lastInsertRowid}=db.sql('INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended) VALUES(?,?,?,?,?,?,?,?,?)',
         row.run,link.agent,row.slot,row.request,path,String(exec.name).slice(0,120),reason?'denied':'running',now,reason?now:null)

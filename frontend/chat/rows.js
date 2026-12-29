@@ -30,7 +30,7 @@ function GroupRows({sid,root,data}){
     view.flowHost=host
     return ()=>{
       if(view.flowHost!==host)return
-      hoverFlowMessage(sid,data,view.hoverRun,false)
+      clearFlowHover75(view)
       view.flowHost=null;view.flowBack=null;view.flowPreview=null;view.flowNote=null
     }
   },[sid,root,view])

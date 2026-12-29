@@ -304,6 +304,7 @@ export class GroupChat{
     this.followups.view(data,events)
     this.instructions.decorate(data)
     this.scheduler.view(data)
+    this.dispatch.alerts.summaries(data)
     attachAcceptance(this.db,data,events)
     inboxVersions(this.db,data)
     data.answerMode=this.answer.view(data,leader)

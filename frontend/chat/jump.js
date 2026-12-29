@@ -112,12 +112,15 @@ function flowPort75(host){
   }
   return host
 }
+function clearFlowHover75(view){
+  for(const el of view.flowHover||[])if(el.getAttribute('data-at43c-focus')==='hover')el.removeAttribute('data-at43c-focus')
+  view.hoverRun=null;view.flowHover=[]
+}
 function hoverFlowMessage(sid,data,run,on){
   const view=display43(sid,data),host=view?.flowHost
   if(!host?.isConnected||host.dataset.conversationSession!==sid)return
   if(!on&&view.hoverRun!==run)return
-  for(const el of view.flowHover||[])if(el.getAttribute('data-at43c-focus')==='hover')el.removeAttribute('data-at43c-focus')
-  view.hoverRun=null;view.flowHover=[]
+  clearFlowHover75(view)
   if(!on||!run||!activeFlow75(sid,data))return
   const viewport=flowPort75(host).getBoundingClientRect()
   for(const m of flowIndex75(latest(sid)).byRun.get(run)||[]){
@@ -221,9 +224,20 @@ function locate43(sid,data,key,fromFlow=false,{filter,note,original=false}={}){
 // in-flight read even if it needs a deeper page. Only the current jump
 // decides whether the resulting page is sufficient.
 const historyReads142=new WeakMap()
+// A native read can outlive every requesting view. Attach one continuation
+// outside jump43 so cancelling a jump can detach its host and snapshot now.
+function settleHistory142(pending,read){
+  const finish=success=>{
+    read.session=null
+    const listeners=read.listeners
+    read.listeners=null
+    for(const resume of listeners)resume(success)
+  }
+  pending.then(()=>finish(true),()=>finish(false))
+}
 function jump43(host,sid,data,jump){
   const {key}=jump
-  const view=display43(sid,data),session=ctx.sessions.binding(sid)?.session
+  let view=display43(sid,data),session=ctx.sessions.binding(sid)?.session,detach
   let frame,timer,focus,attempt=0,requested=false,stopped=false
   const current=()=>{
     const binding=ctx.sessions.binding(sid)
@@ -306,10 +320,9 @@ function jump43(host,sid,data,jump){
         skipping=true
       }
       const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
-      read={session,pending,first,through:through?seq:null,deadline}
+      read={session,listeners:new Set(),first,through:through?seq:null,deadline}
       historyReads142.set(view,read)
-      const clear=()=>{if(historyReads142.get(view)===read)historyReads142.delete(view)}
-      pending.then(clear,clear)
+      settleHistory142(pending,read)
     }else{
       paged=true
       started??=now()
@@ -317,17 +330,19 @@ function jump43(host,sid,data,jump){
     }
     firstSeen=read.first
     requested=true
-    let resumed=false
     const resume=success=>{
-      if(resumed||!current())return
-      resumed=true;clearTimeout(timer);attempt=0
+      detach=null
+      read.listeners?.delete(resume)
+      if(!current())return
+      clearTimeout(timer);attempt=0
       loadMs+=now()-started
       started=undefined
       if(success&&(!known||read.through==null||seq<read.through))requested=false
       frame=requestAnimationFrame(find)
     }
     timer=setTimeout(()=>resume(false),Math.max(1,deadline-Date.now()))
-    read.pending.then(()=>resume(true),()=>resume(false))
+    read.listeners.add(resume)
+    detach=()=>read.listeners?.delete(resume)
     return true
   }
   const fail=(live,flowPreview)=>{
@@ -348,13 +363,13 @@ function jump43(host,sid,data,jump){
     focus.setAttribute('data-at43c-focus','')
     sample(false)
     change43(sid,live,{flowPreview:null})
-    timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+    timer=setTimeout(()=>focus?.removeAttribute('data-at43c-focus'),1900)
   }
   const verifyPage=port=>{
     let retries=0,stable=0
     const inputs=['wheel','pointerdown','touchstart','keydown']
     const interrupt=()=>{
-      unwatch()
+      unwatch?.()
       const live=current()
       if(!live)return
       cancelAnimationFrame(frame)
@@ -365,7 +380,7 @@ function jump43(host,sid,data,jump){
     for(const type of inputs)port.addEventListener?.(type,interrupt,{capture:true,passive:true})
     const verify=()=>{
       const live=current()
-      if(!live){unwatch();return}
+      if(!live){unwatch?.();return}
       focus=findMessage75(host,key,jump.original)
       const r=focus?.getBoundingClientRect(),p=port.getBoundingClientRect()
       if(r&&r.bottom>p.top&&r.top<p.bottom){
@@ -427,7 +442,14 @@ function jump43(host,sid,data,jump){
     const live=current()
     if(live&&jump.pending)loading(live)
   },Math.max(0,300-(now()-jump.start)))
-  return ()=>{stopped=true;restoreLayout();unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+  return ()=>{
+    if(stopped)return
+    stopped=true
+    detach?.();restoreLayout();unwatch?.()
+    cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress)
+    focus?.removeAttribute('data-at43c-focus')
+    host=data=jump=view=session=focus=unwatch=detach=null
+  }
 }
 // Host rows have no one-to-one correspondence to questions. In
 // particular, steering can share a turn, and a notice can open a new

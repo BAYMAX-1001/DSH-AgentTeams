@@ -75,6 +75,17 @@ export function remainingReview(control,row){
   out.unknown+=Math.max(0,audited-ledger.length)
   const writes=log.checkpoint.writes
   if(writes?.drifted||log.checkpoint.blocked==='readChanged')return refuse(drift)
+  // A repository read has no private workspace stamp. It cannot authorize
+  // replay or copying, but does not invalidate independent write evidence.
+  if(out.writes&&writes&&!writes.unconfirmed&&!log.unconfirmed&&
+    writes.changed+writes.unchanged===out.writes&&log.checkpoint.completedTools===ledger.length&&
+    ledger.every(e=>e.agent===member&&e.branch&&e.accepted&&e.state==='done'&&e.ended>=e.started&&
+      (isRead(e.name)||isWrite(e.name)||polling.has(e.name)||resumeReadOnly(e.name)))&&
+    (writes.shared||out.unknown&&ledger.some(e=>isRead(e.name)&&!e.stamp))&&
+    audited<=ledger.length&&db.get("SELECT 1 FROM group_writer_claims WHERE run=? AND localAnchor IS NULL AND paths!='[]'",run)){
+    out.recheckStamp=digest([ledger,writes,log.checkpoint.revision])
+    return refuse(writes.verified?'已复核仓库文件。请按核对结果改派剩余工作，勿重复原操作。':'请先只读核对原分工的写入结果。')
+  }
   if(out.unknown||log.unconfirmed||log.risky&&!out.writes||log.checkpoint.completedTools!==ledger.length||
     writes&&(writes.unconfirmed||writes.changed+writes.unchanged!==out.writes))return refuse(missing)
   const reports=db.all(`SELECT c.request,c.ts,p.rowid id,m.version,json_extract(d.details,'$.blocker') AS blocker FROM group_progress_receipts c

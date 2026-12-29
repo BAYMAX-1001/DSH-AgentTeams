@@ -3,6 +3,7 @@ function Dock({sid,input,session,useAccess,renderFactorySlot}){
   const root=useRef(null),dialog=useRef(null)
   const [info,update]=useState(null),[opened,show]=useState(null),[inline,setInline]=useState(null)
   const [issue,report]=useState(''),[menu,toggle]=useState(false)
+  const [fileReturn,rememberReturn]=useState(null)
   const active=info?.sid===sid?info:null
   useStyles(!!active?.speaker)
   const team=teamRoot(active)?active.team:null
@@ -26,6 +27,8 @@ function Dock({sid,input,session,useAccess,renderFactorySlot}){
     const ref=entry.options.locateTask97
     if(ref&&!data)return
     intents.delete(sid)
+    if(entry.until>Date.now()&&entry.options.fileReturn?.team===team)
+      rememberReturn({...entry.options.fileReturn,source:sid})
     if(entry.until>Date.now())requestAnimationFrame(()=>{
       if(ref){
         if(!activeFlow75(sid,data))return
@@ -126,6 +129,10 @@ function Dock({sid,input,session,useAccess,renderFactorySlot}){
     h(Icon,{size:17}),header&&span('at-label',panelName),header&&summary&&span('at-busy',summary))
   const controls=team&&h('div',{className:'at9 at-tools notranslate',role:'group','aria-label':'团队操作'},
     !header&&panelButton,
+    fileReturn?.source===sid&&fileReturn.team===team&&btn('返回等待中的计划',async()=>{
+      try{await navigate(fileReturn.sid);rememberReturn(null)}
+      catch{report('无法返回，请从会话列表打开原计划。')}
+    },'at9-link at149-back'),
     canPost&&h('button',{type:'button',ref:anchor,className:'at-tool at9-mention'+(isClaim?' at-targeted':''),
       'aria-label':'@ 成员','aria-haspopup':'menu','aria-expanded':!!menu,title:isClaim?(route?.kind==='team'?'并行、接力或更换成员':'更换接收成员'):'@ 成员',
       disabled:!candidates.length||isClaim&&input.claim.name.includes(':')||!(input.phase==='plain'||input.phase==='claimed'&&isClaim),

@@ -131,6 +131,7 @@ function savedWrites(db,run,checked){
   if(checked&&['changed','unchanged','unconfirmed'].every(k=>checked[k]===saved[k])&&
     Number.isSafeInteger(checked.checked)&&checked.checked>0&&checked.checked<=saved.changed+saved.unchanged&&
     Number.isSafeInteger(checked.drifted)&&checked.drifted>=0&&checked.drifted<=checked.checked){
+    if(checked.shared===true)saved.shared=true
     saved.checked=checked.checked
     saved.drifted=checked.drifted
     saved.verified=checked.verified===true&&!saved.drifted&&!saved.unconfirmed

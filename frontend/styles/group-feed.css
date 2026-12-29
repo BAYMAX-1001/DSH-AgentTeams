@@ -44,3 +44,7 @@
 .at26-fields input[type=checkbox]{flex:none;margin:3px 0;accent-color:var(--at9-sea)}
 .at26-fields .at9-links{display:flex;flex-wrap:wrap;gap:8px}
 .at26-fields.at-qa{padding-block:8px;gap:10px}
+
+.at149-source{min-width:0;padding:6px 0;border-top:1px solid var(--at-line);overflow-wrap:anywhere}
+.at149-source .at9-links{row-gap:3px;align-items:baseline}
+.at149-source .at9-plain{line-height:1.55;margin-top:3px}

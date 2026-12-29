@@ -73,3 +73,48 @@ test('closing the conversation releases coalesced refresh promises and suppresse
   assert.equal(h.reads.length,1)
   assert.deepEqual(h.seen,[])
 })
+
+test('last unmount frees the previous snapshot, timers and waiting refreshes before the transport replies',async()=>{
+  const timers=new Map(),reads=[],seen=[]
+  let id=0,cleanup
+  function schedule(fn){timers.set(++id,fn);return id}
+  const h=Function('ctx','api','setTimeout','clearTimeout','useState','useEffect',
+    'const state={parts:{}},changes=new EventTarget(),document=new EventTarget(),isWorkspace=()=>false,currentRun=()=>false\n'+
+    room+'\nreturn {streamFor,streams,useRoom,refresh}')({effect:fn=>fn()},(_name,_args,signal)=>{
+      const read=Promise.withResolvers()
+      reads.push({...read,signal})
+      return read.promise
+    },schedule,k=>timers.delete(k),()=>[null,v=>seen.push(v)],fn=>{cleanup=fn()})
+  const sid='main',st=h.streamFor(sid)
+  st.view.data={group:Array(10000)}
+  st.display43={flowHost:{}}
+  st.nativeTimer=schedule(()=>{})
+  h.useRoom(sid)
+  const closeFirst=cleanup
+  h.useRoom(sid)
+  closeFirst()
+  assert.equal(reads.length,1)
+  assert.equal(reads[0].signal.aborted,false)
+  assert.equal(timers.size,2)
+  const forced=Promise.all(Array.from({length:128},()=>h.refresh(sid,true)))
+  cleanup()
+  assert.equal(reads[0].signal.aborted,true)
+  assert.equal(st.display43,null)
+  assert.equal(st.view.data,undefined)
+  assert.equal(st.listeners.size,0)
+  assert.equal(h.streams.size,0)
+  assert.equal(timers.size,0)
+  await forced
+  h.useRoom(sid)
+  const replacement=h.streams.get(sid)
+  const data={sessionId:sid,kind:'team',members:[],projects:[]}
+  reads[1].resolve({...data,label:'new'})
+  reads[0].resolve({...data,label:'stale'})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(reads.length,2)
+  assert.equal(replacement.view.data.label,'new')
+  assert.equal(seen.at(-1).data.label,'new')
+  assert.equal(timers.size,1)
+  cleanup()
+  assert.equal(timers.size,0)
+})

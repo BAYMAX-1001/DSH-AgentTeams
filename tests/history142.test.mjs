@@ -40,7 +40,7 @@ function history(count=3){
     rows.push(r)
     return r
   }
-  const ui=runInNewContext(source+';({display43,filter43,jump43,GroupRows,watchFilter43,findMessage75})',{
+  const ui=runInNewContext(source+';({display43,filter43,jump43,GroupRows,watchFilter43,findMessage75,historyReads142})',{
     teamRounds37,roundExcerpt37,ctx:{sessions:{binding:()=>binding}},streams:new Map([[sid,stream]]),
     latest:()=>stream.view.data,right:null,fire:noop,performance:{now:()=>now},
     timer115:()=>sample=>samples.push(sample),requestAnimationFrame:fn=>frames.push(fn),cancelAnimationFrame:noop,
@@ -141,6 +141,41 @@ test('142 a deeper superseding request waits for the shared page and asks only f
   await f.complete(1)
   assert.deepEqual(f.scrolled,['u:1'])
   assert.equal(f.samples.length,1)
+})
+
+test('cancelled jumps immediately leave the shared read even while DSH is still loading the same page',async()=>{
+  const f=history()
+  for(let i=0;i<1024;i++){
+    const stop=f.choose(i%3)
+    const read=f.ui.historyReads142.get(f.view())
+    assert.equal(read.listeners.size,1)
+    stop();stop()
+    assert.equal(read.listeners.size,0)
+    assert.equal(f.timers.size,0)
+  }
+  assert.deepEqual(f.loads(),[0])
+  f.choose(2)
+  f.row(2)
+  await f.complete(0)
+  assert.deepEqual(f.scrolled,['u:2'])
+  assert.equal(f.samples.length,1)
+})
+
+test('failed observer setup leaves neither a row cache nor an active listener on the detached host',()=>{
+  let active=0,late
+  class MutationObserver{
+    constructor(fn){late=fn}
+    observe(){active++}
+    disconnect(){active--}
+  }
+  const watch=runInNewContext(source+';({watchFilter43,flowSlots142})',{MutationObserver})
+  const host={ownerDocument:{defaultView:{IntersectionObserver:class{
+    constructor(){throw Error('host closing')}
+  }},hasFocus:noop,elementFromPoint:noop}}
+  assert.throws(()=>watch.watchFilter43(host,sid,{},null,null),/host closing/)
+  assert.equal(watch.flowSlots142.has(host),false)
+  assert.equal(active,0)
+  late([{type:'attributes'}])
 })
 
 test('142 replacing the binding isolates the new read from late results',async()=>{

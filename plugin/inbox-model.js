@@ -23,7 +23,7 @@ function inboxRun81(p,currentRun){
   if(p.status==='queued'||currentRun(p.status))
     return entry(e?.label||r?.label,null,'查看进度',false)
   if(['pending','sent'].includes(p.dispatchState))return entry('等待负责人汇总',null,'查看交付',false)
-  if(p.summaryReview&&p.summaryGap)return entry('结论待核对',p.summaryGap,'查看交付',false)
+  if(p.summaryReview&&p.summaryGap)return entry(p.summaryAdopted?'已采用本次汇总 · 未验收':'结论待核对',p.summaryGap,'查看交付',false)
 }
 function inboxPlan81(plan){
   // The server has already checked the current runs, phase receipts and

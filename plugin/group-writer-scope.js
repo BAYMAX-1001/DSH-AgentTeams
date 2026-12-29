@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {statSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {overlap} from './control.js'
+import {need} from './notice.js'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const intersects=(left,right)=>overlap({writeScopes:left},{writeScopes:right})
@@ -55,7 +56,21 @@ export function reviewScope(db,sid,root,paths,aliases,resolved){
     const files=[...conflicts.values()].filter(f=>!released.has(f.target))
     if(files.some(f=>!f.target))return {blocked:{code:'scope',reason:files.some(f=>f.directory)?
       '目录无法逐文件核对。'+narrow:'无法核对文件版本，请先检查仓库绑定和路径。'+narrow}}
-    return {files}
+    // Only a postponement can be shared across different pending steps.
+    // Once a file has been released, always check its current canonical
+    // identity. A local or stage-specific claim can depend on the next node.
+    const defer=manual&&!row.localAnchor&&!row.plan&&files.length?candidates=>candidates.some(path=>{
+      if(!intersects([path],held))return false
+      if(!released.size)return true
+      const file=inspect(path)
+      return !!file.target&&!released.has(file.target)
+    }):undefined
+    const verify=()=>files.every(file=>{
+      cache.delete(file.path)
+      const live=inspect(file.path)
+      return live.target===file.target&&digest(live.stamp)===digest(file.stamp)
+    })
+    return {files,defer,verify}
   }
 }
 
@@ -65,10 +80,18 @@ export function confirmScope(db,sid,key,check,reviews){
   if(check.approval!==token)return {token,count:reviews.length,
     actions:reviews.reduce((n,r)=>n+r.actions,0),
     paths:[...new Set(reviews.flatMap(r=>r.files.map(f=>f.path)))],
-    owners:reviews.filter(r=>r.row.session===sid).map(r=>r.row.run)}
+    owners:reviews.filter(r=>r.row.session===sid).map(r=>r.row.run),
+    ...check.recovery&&{sources:reviews.map(r=>r.source).filter(Boolean)},
+    ...check.inspect&&{inspectToken:check.inspect}}
   // Called in the pending step's claim transaction. A failed launch rolls
   // back all partial releases and audit events together with the new run.
-  for(const {row,files} of reviews){
+  need(reviews.every(r=>r.verify()),'文件版本已变化，请重新核对后再继续。')
+  for(const {row,files,clear} of reviews){
+    for(const marker of clear||[]){
+      need(db.sql('DELETE FROM group_writer_checks WHERE id=? AND root=? AND session=? AND run=? AND aliases=?',
+        marker.id,row.root,row.session,row.run,marker.aliases).changes===1,'原写入状态已变化，请重新核对。')
+      db.sql('INSERT INTO group_writer_readbacks VALUES(?,?,?)',marker.id,row.generation,row.updated)
+    }
     for(const file of files)db.sql('INSERT OR IGNORE INTO group_writer_releases VALUES(?,?,?)',
       row.generation,row.updated,file.target)
     db.sql('INSERT INTO events(ts,thread,actor,action,detail) VALUES(?,?,?,?,?)',

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {createRequire} from 'node:module'
 import {pathToFileURL} from 'node:url'
@@ -38,7 +38,14 @@ function tool(f,actor,name='write',file_path=join(f.repo,file),signal=new AbortC
     if(gate.kind!=='allow')return gate.reason||gate.kind
     return f.hooks.guard(exec)
   }
-  return {exec,run,end:(result={isError:false})=>f.hooks['tools/result'](exec,result)}
+  function end(result){
+    if(!result&&name==='read'&&actor===f.main){
+      const lines=readFileSync(file_path,'utf8').replace(/\r?\n$/,'').split(/\r?\n/).map((text,i)=>({text,number:i+1}))
+      result={isError:false,meta:{lines,totalLines:lines.length,offset:1}}
+    }
+    f.hooks['tools/result'](exec,result||{isError:false})
+  }
+  return {exec,run,end}
 }
 
 for(const interrupted of [true,false])test('a read-only second dispatch does not reserve the repository for review criteria, interrupted='+interrupted,async t=>{

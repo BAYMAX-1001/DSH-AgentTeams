@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto'
+import {writerRoot} from './group-writers.js'
 import {join} from 'node:path'
 import {need} from './store.js'
 import {fileVeto,veto} from './policy.js'
@@ -83,11 +85,19 @@ export async function recheckWrites(control,p,session){
   }
   if(!current)validate()
   let issue
-  const writes=writeCheckpoint(db,p.run,{root,events,guard:fileVeto,issue:code=>{issue=code}})
+  const claim=db.get('SELECT root,paths FROM group_writer_claims WHERE run=? AND localAnchor IS NULL',p.run)
+  const repo=claim&&writerRoot(room,p.session)
+  const shared=repo&&createHash('sha256').update(repo.normalize('NFC').toLowerCase()).digest('hex')===claim.root?
+    {repo,scope:new Set(JSON.parse(claim.paths))}:undefined
+  const writes=writeCheckpoint(db,p.run,{root,events,guard:fileVeto,shared,issue:code=>{issue=code}})
   // Don't hold SQLite's writer lock while inspecting files. The version
   // includes the tool ledger and recheck revision, so only one click wins.
   return db.tx(()=>{
     validate()
+    if(writes.shared){
+      const fresh=db.get('SELECT root,paths FROM group_writer_claims WHERE run=? AND localAnchor IS NULL',p.run)
+      need(writerRoot(room,p.session)===repo&&fresh?.root===claim.root&&fresh.paths===claim.paths,stale)
+    }
     const result=room.group.monitor.log.recheckWrites(p.run,p.request,writes,issue)
     need(result,stale)
     return result

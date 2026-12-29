@@ -28,7 +28,8 @@ function Delegation58({sid,data,round,display,rows,trails}){
     pending.every(p=>p.status==='recovering')?'正在恢复':
     pending.every(p=>p.status==='queued'||p.execution?.waiting)?pending.length===1?pending[0].execution.label:'等待中':
     '正在处理':waiting?'等待负责人汇总':
-    latest.some(p=>p.summaryReview)?'结论待核对':finals.length?'已完成':'成员已交付'
+    latest.some(p=>p.summaryAdopted)?'已采用汇总 · 未验收':
+    latest.some(p=>p.summaryReview||p.summaryChoice)?'结论待核对':finals.length?'已完成':'成员已交付'
   const leadNotes=answers.filter(m=>!m.replyTo)
   const detail=latest.length>1?(latest.length-pending.length)+' / '+latest.length+' 项已完成':
     !pending.length?'成员已交付':phase==='busy'?pending[0].receipt?.label||'已委派':''

@@ -88,7 +88,7 @@ function rawRequests144(data){
       if(summaries.has(p.run)||p.workflow||p.status==='rejected')continue
       if(['blocked','interrupted','failed'].includes(p.status)||p.receipt?.state==='unconfirmed'||p.receipt?.paused||
           ask||p.summaryGap&&!p.summaryReview||p.dispatchState==='failed')
-        add(['intervene',p.run,p.status,label],label,{project:p,label:p.name,task:reason})
+        add(['intervene',p.run,p.status,label,...p.summaryChoice?[p.summaryChoice.version]:[]],label,{project:p,label:p.name,task:reason})
     }
     if(card.ready&&round){
       const mark=data.inboxArchive?.[anchor],delivery=round.prompt.delivery80
@@ -168,6 +168,8 @@ function selectedAction143(data,action,items){
     const queued=items.find(a=>a.approval&&a.project.run===action.run)
     if(queued&&!action.command)return queued
     const p=data.projects.find(row=>row.run===action.run)
+    if(action.summaryVersion)return p?.summaryChoice?.version===action.summaryVersion?
+      {id:'summary:'+action.summaryVersion,title:'核对汇总',project:p,label:p.name,task:p.summaryGap}:undefined
     if(p)return {id:(action.check?'check:':'manage:')+p.run,check:action.check,title:action.check?'先核对操作回执':'处理分工',project:p,label:p.name,
       task:p.execution?.task||p.title,command:action.command}
   }
@@ -263,7 +265,7 @@ function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
         requestAction143(sid,live,{...action,resumeToken:token})
         return
       }
-      const result=await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body})
+      const result=await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body,...(action.body?.fileTicket||action.body?.fileWaits)&&{fileRecovery:true}})
       await refresh(sid,true)
       const fresh=current(),updated=fresh?.workflows?.find(row=>row.id===w.id)
       if(!updated)return
@@ -390,7 +392,7 @@ function openFileReview(sid,data,result){
   const block=result.fileBlock
   // A blocked check has no approval token. Its UI identity must never be
   // submitted as a decision, even if another click made the file reviewable.
-  const fileReview=block?{...block,blocked:true,token:JSON.stringify(['wait',result.id,block.node,block.fileTicket,block.code])}:result.fileReview
+  const fileReview=block?{...block,blocked:true,token:JSON.stringify(['wait',result.id,block.node,block.fileTicket,block.code,block.inspectToken])}:result.fileReview
   const action={workflow:result.id,version:result.version,fileReview,
     leader:data.leader,bindingId:data.bindingId,team:data.team}
   if(fileReviewPlan(data,action))requestAction143(sid,data,action)
@@ -402,6 +404,13 @@ function FileReview({sid,data,action,offer,pick}){
   const [log,showLog]=useState('')
   const r=action.fileReview
   const ids=new Set(r.owners),owners=data.projects.filter(p=>ids.has(p.run)&&p.thread)
+  const sources=[...new Map((r.sources||[]).map(source=>[source.run,source])).values()],inspect=!!(r.blocked&&r.canInspect&&r.inspectToken)
+  const origin=async source=>{
+    if(!current()||lock.current)return
+    try{
+      await navigate(source.session,{run:source.run,fileReturn:{sid,team:data.team}})
+    }catch{report('无法打开原团队会话，请确认它仍可访问。')}
+  }
   const current=()=>{
     const live=activeFlow75(sid,data)
     if(live&&display43(sid,live)?.action143?.fileReview?.token===r.token)return fileReviewPlan(live,action)
@@ -416,7 +425,9 @@ function FileReview({sid,data,action,offer,pick}){
       if(!w)throw Error('计划或文件等待已变化，请重新检查。')
       const result=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,
         op:'resumePending',pendingOnly:true,confirmed:true,phase:w.focus?.phase,revision:w.focus?.revision,
-        fileNode:r.node,fileTicket:r.fileTicket,...!r.blocked&&{fileApproval:r.token}})
+        fileRecovery:true,fileNode:r.node,fileTicket:r.fileTicket,
+        ...(inspect||!r.blocked)&&r.inspectToken&&{fileInspect:r.inspectToken},
+        ...!r.blocked&&{fileApproval:r.token}})
       await refresh(sid,true)
       const live=activeFlow75(sid,data)
       const next=live&&display43(sid,live)?.action143
@@ -434,19 +445,28 @@ function FileReview({sid,data,action,offer,pick}){
     }catch(e){report(e.message||'未能继续计划，请重新核对。');return false}
     finally{lock.current=false;wait(false)}
   }
-  const title=r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
-  const description=r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
+  const title=inspect?'只读核对步骤 '+r.node+' 的文件？':r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
+  const description=inspect?'只检查当前文件和旧分工记录，核对后仍需确认。':r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
     '解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
-  const label=r.blocked?'重新检查':'已核对，继续计划'
+  const label=inspect?'核对当前文件':r.blocked?'重新检查':'已核对，继续计划'
   const fallback=box('at9-links',decisionButton146('取消',cancel,'at9-link',busy),
     decisionButton146(label,allow,'at9-primary',busy))
   const decision=offer.approval?.({key:['file',r.token,attempt],title,description,allowLabel:label,
     ready:()=>!lock.current&&!!current(),allow,reject:cancel},fallback)
   return box('at26-fields',
-    box('at9-plain','步骤 '+r.node+' · '+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
+    r.paths.length>0&&box('at9-plain','步骤 '+r.node+(r.blocked?' · ':' · 仅解除占用 · ')+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
     r.blocked?box('at9-plain at-file-block',r.reason):
+      r.inspectToken?box('at9-plain','已核对文件现状。请对照原分工确认已保留需要的改动。继续仅解除所列文件占用，不会重跑原分工。'):
       box('at9-plain',r.count+' 项旧分工已中断。'+r.actions+' 次工具调用已结束，实际修改仍需核对。请先查看原执行记录和当前文件。'),
-    (r.blocked?!r.sameSession:owners.length<r.count)&&box('at9-subtle','部分旧分工不在当前会话中，请回到原团队会话核对。'),
+    !sources.length&&!r.blocked&&owners.length<r.count&&box('at9-subtle','部分旧分工在其他会话中，请先核对相关记录。'),
+    ...sources.map(source=>h('div',{key:'source:'+source.run,className:'at149-source'},
+      box('at9-links',h('strong',null,source.session===sid?'本会话':source.title||'原团队会话'),
+        source.name&&span('at9-subtle',source.name),
+        source.updated&&span('at9-subtle',new Date(source.updated).toLocaleString()),
+        source.session!==sid&&btn('查看原会话',()=>origin(source),'at9-link at149-origin',busy)),
+      ...[['待核对',r.blocked&&source.required],['已读取',source.checked],['路径不存在',source.missing],['合并冲突',source.conflicts]]
+        .filter(([,list])=>list?.length).map(([kind,list])=>h('div',{key:kind,className:'at9-plain'},kind+' · '+list.join('、'))))),
+    r.inspectToken&&!r.blocked&&box('at9-subtle','文件可读不代表旧写入成功。若文件缺失或存在冲突，请先确认实际结果。'),
     ...owners.map(p=>h('div',{key:p.run},box('at9-links',
       h('strong',null,p.name||'原分工'),btn(log===p.run?'收起执行日志':'查看执行日志',()=>showLog(log===p.run?'':p.run),'at9-link at-file-log'),
       btn('查看成员会话',async()=>{try{await viewRun(sid,p)}catch{report('无法打开原分工，请核对执行日志。')}},'at9-link')),

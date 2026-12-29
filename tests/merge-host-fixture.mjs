@@ -12,7 +12,7 @@ export const hostOptions={skip:!process.env.DSH_BIN&&'Set DSH_BIN to the local D
 
 // Real DSH tools, versioned local file operations and execution pipeline.
 // Only host routing, user decisions and the model transport are simulated.
-export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true}={}){
+export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false}={}){
   const req=createRequire(process.env.DSH_BIN)
   const load=name=>import(pathToFileURL(req.resolve('@deepseek-ai/'+name)))
   const {ToolExecutionPipeline,executeToolBatch}=await load('dsh-tools/pipeline')
@@ -63,7 +63,8 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
   }
   if(nativePolicy)observations.apply({effect(){},on(name,fn){native[name]=fn}})
   toolFs.apply({...ctx,inject(){}},{read:true,write:true,edit:true,applyPatch:false,readImage:false,
-    readLimit:2000,readMaxLineLength:4000,readMaxBytes:1048576,readStreamMinSize:1048576})
+    ...nativeReadLimits?toolFs.Config({readImage:false,applyPatch:false}):
+      {readLimit:2000,readMaxLineLength:4000,readMaxBytes:1048576,readStreamMinSize:1048576}})
   const pipeline=new ToolExecutionPipeline(ctx,tools)
   const invoke=async input=>{
     const entry=await pipeline.prepare(input)

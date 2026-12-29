@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {need} from './notice.js'
 import {mergeText} from './group-text-merge.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
+import {observeDocument} from './document-read.js'
 
 const limit=1024*1024
 const reread='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并保留已有修改。'
@@ -56,6 +57,7 @@ export function mergeBridge(ctx,canRead){
   const observed=new WeakMap(),snapshots=new Map(),heads=new Map(),children=new Map()
   let bytes=0
   ctx.on('fs/observed',(target,observation,exec)=>{
+    if(exec?.name==='read')observeDocument(exec,target,observation)
     if(exec?.agent&&observation.kind==='present'&&['read','edit','write'].includes(exec.name))
       observed.set(exec,{target,version:observation.version})
   },{global:true})

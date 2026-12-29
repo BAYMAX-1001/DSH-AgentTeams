@@ -22,6 +22,22 @@ async function collect(){
   global.gc()
   return mb()
 }
+// Keep the original sample. WeakRef.deref pins a live object until the next
+// task, so every follow-up crosses an event-loop turn before collecting.
+function retainedViews(refs){
+  const types=['host','lastRow','messages']
+  return refs.flatMap((ref,i)=>ref.deref()?[1+Math.floor(i/3)+'/'+types[i%3]]:[])
+}
+async function checkRelease(t,phase,refs){
+  const samples=[]
+  for(let i=0;i<3;i++){
+    const heapMiB=await collect()
+    samples.push({heapMiB,retained:retainedViews(refs)})
+  }
+  t.diagnostic('release '+JSON.stringify({phase,probes:refs.length,samples}))
+  assert.deepEqual(samples.at(-1).retained,[],phase+' still retained after delayed collections')
+  return samples
+}
 
 // Select the mounted component's hooks by call order. Commit cleanups on
 // dependency changes, on close and on subsequent mounts just like the host.
@@ -195,7 +211,7 @@ function harness(initial,events){
     assert.equal(teamRounds37(data).rounds.size,10000)
     assert.equal(teamRounds37(data).plans.size,100)
     const initialMs=performance.now()-start
-    let offset=0,direction=1,prior,scans
+    let offset=0,direction=1,prior,scans,lastStop
     const base=R.counts(),reads=snapshots
     assert.ok(base[0]>0&&base[1]>0)
     return {initialMs,base,memory,
@@ -230,18 +246,19 @@ function harness(initial,events){
         }
         prior=key
         R.advance(28800)
-        stop()
+        stop();lastStop=stop
         scans??=host.scans
         assert.equal(host.scans,scans)
         assert.equal(snapshots,reads)
         assert.deepEqual(R.counts(),base)
         return [between-start,end-between,end-start]
       },
-      close(){
+      close(stale){
         host.isConnected=false
         view.flowHost=null
         filter();leader.close();tree.close();display.close()
         streams.delete(sid)
+        if(stale)stale.push(filter,lastStop)
         assert.ok(rows.every(row=>!row.attrs.size))
         assert.deepEqual(R.counts(),[0,0,0])
       }}
@@ -269,7 +286,8 @@ export async function exerciseHistory(t,data,events,stats){
   assert.equal(elapsedHours,8)
   view.close()
   view=null
-  const close=await collect()
+  const closed=await checkRelease(t,'close',weak)
+  const close=closed[0].heapMiB
   // Avoid retaining the last mounted component in this async function's
   // suspension record while checking the host and virtual row weak refs.
   function reopen(i){
@@ -281,8 +299,9 @@ export async function exerciseHistory(t,data,events,stats){
     window.close()
   }
   for(let i=0;i<4;i++)reopen(i)
-  const after=await collect()
-  const retained=weak.filter(ref=>ref.deref()).length
+  const reopened=await checkRelease(t,'remounts',weak)
+  const after=reopened[0].heapMiB
+  const retained=reopened.at(-1).retained.length
   const times=stats(combined)
   const slowest=combined.map((ms,i)=>({switch:i+1,key:'u:q'+(i*7919%10000),ms:Number(ms.toFixed(2))}))
     .sort((a,b)=>b.ms-a.ms).slice(0,3)
@@ -290,8 +309,28 @@ export async function exerciseHistory(t,data,events,stats){
     combinedMs:times,mountMs:stats(mounts),over150ms:combined.filter(v=>v>150).length,slowest,
     subscriptionsObserversTimers:{mounted:stable,closed:ui.counts()},
     heapMiB:{baseline,mounted:first,sampledPeak:peak,hourly,afterClose:close,afterRemounts:after},
-    weakProbes:weak.length,retained}))
+    weakProbes:weak.length,retainedAtFirstSample:reopened[0].retained.length,retained}))
   assert.ok(times.p95<=150,'P95 above 150 ms')
   assert.equal(retained,0,'closed windows or row indexes retained')
   assert.ok(hourly.at(-1)-hourly[0]<8,'heap growth across hourly collections')
+
+  // Model a host retaining old cleanup callbacks after slot replacement.
+  // Keep the callbacks live across the collection, but never the view itself.
+  const stale=[],extra=[],rapid=[]
+  function remount(i){
+    const window=ui.open()
+    extra.push(...window.memory)
+    assert.deepEqual(window.base,stable)
+    for(let j=0;j<64;j++)rapid.push(window.select(i*64+j)[2])
+    window.close(stale)
+  }
+  for(let i=0;i<16;i++){
+    remount(i)
+    if((i+1)%4===0)await checkRelease(t,'rapid-'+(i+1),extra)
+  }
+  for(const stop of stale){stop.update?.();stop()}
+  assert.deepEqual(ui.counts(),[0,0,0])
+  const stress=stats(rapid)
+  t.diagnostic('rapid '+JSON.stringify({mounts:16,callbacks:stale.length,switchMs:stress}))
+  assert.ok(stress.p95<=150,'remount P95 above 150 ms')
 }

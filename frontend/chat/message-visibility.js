@@ -95,7 +95,7 @@ function mergedRows58(rows,index,original){
 function watchFilter43(host,sid,data,only,original,chat){
   const selector='[data-chat-flow-kind]',cache={sid}
   flowSlots142.set(host,cache)
-  const reading=watchReadInbox143(host,sid,chat)
+  let observer,reading,closed=false
   let rows,index,owners,byAnchor,marked=new Set(),process=new Set(),merged=new Set()
   cache.masked=(row,anchor)=>marked.has(row)&&owners?.get(row)===anchor
   const mark=(prev,next,attr)=>{
@@ -140,21 +140,32 @@ function watchFilter43(host,sid,data,only,original,chat){
   }}
   const markers=selector+', [data-group-message], [data-at43c-anchor], [data-at58-anchor]'
   const relevant=el=>el.nodeType===1&&(el.matches(markers)||el.querySelector(markers))
-  const observer=new MutationObserver(events=>{
+  function changed(events){
+    if(closed)return
     if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync(true,data,only,original)
-  })
+  }
   function reset(){
-    observer.disconnect()
+    if(closed)return
+    closed=true
+    observer?.disconnect()
     reading?.close()
     if(flowSlots142.get(host)===cache)flowSlots142.delete(host)
-    mark(marked,new Set(),'data-at43c-skip')
-    mark(process,new Set(),'data-at43c-process')
-    mark(merged,new Set(),'data-at58-merged')
+    marked=mark(marked,new Set(),'data-at43c-skip')
+    process=mark(process,new Set(),'data-at43c-process')
+    merged=mark(merged,new Set(),'data-at58-merged')
+    // Detached hosts may keep the cleanup callback or one observer delivery
+    // alive. Neither should own the transcript or its per-row indexes.
+    cache.slots=cache.masked=null
+    host=data=chat=rows=index=owners=byAnchor=reading=observer=null
   }
-  observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
-    'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
+  try{
+    observer=new MutationObserver(changed)
+    observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
+      'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
+    reading=watchReadInbox143(host,sid,chat)
+  }catch(error){reset();throw error}
   reset.update=(nextData,nextOnly,nextOriginal)=>{
-    if(flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
+    if(!closed&&flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
   }
   sync(true,data,only,original)
   return reset
@@ -164,12 +175,12 @@ function watchFilter43(host,sid,data,only,original,chat){
 // navigation excerpt or the action buttons below the response. Reuse the
 // transcript's existing mount/recycle scan and keep one timer per room.
 function watchReadInbox143(host,sid,chat){
-  const doc=host.ownerDocument,win=doc?.defaultView
+  let doc=host.ownerDocument,win=doc?.defaultView
   if(!win?.IntersectionObserver||!doc.hasFocus||!doc.elementFromPoint)return
   const targets=new Map(),visible=new Set()
   let data,timer,frame,busy=false,closed=false
   const pause=()=>{
-    win.clearTimeout(timer)
+    win?.clearTimeout(timer)
     for(const row of targets.values())row.since=null
   }
   const foreground=()=>!closed&&host.isConnected&&host.dataset.conversationSession===sid&&
@@ -187,6 +198,7 @@ function watchReadInbox143(host,sid,chat){
     return [Math.min(12,height*.2),Math.min(120,height*.7)].every(d=>el.contains(doc.elementFromPoint(x,bottom-d)))
   }
   const check=()=>{
+    if(closed)return
     win.clearTimeout(timer)
     const live=visible.size&&foreground()
     if(!live){pause();return}
@@ -223,7 +235,8 @@ function watchReadInbox143(host,sid,chat){
   const changed=()=>{
     if(frame==null&&visible.size)frame=win.requestAnimationFrame(()=>{frame=null;check()})
   }
-  const observer=new win.IntersectionObserver(events=>{
+  let observer=new win.IntersectionObserver(events=>{
+    if(closed)return
     for(const {target,isIntersecting} of events){
       const row=targets.get(target)
       if(!row)continue
@@ -238,6 +251,7 @@ function watchReadInbox143(host,sid,chat){
   for(const [source,name,fn] of listeners)source.addEventListener(name,fn,true)
   return {
     update(next,index,rows,only){
+      if(closed)return
       data=next
       const found=new Set()
       if(data.inboxArchive)for(const tail of rows){
@@ -265,10 +279,13 @@ function watchReadInbox143(host,sid,chat){
       changed()
     },
     close(){
+      if(closed)return
       closed=true;pause();observer.disconnect()
       if(frame!=null)win.cancelAnimationFrame(frame)
       for(const [source,name,fn] of listeners)source.removeEventListener(name,fn,true)
       visible.clear();targets.clear()
+      listeners.length=0
+      host=chat=data=doc=win=observer=null
     }
   }
 }

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
-import {closeSync,constants,fstatSync,lstatSync,openSync,readSync} from 'node:fs'
-import {resolve} from 'node:path'
+import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
+import {isAbsolute,relative,resolve,sep} from 'node:path'
 
 // These receipts describe observed bytes, not acceptance or permission to
 // replay an operation. A pending or failed call has no successful receipt.
@@ -134,7 +134,43 @@ export function writeCheckpoint(db,run,review){
 
 // Rebuild paths only from calls in an already verified branch. Bind them to
 // this run, request, tool and task root before touching the filesystem.
-function recheck(run,rows,{root,events,guard},summary,matched){
+// Resolve a shared file only inside the original, still-bound repository.
+// A path in a transcript is not an authority. A matching run-specific
+// digest and the native tool's observed scope must agree.
+// A Windows host may persist an 8.3 spelling of a parent of the repository.
+// Expand only matching short components. Do not canonicalize arbitrary paths
+// outside the binding, or let a junction substitute a different root.
+function shortRoot(repo,path){
+  if(process.platform!=='win32'||!/^[a-z]:\\/i.test(path))return
+  const expected=repo.split(sep),actual=path.split(sep)
+  if(actual.length<=expected.length)return
+  for(let i=0;i<expected.length;i++){
+    if(actual[i].toLowerCase()===expected[i].toLowerCase())continue
+    if(!/^[^\\/:*?"<>|. ]{1,6}~[0-9]+(?:\.[^. ]{1,3})?$/i.test(actual[i]))return
+    const entry=actual.slice(0,i+1).join(sep)
+    if(lstatSync(entry).isSymbolicLink()||realpathSync.native(entry)!==expected.slice(0,i+1).join(sep))return
+  }
+  const alias=actual.slice(0,expected.length).join(sep)
+  if(realpathSync.native(alias)===repo)return alias
+}
+function reviewTarget(run,root,file,key,shared,guard){
+  if(typeof file!=='string'||!file||file.length>4096)return
+  const path=resolve(root,file)
+  if(target(run,path)===key&&!guard(root,root,{file_path:file}))return {root,file}
+  if(!shared||!isAbsolute(file)||file.split(/[\\/]/).includes('..'))return
+  const {repo,scope}=shared
+  // Require lexical containment before following a filesystem path.
+  if(guard(repo,repo,{file_path:file})){
+    const alias=shortRoot(repo,path)
+    if(!alias||guard(alias,alias,{file_path:file}))return
+  }
+  const resolved=realpathSync.native(path)
+  const name=relative(repo,resolved).replaceAll('\\','/')
+  if(!name||isAbsolute(name)||name==='..'||name.startsWith('../')||
+    !scope.has(name)||target(run,resolved)!==key||guard(repo,repo,{file_path:resolved}))return
+  return {root:repo,file:resolved,shared:true}
+}
+function recheck(run,rows,{root,events,guard,shared},summary,matched){
   if(!root||!Array.isArray(events)||events.length>100000||typeof guard!=='function')return false
   const requests=new Set(rows.map(r=>r.request)),latest=new Map()
   let request,i=0,budget=32*1024*1024
@@ -145,15 +181,17 @@ function recheck(run,rows,{root,events,guard},summary,matched){
     const row=rows[i++],raw=e.data.arguments
     if(!row||row.request!==request||row.name!==e.data.name||typeof raw!=='string'||(budget-=raw.length)<0)return false
     const args=JSON.parse(raw),file=args.file_path??args.path
-    if(typeof file!=='string'||file.length>4096||target(run,resolve(root,file))!==row.target)return false
+    const place=reviewTarget(run,root,file,row.target,shared,guard)
+    if(!place)return false
+    if(place.shared)summary.shared=true
     const last=latest.get(row.target)
     if(last&&last.result!==row.prior)return false
-    latest.set(row.target,{file,result:row.result})
+    latest.set(row.target,{...place,result:row.result})
   }
   if(i!==rows.length)return false
   matched()
-  for(const [key,{file,result}] of latest){
-    const current=inspect(root,file,guard,key)
+  for(const [key,{root:base,file,result}] of latest){
+    const current=inspect(base,file,guard,key)
     if(!current)continue
     summary.checked++
     if(current!==result)summary.drifted++

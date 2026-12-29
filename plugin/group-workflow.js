@@ -19,7 +19,7 @@ import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
 import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterBlocked,WriterReview,writerHolding} from './group-writers.js'
-import {fileReason,waitKey,queueWake,combineWake,WaitScopes} from './workflow-file-waits.js'
+import {fileReason,waitKey,ownerDelays,queueWake,combineWake,WaitScopes} from './workflow-file-waits.js'
 import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
@@ -690,6 +690,12 @@ export class GroupWorkflow{
         only.files=Object.fromEntries(waits.map(r=>[field(r?.fileNode,50),field(r?.fileTicket,64)]))
         need(Object.keys(only.files).length===waits.length,stale)
       }
+      if(p.fileRecovery===true&&only.files&&!source)only.recovery=true
+      if(p.fileInspect!=null){
+        need(only.recovery&&Object.keys(only.files).length===1&&
+          typeof p.fileInspect==='string'&&/^[a-f0-9]{64}$/.test(p.fileInspect),stale)
+        only.fileInspect=p.fileInspect
+      }
       if(p.fileApproval!=null){
         need(!source&&p.op==='resumePending'&&only.files&&Object.keys(only.files).length===1&&
           typeof p.fileApproval==='string'&&/^[a-f0-9]{64}$/.test(p.fileApproval),stale)
@@ -1041,7 +1047,7 @@ export class GroupWorkflow{
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
           {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
             collaborator:!!(node.stageId&&node.duty),recheckFile:only?.files&&{
-              ticket:only.files[nodeId],approval:only.fileApproval}})
+              ticket:only.files[nodeId],approval:only.fileApproval,recovery:only.recovery,inspect:only.fileInspect}})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
         this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
@@ -1247,6 +1253,7 @@ export class GroupWorkflow{
       }
       let busy=this.busy(sid)
       const deferred=new Map()
+      const owners=pendingOnly?.files&&!pendingOnly.fileApproval&&!pendingOnly.fileInspect&&ownerDelays(db)
       for(const {node} of waiting.sort((a,b)=>b.rank-a.rank||Number(!!b.node.member)-Number(!!a.node.member))){
         if(room.closing||room.flow.closing)return
         if(!node.replay){
@@ -1266,6 +1273,7 @@ export class GroupWorkflow{
           continue
         }
         const key=waitKey(node)
+        if(key&&owners&&fileReason(prior.get(node.id)?.reason)&&owners.holds(node))continue
         let launch,block,delay=deferred.get(key)
         if(!delay)try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
         catch(e){
@@ -1276,7 +1284,13 @@ export class GroupWorkflow{
           if(e instanceof WriterReview&&pendingOnly?.files){
             review??={...e.review,node:node.id,fileTicket:pendingOnly.files[node.id]}
             delay.preserve=true
-          }else if(e instanceof WriterBlocked&&pendingOnly?.files)block=e.block
+          }else if(e instanceof WriterBlocked&&pendingOnly?.files){
+            if(e.block.canInspect){
+              blocked??={...e.block,node:node.id,fileTicket:pendingOnly.files[node.id]}
+              delay.preserve=true
+            }else block=e.block
+          }
+          if(owners&&delay.preserve)owners.remember(e)
           if(key&&delay.scope&&fileReason(delay.reason))deferred.set(key,delay)
         }
         if(delay){
@@ -1293,6 +1307,7 @@ export class GroupWorkflow{
         }
         if(launch){
           deferred.clear()
+          if(owners)owners.clear()
           this.waitScopes.forget(w.id,node.id)
           room.flow.launch(launch.task,launch.input)
           busy=this.busy(sid)

@@ -6,6 +6,7 @@ import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
 import {mergeBridge,mergeFile} from './group-merge-bridge.js'
 import {reviewScope,confirmScope} from './group-writer-scope.js'
+import {completeRead,recoverySource,inspectReviews} from './group-writer-inspect.js'
 import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 
@@ -270,7 +271,7 @@ function* interruptedLedger(db,run){
 
 // Old ledgers don't say which of the declared files a proofless write
 // affected. Never count two reads of the same file as two verified targets.
-function pendingReadbacks(db,row,root,through){
+function pendingReadbacks(db,row,root,through,digest,checked){
   const observed=new Map(db.all(`SELECT path,stamp FROM group_writer_probes
     WHERE generation=? AND interruptedAt=? AND through=?`,row.generation,row.updated,through).map(p=>[p.path,p.stamp]))
   const missing=[]
@@ -283,7 +284,12 @@ function pendingReadbacks(db,row,root,through){
       const stat=statSync(file,{bigint:true,throwIfNoEntry:false})
       if(stat?.isDirectory())continue
       files++
-      if(!name||!stat?.isFile()||observed.get(hash(name))!==hash([file,version(file),''].join('\0')))missing.push(path)
+      const stamp=name&&stat?.isFile()&&hash([file,version(file),''].join('\0'))
+      if(!stamp||observed.get(hash(name))!==stamp)missing.push(path)
+      else{
+        digest.update(JSON.stringify([path,stamp]))
+        checked?.push(path)
+      }
     }catch{return}
   }
   return files?missing:undefined
@@ -296,7 +302,7 @@ function busyBranch(room,branch){
 
 // A matching, closed delivery is required even for a legacy declaration.
 // Scope retirement never marks its owner successful or replays the turn.
-function retireInterrupted(room,sid,row,reviews){
+function retireInterrupted(room,sid,row,reviews,recovery){
   const {db}=room
   function block(code,reason,paths){
     if(reviews)reviews.blocked={code,reason,...(paths?.length&&row.session===sid?{paths}:{})}
@@ -317,19 +323,20 @@ function retireInterrupted(room,sid,row,reviews){
   if(!receipt)return block('receipt','未找到匹配的接单及结束记录，请先核对原分工的执行日志。')
   if(busyBranch(room,receipt.branch))
     return block('active','原成员仍在执行或有排队消息，请等待处理完成。')
-  const checks=db.all('SELECT id,aliases FROM group_writer_checks WHERE run=?',row.run)
+  const checks=db.all('SELECT id,aliases,root,session FROM group_writer_checks WHERE run=? ORDER BY id',row.run)
   if(checks.length){
     if(checks.some(c=>state(db).active.has(c.id)))return block('active','原写入仍在执行，请等待工具返回结果。')
-    return readback([...new Set(checks.map(c=>JSON.parse(c.aliases)[0]).filter(Boolean))])
+    if(!recovery||checks.some(c=>c.root!==row.root||c.session!==row.session))return readback([...new Set(checks.map(c=>JSON.parse(c.aliases)[0]).filter(Boolean))])
   }
-  if(db.get('SELECT 1 FROM group_merge_conflicts WHERE run=?',row.run))
+  const conflicts=db.all('SELECT path FROM group_merge_conflicts WHERE run=? ORDER BY path',row.run).map(c=>c.path)
+  if(conflicts.length&&!recovery)
     return block('conflict','文件合并冲突尚未解决，请先在原分工中核对并解决冲突。')
   if(db.get(`SELECT 1 FROM group_deliveries WHERE run=? AND accepted IS NULL
     UNION ALL SELECT 1 FROM stages WHERE run=? AND state NOT IN ('failed','done')
     UNION ALL SELECT 1 FROM work_times WHERE run=? AND ended IS NULL
     UNION ALL SELECT 1 FROM jobs WHERE run=? AND waiting IS NOT NULL`,...Array(4).fill(row.run)))
     return block('pending','原分工仍有待确认事项或未结束的步骤，请先处理原分工。')
-  const digest=createHash('sha256').update(JSON.stringify(row))
+  const digest=createHash('sha256').update(JSON.stringify([row,recovery?.identity]))
   let count=0,through=0,writes=0,orphan=0,unproven=0,unclassified=0,failedReads=0
   for(const e of interruptedLedger(db,row.run)){
     count++
@@ -371,18 +378,29 @@ function retireInterrupted(room,sid,row,reviews){
   if(orphan){
     const {n}=db.get('SELECT count(*) n FROM group_writer_readbacks WHERE generation=? AND interruptedAt=?',
       row.generation,row.updated)
-    if(n<orphan)return block('receipt','写入回执待核对，缺少原写入记录，请检查原会话是否仍在执行。')
+    if(n+checks.length<orphan)return block('receipt','写入回执待核对，缺少原写入记录，请检查原会话是否仍在执行。')
   }
-  if(orphan||unproven){
+  if(checks.length&&!orphan)return block('receipt','待核对标记与原写入记录不一致，请先核对原分工。')
+  let inspection
+  if(orphan||unproven||conflicts.length){
     const root=writerRoot(room,row.session)
     if(!root||hash(fold(root))!==row.root)return block('root','原分工的仓库已变化，请先检查仓库绑定。')
-    const stale=pendingReadbacks(db,row,root,through)
+    const stale=pendingReadbacks(db,row,root,through,digest,recovery?.source.checked)
     if(!stale)return block('target','写入回执待核对，无法定位具体文件，请先核对原分工的写入范围。')
-    if(stale.length)return readback(stale)
+    if(stale.length||checks.length||conflicts.length){
+      if(!recovery)return readback(stale)
+      const required=[...new Set([...stale,...checks.map(c=>JSON.parse(c.aliases)[0]),...conflicts])]
+      const declared=new Set(recovery.source.paths)
+      if(required.some(p=>!p||!declared.has(p)))return block('target','原写入路径无法定位，请核对原文件。')
+      const checked=recovery.source.checked.filter(path=>!required.includes(path))
+      Object.assign(recovery.source,{required,conflicts,checked})
+      inspection=recovery
+    }
   }
-  if(unclassified||unproven){
+  if(unclassified||unproven||inspection){
     if(!reviews)return false
-    reviews.push({row,actions:unclassified+unproven,stamp:digest.update(JSON.stringify(checkpoint??null)).digest('hex')})
+    reviews.push({row,actions:unclassified+unproven+orphan,inspection,checks,source:recovery?.source,
+      stamp:digest.update(JSON.stringify(checkpoint??null)).digest('hex')})
     return true
   }
   db.sql('INSERT OR REPLACE INTO group_writer_retired VALUES(?,?)',row.generation,row.updated)
@@ -391,10 +409,11 @@ function retireInterrupted(room,sid,row,reviews){
 
 function writerBlock(row,sid,paths,block,missing=false){
   const sameSession=row.session===sid
-  const reason=!sameSession&&block.code!=='scope'?
+  const reason=!sameSession&&block.code!=='scope'&&!block.sources?.length?
     '请回到原团队会话，核对原分工的执行记录和文件后再继续。':block.reason
   throw new WriterBlocked(missing?missingWrite:writerWait+'，原分工已中断。'+reason,{
     code:block.code,reason,sameSession,owners:sameSession&&row.run?[row.run]:[],
+    ...block.sources&&{sources:block.sources},
     paths:sameSession&&block.paths?.length?block.paths:paths})
 }
 
@@ -450,14 +469,30 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
       if(pending?.files?.length===0)continue
       if(!recheckFile)throw new Notice(writerWait+'，原分工已中断。请在主会话核对后继续计划。')
       const before=reviews?.length
-      if(retireInterrupted(room,sid,row,reviews)){
+      let recovery
+      if(reviews&&(recheckFile.recovery||row.session!==sid)){
+        const source=writerRoot(room,row.session)===root&&recoverySource(room,sid,row,root)
+        if(!source)throw new WriterBlocked(writerWait+'，原分工的身份、授权或仓库绑定无法确认。',{
+          code:'access',reason:'原分工的身份、读取授权或仓库绑定无法确认。请检查会话与团队设置。',
+          sameSession:row.session===sid,owners:[],paths:[]})
+        if(recheckFile.recovery)recovery=source
+      }
+      if(retireInterrupted(room,sid,row,reviews,recovery)){
         if(reviews?.length!==before){
           if(pending?.blocked)writerBlock(row,sid,paths,pending.blocked)
-          reviews.at(-1).files=pending.files
+          const review=reviews.at(-1)
+          review.files=pending.files
+          review.verify=pending.verify
+          review.defer=pending.defer
+          // A check id is retired only for its exact canonical target. Keep
+          // all other markers, including siblings in this same old run.
+          if(review.inspection)review.clear=review.checks.filter(c=>
+            pending.files.some(f=>f.keys.includes(JSON.parse(c.aliases)[0])))
         }
         continue
       }
       const missing=!!db.get('SELECT 1 FROM group_writer_checks WHERE run=?',row.run)
+      if(reviews?.blocked&&recovery)reviews.blocked.sources=[recovery.source]
       writerBlock(row,sid,paths,reviews?.blocked||(missing?{code:'readback',reason:missingWrite}:
         {code:'history',reason:'请先核对原分工的执行记录和文件，未自动重发。'}),missing)
     }
@@ -476,6 +511,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
   }
   for(const row of db.all('SELECT * FROM group_writer_checks WHERE root=?',key)){
     if(reviewed&&replace&&row.run===replace&&run!==replace)continue
+    if(reviews?.some(r=>r.clear?.some(c=>c.id===row.id)))continue
     if(active.has(row.id)&&(main?!row.run&&row.session===sid:run===row.run))continue
     const checked=JSON.parse(row.aliases)
     if(!overlap({writeScopes:keys},{writeScopes:checked}))continue
@@ -483,9 +519,16 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     throw new Notice(missingWrite)
   }
   if(reviews?.length){
+    const block=inspectReviews(sid,root,recheckFile,reviews)
+    const delay=error=>{
+      error.deferrals=reviews.map(r=>r.defer).filter(Boolean)
+      throw error
+    }
+    if(block)delay(new WriterBlocked(missingWrite,block))
+    need(!recheckFile.inspect||reviews.some(r=>r.inspection),'文件占用已变化，请重新检查计划。')
     const review=confirmScope(db,sid,key,recheckFile,reviews)
-    if(review)throw new WriterReview(review)
-  }else need(!recheckFile?.approval,'文件占用已变化，请重新检查计划。')
+    if(review)delay(new WriterReview(review))
+  }else need(!recheckFile?.approval&&!recheckFile?.inspect,'文件占用已变化，请重新检查计划。')
 }
 
 // This runs within Store.begin or the caller's BEGIN IMMEDIATE. The run is
@@ -760,7 +803,7 @@ export function writerGuard(room,cwd,ctx,canRead){
         return post?.key===p.key&&post.target===p.target&&post.session===p.session&&
           currentWriter(room,current,p.session,p.sid).request===p.request&&bridge.evidence(post,exec,false)
       }
-      if(link.run===p.owner)return {root:p.root,file:p.target,valid}
+      if(link.run===p.owner)return {root:p.root,file:p.target,valid,parent:p.exec!==exec?p.exec:undefined}
     },
     async execute(exec,next){
       if(!bridge)return next()
@@ -880,7 +923,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           const p=describe(current,exec)
           if(p?.stamp===read.p.stamp&&p.key===read.p.key){
             remember(p)
-            const wake=(read.checks.length||read.prior.length)&&db.tx(()=>registerRead(read,p))
+            const wake=(read.checks.length||read.prior.length)&&completeRead(p,result)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
           }else remember(read.p)
         }else if(write?.token){

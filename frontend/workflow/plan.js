@@ -66,7 +66,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     lock.current=true;wait(true);report('')
     try{
       const creating=['draft','use'].includes(body.op)
-      const result=await api('groupWorkflow',{...body,...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
+      const result=await api('groupWorkflow',{...body,...(body.fileTicket||body.fileWaits)&&{fileRecovery:true},...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
         session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
       if(result?.fileReview||result?.fileBlock){
         await refresh(sid,true)

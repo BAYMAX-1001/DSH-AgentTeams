@@ -23,39 +23,65 @@ window.__ModuleLoader__.load({
     const activity56=new Map()
     const mountedActivity144=new Set()
     let activityTimer56,activityPoll56,activityAgain56=false
-    function scheduleActivity56(delay=60){
+    function scheduleActivity56(delay=60,deadline=0){
       clearTimeout(activityTimer56)
       if(document.hidden||!activity56.size)return
       if(activityPoll56){activityAgain56=true;return}
-      activityTimer56=setTimeout(pollActivity56,delay)
+      activityTimer56=setTimeout(()=>pollActivity56(deadline),delay)
     }
     function publishActivity56(sub,row){
       if(JSON.stringify(sub.value)===JSON.stringify(row))return
       sub.value=row
       for(const update of sub.listeners)update(row)
     }
-    async function pollActivity56(){
-      const list=[...activity56.keys()]
+    // A cold sidebar can have dozens of dormant rooms. Between regular polls
+    // ask only for rows deferred by the server, in one bounded batch. No
+    // second observer or retained list of session IDs survives an unmount.
+    function activityBatch149(extra){
+      const key=document.querySelector?.('[role=treeitem][data-row-key^="session:"][aria-selected=true]')?.dataset?.rowKey
+      const selected=key?.slice(8)
+      const ids=[...activity56.keys()]
+      const i=ids.indexOf(selected)
+      if(i>0)ids.unshift(...ids.splice(i,1))
+      if(!extra)return ids
+      const batch=[]
+      let rooms=0
+      for(const id of ids){
+        const kind=activity56.get(id).deferred
+        if(kind==='tail'||kind==='room'&&rooms++<2)batch.push(id)
+        if(batch.length===10)break
+      }
+      return batch
+    }
+    async function pollActivity56(deadline=0){
+      const extra=Date.now()<deadline
+      const list=activityBatch149(extra)
+      if(!extra)deadline=Date.now()+1600
       const ctrl=activityPoll56=new AbortController()
-      let busy=false
+      let progress=false
       try{
         for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
           const sessions=list.slice(start,start+80)
           // A manual save may finish while this batch is reading an older label.
-          const before=new Map(sessions.map(id=>[id,activity56.get(id)?.value]))
+          const before=new Map(sessions.map(id=>{
+            const sub=activity56.get(id)
+            return [id,{sub,value:sub?.value}]
+          }))
           const timer=setTimeout(()=>ctrl.abort(),9000)
-          let entries
-          try{entries=(await api('sessionActivity',{sessions,includeIdle:true},ctrl.signal)).entries||[]}
+          let response
+          try{response=await api('sessionActivity',{sessions,includeIdle:true},ctrl.signal)}
           catch{}finally{clearTimeout(timer)}
           if(ctrl!==activityPoll56)return
           // A timeout did not supply a replacement snapshot. A successful
           // response that omits a session still clears an invalid binding.
-          if(!entries)continue
-          const batch=new Map(entries.map(row=>[row.session,row]))
+          if(!response||ctrl.signal.aborted)continue
+          const batch=new Map((response.entries||[]).map(row=>[row.session,row]))
+          const deferred=new Map(response.deferred||[])
           for(const id of sessions){
             const sub=activity56.get(id),row=batch.get(id)
-            if(!sub||sub.value!==before.get(id))continue
-            if(row&&!['done','stopped','failed','idle'].includes(row.state))busy=true
+            if(!sub||sub!==before.get(id).sub||sub.value!==before.get(id).value)continue
+            sub.deferred=deferred.get(id)
+            if(!sub.deferred&&row&&row.state!=='checking')progress=true
             // Only refresh a room already mounted in this window. Fast plans
             // can change from idle to review between two room reads.
             const prior=sub.value
@@ -67,7 +93,13 @@ window.__ModuleLoader__.load({
       }finally{
         if(ctrl===activityPoll56){
           activityPoll56=null
-          scheduleActivity56(activityAgain56?60:busy?1600:5000)
+          const subs=[...activity56.values()]
+          const pending=subs.some(sub=>sub.deferred)
+          const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle'].includes(value.state))
+          // Yield to ordinary polling after a failed/stalled page. Enforce
+          // a full pass at the usual busy interval so live changes stay fresh.
+          const more=!activityAgain56&&pending&&progress
+          scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
           activityAgain56=false
         }
       }
@@ -2837,6 +2869,10 @@ window.__ModuleLoader__.load({
       .at26-fields input[type=checkbox]{flex:none;margin:3px 0;accent-color:var(--at9-sea)}
       .at26-fields .at9-links{display:flex;flex-wrap:wrap;gap:8px}
       .at26-fields.at-qa{padding-block:8px;gap:10px}
+
+      .at149-source{min-width:0;padding:6px 0;border-top:1px solid var(--at-line);overflow-wrap:anywhere}
+      .at149-source .at9-links{row-gap:3px;align-items:baseline}
+      .at149-source .at9-plain{line-height:1.55;margin-top:3px}
       .at75-guide{border-left:3px solid var(--at9-sea);padding:7px 12px;background:var(--at9-pale);border-radius:0 7px 7px 0;font-size:13px}
       .at-qa .at53-diagnostic{border-inline-start:3px solid var(--at9-warn);padding:10px;background:color-mix(in srgb,var(--at9-warn) 4%,transparent)}
       .at-qa .at53-diagnostic button{justify-self:start}
@@ -5041,13 +5077,16 @@ window.__ModuleLoader__.load({
         if(document.hidden&&!force)return
         st.loading=true
         const ctrl=st.controller=typeof AbortController==='undefined'?null:new AbortController()
-        const deadline=ctrl&&setTimeout(()=>ctrl.abort(),30000)
-        const previous=st.view
+        st.deadline=ctrl&&setTimeout(()=>ctrl.abort(),30000)
+        let result
         try{
-          const workspace=previous.data?.workspaceId
+          // Only the stream holds the previous snapshot while waiting for DSH.
+          // A closed room can drop it even if the transport ignores abort().
+          const workspace=st.view.data?.workspaceId
           const reviewWorkspace=enabled59(workspace)?workspace:undefined
-          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:previous.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
-          const data=unpack49(previous,packet)
+          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
+          if(disposed||streams.get(sid)!==st||!st.listeners.size)return
+          const data=unpack49(st.view,packet)
           if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
           if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
           if(isWorkspace(data)&&data.kind==='task'){
@@ -5059,30 +5098,31 @@ window.__ModuleLoader__.load({
               throw Error('任务窗口已变更，请重新打开。')
             Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
           }
-          if(packet.format!=='same'){
-            st.view={sid,data,revision:packet.format?packet.revision:undefined}
-            if(data.kind==='team'&&typeof activity56!=='undefined'&&activity56.has(sid))scheduleActivity56()
-          }
+          if(packet.format!=='same')result={sid,data,revision:packet.format?packet.revision:undefined}
           st.failures=0
         }catch(e){
           st.failures=Math.min((st.failures||0)+1,4)
-          st.view={sid,error:ctrl?.signal.aborted?'读取超时，将自动重试。':e.message||'无法读取团队会话。'}
+          result={sid,error:ctrl?.signal.aborted?'读取超时，将自动重试。':e.message||'无法读取团队会话。'}
         }
         finally{
-          clearTimeout(deadline)
+          clearTimeout(st.deadline);st.deadline=null
           const next=st.nextRead
           st.nextRead=null
           st.loading=false;st.controller=null
           if(next){
             if(!disposed&&streams.get(sid)===st&&st.listeners.size){
-              st.view=previous
               next.resolve(refresh(sid,true))
             }else next.resolve()
             return
           }
           if(!disposed&&streams.get(sid)===st&&st.listeners.size){
             st.last=Date.now()
-            if(st.view!==previous)for(const notify of st.listeners)notify(st.view)
+            if(result){
+              st.view=result
+              if(result.data?.kind==='team'&&typeof activity56!=='undefined'&&activity56.has(sid))scheduleActivity56()
+              for(const notify of st.listeners)notify(st.view)
+              if(disposed||streams.get(sid)!==st||!st.listeners.size)return
+            }
             const current=st.view.data
             if(force&&current?.workflows?.some(w=>w.state==='active'||w.draft?.length))
               st.warm=Math.max(st.warm||0,Date.now()+7000)
@@ -5094,10 +5134,17 @@ window.__ModuleLoader__.load({
           }
         }
       }
+      function releaseStream149(st){
+        clearTimeout(st.timer);clearTimeout(st.nativeTimer);clearTimeout(st.deadline)
+        st.listeners.clear()
+        st.nextRead?.resolve();st.nextRead=null
+        st.display43=null;st.view={sid:st.sid}
+        st.controller?.abort()
+      }
       function useRoom(sid){
         const [view,setView]=useState(()=>sid?streams.get(sid)?.view:null)
         useEffect(()=>{
-          if(!sid)return
+          if(!sid){setView(null);return}
           const st=streamFor(sid)
           st.listeners.add(setView);setView(st.view)
           // Prepending history mounts many action slots at once. Reuse the
@@ -5105,7 +5152,7 @@ window.__ModuleLoader__.load({
           if(!st.last||Date.now()-st.last>3000&&!st.display43?.jump?.pending)refresh(sid)
           return ()=>{
             st.listeners.delete(setView)
-            if(!st.listeners.size){clearTimeout(st.timer);clearTimeout(st.nativeTimer);st.controller?.abort();streams.delete(sid)}
+            if(!st.listeners.size&&streams.get(sid)===st){streams.delete(sid);releaseStream149(st)}
           }
         },[sid])
         return view?.sid===sid?view:{sid}
@@ -5130,7 +5177,7 @@ window.__ModuleLoader__.load({
           changes.removeEventListener('profiles',invalidate)
           changes.removeEventListener('entered',invalidate)
           document.removeEventListener('visibilitychange',visible)
-          for(const st of streams.values()){clearTimeout(st.timer);st.controller?.abort()}
+          for(const st of streams.values())releaseStream149(st)
           cache.clear();streams.clear();pending.clear();intents.clear()
         }
       },'teams.sessionCache')
@@ -7292,7 +7339,8 @@ window.__ModuleLoader__.load({
           pending.every(p=>p.status==='recovering')?'正在恢复':
           pending.every(p=>p.status==='queued'||p.execution?.waiting)?pending.length===1?pending[0].execution.label:'等待中':
           '正在处理':waiting?'等待负责人汇总':
-          latest.some(p=>p.summaryReview)?'结论待核对':finals.length?'已完成':'成员已交付'
+          latest.some(p=>p.summaryAdopted)?'已采用汇总 · 未验收':
+          latest.some(p=>p.summaryReview||p.summaryChoice)?'结论待核对':finals.length?'已完成':'成员已交付'
         const leadNotes=answers.filter(m=>!m.replyTo)
         const detail=latest.length>1?(latest.length-pending.length)+' / '+latest.length+' 项已完成':
           !pending.length?'成员已交付':phase==='busy'?pending[0].receipt?.label||'已委派':''
@@ -7515,13 +7563,15 @@ window.__ModuleLoader__.load({
         const approval=projects.some(p=>p.status==='approval')
         const failed=projects.some(p=>['failed','blocked','rejected','cancelled','interrupted'].includes(p.status)||p.quality?.status==='failed')
         const summaryFailed=projects.some(p=>p.dispatchState==='failed')
-        const check=delivered&&!summaryFailed&&!failed&&projects.some(p=>p.summaryReview)&&
+        const check=delivered&&!summaryFailed&&!failed&&projects.some(p=>p.summaryReview||p.summaryChoice)&&
           !projects.some(p=>['pending','sent'].includes(p.dispatchState))
         const complete=delivered&&finals.length>0&&!check&&!summaryFailed&&!failed&&
           !projects.some(p=>['pending','sent'].includes(p.dispatchState))
         const pos=complete?4:failed?2:!ready?1:!delivered?2:3
         return ['已委派','成员接单','执行与交付','负责人汇总'].map((title,i)=>{
-          if(i===3&&check)return {key:i,title:'结论待核对',current:true,tone:'hold',label:'待负责人核对'}
+          if(i===3&&check)return projects.some(p=>p.summaryAdopted)?
+            {key:i,title:'已采用汇总',current:true,tone:'hold',label:'未验收'}:
+            {key:i,title:'结论待核对',current:true,tone:'hold',label:'待负责人核对'}
           const tone=i<pos?'done':i>pos?'wait':failed||summaryFailed?'error':stopped||approval?'hold':'running'
           return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:approval?'待审批':'暂停',running:'进行中'})[tone]}
         })
@@ -7715,6 +7765,9 @@ window.__ModuleLoader__.load({
               !workflow&&span('at78-short',['委派','接单','执行','汇总'][i])))),
           (projects.length>0||history.length>0)&&box('at78-workers',...projects.map(person),
             history.length>0&&box('at78-history',span('at9-subtle','历史分工'),...history.map(person))),
+          ...projects.filter(p=>p.summaryChoice&&p.summaryReview).map(p=>h('button',{key:p.run,type:'button',className:'at9-link at78-note',
+            onClick:()=>requestAction143(sid,data,{run:p.run,summaryVersion:p.summaryChoice.version})},
+            h('strong',null,'核对汇总'),span('at78-label',p.summaryGap),glyph('chev'))),
           directive&&h('button',{type:'button',className:'at9-link at78-note',onClick:()=>locate43(sid,data,directive.source)},
             h('strong',null,'当前要求'),span('at78-label',directive.label),glyph('chev')),
           note&&note.key!==directive?.source&&h('button',{type:'button',className:'at9-link at78-note',onClick:()=>locate43(sid,data,note.key)},
@@ -9327,12 +9380,15 @@ window.__ModuleLoader__.load({
         }
         return host
       }
+      function clearFlowHover75(view){
+        for(const el of view.flowHover||[])if(el.getAttribute('data-at43c-focus')==='hover')el.removeAttribute('data-at43c-focus')
+        view.hoverRun=null;view.flowHover=[]
+      }
       function hoverFlowMessage(sid,data,run,on){
         const view=display43(sid,data),host=view?.flowHost
         if(!host?.isConnected||host.dataset.conversationSession!==sid)return
         if(!on&&view.hoverRun!==run)return
-        for(const el of view.flowHover||[])if(el.getAttribute('data-at43c-focus')==='hover')el.removeAttribute('data-at43c-focus')
-        view.hoverRun=null;view.flowHover=[]
+        clearFlowHover75(view)
         if(!on||!run||!activeFlow75(sid,data))return
         const viewport=flowPort75(host).getBoundingClientRect()
         for(const m of flowIndex75(latest(sid)).byRun.get(run)||[]){
@@ -9436,9 +9492,20 @@ window.__ModuleLoader__.load({
       // in-flight read even if it needs a deeper page. Only the current jump
       // decides whether the resulting page is sufficient.
       const historyReads142=new WeakMap()
+      // A native read can outlive every requesting view. Attach one continuation
+      // outside jump43 so cancelling a jump can detach its host and snapshot now.
+      function settleHistory142(pending,read){
+        const finish=success=>{
+          read.session=null
+          const listeners=read.listeners
+          read.listeners=null
+          for(const resume of listeners)resume(success)
+        }
+        pending.then(()=>finish(true),()=>finish(false))
+      }
       function jump43(host,sid,data,jump){
         const {key}=jump
-        const view=display43(sid,data),session=ctx.sessions.binding(sid)?.session
+        let view=display43(sid,data),session=ctx.sessions.binding(sid)?.session,detach
         let frame,timer,focus,attempt=0,requested=false,stopped=false
         const current=()=>{
           const binding=ctx.sessions.binding(sid)
@@ -9521,10 +9588,9 @@ window.__ModuleLoader__.load({
               skipping=true
             }
             const pending=Promise.resolve(through?session.loadThrough(seq):session.loadOlder())
-            read={session,pending,first,through:through?seq:null,deadline}
+            read={session,listeners:new Set(),first,through:through?seq:null,deadline}
             historyReads142.set(view,read)
-            const clear=()=>{if(historyReads142.get(view)===read)historyReads142.delete(view)}
-            pending.then(clear,clear)
+            settleHistory142(pending,read)
           }else{
             paged=true
             started??=now()
@@ -9532,17 +9598,19 @@ window.__ModuleLoader__.load({
           }
           firstSeen=read.first
           requested=true
-          let resumed=false
           const resume=success=>{
-            if(resumed||!current())return
-            resumed=true;clearTimeout(timer);attempt=0
+            detach=null
+            read.listeners?.delete(resume)
+            if(!current())return
+            clearTimeout(timer);attempt=0
             loadMs+=now()-started
             started=undefined
             if(success&&(!known||read.through==null||seq<read.through))requested=false
             frame=requestAnimationFrame(find)
           }
           timer=setTimeout(()=>resume(false),Math.max(1,deadline-Date.now()))
-          read.pending.then(()=>resume(true),()=>resume(false))
+          read.listeners.add(resume)
+          detach=()=>read.listeners?.delete(resume)
           return true
         }
         const fail=(live,flowPreview)=>{
@@ -9563,13 +9631,13 @@ window.__ModuleLoader__.load({
           focus.setAttribute('data-at43c-focus','')
           sample(false)
           change43(sid,live,{flowPreview:null})
-          timer=setTimeout(()=>focus.removeAttribute('data-at43c-focus'),1900)
+          timer=setTimeout(()=>focus?.removeAttribute('data-at43c-focus'),1900)
         }
         const verifyPage=port=>{
           let retries=0,stable=0
           const inputs=['wheel','pointerdown','touchstart','keydown']
           const interrupt=()=>{
-            unwatch()
+            unwatch?.()
             const live=current()
             if(!live)return
             cancelAnimationFrame(frame)
@@ -9580,7 +9648,7 @@ window.__ModuleLoader__.load({
           for(const type of inputs)port.addEventListener?.(type,interrupt,{capture:true,passive:true})
           const verify=()=>{
             const live=current()
-            if(!live){unwatch();return}
+            if(!live){unwatch?.();return}
             focus=findMessage75(host,key,jump.original)
             const r=focus?.getBoundingClientRect(),p=port.getBoundingClientRect()
             if(r&&r.bottom>p.top&&r.top<p.bottom){
@@ -9642,7 +9710,14 @@ window.__ModuleLoader__.load({
           const live=current()
           if(live&&jump.pending)loading(live)
         },Math.max(0,300-(now()-jump.start)))
-        return ()=>{stopped=true;restoreLayout();unwatch?.();cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress);focus?.removeAttribute('data-at43c-focus')}
+        return ()=>{
+          if(stopped)return
+          stopped=true
+          detach?.();restoreLayout();unwatch?.()
+          cancelAnimationFrame(frame);clearTimeout(timer);clearTimeout(progress)
+          focus?.removeAttribute('data-at43c-focus')
+          host=data=jump=view=session=focus=unwatch=detach=null
+        }
       }
       // Host rows have no one-to-one correspondence to questions. In
       // particular, steering can share a turn, and a notice can open a new
@@ -9744,7 +9819,7 @@ window.__ModuleLoader__.load({
       function watchFilter43(host,sid,data,only,original,chat){
         const selector='[data-chat-flow-kind]',cache={sid}
         flowSlots142.set(host,cache)
-        const reading=watchReadInbox143(host,sid,chat)
+        let observer,reading,closed=false
         let rows,index,owners,byAnchor,marked=new Set(),process=new Set(),merged=new Set()
         cache.masked=(row,anchor)=>marked.has(row)&&owners?.get(row)===anchor
         const mark=(prev,next,attr)=>{
@@ -9789,21 +9864,32 @@ window.__ModuleLoader__.load({
         }}
         const markers=selector+', [data-group-message], [data-at43c-anchor], [data-at58-anchor]'
         const relevant=el=>el.nodeType===1&&(el.matches(markers)||el.querySelector(markers))
-        const observer=new MutationObserver(events=>{
+        function changed(events){
+          if(closed)return
           if(events.some(e=>e.type==='attributes'||[...e.addedNodes,...e.removedNodes].some(relevant)))sync(true,data,only,original)
-        })
+        }
         function reset(){
-          observer.disconnect()
+          if(closed)return
+          closed=true
+          observer?.disconnect()
           reading?.close()
           if(flowSlots142.get(host)===cache)flowSlots142.delete(host)
-          mark(marked,new Set(),'data-at43c-skip')
-          mark(process,new Set(),'data-at43c-process')
-          mark(merged,new Set(),'data-at58-merged')
+          marked=mark(marked,new Set(),'data-at43c-skip')
+          process=mark(process,new Set(),'data-at43c-process')
+          merged=mark(merged,new Set(),'data-at58-merged')
+          // Detached hosts may keep the cleanup callback or one observer delivery
+          // alive. Neither should own the transcript or its per-row indexes.
+          cache.slots=cache.masked=null
+          host=data=chat=rows=index=owners=byAnchor=reading=observer=null
         }
-        observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
-          'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
+        try{
+          observer=new MutationObserver(changed)
+          observer.observe(host,{subtree:true,childList:true,attributeFilter:['data-chat-flow-kind','data-chat-turn',
+            'data-chat-node-key','data-chat-group-part','data-at43c-anchor','data-at58-anchor','data-group-message','data-conversation-session']})
+          reading=watchReadInbox143(host,sid,chat)
+        }catch(error){reset();throw error}
         reset.update=(nextData,nextOnly,nextOriginal)=>{
-          if(flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
+          if(!closed&&flowSlots142.get(host)===cache)sync(false,nextData,nextOnly,nextOriginal)
         }
         sync(true,data,only,original)
         return reset
@@ -9813,12 +9899,12 @@ window.__ModuleLoader__.load({
       // navigation excerpt or the action buttons below the response. Reuse the
       // transcript's existing mount/recycle scan and keep one timer per room.
       function watchReadInbox143(host,sid,chat){
-        const doc=host.ownerDocument,win=doc?.defaultView
+        let doc=host.ownerDocument,win=doc?.defaultView
         if(!win?.IntersectionObserver||!doc.hasFocus||!doc.elementFromPoint)return
         const targets=new Map(),visible=new Set()
         let data,timer,frame,busy=false,closed=false
         const pause=()=>{
-          win.clearTimeout(timer)
+          win?.clearTimeout(timer)
           for(const row of targets.values())row.since=null
         }
         const foreground=()=>!closed&&host.isConnected&&host.dataset.conversationSession===sid&&
@@ -9836,6 +9922,7 @@ window.__ModuleLoader__.load({
           return [Math.min(12,height*.2),Math.min(120,height*.7)].every(d=>el.contains(doc.elementFromPoint(x,bottom-d)))
         }
         const check=()=>{
+          if(closed)return
           win.clearTimeout(timer)
           const live=visible.size&&foreground()
           if(!live){pause();return}
@@ -9872,7 +9959,8 @@ window.__ModuleLoader__.load({
         const changed=()=>{
           if(frame==null&&visible.size)frame=win.requestAnimationFrame(()=>{frame=null;check()})
         }
-        const observer=new win.IntersectionObserver(events=>{
+        let observer=new win.IntersectionObserver(events=>{
+          if(closed)return
           for(const {target,isIntersecting} of events){
             const row=targets.get(target)
             if(!row)continue
@@ -9887,6 +9975,7 @@ window.__ModuleLoader__.load({
         for(const [source,name,fn] of listeners)source.addEventListener(name,fn,true)
         return {
           update(next,index,rows,only){
+            if(closed)return
             data=next
             const found=new Set()
             if(data.inboxArchive)for(const tail of rows){
@@ -9914,10 +10003,13 @@ window.__ModuleLoader__.load({
             changed()
           },
           close(){
+            if(closed)return
             closed=true;pause();observer.disconnect()
             if(frame!=null)win.cancelAnimationFrame(frame)
             for(const [source,name,fn] of listeners)source.removeEventListener(name,fn,true)
             visible.clear();targets.clear()
+            listeners.length=0
+            host=chat=data=doc=win=observer=null
           }
         }
       }
@@ -10923,7 +11015,7 @@ window.__ModuleLoader__.load({
           view.flowHost=host
           return ()=>{
             if(view.flowHost!==host)return
-            hoverFlowMessage(sid,data,view.hoverRun,false)
+            clearFlowHover75(view)
             view.flowHost=null;view.flowBack=null;view.flowPreview=null;view.flowNote=null
           }
         },[sid,root,view])
@@ -12120,7 +12212,7 @@ window.__ModuleLoader__.load({
             if(summaries.has(p.run)||p.workflow||p.status==='rejected')continue
             if(['blocked','interrupted','failed'].includes(p.status)||p.receipt?.state==='unconfirmed'||p.receipt?.paused||
                 ask||p.summaryGap&&!p.summaryReview||p.dispatchState==='failed')
-              add(['intervene',p.run,p.status,label],label,{project:p,label:p.name,task:reason})
+              add(['intervene',p.run,p.status,label,...p.summaryChoice?[p.summaryChoice.version]:[]],label,{project:p,label:p.name,task:reason})
           }
           if(card.ready&&round){
             const mark=data.inboxArchive?.[anchor],delivery=round.prompt.delivery80
@@ -12200,6 +12292,8 @@ window.__ModuleLoader__.load({
           const queued=items.find(a=>a.approval&&a.project.run===action.run)
           if(queued&&!action.command)return queued
           const p=data.projects.find(row=>row.run===action.run)
+          if(action.summaryVersion)return p?.summaryChoice?.version===action.summaryVersion?
+            {id:'summary:'+action.summaryVersion,title:'核对汇总',project:p,label:p.name,task:p.summaryGap}:undefined
           if(p)return {id:(action.check?'check:':'manage:')+p.run,check:action.check,title:action.check?'先核对操作回执':'处理分工',project:p,label:p.name,
             task:p.execution?.task||p.title,command:action.command}
         }
@@ -12295,7 +12389,7 @@ window.__ModuleLoader__.load({
               requestAction143(sid,live,{...action,resumeToken:token})
               return
             }
-            const result=await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body})
+            const result=await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body,...(action.body?.fileTicket||action.body?.fileWaits)&&{fileRecovery:true}})
             await refresh(sid,true)
             const fresh=current(),updated=fresh?.workflows?.find(row=>row.id===w.id)
             if(!updated)return
@@ -12422,7 +12516,7 @@ window.__ModuleLoader__.load({
         const block=result.fileBlock
         // A blocked check has no approval token. Its UI identity must never be
         // submitted as a decision, even if another click made the file reviewable.
-        const fileReview=block?{...block,blocked:true,token:JSON.stringify(['wait',result.id,block.node,block.fileTicket,block.code])}:result.fileReview
+        const fileReview=block?{...block,blocked:true,token:JSON.stringify(['wait',result.id,block.node,block.fileTicket,block.code,block.inspectToken])}:result.fileReview
         const action={workflow:result.id,version:result.version,fileReview,
           leader:data.leader,bindingId:data.bindingId,team:data.team}
         if(fileReviewPlan(data,action))requestAction143(sid,data,action)
@@ -12434,6 +12528,13 @@ window.__ModuleLoader__.load({
         const [log,showLog]=useState('')
         const r=action.fileReview
         const ids=new Set(r.owners),owners=data.projects.filter(p=>ids.has(p.run)&&p.thread)
+        const sources=[...new Map((r.sources||[]).map(source=>[source.run,source])).values()],inspect=!!(r.blocked&&r.canInspect&&r.inspectToken)
+        const origin=async source=>{
+          if(!current()||lock.current)return
+          try{
+            await navigate(source.session,{run:source.run,fileReturn:{sid,team:data.team}})
+          }catch{report('无法打开原团队会话，请确认它仍可访问。')}
+        }
         const current=()=>{
           const live=activeFlow75(sid,data)
           if(live&&display43(sid,live)?.action143?.fileReview?.token===r.token)return fileReviewPlan(live,action)
@@ -12448,7 +12549,9 @@ window.__ModuleLoader__.load({
             if(!w)throw Error('计划或文件等待已变化，请重新检查。')
             const result=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,
               op:'resumePending',pendingOnly:true,confirmed:true,phase:w.focus?.phase,revision:w.focus?.revision,
-              fileNode:r.node,fileTicket:r.fileTicket,...!r.blocked&&{fileApproval:r.token}})
+              fileRecovery:true,fileNode:r.node,fileTicket:r.fileTicket,
+              ...(inspect||!r.blocked)&&r.inspectToken&&{fileInspect:r.inspectToken},
+              ...!r.blocked&&{fileApproval:r.token}})
             await refresh(sid,true)
             const live=activeFlow75(sid,data)
             const next=live&&display43(sid,live)?.action143
@@ -12466,19 +12569,28 @@ window.__ModuleLoader__.load({
           }catch(e){report(e.message||'未能继续计划，请重新核对。');return false}
           finally{lock.current=false;wait(false)}
         }
-        const title=r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
-        const description=r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
+        const title=inspect?'只读核对步骤 '+r.node+' 的文件？':r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
+        const description=inspect?'只检查当前文件和旧分工记录，核对后仍需确认。':r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
           '解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
-        const label=r.blocked?'重新检查':'已核对，继续计划'
+        const label=inspect?'核对当前文件':r.blocked?'重新检查':'已核对，继续计划'
         const fallback=box('at9-links',decisionButton146('取消',cancel,'at9-link',busy),
           decisionButton146(label,allow,'at9-primary',busy))
         const decision=offer.approval?.({key:['file',r.token,attempt],title,description,allowLabel:label,
           ready:()=>!lock.current&&!!current(),allow,reject:cancel},fallback)
         return box('at26-fields',
-          box('at9-plain','步骤 '+r.node+' · '+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
+          r.paths.length>0&&box('at9-plain','步骤 '+r.node+(r.blocked?' · ':' · 仅解除占用 · ')+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
           r.blocked?box('at9-plain at-file-block',r.reason):
+            r.inspectToken?box('at9-plain','已核对文件现状。请对照原分工确认已保留需要的改动。继续仅解除所列文件占用，不会重跑原分工。'):
             box('at9-plain',r.count+' 项旧分工已中断。'+r.actions+' 次工具调用已结束，实际修改仍需核对。请先查看原执行记录和当前文件。'),
-          (r.blocked?!r.sameSession:owners.length<r.count)&&box('at9-subtle','部分旧分工不在当前会话中，请回到原团队会话核对。'),
+          !sources.length&&!r.blocked&&owners.length<r.count&&box('at9-subtle','部分旧分工在其他会话中，请先核对相关记录。'),
+          ...sources.map(source=>h('div',{key:'source:'+source.run,className:'at149-source'},
+            box('at9-links',h('strong',null,source.session===sid?'本会话':source.title||'原团队会话'),
+              source.name&&span('at9-subtle',source.name),
+              source.updated&&span('at9-subtle',new Date(source.updated).toLocaleString()),
+              source.session!==sid&&btn('查看原会话',()=>origin(source),'at9-link at149-origin',busy)),
+            ...[['待核对',r.blocked&&source.required],['已读取',source.checked],['路径不存在',source.missing],['合并冲突',source.conflicts]]
+              .filter(([,list])=>list?.length).map(([kind,list])=>h('div',{key:kind,className:'at9-plain'},kind+' · '+list.join('、'))))),
+          r.inspectToken&&!r.blocked&&box('at9-subtle','文件可读不代表旧写入成功。若文件缺失或存在冲突，请先确认实际结果。'),
           ...owners.map(p=>h('div',{key:p.run},box('at9-links',
             h('strong',null,p.name||'原分工'),btn(log===p.run?'收起执行日志':'查看执行日志',()=>showLog(log===p.run?'':p.run),'at9-link at-file-log'),
             btn('查看成员会话',async()=>{try{await viewRun(sid,p)}catch{report('无法打开原分工，请核对执行日志。')}},'at9-link')),
@@ -12727,6 +12839,7 @@ window.__ModuleLoader__.load({
         const root=useRef(null),dialog=useRef(null)
         const [info,update]=useState(null),[opened,show]=useState(null),[inline,setInline]=useState(null)
         const [issue,report]=useState(''),[menu,toggle]=useState(false)
+        const [fileReturn,rememberReturn]=useState(null)
         const active=info?.sid===sid?info:null
         useStyles(!!active?.speaker)
         const team=teamRoot(active)?active.team:null
@@ -12750,6 +12863,8 @@ window.__ModuleLoader__.load({
           const ref=entry.options.locateTask97
           if(ref&&!data)return
           intents.delete(sid)
+          if(entry.until>Date.now()&&entry.options.fileReturn?.team===team)
+            rememberReturn({...entry.options.fileReturn,source:sid})
           if(entry.until>Date.now())requestAnimationFrame(()=>{
             if(ref){
               if(!activeFlow75(sid,data))return
@@ -12850,6 +12965,10 @@ window.__ModuleLoader__.load({
           h(Icon,{size:17}),header&&span('at-label',panelName),header&&summary&&span('at-busy',summary))
         const controls=team&&h('div',{className:'at9 at-tools notranslate',role:'group','aria-label':'团队操作'},
           !header&&panelButton,
+          fileReturn?.source===sid&&fileReturn.team===team&&btn('返回等待中的计划',async()=>{
+            try{await navigate(fileReturn.sid);rememberReturn(null)}
+            catch{report('无法返回，请从会话列表打开原计划。')}
+          },'at9-link at149-back'),
           canPost&&h('button',{type:'button',ref:anchor,className:'at-tool at9-mention'+(isClaim?' at-targeted':''),
             'aria-label':'@ 成员','aria-haspopup':'menu','aria-expanded':!!menu,title:isClaim?(route?.kind==='team'?'并行、接力或更换成员':'更换接收成员'):'@ 成员',
             disabled:!candidates.length||isClaim&&input.claim.name.includes(':')||!(input.phase==='plain'||input.phase==='claimed'&&isClaim),
@@ -13069,6 +13188,16 @@ window.__ModuleLoader__.load({
           (a!=='reassign'||candidates.length)&&(a!=='remaining'||review?.allowed))
         const ticket={session:sid,team:data.team,bindingId:data.bindingId,thread:p.thread,run:p.run,version:r.version}
         const available=data.canPost&&!!r.version&&!r.nextRun
+        const summary=!recovery&&!command&&available&&!op&&p.summaryChoice
+        const resolveSummary=async op=>{
+          if(lock.current||!summary)return
+          lock.current=true;working(true);report('')
+          try{
+            await api('groupSummaryWake',{...ticket,leader:data.leader,version:summary.version,op,confirmed:true})
+            await refresh(sid,true)
+          }catch(e){report(e.message||'汇总状态已变化，请刷新后核对。');refresh(sid,true)}
+          finally{lock.current=false;working(false)}
+        }
         const stale=form&&(!available||!actions.includes(op)||Object.keys(ticket).some(k=>ticket[k]!==form[k])||
           form.target&&!(remaining&&form.target===p.member)&&!candidates.some(a=>a.id===form.target))
         const invalid=busy||stale||op==='reassign'&&!form.target||remaining&&!form.reviewed||
@@ -13142,7 +13271,12 @@ window.__ModuleLoader__.load({
           error&&box('at9-error',error),
           !recovery&&!op&&review&&!review.allowed&&box('at9-subtle','已确认 '+review.confirmed+' 次操作 · 未确认 '+review.unknown+' 次。'+review.reason),
           !recovery&&!op&&deadlineAction(sid,data,p,true,offer),
+          summary&&box('at9-subtle',summary.reread?'原文可能被截断。补读仅使用已授权的原文和交付。':'成员已完成交付，可只请负责人修正汇总。',
+            ' 采用本次汇总只收起本版提醒，保留差异记录，不会验收或推进计划。'),
           data.canPost&&!op&&offer(box(recovery?'at143-choices':'at9-links',
+            summary&&summary.reread&&btn('只读补读并重新汇总',()=>resolveSummary('reread'),'at9-primary at149-reread',busy),
+            summary&&btn('仅重新汇总',()=>resolveSummary('summary'),(summary.reread?'at9-action':'at9-primary')+' at149-summary',busy),
+            summary&&btn('采用本次汇总（不验收）',()=>resolveSummary('adopt'),'at9-action at149-adopt',busy),
             ...(available?actions:[]).map(a=>h('button',{key:a,type:'button',className:'at9-action at26-'+a+(recovery?' at143-option':''),
               disabled:busy,onClick:()=>begin(a)},groupOps[a])))),
           op&&box('at26-fields',
@@ -14989,7 +15123,7 @@ window.__ModuleLoader__.load({
           lock.current=true;wait(true);report('')
           try{
             const creating=['draft','use'].includes(body.op)
-            const result=await api('groupWorkflow',{...body,...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
+            const result=await api('groupWorkflow',{...body,...(body.fileTicket||body.fileWaits)&&{fileRecovery:true},...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
               session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
             if(result?.fileReview||result?.fileBlock){
               await refresh(sid,true)
@@ -16742,7 +16876,7 @@ window.__ModuleLoader__.load({
         if(p.status==='queued'||currentRun(p.status))
           return entry(e?.label||r?.label,null,'查看进度',false)
         if(['pending','sent'].includes(p.dispatchState))return entry('等待负责人汇总',null,'查看交付',false)
-        if(p.summaryReview&&p.summaryGap)return entry('结论待核对',p.summaryGap,'查看交付',false)
+        if(p.summaryReview&&p.summaryGap)return entry(p.summaryAdopted?'已采用本次汇总 · 未验收':'结论待核对',p.summaryGap,'查看交付',false)
       }
       function inboxPlan81(plan){
         // The server has already checked the current runs, phase receipts and
@@ -18229,7 +18363,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.8',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.9',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

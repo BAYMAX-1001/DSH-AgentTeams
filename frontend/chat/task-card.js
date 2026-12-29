@@ -14,13 +14,15 @@ function cardSteps78(data,projects,workflow,finals){
   const approval=projects.some(p=>p.status==='approval')
   const failed=projects.some(p=>['failed','blocked','rejected','cancelled','interrupted'].includes(p.status)||p.quality?.status==='failed')
   const summaryFailed=projects.some(p=>p.dispatchState==='failed')
-  const check=delivered&&!summaryFailed&&!failed&&projects.some(p=>p.summaryReview)&&
+  const check=delivered&&!summaryFailed&&!failed&&projects.some(p=>p.summaryReview||p.summaryChoice)&&
     !projects.some(p=>['pending','sent'].includes(p.dispatchState))
   const complete=delivered&&finals.length>0&&!check&&!summaryFailed&&!failed&&
     !projects.some(p=>['pending','sent'].includes(p.dispatchState))
   const pos=complete?4:failed?2:!ready?1:!delivered?2:3
   return ['已委派','成员接单','执行与交付','负责人汇总'].map((title,i)=>{
-    if(i===3&&check)return {key:i,title:'结论待核对',current:true,tone:'hold',label:'待负责人核对'}
+    if(i===3&&check)return projects.some(p=>p.summaryAdopted)?
+      {key:i,title:'已采用汇总',current:true,tone:'hold',label:'未验收'}:
+      {key:i,title:'结论待核对',current:true,tone:'hold',label:'待负责人核对'}
     const tone=i<pos?'done':i>pos?'wait':failed||summaryFailed?'error':stopped||approval?'hold':'running'
     return {key:i,title,current:i===pos,tone,label:({done:'已完成',wait:'等待中',error:'需要处理',hold:approval?'待审批':'暂停',running:'进行中'})[tone]}
   })
@@ -214,6 +216,9 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
         !workflow&&span('at78-short',['委派','接单','执行','汇总'][i])))),
     (projects.length>0||history.length>0)&&box('at78-workers',...projects.map(person),
       history.length>0&&box('at78-history',span('at9-subtle','历史分工'),...history.map(person))),
+    ...projects.filter(p=>p.summaryChoice&&p.summaryReview).map(p=>h('button',{key:p.run,type:'button',className:'at9-link at78-note',
+      onClick:()=>requestAction143(sid,data,{run:p.run,summaryVersion:p.summaryChoice.version})},
+      h('strong',null,'核对汇总'),span('at78-label',p.summaryGap),glyph('chev'))),
     directive&&h('button',{type:'button',className:'at9-link at78-note',onClick:()=>locate43(sid,data,directive.source)},
       h('strong',null,'当前要求'),span('at78-label',directive.label),glyph('chev')),
     note&&note.key!==directive?.source&&h('button',{type:'button',className:'at9-link at78-note',onClick:()=>locate43(sid,data,note.key)},

@@ -12,7 +12,8 @@ import {defaultSearchLimit,effortGuard,effortNotice} from './group-effort.js'
 import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
-import {writerGuard} from './group-writers.js'
+import {writerGuard,writerRoot} from './group-writers.js'
+import {documentReads} from './document-read.js'
 import {createHash} from 'node:crypto'
 import {lstatSync,realpathSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep} from 'node:path'
@@ -434,7 +435,8 @@ function toolDenial(ctx,db,link,exec,switching){
   if(link.workspace){
     const main=isLeader(link)
     const receipt=main&&resultTurn(exec.agent.session)
-    if(receipt?.source?.summaryOnly&&!['group_history','group_status','group_read_attachment'].includes(exec.name))
+    if(receipt?.source?.summaryOnly&&!['group_history','group_status','group_read_attachment'].includes(exec.name)&&
+      !(receipt.source.manualSummary&&receipt.source.reread&&exec.name==='read'))
       reason='补齐汇总只能核对本次交付，不得修改状态或重新执行'
     if(receipt&&!['group_history','group_status','group_read_attachment','group_review'].includes(exec.name))
       reason=reason||receiptDenial(ctx,db,link,exec,receipt)
@@ -571,7 +573,7 @@ function writeTarget(ctx,link,exec,writers){
     if(!exec.host&&!exec.parent?.host&&!exec.signal?.aborted&&!link.denied&&
        !veto(link.who,'read',{})&&!veto(link.a,'read',{})&&!veto(link.who,name,exec.arguments)){
       shared=writers.evidence(link,exec)
-      if(shared)return {root:shared.root,file:shared.file,guard:fileVeto,authorized,shared:true}
+      if(shared)return {root:shared.root,file:shared.file,guard:fileVeto,authorized,shared:true,parent:shared.parent}
     }
   }catch{}
 }
@@ -671,7 +673,12 @@ export function installPolicy(ctx,db,health) {
     const read={...exec,name:'read',arguments:{file_path:p.target}}
     return !toolDenial(ctx,db,link,read,handoff(exec.agent))&&!workToolDenial(health?.team?.group?.control,link,read)
   })
-  ctx.on('tools/execute',(exec,next)=>writers.execute(exec,next),{global:true})
+  const documents=documentReads(ctx,fileVeto,sid=>health?.team&&writerRoot(health.team,sid),exec=>{
+    const link=identity(exec.agent.session)
+    if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
+       !workToolDenial(health?.team?.group?.control,link,exec))return link
+  })
+  ctx.on('tools/execute',(exec,next)=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next),{global:true})
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
     if(!['allow','ask'].includes(decision.kind)||!['write','edit'].includes(exec.name)||exec.host||exec.parent?.host)return decision
@@ -702,6 +709,7 @@ export function installPolicy(ctx,db,health) {
       const cwd=ctx.workingDirectory.get(exec.agent.session)
       if(typeof target==='string'&&!fileVeto(link.root,cwd,{path:target}))local=relative(link.root,resolve(cwd,target)).split(sep).join('/').slice(0,700)
     }
+    if(!reason&&exec.name==='read')documents.begin(exec,link)
     let probe
     if(!reason&&link.project?.kind==='team'&&!exec.host&&!exec.parent?.host&&['read','read_image'].includes(exec.name)){
       const cwd=ctx.workingDirectory?.get?.(exec.agent.session)
@@ -710,9 +718,9 @@ export function installPolicy(ctx,db,health) {
     if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader)
       dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
         dispatchTurn(exec.agent.session))
-    trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
+    const recorded=trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
-    audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))
+    audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':recorded==='merge-child'?'合并写入复核':'调用工具',exec.name+sub+(reason?' · '+reason:''))
     return reason||undefined
   })
   ctx.on('tools/result',(exec,result)=>{
