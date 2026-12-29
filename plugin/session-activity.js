@@ -530,6 +530,17 @@ async function readTail(room,job){
     else rememberTurn(room,session,stamp,state)
   }finally{ob?.[Symbol.dispose]?.()}
 }
+// A different conversation using this team cannot make an idle transcript
+// or sidebar live. Unknown owners still require a full read. No history or
+// job array is retained, and database versions are checked independently.
+export function sessionHasWork(room,sid){
+  const active=room.flow?.active
+  if(!active?.size)return false
+  if(typeof active.values!=='function')return true
+  for(const job of active.values())if(job?.parentSession===undefined||job.parentSession===sid)return true
+  return false
+}
+
 export function sessionActivity(room,sessions,missing,includeIdle=false){
   need(Array.isArray(sessions)&&sessions.length<=80&&sessions.every(s=>typeof s==='string'&&s.length>0&&s.length<=128),'会话列表无效')
   const entries=[]
@@ -548,7 +559,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const scope={session,bindingId,team,...manualProgress&&{manualProgress}}
     const agent=room.ctx.agents?.get?.(session)
     const cache=activityCache(room),stored=cache.get(session)
-    const version=stored&&!stored.until&&agent?.status!=='running'&&!room.flow?.active?.size&&
+    const version=stored&&!stored.until&&agent?.status!=='running'&&!sessionHasWork(room,session)&&
       !group.control?.work?.pending?.has(session)&&activityVersion(db)
     const cached=version&&completedPlans.get(stored)
     if(cached&&cached.version===version&&cached.team===team&&cached.bindingId===bindingId){

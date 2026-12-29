@@ -6,13 +6,17 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {mergeHost,hostOptions} from './merge-host-fixture.mjs'
 import {locations,saveBinding} from '../plugin/browser-locations.js'
 
-const sessions=10,width=3
+const sessions=Number(process.env.ROOM_COUNT||10),width=3
+const paddingKiB=Number(process.env.ROOM_PADDING_KIB||0)
 const rounds=Number(process.env.ROOM_ROUNDS||6)
 const file='src/orders.txt'
-test('ten live plans share one repository and 30 member branches without dropped edits',{...hostOptions,timeout:480000},async t=>{
+test(sessions+' live plans share one repository and '+sessions*width+' member branches without dropped edits',{...hostOptions,timeout:480000},async t=>{
   assert.ok(Number.isInteger(rounds)&&rounds>=1&&rounds<=30)
+  assert.ok(Number.isInteger(sessions)&&sessions>=2&&sessions<=60)
+  assert.ok(Number.isInteger(paddingKiB)&&paddingKiB>=0&&paddingKiB<=1000)
   const lines=Array.from({length:sessions*width},(_,n)=>'order['+n+']=init-'+n)
-  const format=()=>['开始 🌐',...lines,'结束 🐟',''].join('\n')
+  const padding=Array.from({length:paddingKiB},(_,i)=>String(i).padStart(4,'0')+'x'.repeat(1019))
+  const format=()=>['开始 🌐',...padding,...lines,'结束 🐟',''].join('\n')
   const f=await mergeHost(t,{file,base:format()})
   const ws=f.ctx.workspaceRegistry.get()
   const members=[f.a,f.b,f.db.snapshot(f.team).agents.find(a=>a.name==='丙').id]
@@ -39,7 +43,7 @@ test('ten live plans share one repository and 30 member branches without dropped
     rooms.push({sid,id:draft.id})
   }
   for(let i=0;i<80&&f.calls.length<width*sessions;i++)await delay(10)
-  assert.equal(f.calls.length,width*sessions,'all 30 assignments run before any member delivers')
+  assert.equal(f.calls.length,width*sessions,'all assignments run before any member delivers')
   for(const r of rooms){
     const jobs=r.jobs=wf.runs(r.id)
     assert.equal(jobs.length,width)
@@ -51,11 +55,11 @@ test('ten live plans share one repository and 30 member branches without dropped
     }
   }
   assert.equal(new Set(actors.map(a=>a.session.id)).size,actors.length)
-  t.diagnostic('All 30 branches started in '+Math.round(performance.now()-start)+' ms')
+  t.diagnostic('All '+actors.length+' branches started in '+Math.round(performance.now()-start)+' ms')
   const completed=[]
   for(let n=0;n<rounds;n++){
     const then=performance.now()
-    await Promise.all(actors.map(a=>f.ok(a,'read')))
+    await Promise.all(actors.map(a=>f.ok(a,'read',{},AbortSignal.timeout(90000))))
     const previous=format()
     const next=lines.map((_,i)=>'order['+i+']='+n+'-'+i+'-完成')
     const edited=await Promise.all(actors.map((a,i)=>{
@@ -65,12 +69,12 @@ test('ten live plans share one repository and 30 member branches without dropped
     }))
     assert.deepEqual(edited.filter(e=>e.isError).map(e=>e.error.message),[])
     lines.splice(0,lines.length,...next)
-    assert.equal(f.text(),format(),'all changes after round '+n)
+    assert.ok(f.text()===format(),'all changes after round '+n)
     for(const name of ['group_writer_queue','group_writer_checks','group_main_writes','group_merge_conflicts'])
       assert.equal(f.db.get('SELECT count(*) n FROM '+name).n,0,name)
     completed.push(Math.round(performance.now()-then))
   }
-  t.diagnostic(JSON.stringify({sessions,branches:actors.length,writes:rounds*actors.length,ms:completed}))
+  t.diagnostic(JSON.stringify({sessions,paddingKiB,branches:actors.length,writes:rounds*actors.length,ms:completed}))
   for(const {jobs} of rooms)for(const job of jobs)await f.deliver(job,'修改完成')
   await Promise.all(rooms.flatMap(({sid})=>Array.from({length:4},()=>wf.wake(sid))))
   for(let i=0;i<100&&f.calls.length<sessions*(width+1);i++)await delay(10)

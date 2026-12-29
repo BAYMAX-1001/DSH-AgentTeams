@@ -6,7 +6,7 @@ import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
 import {mergeBridge,mergeFile,mergeNotice} from './group-merge-bridge.js'
 import {reviewScope,confirmScope} from './group-writer-scope.js'
-import {completeRead,recoverySource,inspectReviews} from './group-writer-inspect.js'
+import {completeRead,handoffRead,recoverySource,inspectReviews} from './group-writer-inspect.js'
 import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
@@ -1024,7 +1024,10 @@ export function writerGuard(room,cwd,ctx,canRead){
           p.guarded=!!bridge&&p.shared
           if(p.guarded)need(before?.authorized,invalid)
           claim(p,link,exec,false)
-          if(p.guarded&&!p.main)startMergeCheck(db,p)
+          if(p.guarded&&!p.main)startMergeCheck(db,p,(sid,binding)=>{
+            const route=room.workspace.route(sid)
+            return !!p.mergeDomain&&route?.bindingId===binding&&mergeDomain(room,sid,p.root,route)===p.mergeDomain
+          })
           const paths=JSON.stringify(p.keys)
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
@@ -1067,7 +1070,8 @@ export function writerGuard(room,cwd,ctx,canRead){
           const p=describe(current,exec)
           if(p?.stamp===read.p.stamp&&p.key===read.p.key&&p.reader===read.p.reader&&p.mergeDomain===read.p.mergeDomain){
             remember(p)
-            if(bridge?.cover(p,exec,result))checkReadback(db,p,read.text)
+            const proof=bridge?.cover(p,exec,result)
+            if(proof)checkReadback(db,p,read.text,row=>handoffRead(p,proof,read.text,row,()=>canRead(p,exec)))
             const wake=(read.checks.length||read.prior.length)&&completeRead(p,result)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
           }else remember(read.p)

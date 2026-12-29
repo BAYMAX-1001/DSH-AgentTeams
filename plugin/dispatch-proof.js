@@ -1,5 +1,6 @@
 import {dispatchReason,dispatchReasons} from './dispatch-reason.js'
-import {dispatchClaims} from './dispatch-claims.js'
+import {dispatchClaims,requestedActors} from './dispatch-claims.js'
+import {userInstruction} from './delegation-scope.js'
 
 const messages={
   missing:['未查到派单','本轮没有新增分工记录。请让负责人核对任务进度后正式派单。'],
@@ -65,30 +66,48 @@ function partial(turn,work){
 
 // workSummary already verifies the run, thread, author and unedited public
 // reply. A tool success or receipt of the request cannot prove delivery.
-function discrepancy(claims,answer,work,all,sources,replies){
+function discrepancy(claims,answer,work,all,sources,replies,user,roster){
   const listed=new Set(answer.replySources)
   const reports=sources?[...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]:work
-  for(const {kind,members} of claims){
+  let requested,active
+  for(const {kind,members,people,jobs,all:collective} of claims){
     // A review may report an original delivery, but only a new branch can
     // substantiate an assignment made during that review.
-    const candidates=kind==='dispatch'?work:reports
-    for(const id of members.length?members:[null]){
-      const matches=id?candidates.filter(p=>p.member===id):candidates
-      if(kind==='dispatch'){
-        if(!matches.length)return sources?'followup':work.length?'partial':'missing'
-      }else if(kind==='execution'){
-        if(!matches.some(p=>p.receipt?.accepted))return sources?'followup':work.length?'execution':'missing'
-      }else{
-        const delivered=matches.filter(p=>{
-          const e=p.workStatus?.evidence
-          return p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
-            replies.get(e.source)?.time<=answer.time
-        })
-        if(!delivered.length)return 'delivery'
-        if(kind==='acceptance'&&!delivered.some(p=>p.workStatus.evidence.kind==='accepted'))return 'acceptance'
-      }
+    let candidates=kind==='dispatch'?work:reports
+    if(people||collective||jobs){
+      // A superseded attempt and its replacement are not two jobs.
+      active??=new Set(reports.map(p=>p.run))
+      candidates=candidates.filter(p=>!active.has(p.receipt?.nextRun))
+    }
+    let expected=members
+    if(user&&!members.length&&(people||collective)){
+      requested??=requestedActors(userInstruction(user),roster)
+      if(collective||requested.length===people)expected=requested
+    }
+    // "two members" requires two identities. "two assignments" may be
+    // handled by one member. "all" requires every current branch.
+    const enough=rows=>{
+      if(!rows.length||jobs&&rows.length<jobs||collective&&rows.length<candidates.length)return false
+      if(!people&&!expected.length)return true
+      const ids=new Set(rows.map(p=>p.member))
+      return (!people||ids.size>=people)&&expected.every(id=>ids.has(id))
+    }
+    if(kind==='dispatch'||candidates.length&&(people||collective)){
+      if(!enough(candidates))return sources?'followup':work.length?'partial':'missing'
+    }
+    if(kind==='execution'){
+      if(!enough(candidates.filter(p=>p.receipt?.accepted)))return sources?'followup':work.length?'execution':'missing'
+    }else if(kind==='delivery'||kind==='acceptance'){
+      const delivered=candidates.filter(p=>deliveredBy(p,answer,replies))
+      if(!enough(delivered))return 'delivery'
+      if(kind==='acceptance'&&!enough(delivered.filter(p=>p.workStatus.evidence.kind==='accepted')))return 'acceptance'
     }
   }
+}
+function deliveredBy(p,answer,replies){
+  const e=p.workStatus?.evidence
+  return p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
+    replies.get(e.source)?.time<=answer.time
 }
 export function attachDispatchChecks(data,events){
   // The human turn and a later review share an anchor. Follow-ups must
@@ -107,13 +126,14 @@ export function attachDispatchChecks(data,events){
   }
   for(const w of data.workflows||[])plans.set(w.anchor,w)
   for(const m of data.groupMail||[])if(!m.srcRun&&!m.dstRun&&m.intent==='message')notes.set(m.anchor,m)
-  let anchor,answer,turn,sources
+  let anchor,answer,turn,sources,user
   for(const e of events){
     const d=e.data
     if(e.type==='turn/start'||e.type==='user/message'&&!context.has(d?.source?.kind)){
       const source=e.type==='user/message'&&d?.source
       sources=source?.kind==='agentteams-group-result'&&Array.isArray(source.runs)?new Set(source.runs):null
       anchor=sources?source.anchor:source?.kind==='user'&&d.id?'u:'+d.id:null
+      user=!sources&&anchor?d:null
       answer=turn=null
     }
     if(!anchor)continue
@@ -153,7 +173,7 @@ export function attachDispatchChecks(data,events){
       if(!work.length&&plan?.draft?.length)state='draft'
       else if(!work.length&&plan?.state==='active')state='planned'
       else if(!work.length&&!sources&&notes.has(key))state='message'
-      else state=discrepancy(claims,answer,work,all,sources,replies)
+      else state=discrepancy(claims,answer,work,all,sources,replies,user,roster)
     }
     if(!state)continue
     const [title,detail]=messages[state]

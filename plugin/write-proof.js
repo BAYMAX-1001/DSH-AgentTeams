@@ -44,6 +44,9 @@ function inspect(root,file,guard,key,collect,delivery){
     fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
     if(!same(initial,fstatSync(fd,{bigint:true}))||guard(root,root,{file_path:file}))return
     const hash=createHash('sha256').update(key)
+    // Handoffs need the first branch's salt to compare against its initial
+    // bytes. Hash the same authorized descriptor, never reopen the target.
+    const priorHash=delivery?.initialKey&&delivery.initialKey!==key&&createHash('sha256').update(delivery.initialKey)
     const buffer=Buffer.allocUnsafe(65536)
     const chunks=(collect||delivery?.business&&initial.size<=1048576n)&&[]
     let left=Number(initial.size)
@@ -51,6 +54,7 @@ function inspect(root,file,guard,key,collect,delivery){
       const n=readSync(fd,buffer,0,Math.min(left,buffer.length),null)
       if(!n)return
       hash.update(buffer.subarray(0,n))
+      if(priorHash)priorHash.update(buffer.subarray(0,n))
       if(chunks)chunks.push(Buffer.from(buffer.subarray(0,n)))
       left-=n
     }
@@ -58,6 +62,7 @@ function inspect(root,file,guard,key,collect,delivery){
        !guard(root,root,{file_path:file})){
       if(collect)collect(Buffer.concat(chunks))
       if(delivery){
+        if(priorHash)delivery.finalDigest=priorHash.digest('hex')
         delivery.stamp=fileStamp(initial)
         delivery.large||=initial.size>BigInt(bytes)
         if(chunks)delivery.text=Buffer.concat(chunks).toString('utf8')
@@ -146,7 +151,11 @@ export function beginWrite(db,run,source){
     if(before)return (id,current)=>{
       try{
         if(!source.authorized(current))return
-        if(tracked)observed.business=tracked.business
+        if(tracked){
+          observed.priorStamp=observed.stamp
+          observed.business=tracked.business
+          observed.initialKey=tracked.initialKey??(tracked.writer?target(tracked.writer,resolve(root,file)):key)
+        }
         const after=inspect(root,file,guard,key,undefined,observed)
         if(after&&after!=='missing'&&(!source.shared||source.authorized(current))){
           // A bounded delivery check on an explicit target does not enlarge

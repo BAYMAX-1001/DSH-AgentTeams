@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {isAbsolute,relative,resolve} from 'node:path'
 import {fileVeto,veto} from './policy.js'
+import {fullCoverage,rowMatcher} from './group-merge-bridge.js'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const signature=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].map(String).join(':')
@@ -67,6 +68,32 @@ function scan(root,file,visit){
     }
     if(!valid())throw Error()
   }finally{closeSync(fd)}
+}
+
+// Confirm the actual numbered windows seen by this replacement. Never
+// inspect a large file once per page or confuse a clipped line with a
+// complete read. A changed stamp additionally requires equal bytes.
+export function handoffRead(p,proof,text,row,canRead){
+  if(!row.writer||!row.result||proof.owner!==p.owner||proof.reader!==p.reader||
+    proof.stamp!==p.stamp||!fullCoverage(proof)||!canRead())return false
+  const file=attributes(p.root,p.observed)
+  if(file.path!==p.target||!file.stamp||file.stamp!==p.stamp.split('\0')[1])return false
+  const key=row.mergeDigest?p.key:row.initialKey??digest([row.writer,p.target])
+  const expected=row.mergeDigest??row.finalDigest??row.result
+  const hash=file.stamp!==row.stamp&&createHash('sha256').update(key)
+  const matcher=rowMatcher(proof)
+  if(typeof text==='string'){
+    // capture already obtained a stable UTF-8 snapshot on this read.
+    if(!matcher.add(text))return false
+    if(hash)hash.update(text)
+  }else{
+    const decoder=new TextDecoder('utf8',{fatal:true,ignoreBOM:true})
+    scan(p.root,file,(buffer,last)=>{
+      if(!matcher.add(decoder.decode(buffer,{stream:!last})))throw Error()
+      if(hash)hash.update(buffer)
+    })
+  }
+  return matcher.complete()&&(!hash||hash.digest('hex')===expected)&&canRead()
 }
 
 // Only an explicit main-session request may resolve a source. A team name,

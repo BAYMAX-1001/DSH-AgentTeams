@@ -215,7 +215,9 @@ export class Flow {
           this.notify(id,run)
         }
       })
-    this.active.set(id,{controller,job})
+    // Keep only the owning session id for projection invalidation. A normal
+    // standalone job has no parent, even if it uses the same team.
+    this.active.set(id,{controller,job,parentSession:task.parentSession??null})
   }
   settled(id,run){
     this.team?.settle(id,run)

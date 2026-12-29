@@ -83,7 +83,7 @@ function addWindow(proof,{offset,lines}){
 // DSH omits the BOM, CR in CRLF and the final newline from numbered rows.
 // Check their actual text, not just line numbers or a truncation marker. The
 // largest retained line is bounded by what the tool already returned.
-async function matches(proof,chunks){
+export function rowMatcher(proof){
   let row=1,part=0,hash=createHash('sha256'),tail='',first=true
   function line(text){
     const page=proof.parts[part]
@@ -96,8 +96,8 @@ async function matches(proof,chunks){
     }
     return true
   }
-  for await(let chunk of chunks){
-    if(!chunk)continue
+  function add(chunk){
+    if(!chunk)return true
     if(chunk.includes('\0'))return false
     if(first){chunk=chunk.replace(/^\uFEFF/,'');first=false}
     let start=0
@@ -106,9 +106,22 @@ async function matches(proof,chunks){
       tail=''
     }
     tail+=chunk.slice(start)
-    if(tail.length>proof.longest+1)return false
+    return tail.length<=proof.longest+1
   }
-  return (!tail||line(tail))&&row===proof.total+1&&part===proof.parts.length
+  return {add,complete:()=>(!tail||line(tail))&&row===proof.total+1&&part===proof.parts.length}
+}
+async function matches(proof,chunks){
+  const matcher=rowMatcher(proof)
+  for await(const chunk of chunks)if(!matcher.add(chunk))return false
+  return matcher.complete()
+}
+export function fullCoverage(proof){
+  let next=1
+  for(const part of proof.parts){
+    if(part.start!==next)return false
+    next=part.end
+  }
+  return next===proof.total+1
 }
 
 function literal(text,args){
@@ -149,19 +162,27 @@ export function mergeBridge(ctx,canRead){
       return prior
     },{global:true})
   }
-  // Only the witnessed version chain spans trusted sessions. A read base is
-  // private to that exact session and run, even for the same member.
+  // Only a witnessed version chain and identical immutable bytes can span
+  // trusted sessions. Read evidence and native targets remain per reader.
   const key=p=>JSON.stringify([p.mergeDomain||null,p.mergeDomain?null:p.sid,p.key,p.target])
-  const slot=p=>JSON.stringify([p.sid,p.owner,key(p)])
+  const slot=p=>JSON.stringify([p.sid,p.owner,p.reader,key(p)])
+  const bodies=new Set()
   const eligible=p=>p&&!p.main&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
   function drop(id){
     const old=snapshots.get(id)
-    if(old)bytes-=old.text.length*2
+    if(!old)return
     snapshots.delete(id)
+    const {body}=old
+    body.slots.delete(id)
+    if(body.slots.size)return
+    bytes-=body.text.length*2
+    bodies.delete(body)
+    const head=heads.get(body.path)
+    if(head?.body===body)delete head.body
   }
-  function mark(path,stamp,epoch){
+  function mark(path,stamp,epoch,body){
     heads.delete(path)
-    heads.set(path,{stamp,epoch})
+    heads.set(path,{stamp,epoch,body})
     if(heads.size>512)heads.delete(heads.keys().next().value)
   }
   // Do not publish a synthetic observation. Read the real local target via
@@ -202,17 +223,12 @@ export function mergeBridge(ctx,canRead){
     proofs.delete(id)
     proofs.set(id,proof)
     if(proofs.size>256)proofs.delete(proofs.keys().next().value)
-    return true
+    return proof
   }
   async function requireFull(p,exec,previous,base){
     const proof=proofs.get(slot(p))
     need(proof?.stamp===previous&&proof.reader===p.reader,incomplete)
-    let next=1
-    for(const part of proof.parts){
-      need(part.start===next,incomplete)
-      next=part.end
-    }
-    need(next===proof.total+1,incomplete)
+    need(fullCoverage(proof),incomplete)
     need(canRead(p,exec),reread)
     if(base?.stamp===previous){
       need(await matches(proof,[base.text]),incomplete)
@@ -230,16 +246,28 @@ export function mergeBridge(ctx,canRead){
   async function capture(p,exec,result,latest){
     if(!eligible(p)||result.isError||!witnessed(p,exec))return
     const snap=await read(p,exec)
-    if(snap.version!==p.stamp.split('\0')[1]||snap.version!==witnessed(p,exec)||latest()?.stamp!==p.stamp)return
+    const id=slot(p),now=latest()
+    if(snap.version!==p.stamp.split('\0')[1]||snap.version!==witnessed(p,exec)||
+      now?.stamp!==p.stamp||slot(now)!==id||exec.signal.aborted)return
     const path=key(p),head=heads.get(path)
-    const epoch=head?.stamp===p.stamp?head.epoch:Symbol()
-    mark(path,p.stamp,epoch)
-    const id=slot(p)
+    // Each reader still proves its own successful native observation and
+    // access. Never reuse bytes across a gap, provider change or disagreement.
+    const same=head?.stamp===p.stamp&&(!head.body||
+      head.body.targetKey===snap.target.targetKey&&head.body.text===snap.text)
+    const epoch=same?head.epoch:Symbol()
+    const body=same&&head.body||{path,targetKey:snap.target.targetKey,text:snap.text,slots:new Set()}
     drop(id)
-    snapshots.set(id,{owner:p.owner,...snap,epoch,stamp:p.stamp})
-    bytes+=snap.text.length*2
-    while(bytes>16*limit||snapshots.size>256)drop(snapshots.keys().next().value)
-    return snap.text
+    if(!body.slots.size)bytes+=body.text.length*2
+    body.slots.add(id)
+    bodies.delete(body)
+    bodies.add(body)
+    mark(path,p.stamp,epoch,body)
+    snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,epoch,stamp:p.stamp})
+    while(snapshots.size>256)drop(snapshots.keys().next().value)
+    // Evict by distinct base, not by reader. Dropping a single reference to
+    // a busy file would not release its bytes and could evict unrelated runs.
+    while(bytes>16*limit)for(const reader of bodies.values().next().value.slots)drop(reader)
+    return body.text
   }
   function record(p,exec,post){
     const id=slot(p),before=snapshots.get(id)

@@ -2,6 +2,7 @@ import {createHash,hash} from 'node:crypto'
 import {currentDeadline} from './deadline.js'
 import {referenceScope} from './project-references.js'
 import {writerWaiting} from './group-writers.js'
+import {sessionHasWork} from './session-activity.js'
 
 // Retain hashes only. The owner/session/route and fresh authorization are
 // checked on every poll, even if a tab presents an old or foreign revision.
@@ -118,7 +119,7 @@ function eventDigest(events){
 function idleSignature(room,header,p,branches,events){
   const sid=header.sessionId
   if(!header.active||!header.canPost||header.kind!=='team'||header.pending||header.archived||
-     header.denied||room.closing||room.flow.active.size||room.group.control.work.pending.has(sid))return
+     header.denied||room.closing||sessionHasWork(room,sid)||room.group.control.work.pending.has(sid))return
   const agent=room.ctx.agents?.get?.(sid)
   const session=agent?.session||room.ctx.sessions?.get?.(sid)
   if(!session?.snapshotEvents||branches.some(id=>room.ctx.agents?.get?.(id)?.status==='running'))return
