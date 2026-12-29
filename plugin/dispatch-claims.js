@@ -3,7 +3,7 @@ import {instruction} from './delegation-scope.js'
 // Extract assertions only. Never use a sentence to create work, approve it
 // or set a delivery status. A bare "已完成分析" can be the leader's own reply.
 const possible=/已|刚|现在|我|派|委|接|正在|在处理|开始|开工|执行|完成|交付|完毕|提交|改完|修复|验收|\b(?:dispatched|delegated|assigned)\b/iu
-const correction=/更正|说法(?:是)?(?:错误|不准确|不对|不属实)|(?:实际上?|其实|但|却|结果)(?:仍|并|还|尚|根本)?(?:没有|没|未|不曾|无法)(?:成功)?(?:派|提交|委派|交给|接单|完成|交付|修复|通过)|(?:实际上?|其实)(?:仍|还)在(?:等待|执行|处理)/u
+const correction=/更正|说法(?:是)?(?:错误|不准确|不对|不属实)|(?:实际上?|其实|但|却|结果)(?:仍|并|还|尚|根本)?(?:没有|没|未|不曾|无法)(?:成功)?(?:派|提交|委派|交给|接单|完成|交付|修复|通过)|(?:实际上?|其实)(?:(?:仍|还)在(?:等待|执行|处理)|(?:并|还)?(?:没(?:有)?|未)(?:验收|安排|接到|收到派单))/u
 const conditional=/^等|^请(?:帮我|你)?(?:确认|核实)|如果|假如|假设|若|一旦|只要|比如|例如|举例|是否|能否|是不是|有没有|请问|据说|听说|你说|你提到|之前|上次|上轮|此前|上一轮|昨天|曾经|(?:完成|交付|接单|验收).{0,12}(?:后|时|的话)$|\bif\b/iu
 const uncertain=/没|未|无法|不(?:会|再|能|可|是|曾|代表|确定|清楚|建议|允许|派|打算)|并非|失败|尚待|待确认|待审批|我会|我将|准备|计划(?:让|安排|派)|稍后|可以|建议|将要|预计|可能|打算|^用户(?:已|说|表示|要求)|\b(?:not|never)\b/iu
 const assigned=/(?:(?:已经?|刚刚?|刚才|现在).{0,32}?|我(?:这边)?(?:又|也)?(?:重新)?(?:把.{1,24}?)?)(派发|派单|下发|委派|分派|派给|派出|派下去|分配给|交给|交由|安排给|分给|转给|转交给|让|安排|通知|告诉|发给|转告|联系)/u
@@ -29,6 +29,10 @@ function count(text){
 // Count explicit assignments only. An order, a file or a test case can be
 // one of many objects handled by a single job.
 const quantity=/^(?:各自?|分别)?(?:这|那|本轮|上述|其中|共计?|总共|合计)?\s{0,8}(两|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九]|[1-9]\d{0,2})\s{0,8}(?:[项个](?:工作|任务|分工)|项(?:修改|修复|改动|核对|检查|复核|交付|需求|委派)|项(?=都|均|全部|已|了|$))/u
+// 单 is a job counter only next to an explicit dispatch verb. Two orders,
+// documents or test cases inside a delivery do not imply two assignments.
+const tickets=/^(?:各自?|分别)?(?:共计?|总共)?\s{0,8}(两|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九]|[1-9]\d{0,2})\s{0,8}单(?=了?$|任务|给|至)/u
+const ordinal=/^第([一二三四五六七八九十]|[1-9]\d?)\s{0,8}[项个](?:任务|分工|工作)?(?=$|也|都|均|还在|正在|已经?|完成|交付|验收)/u
 function jobCount(match){
   if(match)return {jobs:count(match[1]),...match[0].startsWith('各')&&{each:true}}
 }
@@ -62,16 +66,28 @@ function actors(text,roster){
 }
 
 function assignment(text,roster){
+  const recipient=/^(?:我(?:这边)?)?(?:已经?|刚刚?|刚才|现已)(?:给|向)\s*/u.exec(text)
+  if(recipient){
+    const {members,rest}=actors(text.slice(recipient[0].length),roster)
+    const sent=/^(各自?|分别)?(?:派(?:发|出)?|下发|分派|委派)了\s*/u.exec(rest)
+    if(members.length&&sent){
+      const what=rest.slice(sent[0].length)
+      const jobs=jobCount(tickets.exec(what)||quantity.exec(what))
+      if(jobs)return {kind:'dispatch',members,...jobs,...sent[1]?.startsWith('各')&&{each:true}}
+    }
+  }
   const match=assigned.exec(text)
   if(!match)return delegated.test(text)?{kind:'dispatch',members:[]}:null
   const verb=match[1],tail=text.slice(match.index+match[0].length).trimStart()
   if(/授权|允许|同意|有权|检查派单|查看派单/u.test(match[0])||
     /^(?:记录|请求|功能|流程|权限|操作|按钮|接口|日志|机制|规则|状态|说明|给?你)/u.test(tail))return
   let recipients=tail.replace(/^(?:了)?(?:给|至|到)?\s*/u,'')
-  const leading=quantity.exec(recipients)
+  if(verb==='安排')recipients=recipients.replace(/^好了?\s*/u,'')
+  const leading=quantity.exec(recipients)||tickets.exec(recipients)
   if(leading)recipients=recipients.slice(leading[0].length).replace(/^\s*(?:给|至|到)\s*/u,'')
   let {members,rest}=actors(recipients,roster)
   if(/^(?:让|安排|通知|告诉|发给|转告|联系)$/u.test(verb)&&!workOrder.test(tail.slice(0,36))&&
+      !(verb==='安排'&&members.length&&/^的(?:任务|分工|工作)了?$/u.test(rest))&&
       !(/^(?:让|安排)$/u.test(verb)&&members.length&&/^(?:分别)?负责/u.test(rest)))return
   const to=/(?:向|给)(.{1,64})$/u.exec(match[0].slice(0,-verb.length))
   if(!members.length&&to)members=actors(to[1],roster).members
@@ -79,50 +95,76 @@ function assignment(text,roster){
   if((verb==='交给'||verb==='交由')&&/(?:资料|消息|供参考)/u.test(text)&&!workOrder.test(tail))return
   const before=text.slice(0,match.index+match[0].length-verb.length)
     .replace(/^(?:我)?(?:已经?|刚刚?|刚才|现在)?(?:把|将)?/u,'')
-  const jobs=jobCount(leading||quantity.exec(rest)||quantity.exec(before.trimStart()))
+  const jobs=jobCount(leading||quantity.exec(rest)||tickets.exec(rest)||quantity.exec(before.trimStart()))
   const size=!members.length&&groupSize(teamPrefix.exec(recipients),'')
   return {kind:'dispatch',members,...size,...jobs}
 }
 
 const finished=/^(?:已经?|现已|刚刚?|刚才)(?:完成|交付|修复|修好|改好|解决|提交(?:最终)?(?:成果|结果|交付))|^(?:完成了|交付了|提交了(?:最终)?(?:成果|结果|交付))|^(?:已经?|刚刚?)?(?:(?:把|将).{1,40}?)?(?:做|改|修改|处理|修复|执行|写)(?:完|完成|好了)|^(?:已经?)?接单(?:并|且)(?:已)?(?:完成|交付|修复)/u
-const accepted=/^(?:已经?|刚刚?)?(?:(?:接单|交付|完成)(?:并且?|且)(?:由?我)?(?:也)?(?:已(?:经)?)?)?(?:通过(?:了)?验收|验收通过|完成了?验收(?:了|工作)?$)|^(?:已经?|刚刚?)验收(?:了|完毕|完成)?$/u
-const working=/^(?:(?:已经?|刚刚?|刚才|现已)(?:接单|接手|开工|开跑|开始|收到任务)|接到了?.{0,18}(?:任务|分工)|接手|(?:正在|还在|仍在)(?:执行|修改|处理|修复|工作|检查|核对|复核|开发|测试)|在(?:处理|修改|执行|核对)(?:了|中))/u
+const accepted=/^(?:已经?|刚刚?)?(?:(?:接单|交付|完成)(?:并且?|且)(?:由?我)?(?:也)?(?:已(?:经)?)?)?(?:通过(?:了)?验收|验收(?:已经?)?通过|完成了?验收(?:了|工作)?$)|^(?:已经?|刚刚?)验收(?:了|完毕|完成)?$/u
+const working=/^(?:(?:已经?|刚刚?|刚才|现已)(?:接单|接手|开工|开跑|开始|收到(?=任务|.{0,18}(?:任务|分工|派单)了?$))|(?:已经?)?接到了?(?=.{0,18}(?:任务|分工)了?$)|接手|(?:正在|还在|仍在)(?:执行|运行|修改|处理|修复|工作|检查|核对|复核|开发|测试)|在(?:处理|修改|执行|核对)(?:了|中))/u
 const actions=[['acceptance',accepted],['delivery',finished],['execution',working]]
 function progress(text,roster,previous){
+  const review=/^(?:我(?:这边)?)?(?:已经?|刚刚?|现已)验收了?\s*/u.exec(text)
+  if(review){
+    const named=actors(text.slice(review[0].length),roster)
+    if(named.members.length&&/^的(?:交付(?:件|成果|物)?|成果|工作|任务|分工)了?$/u.test(named.rest))
+      return {kind:'acceptance',members:named.members}
+    const reviewed=named.rest.startsWith('的')&&quantity.exec(named.rest.slice(1))
+    if(named.members.length&&reviewed&&/^(?:件|成果|物)?了?$/u.test(named.rest.slice(1+reviewed[0].length)))
+      return {kind:'acceptance',members:named.members,...jobCount(reviewed)}
+  }
   const passive=/^.{0,24}?已经?由/u.exec(text)
   const body=passive?text.slice(passive[0].length):text.replace(/^(?:本次|本轮|这次|目前|现在|当前)?\s*(?:由)?\s*/u,'')
   const {members,rest}=actors(body,roster)
   const team=teamPrefix.exec(body)
-  const inherited=!members.length&&!team&&previous&&(previous.members.length||previous.people||previous.all)
-  if(!members.length&&!team&&!inherited)return
-  const tail=members.length?rest:team?body.slice(team[0].length):body
+  const inherited=!members.length&&!team&&previous&&(previous.members.length||previous.people||previous.all||previous.unnamed)
+  const unnamed=!members.length&&!team&&!inherited&&quantity.exec(body)
+  if(!members.length&&!team&&!inherited&&(!unnamed||!/(任务|分工)$/u.test(unnamed[0])))return
+  let tail=members.length?rest:team?body.slice(team[0].length):body
+  if(members.length){
+    if(tail.startsWith('的')&&quantity.test(tail.slice(1)))tail=tail.slice(1)
+    else tail=tail.replace(/^的.{0,40}?(?:任务|分工|部分)(?=(?:也|都|均)?(?:已|正在|还在))/u,'')
+    if(/^(?:也|都|均)?已经?(?:派出|派发|下发|分派|委派)了?$/u.test(tail))return {kind:'dispatch',members}
+  }
   // Inherit an assignee for "我也已验收". The leader's own completed
   // analysis has no bearing on the member's delivery.
   const leader=inherited&&/^我(?:这边)?/u.exec(tail)
   const subject=(leader?tail.slice(leader[0].length):tail).replace(/^\s*(?:[:：]\s*)?(?:两人|二人|两位)?(?:也|同样)?/u,'').trimStart()
-  const leading=quantity.exec(subject)
-  const action=(passive?'已':'')+subject.slice(leading?.[0].length||0).trimStart().replace(/^(?:都|均|全部|分别|也)\s*/u,'')
+  const leading=quantity.exec(subject),numbered=ordinal.exec(subject)
+  const action=((passive?'已':'')+subject.slice(leading?.[0].length||numbered?.[0].length||0).trimStart()
+    .replace(/^(?:都|均|全部|分别|也)\s*/u,'')).replace(/^(已经?)(?:分别|各自|均|都|全部)/u,'$1')
   for(const [kind,pattern] of actions){
     if(leader&&kind!=='acceptance')continue
     const match=pattern.exec(action)
     if(!match)continue
-    const jobs=jobCount(leading||quantity.exec(action.slice(match[0].length).replace(/^了/u,'').trimStart()))
-    if(!inherited)return {kind,members,...!members.length&&groupSize(team,tail),...jobs}
+    const after=action.slice(match[0].length).replace(/^了/u,'').trimStart()
+    let jobs=jobCount(leading||quantity.exec(after))
+    const index=numbered||ordinal.exec(after)
+    // Only a consecutive list, starting at the first job, implies multiple
+    // receipts. "完成第二个文件" and a lone "第二项已完成" cannot do so.
+    if(index&&!jobs){
+      const n=count(index[1])
+      if(n===1)jobs={ordinal:n}
+      else if(inherited&&previous.ordinal===n-1&&(previous.kind===kind||
+          previous.kind==='delivery'&&kind==='execution'))jobs={ordinal:n,jobs:n}
+    }
+    if(!inherited)return {kind,members,...!members.length&&groupSize(team,tail),...unnamed&&{unnamed:true},...jobs}
     const prior=previous.jobs&&(kind==='acceptance'||/^(?:都|均|全部)/u.test(subject))?
       {jobs:previous.jobs,...previous.each&&{each:true}}:null
     return {kind,members:previous.members,...previous.people&&{people:previous.people},
-      ...previous.all&&{all:true},...(jobs||prior)}
+      ...previous.all&&{all:true},...previous.unnamed&&{unnamed:true},...(jobs||prior)}
   }
 }
 
 // A collective claim can refer to named assignees who never got a run.
 // Read only an explicit acting list, not every name or the full roster.
-export function requestedActors(text,roster){
+export function requestedActors(text,roster,single=false){
   for(const clause of text.slice(0,limit).split(/[，,。；;！!\n]/u)){
     const request=/^\s*(?:请|麻烦)?(?:你)?(?:让|安排|委派给?|派给|交给|由)\s*(.+)$/u.exec(clause)
     if(!request||question.test(clause))continue
     const {members,rest}=actors(request[1],roster)
-    if(members.length>1&&/^(?:分别|一起|各自|共同|同时|都|负责|修改|处理|核对|检查|复核|修复|完成|分析|执行|$)/u.test(rest))return members
+    if(members.length>=(single?1:2)&&/^(?:分别|一起|各自|共同|同时|都|负责|修改|处理|核对|检查|复核|修复|完成|分析|执行|$)/u.test(rest))return members
   }
   return []
 }

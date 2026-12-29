@@ -19,6 +19,7 @@ import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
 import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterBlocked,WriterReview,writerHolding} from './group-writers.js'
+import {LargeInspection,withInspection} from './group-writer-inspect.js'
 import {fileReason,waitKey,ownerDelays,queueWake,combineWake,WaitScopes} from './workflow-file-waits.js'
 import {normalizeScopes} from './control.js'
 
@@ -701,7 +702,9 @@ export class GroupWorkflow{
           typeof p.fileApproval==='string'&&/^[a-f0-9]{64}$/.test(p.fileApproval),stale)
         only.fileApproval=p.fileApproval
       }
-      const fileReview=await this.wake(sid,only)
+      const fileReview=only.fileInspect?
+        await withInspection(reading=>this.wake(sid,reading?{...only,reading}:only),signal):
+        await this.wake(sid,only)
       if(fileReview?.blocked)return {...result,fileBlock:fileReview}
       return fileReview?{...result,fileReview}:result
     }
@@ -1047,7 +1050,7 @@ export class GroupWorkflow{
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
           {text:node.duty||node.task,goal:w.goal,acceptance:node.acceptance,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
             collaborator:!!(node.stageId&&node.duty),recheckFile:only?.files&&{
-              ticket:only.files[nodeId],approval:only.fileApproval,recovery:only.recovery,inspect:only.fileInspect}})
+              ticket:only.files[nodeId],approval:only.fileApproval,recovery:only.recovery,inspect:only.fileInspect,reading:only.reading}})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
         this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
@@ -1275,8 +1278,10 @@ export class GroupWorkflow{
         const key=waitKey(node)
         if(key&&owners&&fileReason(prior.get(node.id)?.reason)&&owners.holds(node))continue
         let launch,block,delay=deferred.get(key)
+        pendingOnly?.reading?.signal?.throwIfAborted()
         if(!delay)try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
         catch(e){
+          if(e instanceof LargeInspection)throw e
           // Share only a postponement. Never cache a review, an approval,
           // successful authorization, or anything across a launch/await.
           delay={reason:e instanceof Notice?e.message:'调度未完成，请刷新后核对',

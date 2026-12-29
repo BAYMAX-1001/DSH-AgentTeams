@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {Notice,need} from './notice.js'
 import {reserveWriter,WriterBlocked,WriterReview} from './group-writers.js'
+import {withInspection} from './group-writer-inspect.js'
 
 const pending=new WeakSet()
 const changed='核对期间文件、占用或授权已变化，本次未派发，请重新点名。'
@@ -21,10 +22,11 @@ export async function mentionRecovery(room,sid,agent,signal,actor,write,attempt)
     check.inspect=issue.block.inspectToken
     // Reuse the plan verifier, but roll back even a completely clean pass.
     try{
-      db.tx(()=>{
-        reserveWriter(room,sid,randomUUID(),{...write,preview:true,recheckFile:check})
+      await withInspection(reading=>db.tx(()=>{
+        need(live(),changed)
+        reserveWriter(room,sid,randomUUID(),{...write,preview:true,recheckFile:{...check,reading}})
         throw new Notice(changed)
-      })
+      }),signal)
     }catch(error){issue=error}
   }
   if(issue instanceof WriterBlocked){
@@ -66,7 +68,7 @@ export async function mentionRecovery(room,sid,agent,signal,actor,write,attempt)
     need(live()&&reply?.answers?.length===1&&answer?.id===id&&!answer.custom&&
       Array.isArray(answer.selected)&&answer.selected.length===1&&answer.selected[0]===approve,
       '未确认解除占用，本次未派发。')
-    try{return await attempt({...check,inspect:review.inspectToken,approval:review.token})}
+    try{return await withInspection(reading=>attempt({...check,inspect:review.inspectToken,approval:review.token,reading}),signal)}
     catch(error){
       if(error instanceof WriterBlocked||error instanceof WriterReview)throw new Notice(changed)
       throw error

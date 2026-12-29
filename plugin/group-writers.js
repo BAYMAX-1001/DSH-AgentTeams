@@ -790,9 +790,72 @@ const mainTeam=link=>link.workspace?.kind==='team'&&link.scope==='ws-team'
 const localTool=(link,exec)=>!exec.host&&!exec.parent?.host&&(mainTeam(link)||link.project?.kind==='team')
 const writeTool=exec=>exec.name==='write'||exec.name==='edit'
 
+// DSH materializes the requested text, its numbered rows and sometimes a
+// second byte buffer for the merge witness. Bound those in-flight buffers,
+// not retained results or the total number of branches. Readers keep their
+// own native calls, authorization, observed versions and proof windows.
+function readBudget(){
+  const limit=4*1024*1024,queue=new Set()
+  let used=0,page
+  function drain(){
+    for(const waiter of queue){
+      if(used+waiter.bytes>limit)break
+      queue.delete(waiter)
+      waiter.start()
+    }
+  }
+  const schedule=(bytes,signal,run)=>{
+    if(!(bytes>=256*1024))return run(false)
+    bytes=Math.min(bytes,1024*1024)
+    const enter=async delayed=>{
+      used+=bytes
+      try{
+        signal?.throwIfAborted()
+        return await run(delayed)
+      }finally{
+        used-=bytes
+        drain()
+        if(!used)page=undefined
+      }
+    }
+    if(!queue.size&&used+bytes<=limit)return enter(false)
+    signal?.throwIfAborted()
+    return new Promise((resolve,reject)=>{
+      const cancel=()=>{
+        if(queue.delete(waiter)){
+          reject(signal.reason)
+          drain()
+        }
+      }
+      const waiter={bytes,start(){
+        signal?.removeEventListener('abort',cancel)
+        resolve(enter(true))
+      }}
+      queue.add(waiter)
+      signal?.addEventListener('abort',cancel,{once:true})
+    })
+  }
+  // DSH renders a numbered text page per read. During a fan-out, reuse only
+  // an identical immutable string, never another reader's result or metadata.
+  // Keep one bounded page only until the outstanding large reads have drained.
+  function present(p,result,decision){
+    if(!used||!p?.shared||p.main||result.isError||decision.kind!=='accept'||
+       Object.hasOwn(decision,'value')||Object.hasOwn(decision,'content'))return decision
+    const item=result.content?.length===1&&result.content[0]
+    if(item?.type!=='text'||typeof item.text!=='string'||item.text.length<256*1024||item.text.length>1088*1024)return decision
+    if(page&&page.target===p.target&&page.stamp===p.stamp&&page.text===item.text){
+      return {...decision,content:[{...item,text:page.text}]}
+    }
+    page={target:p.target,stamp:p.stamp,text:item.text}
+    return decision
+  }
+  return {schedule,present}
+}
+
 export function writerGuard(room,cwd,ctx,canRead){
   const {db}=room,{preparing,active}=state(db)
   const bridge=mergeBridge(ctx,canRead)
+  const budget=readBudget()
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
   const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap()
@@ -958,9 +1021,19 @@ export function writerGuard(room,cwd,ctx,canRead){
       }
       const read=reads.get(exec)
       if(read){
-        const result=await next()
-        try{read.text=await bridge.capture(read.p,exec,result,()=>describe(read.link,exec))}catch{}
-        return result
+        const {p}=read
+        // The local version tuple contains the source byte size after dev/ino.
+        const size=p.shared&&!p.main?Number(p.stamp.split('\0')[1].split(':')[2]):0
+        return budget.schedule(size,exec.signal,async delayed=>{
+          if(delayed){
+            const now=describe(read.link,exec)
+            need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
+              now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
+          }
+          const result=await next()
+          try{read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))}catch{}
+          return result
+        })
       }
       const p=bridge.child(exec)||preparing.get(exec)
       if(p?.token&&p.shared&&!p.main&&p.exec===exec)p.dispatched=true
@@ -1067,6 +1140,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     // DSH re-renders tool values after tools/execute. Only the outer
     // command should report a rebase, at the final presentation hook.
     present(exec,result,decision){
+      if(exec.name==='read')return budget.present(reads.get(exec)?.p,result,decision)
       if(!writeTool(exec)||result.isError||decision.kind!=='accept'||Object.hasOwn(decision,'value'))return decision
       const p=pending.get(exec.agent?.session)?.get(exec.callId||exec)
       if(!p?.merge||p.exec.token!==exec.token)return decision

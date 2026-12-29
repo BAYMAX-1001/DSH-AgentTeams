@@ -1,6 +1,7 @@
 import {need,Notice} from './notice.js'
 import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
 import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
+import {withReadProgress} from './poll-version.js'
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
 import {taskOperations,publicationTargets} from './operation-scope.js'
@@ -744,9 +745,11 @@ export function installPolicy(ctx,db,health) {
       !(exec.name==='group_plan'&&exec.arguments?.op==='list'))
       dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
         dispatchTurn(exec.agent.session))
-    const recorded=trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
-    const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
-    audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':recorded==='merge-child'?'合并写入复核':'调用工具',exec.name+sub+(reason?' · '+reason:''))
+    withReadProgress(db,reason?undefined:link,exec,()=>{
+      const recorded=trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec,writers))
+      const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
+      audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':recorded==='merge-child'?'合并写入复核':'调用工具',exec.name+sub+(reason?' · '+reason:''))
+    })
     return reason||undefined
   })
   ctx.on('tools/post-execute',async(exec,result,next)=>writers.present(exec,result,await next()),{global:true})
@@ -755,9 +758,11 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     // Record the native proof while its reservation is live. Peer delivery
     // may only advance after this exact tool has a completed receipt.
-    try{trace.end(exec,result.isError,link)}
-    finally{writers.end(exec,result,link)}
-    if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
+    withReadProgress(db,link,exec,()=>{
+      try{trace.end(exec,result.isError,link)}
+      finally{writers.end(exec,result,link)}
+      if(link?.agent)audit(db,link.thread,link.agent,result.isError?'工具未成功':'工具完成',exec.name)
+    })
   },{global:true})
   ctx.on('session/event',(session,event)=>{
     if(event.type==='turn/start'||event.type==='turn/end'||event.type==='user/message'&&event.data?.source?.kind==='user'){

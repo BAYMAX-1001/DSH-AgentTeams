@@ -180,7 +180,15 @@ export function attachDispatchChecks(data,events){
     else if(failed==='group_mention'||failed==='group_plan')state='rejected'
     else if(failed==='misrouted')state='misrouted'
     if(!state){
-      const claims=dispatchClaims(answer.text,roster)
+      let claims=dispatchClaims(answer.text,roster)
+      // “两个任务都已完成” alone can describe the leader's own work.
+      // Only attribute it to members named in a delegation request or
+      // corroborated by assignments in this turn.
+      if(claims.some(c=>c.unnamed)){
+        const requested=user?requestedActors(userInstruction(user),roster,true):[]
+        if(requested.length)claims=claims.map(c=>c.unnamed?{...c,members:requested}:c)
+        else if(!work.length&&!sources)claims=claims.filter(c=>!c.unnamed)
+      }
       if(!claims.length)continue
       if(!work.length&&plan?.draft?.length)state='draft'
       else if(!work.length&&plan?.state==='active')state='planned'

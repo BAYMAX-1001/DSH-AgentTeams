@@ -5,6 +5,7 @@ import {need} from './notice.js'
 import {mergeText} from './group-text-merge.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
 import {observeDocument} from './document-read.js'
+import {writerHistory} from './writer-history.js'
 
 const limit=1024*1024
 const incomplete='请完整读取同一版本的文件后再替换整份内容。若有缺页或行被截断，请补读或用 edit 精确修改。'
@@ -140,6 +141,7 @@ export function mergeBridge(ctx,canRead){
   const fs=service(ctx)
   if(!fs?.readBytes||!fs?.resolve||!fs?.stat||!ctx.emit||!ctx.waterfall||!ctx.tools?.execute)return
   const observed=new WeakMap(),snapshots=new Map(),heads=new Map(),children=new Map(),proofs=new Map()
+  const history=writerHistory()
   let bytes=0
   ctx.on('fs/observed',(target,observation,exec)=>{
     if(exec?.name==='read')observeDocument(exec,target,observation)
@@ -230,6 +232,7 @@ export function mergeBridge(ctx,canRead){
        offset+lines.length>totalLines+1||lines.length>(exec.arguments.limit??Infinity)||
        !lines.every((row,i)=>row.number===offset+i&&typeof row.text==='string'&&!row.text.includes('\n')))return
     const id=slot(p),old=proofs.get(id)
+    history.observe(p,id)
     const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader?{...old}:
       {owner:p.owner,reader:p.reader,stamp:p.stamp,total:totalLines,parts:[],longest:0}
     addWindow(proof,{offset,lines})
@@ -245,7 +248,7 @@ export function mergeBridge(ctx,canRead){
     need(canRead(p,exec),reread)
     if(base?.stamp===previous){
       need(await matches(proof,[base.text]),incomplete)
-      return
+      return base.text
     }
     // Non-mergeable files and main-session writes have no cached source.
     // Stream once on a whole-file attempt, never once per read window.
@@ -253,8 +256,15 @@ export function mergeBridge(ctx,canRead){
     need(previous===p.stamp&&fs?.streamText,reread)
     const target=await fs.resolve(p.original,{signal})
     need(sameLocal(fs.processPath(target),p.target)&&(await fs.stat(target,signal))?.version===version,reread)
-    need(await matches(proof,await fs.streamText(target,signal)),incomplete)
+    const matcher=rowMatcher(proof)
+    let text=''
+    for await(const chunk of await fs.streamText(target,signal)){
+      need(matcher.add(chunk),incomplete)
+      if(text!==undefined)text=text.length+chunk.length<=2*limit?text+chunk:undefined
+    }
+    need(matcher.complete(),incomplete)
     need((await fs.stat(target,signal))?.version===version&&canRead(p,exec),reread)
+    return text
   }
   async function capture(p,exec,result,latest){
     if(!eligible(p)||result.isError||!witnessed(p,exec))return
@@ -274,7 +284,7 @@ export function mergeBridge(ctx,canRead){
     // read if the old head never advanced through a witnessed team write.
     const external=!same&&previous&&previous.stamp===versions.get(id)&&
       head?.stamp===previous.stamp&&head.epoch===previous.epoch&&previous.stamp!==p.stamp
-    if(p.session&&(!versions.has(id)||external)){
+    if(p.session&&(!versions.has(id)&&versions.size<512||external)){
       versions.set(id,p.stamp)
       starts.set(p.session,versions)
     }
@@ -305,9 +315,14 @@ export function mergeBridge(ctx,canRead){
     const id=slot(p),before=snapshots.get(id)
     proofs.delete(id)
     drop(id)
-    if(!post||!p.guarded||p.main||p.owner!==post.owner||p.reader!==post.reader||
+    if(!post||!p.guarded||p.owner!==post.owner||p.reader!==post.reader||
        p.target!==post.target||p.mergeDomain!==post.mergeDomain||!post.shared||
-       witnessed(post,exec)!==post.stamp.split('\0')[1])return
+       witnessed(post,exec)!==post.stamp.split('\0')[1]){
+      history.record(p,exec)
+      return
+    }
+    history.record(p,exec,post)
+    if(p.main)return
     starts.get(p.session)?.delete(id)
     // A native, version-guarded correction can resolve a rejected write even
     // for a new, empty or large file. Never use it as a merge base.
@@ -339,11 +354,11 @@ export function mergeBridge(ctx,canRead){
     need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
     const id=slot(p),base=snapshots.get(id),head=heads.get(key(p))
     const edit=exec.name==='edit',args=exec.arguments
-    let local=args.content
+    let local=args.content,prior
     if(!edit){
-      await requireFull(p,exec,previous,base)
+      prior=await requireFull(p,exec,previous,base)
       const first=starts.get(p.session)?.get(id)
-      if(first&&first!==previous){
+      if(first&&first!==previous&&eligible(p)){
         need(base?.origin&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,superseded)
         const checked=mergeText(base.origin.text,local,base.text)
         need(checked.ok,superseded+' '+(checked.reason||''))
@@ -351,7 +366,14 @@ export function mergeBridge(ctx,canRead){
         local=checked.text
       }
     }
-    if(previous===p.stamp&&(edit||local===args.content))return
+    if(previous===p.stamp&&(edit||local===args.content)){
+      if(edit&&base?.stamp===previous){
+        prior=base.text
+        try{local=literal(prior,args)}catch{/* Unknown native edit. */}
+      }
+      need(history.prepare(p,id,exec,prior,local),superseded)
+      return
+    }
     need(eligible(p),reread)
     need(base&&!base.invalid&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
     const current=await read(p,exec)
@@ -361,6 +383,7 @@ export function mergeBridge(ctx,canRead){
     const result=mergeText(base.text,local,current.text)
     need(result.ok,conflict+' '+(result.reason||''))
     if(edit)need(result.text===literal(current.text,args),conflict)
+    need(history.prepare(p,id,exec,current.text,result.text),superseded)
     const check=await validateMergedTextAsync(p.target,result.text,base.text)
     need(check.ok,check.reason+' 本次未写入，请核对后交给负责人。')
     p.merge={current,text:result.text,version:base.version}

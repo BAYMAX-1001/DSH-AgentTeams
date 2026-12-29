@@ -8,15 +8,18 @@ const literal=/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/iu
 const comparison=/(?<![\w$.])([a-z_$][\w$]{0,63})\s*(?:[\x60"']\s*)?(<=|>=|≤|≥|<|>)\s*(?:[\x60"']\s*)?(?=([a-z_$][\w$]{0,63})(?![\w$]|\s*[.?\[(+*/%-]))/giu
 const operators=/<=|>=|≤|≥|<|>/gu
 const pure=/^\s*[\x60"']?\w+(?:[\x60"']?\s*(?:<=|>=|≤|≥|<|>)\s*[\x60"']?\w+)+[\x60"']?\s*$/u
-const namedWords=/(?<![\w$.])([a-z_$][\w$]{0,63}[\x60"']?)\s*(不(?:得|应|能)?(?:超过|高于|大于|低于|小于)|小于等于|大于等于|小于|大于|低于|高于)\s*(?=[\x60"']?[a-z_$])/giu
+const verbal=/不(?:得|应|能|可|允许)?(?:超过|超出|高于|大于|低于|小于)|(?:应(?:该|当)?|必须|需(?:要)?)?(?:小于等于|大于等于|小于|大于|低于|高于)/u
+const namedWords=new RegExp(/(?<![\w$.])([a-z_$][\w$]{0,63}[\x60"']?)\s*/u.source+
+  '('+verbal.source+')'+/\s*(?=[\x60"']?[a-z_$])/u.source,'giu')
 const lower='(?:最低|最小|下限|起始|下界|最少)'
 const upper='(?:最高|最大|上限|结束|上界|最多)'
-const ordered=(left,right)=>new RegExp(left+'[^，,。；;\\n]{0,24}?(不(?:得|应|能)?(?:超过|高于|大于|低于|小于)|不能超过|小于等于|大于等于|小于|大于|低于|高于|<=|>=|≤|≥|<|>)[^，,。；;\\n]{0,12}?'+right,'u')
+const ordered=(left,right)=>new RegExp(left+'[^，,。；;\\n]{0,24}?('+verbal.source+'|<=|>=|≤|≥|<|>)[^，,。；;\\n]{0,12}?'+right,'u')
 const lowFirst=ordered(lower,upper),highFirst=ordered(upper,lower)
 const relevant=/最低|最小|下限|起始|下界|最少|最高|最大|上限|结束|上界|最多|\b(?:min|max|low|high|lower|upper|start|end)/iu
 const reverse={'<=':'>=','>=':'<=','<':'>','>':'<'}
 function relation(op){
-  if(op==='≤'||op==='小于等于'||/^不.*(?:超过|大于|高于)$/u.test(op))return '<='
+  op=op.replace(/^(?:应(?:该|当)?|必须|需(?:要)?)/u,'')
+  if(op==='≤'||op==='小于等于'||/^不.*(?:超过|超出|大于|高于)$/u.test(op))return '<='
   if(op==='≥'||op==='大于等于'||/^不.*(?:小于|低于)$/u.test(op))return '>='
   return ({小于:'<',低于:'<',大于:'>',高于:'>'})[op]||op
 }
@@ -26,23 +29,30 @@ function relation(op){
 function* clauses(source){
   const prepared=source.replace(/(约束[ \t]*[:：])[ \t]*\r?\n\s*(?:[-*][ \t]+)?/gu,'$1 ')
     .replace(/[（(]([^()（）\n]{1,256})[)）]/gu,(all,note,at,whole)=>{
-      if(/^\s*(?:例如|示例|举例|比如|譬如|e\.g\.|for example)/iu.test(note))return ' 例如 '
+      // A parenthesized example ends at its closing delimiter. It must
+      // never swallow the next independent condition after a comma.
+      if(/^\s*(?:例如|示例|举例|比如|譬如|e\.g\.|for example)/iu.test(note))return ' '
       if((all[0]==='（'||/\s/u.test(whole[at-1])||/^(?:含边界|含等号|含端点)$/u.test(note))&&
         /\p{Script=Han}|^inclusive$/iu.test(note)&&
-        !/[<>≤≥]/u.test(note))return ' '
+        !/[<>≤≥]/u.test(note)&&!verbal.test(note))return ' '
       return all
     })
   for(const sentence of prepared.split(/[。；;\n]/u)){
-    let example=false
-    for(const raw of sentence.split(/[，,]/u)){
+    let example=false,declared=false
+    for(const raw of sentence.split(/[，,]|(?:并且|且|同时|以及)(?=\s{0,16}[\x60"'a-zA-Z_$])/u)){
       if(/(?:业务|合并)约束|合并后必须|约束\s*[:：]/u.test(raw))example=false
       if(example)continue
       const sample=raw.search(/例如|示例|举例|比如|譬如|\/\/|\be\.g\.|\bfor example\b/iu)
       example=sample>=0
       let clause=(example?raw.slice(0,sample):raw).trim().replace(/\.$/u,'')
-      if(example&&!/[<>≤≥]|大于|小于|高于|低于|超过/u.test(clause))continue
-      if(!clause||/无需|不用|不要求|不必|可选|^>/u.test(clause))continue
-      const marked=/(?:业务|合并)约束\s*[:：]|^(?:业务|合并)约束\s+\S|^约束\s*[:：]/u.test(clause)
+      if(example&&!/[<>≤≥]|大于|小于|高于|低于|超过|超出/u.test(clause))continue
+      if(!clause||/无需|不用|不要求|不必|可选|^>|^(?:业务|合并)?约束\s*[:：]$/u.test(clause))continue
+      // Scope an explicit constraint across related clauses, but do not
+      // turn unrelated prose or other tasks into a numeric requirement.
+      const continued=declared&&(/[<>≤≥]|超过|超出|大于|小于|高于|低于|不低|不高/u.test(clause)||
+        /^[\x60"']?[a-z_$][\w$]{0,63}[\x60"']?\s*(?:须|应|必须|需|不得|不可|不允许|不能|按|根据|依据|随|位于|保持)/iu.test(clause))
+      const marked=continued||/(?:业务|合并)约束\s*[:：]|^(?:业务|合并)约束\s+\S|^约束\s*[:：]/u.test(clause)
+      if(marked)declared=true
       const explicit=marked||/业务约束|合并约束|合并后必须|约束\s*[:：]/u.test(clause)
       const named=clause.replace(namedWords,(_,key,op)=>key+' '+relation(op)+' ')
       if(named!==clause&&(explicit||relevant.test(clause)||pure.test(named)))clause=named
@@ -75,7 +85,7 @@ export function mergeRules(text,acceptance=[],goal=''){
         if(++count>16)return [{unknown:true}]
       }
       const signs=clause.match(operators)?.length||0
-      if(partial||!count&&(marked||explicit&&signs)||count&&count!==signs)rules.push({unknown:true})
+      if(partial||!count&&(marked||explicit&&signs)||count&&(count!==signs||explicit&&verbal.test(clause)))rules.push({unknown:true})
     }
   }
   return rules.length>16?[{unknown:true}]:rules

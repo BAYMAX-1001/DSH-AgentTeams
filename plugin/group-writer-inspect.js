@@ -1,13 +1,16 @@
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
+import {open} from 'node:fs/promises'
 import {isAbsolute,relative,resolve} from 'node:path'
 import {fileVeto,veto} from './policy.js'
 import {fullCoverage,rowMatcher} from './group-merge-bridge.js'
+import {Notice,need} from './notice.js'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const signature=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].map(String).join(':')
 const forbidden=/(?:^|[\\/])(?:\.\.|\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.dsh|\.netrc|\.npmrc)(?:[\\/]|$)/iu
 const maxFiles=64,maxBytes=12*1024*1024,legacyFileLimit=2*1024*1024
+const changed='文件无法安全读取或版本已变化，请重新检查路径、权限和文件现状。'
 
 // A DSH success result may be a partial window or contain a truncated line.
 // A full, version-stable observation is required before erasing a write marker.
@@ -50,8 +53,98 @@ function attributes(root,name){
   const path=resolve(root,name)
   const stat=lstatSync(path,{bigint:true,throwIfNoEntry:false})
   if(!stat)return {name,path,stamp:null,size:0}
-  if(!stat.isFile()||stat.nlink!==1n||realpathSync.native(path)!==path)throw Error()
-  return {name,path,stamp:signature(stat),size:Number(stat.size),mtime:Number(stat.mtimeMs)}
+  if(!stat.isFile()||stat.nlink!==1n)throw Error()
+  const real=realpathSync.native(path)
+  if(real!==path){
+    // Case alone is never proof. Both spellings must resolve to the same
+    // single-link file and pass the repository guard, including all parents.
+    if(process.platform!=='win32'||!stat.ino||real.toLowerCase()!==path.toLowerCase()||
+      fileVeto(root,root,{file_path:relative(root,real)}))throw Error()
+    const disk=lstatSync(real,{bigint:true})
+    if(!disk.isFile()||disk.nlink!==1n||signature(disk)!==signature(stat))throw Error()
+  }
+  return {name,path:real,stamp:signature(stat),size:Number(stat.size),mtime:Number(stat.mtimeMs)}
+}
+
+// A large file must never be scanned in the synchronous claim transaction.
+// Roll it back, read a single descriptor, then run the normal claim again,
+// including the current binding, permissions, ledger, paths and version.
+export class LargeInspection extends Error {
+  constructor(token,root,file){
+    super(changed)
+    this.token=token
+    this.root=root
+    this.file=file
+  }
+  async scan(signal){
+    const {file,root}=this
+    const end=performance.now()+30000
+    const handle=await open(file.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0))
+    try{
+      const verify=async()=>{
+        const stat=await handle.stat({bigint:true})
+        const actual=attributes(root,file.name)
+        if(!stat.isFile()||stat.nlink!==1n||signature(stat)!==file.stamp||
+          actual.path!==file.path||actual.stamp!==file.stamp)throw Error()
+      }
+      await verify()
+      const buffer=Buffer.allocUnsafe(64*1024),hash=createHash('sha256')
+      for(let at=0;at<file.size;){
+        signal?.throwIfAborted()
+        need(performance.now()<=end,'大文件核对超时，未解除占用。请检查磁盘与文件可读性，待写入停止后重新核对。')
+        const {bytesRead:n}=await handle.read(buffer,0,Math.min(buffer.length,file.size-at),at)
+        if(!n)throw Error()
+        hash.update(buffer.subarray(0,n))
+        at+=n
+      }
+      await verify()
+      return hash.digest('hex')
+    }finally{await handle.close()}
+  }
+}
+
+const scans=new Map(),verified=new WeakMap()
+function acquire(error,signal){
+  const {token}=error
+  let scan=scans.get(token)
+  if(!scan){
+    need(scans.size<4,'正在核对其他大文件，请稍后重新核对。')
+    const controller=new AbortController()
+    scan={controller,waiters:new Set()}
+    scans.set(token,scan)
+    scan.promise=error.scan(controller.signal).finally(()=>scans.delete(token))
+  }
+  const cancel=()=>{
+    scan.waiters.delete(cancel)
+    if(!scan.waiters.size)scan.controller.abort()
+  }
+  scan.waiters.add(cancel)
+  signal?.addEventListener('abort',cancel,{once:true})
+  return scan.promise.finally(()=>{
+    signal?.removeEventListener('abort',cancel)
+    scan.waiters.delete(cancel)
+  })
+}
+
+export async function withInspection(attempt,signal){
+  try{return await attempt()}
+  catch(error){
+    if(!(error instanceof LargeInspection))throw error
+    signal?.throwIfAborted()
+    const {token}=error
+    // Deduplicate concurrent clicks only for the same exact inspection.
+    // No result is cached for an approval or a later request.
+    let hash
+    try{hash=await acquire(error,signal)}
+    catch(e){
+      signal?.throwIfAborted()
+      throw e instanceof Notice?e:new Notice(changed)
+    }
+    signal?.throwIfAborted()
+    const reading={token,signal}
+    verified.set(reading,hash)
+    return attempt(reading)
+  }
 }
 function scan(root,file,visit){
   if(file.size>maxBytes)throw Error()
@@ -145,7 +238,7 @@ export function inspectReviews(sid,root,check,reviews){
   try{
     for(const {source,files} of pending){
       const known=new Set([...source.required,...source.checked])
-      if(!files?.length||files.some(f=>!known.has(f.path)))
+      if(!files?.length||files.some(f=>!known.has(f.path)&&!sameKnownFile(root,f.path,known)))
         return {...base,paths:scope().paths,code:'target',reason:'无法确认原写入对应的具体文件，请先核对原分工的写入范围。'}
     }
     // Named markers and conflicts can be checked independently. Legacy
@@ -167,8 +260,10 @@ export function inspectReviews(sid,root,check,reviews){
       files=describe()
     }
     if(!files)return {...base,reason:'待核对文件过多，请将本步写入范围缩小到具体文件。'}
-    if(!files.length||overBudget(files))
-      return {...base,reason:'单次只读核对上限为 12 MiB。请缩小范围，在原会话核实超限文件。'}
+    const large=files.length===1&&files[0].size>maxBytes
+    if(large&&!Number.isSafeInteger(files[0].size))throw Error()
+    if(!files.length||!large&&overBudget(files))
+      return {...base,reason:'多文件核对总量上限为 12 MiB。请缩小范围，单独核对大文件。'}
     for(const {source} of pending)source.missing=files.filter(f=>!f.stamp&&source.required.includes(f.name)).map(f=>f.name)
     const inspectToken=digest([sid,check.ticket,root,files,reviews.map(r=>[
       r.row.generation,r.row.updated,r.stamp,r.inspection?.identity,r.source?.required,
@@ -179,6 +274,12 @@ export function inspectReviews(sid,root,check,reviews){
         '原写入缺少完整回执。可只读检查文件版本和缺失情况，原分工不会重发。'}
     const hashes=new Map()
     for(const file of files)if(file.stamp){
+      if(large){
+        if(!check.reading)throw new LargeInspection(inspectToken,root,file)
+        if(check.reading.token!==inspectToken||check.reading.signal?.aborted||!verified.has(check.reading))throw Error()
+        hashes.set(file.name,verified.get(check.reading))
+        continue
+      }
       const hash=createHash('sha256')
       scan(root,file,bytes=>hash.update(bytes))
       hashes.set(file.name,hash.digest('hex'))
@@ -191,5 +292,20 @@ export function inspectReviews(sid,root,check,reviews){
         .map(({name,size,mtime})=>({name,size,mtime}))
       review.stamp=digest([review.stamp,inspectToken,source.required.map(name=>hashes.get(name))])
     }
-  }catch{return {...base,reason:'文件无法安全读取或版本已变化，请重新检查路径、权限和文件现状。'}}
+  }catch(e){
+    if(e instanceof LargeInspection)throw e
+    return {...base,reason:changed}
+  }
+}
+
+function sameKnownFile(root,name,known){
+  if(process.platform!=='win32')return false
+  const file=attributes(root,name)
+  if(!file.stamp)return false
+  for(const path of known){
+    if(path.toLowerCase()!==name.toLowerCase())continue
+    const prior=attributes(root,path)
+    if(prior.path===file.path&&prior.stamp===file.stamp)return true
+  }
+  return false
 }
