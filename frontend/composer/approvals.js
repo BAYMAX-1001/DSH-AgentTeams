@@ -137,6 +137,11 @@ function dispatchRequests(data){
 function selectedAction143(data,action,items){
   if(!action)return
   if(action.resumeToken&&!planContinuations144(data).some(t=>t.token===action.resumeToken))return
+  if(action.fileReview){
+    const plan=fileReviewPlan(data,action)
+    if(plan)return {id:'file-review:'+action.fileReview.token,title:'核对历史文件占用',plan,fileReview:action}
+    return
+  }
   if(action.hold){
     const work=data.workControls?.find(h=>h.anchor===action.hold&&h.mode!=='release')
     if(work)return items.find(i=>i.work===work)||{id:'hold:'+work.version,title:work.mode==='halt'?'计划已停止':'计划已暂停',work,label:work.message}
@@ -258,10 +263,14 @@ function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
         requestAction143(sid,live,{...action,resumeToken:token})
         return
       }
-      await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body})
+      const result=await api(action.api,{session:sid,team:live.team,bindingId:live.bindingId,confirmed:true,...action.body})
       await refresh(sid,true)
       const fresh=current(),updated=fresh?.workflows?.find(row=>row.id===w.id)
       if(!updated)return
+      if(result?.fileReview){
+        openFileReview(sid,fresh,result)
+        return
+      }
       const snapshot=updated.snapshot
       if(planContinuations144(fresh).some(t=>t.token===token))
         report({token,text:snapshot?.reason||'仍在等待，请核对当前步骤。'})
@@ -338,7 +347,7 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const related=one&&item&&(item.plan===one.w||item.project&&item.project===one.p||item.work&&item.work===one.work)
   const inline=related&&item.plan&&(one.kind==='advance'||one.kind==='pending'&&one.todo?.node)&&!item.adjust
   const reopen=one&&!item&&items.length===1&&(items[0].plan===one.w||items[0].project&&items[0].project===one.p)
-  const visible=plans.length&&!item?.create&&(inline||!related||item.plan&&['check','failed','branch','pending'].includes(one.kind))
+  const visible=plans.length&&!item?.create&&!item?.fileReview&&(inline||!related||item.plan&&['check','failed','branch','pending'].includes(one.kind))
   const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen,paused}):null
   if(!item){
     if((!items.length||reopen)&&!data.sessionGrant)return resume
@@ -371,6 +380,63 @@ function runOffer146(offer,owner,current,select){
   show.operation=show.approval=(args,fallback)=>h(RunApproval146,{owner,select},offer.approval(args,fallback))
   return show
 }
+function fileReviewPlan(data,action){
+  if(!data?.canPost||data.leader!==action.leader||data.bindingId!==action.bindingId||data.team!==action.team)return
+  const target=planContinuations144(data).find(t=>t.w.id===action.workflow&&t.w.version===action.version)
+  if(target?.fileWaits?.some(q=>q.fileNode===action.fileReview.node&&q.fileTicket===action.fileReview.fileTicket))return target.w
+}
+function openFileReview(sid,data,result){
+  if(!data)return
+  const action={workflow:result.id,version:result.version,fileReview:result.fileReview,
+    leader:data.leader,bindingId:data.bindingId,team:data.team}
+  if(fileReviewPlan(data,action))requestAction143(sid,data,action)
+  else facade(sid)?.notify?.('info','计划状态已变化，请重新检查文件占用。')
+}
+function FileReview({sid,data,action,offer,pick}){
+  const lock=useRef(false),[busy,wait]=useState(false),[error,report]=useState('')
+  const [log,showLog]=useState('')
+  const r=action.fileReview
+  const ids=new Set(r.owners),owners=data.projects.filter(p=>ids.has(p.run)&&p.thread)
+  const current=()=>{
+    const live=activeFlow75(sid,data)
+    if(live&&display43(sid,live)?.action143?.fileReview?.token===r.token)return fileReviewPlan(live,action)
+  }
+  const cancel=()=>{if(!lock.current&&current())pick({workflow:action.workflow})}
+  const allow=async()=>{
+    if(lock.current||!current())return false
+    lock.current=true;wait(true);report('')
+    try{
+      await refresh(sid,true)
+      const w=current()
+      if(!w)throw Error('计划或文件等待已变化，请重新检查。')
+      const result=await api('groupWorkflow',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,
+        op:'resumePending',pendingOnly:true,confirmed:true,phase:w.focus?.phase,revision:w.focus?.revision,
+        fileNode:r.node,fileTicket:r.fileTicket,fileApproval:r.token})
+      await refresh(sid,true)
+      if(result?.fileReview&&current()){
+        openFileReview(sid,activeFlow75(sid,data),result)
+        facade(sid)?.notify?.('info','文件或分工记录已变化，请重新核对。')
+      }else if(current())report('仍在等待文件或调度条件，请重新检查。')
+    }catch(e){report(e.message||'未能继续计划，请重新核对。');return false}
+    finally{lock.current=false;wait(false)}
+  }
+  const title='已核对文件，继续步骤 '+r.node+'？'
+  const description='解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
+  const label='已核对，继续计划'
+  const fallback=box('at9-links',decisionButton146('取消',cancel,'at9-link',busy),
+    decisionButton146(label,allow,'at9-primary',busy))
+  const decision=offer.approval?.({key:['file',r.token],title,description,allowLabel:label,
+    ready:()=>!lock.current&&!!current(),allow,reject:cancel},fallback)
+  return box('at26-fields',
+    box('at9-plain','步骤 '+r.node+' · '+r.paths.map(p=>p==='.'?'整个工作区':p).join('、')),
+    box('at9-plain',r.count+' 项旧分工已中断。'+r.actions+' 次工具调用已结束，实际修改仍需核对。请先查看原执行记录和当前文件。'),
+    owners.length<r.count&&box('at9-subtle','部分旧分工不在当前会话中，请回到原团队会话核对。'),
+    ...owners.map(p=>h('div',{key:p.run},box('at9-links',
+      h('strong',null,p.name||'原分工'),btn(log===p.run?'收起执行日志':'查看执行日志',()=>showLog(log===p.run?'':p.run),'at9-link at-file-log'),
+      btn('查看成员会话',async()=>{try{await viewRun(sid,p)}catch{report('无法打开原分工，请核对执行日志。')}},'at9-link')),
+      log===p.run&&h(RunLog143,{sid,data,p}))),
+    !decision&&box('at9-subtle',description),error&&box('at9-error',error),offer(decision||fallback))
+}
 function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,configure,continuation}){
   const {project:p,plan,work,delivery,choice,notice,clarify,follow}=item
   const [error,report]=useState('')
@@ -380,6 +446,7 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
   const original=async row=>{
     try{await viewRun(sid,row);later()}catch{report('当前无法打开成员会话，请刷新后再试。')}
   }
+  if(item.fileReview)return h(FileReview,{sid,data,action:item.fileReview,offer,pick})
   if(item.create||plan)return box('at26-fields',
     error&&box('at9-error',error),
     h(WorkflowPanel,{key:plan?.id||'create',sid,data,dialog:true,answerRef,offer,done,continuation,chain:plan?{workflow:plan}:undefined,
@@ -524,7 +591,7 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
   const done=()=>pick(null)
   const focus=item.plan?.focus
   const step=focus?.following&&!item.plan.draft.length&&!item.plan.held
-  const title=item.create?item.title:item.choice?'请选择归属':!item.plan?item.title:
+  const title=item.create||item.fileReview?item.title:item.choice?'请选择归属':!item.plan?item.title:
     item.plan.draft.length?'确认分工':step&&focus.accepted?(focus.next?.length?'推进步骤':'完成计划'):
     step&&focus.ready?'验收交付':'处理步骤'
   const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
@@ -567,7 +634,7 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
           [i+1,entry.plan?entry.title+' · '+entry.plan.goal.slice(0,30):entry.title,
             entry.ask?.reason?.slice(0,30)||entry.clarify?.text?.slice(0,30)||entry.project?.name].filter(Boolean).join(' · ')))),
       h('div',{ref:node=>{if(node&&slot.parentNode!==node)node.appendChild(slot)}})),
-    data.canPost&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify||item.ask)&&
+    data.canPost&&!item.fileReview&&!item.command&&!item.approval&&(item.plan||item.project||item.clarify||item.ask)&&
       h(RecoveryFooter143,{sid,data,item,later,answerRef,offer,useAccess,renderFactorySlot,paused})))
 }
 

@@ -20,6 +20,14 @@ export class WriterBusy extends Notice{
     this.watch=watch
   }
 }
+// Only a user-initiated check of an unstarted workflow node can return
+// this decision. It is not an instruction to retry the interrupted job.
+export class WriterReview extends Notice{
+  constructor(review){
+    super(writerWait+'，请核对旧分工的操作结果后继续计划。')
+    this.review=review
+  }
+}
 export const scopeSchema={type:'array',maxItems:16,items:{type:'string'},description:'可能修改文件时请声明预计写入的仓库相对文件或目录。只读留空。仅协调分工，不授予权限，不能隔离命令写入'}
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const fold=value=>value.normalize('NFC').toLowerCase()
@@ -217,7 +225,7 @@ function sharedPaths(root,left,right){
 
 // A matching, closed delivery is required even for a legacy declaration.
 // Scope retirement never marks its owner successful or replays the turn.
-function retireInterrupted(room,sid,row){
+function retireInterrupted(room,sid,row,reviews){
   const {db}=room
   if(!room.group?.control||room.flow?.active.has(row.thread)||row.pid!=null||
     row.team!==room.workspace.route(sid)?.team||row.team!==room.workspace.route(row.session)?.team||
@@ -241,15 +249,21 @@ function retireInterrupted(room,sid,row){
     LEFT JOIN workspace_local_file_actions l ON l.event=e.id
     LEFT JOIN workspace_write_proofs p ON p.event=e.id
     LEFT JOIN workspace_delivery_operations o ON o.event=e.id
-    LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request WHERE e.run=? LIMIT 513`,row.run)
+    LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request WHERE e.run=? ORDER BY e.id LIMIT 513`,row.run)
   if(events.length>512||db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",row.thread).n>events.length||
     !events.length&&db.get("SELECT 1 FROM stages WHERE run=? AND json_extract(info,'$.calledTools')",row.run))return false
-  let writes=0,unknown=0
+  let writes=0,unknown=0,unclassified=0
   for(const e of events){
     if(e.agent!==row.member||e.branch!==receipt.branch)return false
     if(e.state==='denied')continue
     const complete=e.state==='done'&&e.ended!=null&&e.ended>=e.started
     if(complete&&e.kind&&(resumeReadOnly(e.name)||e.name==='group_progress'))continue
+    // Older ledgers recorded a command's completion without a local
+    // operation classification. Completion alone never proves its effects.
+    if(complete&&reviews&&(resumeReadOnly(e.name)||['pwsh','bash','shell','group_progress'].includes(e.name))){
+      unclassified++
+      continue
+    }
     // A host can register a tool named "read" or "write". Require the
     // original local ledger, never just its tool name or a text reply.
     if(!e.local||!['write','edit'].includes(e.name))return false
@@ -257,14 +271,40 @@ function retireInterrupted(room,sid,row){
     if(!complete||!e.target||!e.prior||!e.result)unknown++
   }
   const log=room.group.monitor?.log?.read(row.run),checkpoint=log?.checkpoint?.writes
-  if(checkpoint?.drifted||log?.risky&&!writes||log?.unconfirmed&&!unknown)return false
+  if(checkpoint?.drifted||log?.risky&&!writes&&!unclassified||log?.unconfirmed&&!unknown)return false
   if(unknown||checkpoint?.unconfirmed){
     const {n}=db.get('SELECT count(*) n FROM group_writer_readbacks WHERE generation=? AND interruptedAt=?',
       row.generation,row.updated)
     if(n<unknown||n<checkpoint?.unconfirmed)return false
   }
+  if(unclassified){
+    reviews.push({row,actions:unclassified,stamp:hash(JSON.stringify([row,events,checkpoint]))})
+    return true
+  }
   db.sql('INSERT OR REPLACE INTO group_writer_retired VALUES(?,?)',row.generation,row.updated)
   return true
+}
+
+function reviewInterrupted(db,sid,root,key,paths,check,reviews){
+  const declared=[...new Set(reviews.flatMap(r=>JSON.parse(r.row.paths)))]
+  // Do not read file contents or send another session's filenames. Bind
+  // the confirmation to the reviewed generation and current file metadata.
+  const files=[...new Set([...declared,...paths])]
+  const stats=root?files.map(file=>{
+    const path=resolve(root,file),s=statSync(path,{bigint:true,throwIfNoEntry:false})
+    return [file,resolved(path),s&&[s.dev,s.ino,s.size,s.ctimeNs,s.mtimeNs].map(String)]
+  }):files
+  const token=hash(JSON.stringify([check.ticket,key,stats,reviews.map(r=>r.stamp)]))
+  if(check.approval!==token)throw new WriterReview({token,count:reviews.length,
+    actions:reviews.reduce((n,r)=>n+r.actions,0),paths,
+    owners:reviews.filter(r=>r.row.session===sid).map(r=>r.row.run)})
+  // Inside the new node's claim transaction. A later failed check or
+  // dispatch rolls this back together with the new run.
+  for(const {row} of reviews){
+    db.sql('INSERT OR REPLACE INTO group_writer_retired VALUES(?,?)',row.generation,row.updated)
+    db.sql('INSERT INTO events(ts,thread,actor,action,detail) VALUES(?,?,?,?,?)',
+      Date.now(),row.thread,'用户','核对并解除中断占用','仅解除历史文件占用，保留原分工状态。')
+  }
 }
 
 function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,recheckFile}={}){
@@ -301,7 +341,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_replacements r WHERE r.previousRun=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_main_handoffs h WHERE h.run=t.run) ORDER BY c.generation`,sid,key)
-  const refreshed=new Map(),shared=new Map()
+  const refreshed=new Map(),shared=new Map(),reviews=recheckFile?.ticket?[]:null
   for(const row of rows){
     if(row.run===replace||row.plan&&row.plan===plan&&row.stage!==stage)continue
     if(local&&row.localAnchor&&local!==row.localAnchor)continue
@@ -313,7 +353,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     }
     if(!overlap({writeScopes:keys},{writeScopes:held}))continue
     if(row.status==='interrupted'){
-      if(recheckFile&&retireInterrupted(room,sid,row))continue
+      if(recheckFile&&retireInterrupted(room,sid,row,reviews))continue
       if(recheckFile&&db.get('SELECT 1 FROM group_writer_checks WHERE run=?',row.run))throw new Notice(missingWrite)
       throw new Notice(writerWait+'，原分工已中断。'+(recheckFile?'请先核对原分工的执行记录和文件，未自动重发。':'请在主会话核对后继续计划。'))
     }
@@ -335,6 +375,8 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     if(active.has(row.id)&&(main?!row.run&&row.session===sid:run===row.run))continue
     need(!overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}),missingWrite)
   }
+  if(reviews?.length)reviewInterrupted(db,sid,root,key,paths,recheckFile,reviews)
+  else need(!recheckFile?.approval,'文件占用已变化，请重新检查计划。')
 }
 
 // This runs within Store.begin or the caller's BEGIN IMMEDIATE. The run is

@@ -38,6 +38,100 @@ function setup(t,options={}){
   return {f,scope,view,flow,start,choice,waiting,owner,rows,proceed,repo}
 }
 
+async function legacyCommandWait(t,sid='main'){
+  const x=setup(t),{f,owner,start,rows}=x
+  const old=await owner(sid)
+  await f.pending(1)
+  const id=await start()
+  await f.pending(2)
+  const done=rows(id)[0]
+  await f.deliver(done,'独立工作已完成')
+  const delivery=f.db.get('SELECT request FROM group_deliveries WHERE run=?',old.run)
+  for(let i=0;i<5;i++)f.db.sql(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
+    VALUES(?,?,'legacy',?,'','pwsh','done',?,?)`,old.run,f.a,delivery.request,100+i,101+i)
+  await f.restart()
+  await f.room.group.plan.recover()
+  f.db.sql("UPDATE group_workflow_wait SET reason=? WHERE workflow=? AND node='A'",legacy,id)
+  const command=continueAction144(await x.choice(id)).body
+  return {...x,id,old,done,command}
+}
+test('a closed historical command needs one explicit review and never replays the original or finished sibling',async t=>{
+  const {f,id,old,done,command,flow,rows,waiting}=await legacyCommandWait(t)
+  const {fileReview}=await flow(command)
+  assert.ok(fileReview?.token,waiting(id))
+  assert.equal(fileReview.node,'A')
+  assert.equal(fileReview.actions,5)
+  assert.deepEqual(fileReview.owners,[old.run])
+  assert.equal(rows(id).length,1)
+  assert.equal(f.calls.length,2)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_retired').n,0)
+  const confirm={...command,fileApproval:fileReview.token}
+  await Promise.allSettled(Array.from({length:64},()=>flow(confirm)))
+  await f.pending(3)
+  assert.equal(waiting(id),undefined)
+  assert.equal(f.db.detail(old.thread).status,'interrupted')
+  assert.equal(rows(id).find(r=>r.node==='B').run,done.run)
+  assert.equal(f.calls.filter(c=>c.task.run===old.run).length,1)
+  await assert.rejects(flow(confirm))
+})
+
+test('a file changed after the preview requires another review even if the plan revision stayed the same',async t=>{
+  const {f,id,repo,old,command,flow,rows}=await legacyCommandWait(t,'other')
+  const first=(await flow(command)).fileReview
+  assert.deepEqual(first.owners,[])
+  assert.ok(!JSON.stringify(first).includes(old.run))
+  writeFileSync(join(repo,file),'changed outside the plan')
+  const second=(await flow({...command,fileApproval:first.token})).fileReview
+  assert.notEqual(second.token,first.token)
+  assert.equal(rows(id).length,1)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_retired').n,0)
+  await flow({...command,fileApproval:second.token})
+  await f.pending(3)
+  assert.equal(rows(id).length,2)
+})
+
+test('history review cannot clear a missing receipt, unfinished write, conflicting file or busy branch',async t=>{
+  const {f,id,old,flow,rows,choice,command}=await legacyCommandWait(t)
+  const review=(await flow(command)).fileReview
+  const blocked=async()=>{
+    const current=continueAction144(await choice(id)).body
+    const result=await flow({...current,fileApproval:review.token})
+    assert.equal(result.fileReview,undefined)
+    assert.equal(rows(id).length,1)
+    assert.equal(f.db.get('SELECT count(*) n FROM group_writer_retired').n,0)
+    assert.equal(f.calls.length,2)
+  }
+  const db=f.db
+  const {branch}=db.get('SELECT branch FROM group_deliveries WHERE run=?',old.run)
+  f.ctx.agents.set(branch,{status:'running'})
+  await blocked()
+  f.ctx.agents.delete(branch)
+  db.sql('INSERT INTO group_merge_conflicts VALUES(?,?,?)',old.run,file,'overlap')
+  await blocked()
+  db.sql('DELETE FROM group_merge_conflicts WHERE run=?',old.run)
+  db.sql("UPDATE workspace_tool_events SET state='running',ended=NULL WHERE run=?",old.run)
+  await blocked()
+  db.sql("UPDATE workspace_tool_events SET state='done',ended=started+1 WHERE run=?",old.run)
+  db.sql("INSERT INTO group_writer_checks(session,run,root,aliases) SELECT 'main',run,root,aliases FROM group_writer_claims WHERE run=?",old.run)
+  await blocked()
+  assert.equal(db.get('SELECT count(*) n FROM group_writer_checks').n,1)
+  assert.match(db.get("SELECT reason FROM group_workflow_wait WHERE workflow=? AND node='A'",id).reason,/写入回执待核对/)
+})
+
+test('unrelated confirmation cannot be applied to the same scope in a second workflow',async t=>{
+  const {id,command,flow,rows,choice}=await legacyCommandWait(t)
+  const first=(await flow(command)).fileReview
+  const draft=await flow({op:'draft',goal:'其他计划',tasks:[
+    {id:'A',task:'补充订单',member:(await choice(id)).w.tasks[0].member,writeScopes:[file]},
+    {id:'B',task:'核对订单状态',after:['A']}]})
+  await flow({...draft,op:'confirm',stepwise:false})
+  const other=continueAction144(await choice(draft.id)).body
+  const review=(await flow({...other,fileApproval:first.token})).fileReview
+  assert.ok(review&&review.token!==first.token)
+  assert.equal(rows(draft.id).length,0)
+  assert.equal(rows(id).length,1)
+})
+
 test('a persisted file wait survives a restart, then an explicit check admits only the unstarted step',async t=>{
   const {f,start,owner,waiting,rows,choice,proceed}=setup(t)
   const original=await owner()

@@ -399,6 +399,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
         const {checkProgress97}=await import('./check-progress97.mjs')
         const profiles=(await api('list')).profiles
         await save({...profiles.find(p=>p.id===lead),allowDelegate:true,policy:'inherit'})
+        if(process.argv.includes('--writerResume')){
+          const {checkWriterResume}=await import('./check-writer-resume.mjs')
+          return checkWriterResume({home,api,send,click,read,until,session:to,child,target:a})
+        }
         if(process.argv.includes('--manual143')){
           const {checkManual143}=await import('./check-manual143.mjs')
           return checkManual143({api,send,click,read,until,from,to,child,target:a,lead})

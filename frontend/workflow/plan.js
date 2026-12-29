@@ -68,6 +68,11 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       const creating=['draft','use'].includes(body.op)
       const result=await api('groupWorkflow',{...body,...creating&&origin&&{anchor:origin.key,anchorVersion:origin.version??0},
         session:sid,team:data.team,bindingId:data.bindingId,confirmed:true})
+      if(result?.fileReview){
+        await refresh(sid,true)
+        openFileReview(sid,activeFlow75(sid,data),result)
+        return
+      }
       if(stepCommand&&body.op!=='backStep')askBack(null)
       if(body.op==='stageChange')changeStage(null)
       if(['stageCheck','notifyStage','stageChange'].includes(body.op))assess(null)

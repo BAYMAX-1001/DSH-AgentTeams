@@ -18,7 +18,7 @@ import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
-import {scopeSchema,writerWait,missingWrite,WriterBusy,writerHolding} from './group-writers.js'
+import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterReview,writerHolding} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
@@ -688,8 +688,13 @@ export class GroupWorkflow{
         only.files=Object.fromEntries(waits.map(r=>[field(r?.fileNode,50),field(r?.fileTicket,64)]))
         need(Object.keys(only.files).length===waits.length,stale)
       }
-      await this.wake(sid,only)
-      return result
+      if(p.fileApproval!=null){
+        need(!source&&p.op==='resumePending'&&only.files&&Object.keys(only.files).length===1&&
+          typeof p.fileApproval==='string'&&/^[a-f0-9]{64}$/.test(p.fileApproval),stale)
+        only.fileApproval=p.fileApproval
+      }
+      const fileReview=await this.wake(sid,only)
+      return fileReview?{...result,fileReview}:result
     }
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
     return result
@@ -1032,7 +1037,8 @@ export class GroupWorkflow{
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
           {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
-            collaborator:!!(node.stageId&&node.duty),recheckFile:!!only?.files})
+            collaborator:!!(node.stageId&&node.duty),recheckFile:only?.files&&{
+              ticket:only.files[nodeId],approval:only.fileApproval}})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
         this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
@@ -1146,6 +1152,7 @@ export class GroupWorkflow{
   }
   schedule(sid,active,catalog,pendingOnly=false){
     const {room,db}=this
+    let review
     for(let w of active){
       const current=this.runs(w.id).filter(r=>r.current)
       const policy=this.rules(w)
@@ -1233,6 +1240,12 @@ export class GroupWorkflow{
         let launch
         try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
         catch(e){
+          if(e instanceof WriterReview&&pendingOnly?.files){
+            // Preserve the exact wait and its ticket while the user checks.
+            // Other ready nodes can still progress independently.
+            review??={...e.review,node:node.id,fileTicket:pendingOnly.files[node.id]}
+            continue
+          }
           wait(node,e instanceof Notice?e.message:'调度未完成，请刷新后核对')
           if(e instanceof WriterBusy){
             if(!this.writerWaiters.has(w.id))this.writerWaiters.set(w.id,new Map())
@@ -1246,6 +1259,7 @@ export class GroupWorkflow{
         }
       }
     }
+    return review
   }
   watchWriters(){
     if(this.writerTimer||!this.writerWaiters.size||this.room.closing||this.room.flow.closing)return
