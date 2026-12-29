@@ -307,6 +307,18 @@ test('a rejected merge cannot be hidden by a completed text reply',hostOptions,a
   assert.equal(f.text(),left)
 })
 
+test('a refused writer cannot overwrite external truncation when the file stops being mergeable',hostOptions,async t=>{
+  const {f,a,b,jobs}=await readers(t,base,{},false)
+  await f.ok(a,'edit',change('edit',beforeA,first))
+  assert.equal((await f.run(b,'edit',change('edit',beforeA,'const title = "Returns";'))).isError,true)
+  await f.deliver(jobs[0],'标题已改')
+  writeFileSync(f.pathname,'')
+  const attempt=await f.run(b,'write',{content:right})
+  assert.equal(f.text(),'')
+  assert.equal(attempt.isError,true)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_merge_conflicts').n,1)
+})
+
 test('an explicit fresh read and corrected write on the same target resolve a merge conflict',hostOptions,async t=>{
   const {f,a,b,jobs}=await readers(t)
   await f.ok(a,'edit',change('edit',beforeA,first))
@@ -317,6 +329,30 @@ test('an explicit fresh read and corrected write on the same target resolve a me
   assert.equal(f.db.get('SELECT count(*) n FROM group_merge_conflicts').n,0)
   await f.deliver(jobs[1],'保留标题，修改分页')
   assert.equal(f.db.get('SELECT status FROM threads WHERE run=?',jobs[1].run).status,'done')
+})
+
+for(const tool of ['edit','write'])test('a new read and a rebased '+tool+' can resolve a conflict without admitting stale corrections',hostOptions,async t=>{
+  const f=await mergeHost(t,{base})
+  const jobs=await f.send(['甲','乙','丙'].map(member=>({member,task:'修改 '+f.file,writeScopes:[f.file]})))
+  await f.pending(3)
+  const [a,b,c]=jobs.map(f.agent)
+  await Promise.all([a,b,c].map(agent=>f.ok(agent,'read')))
+  await f.ok(a,'edit',change('edit',beforeA,first))
+  await Promise.all([b,c].map(async agent=>{
+    assert.equal((await f.run(agent,'edit',change('edit',beforeA,'const title = "Other";'))).isError,true)
+    assert.equal((await f.run(agent,tool,change(tool,beforeB,second))).isError,true)
+  }))
+  const outstanding=()=>f.db.get('SELECT count(*) n FROM group_merge_conflicts').n
+  assert.equal(outstanding(),2)
+  assert.equal(f.text(),left)
+  await Promise.all([b,c].map(agent=>f.ok(agent,'read')))
+  await f.ok(b,'edit',change('edit',beforeB,second))
+  assert.equal(outstanding(),1)
+  await f.ok(c,tool,change(tool,'const detail = true;','const detail = false;',left))
+  assert.equal(outstanding(),0)
+  assert.equal(f.text(),both.replace('true','false'))
+  await Promise.all(jobs.map(row=>f.deliver(row,'已核对交付')))
+  for(const {run} of jobs)assert.equal(f.db.get('SELECT status FROM threads WHERE run=?',run).status,'done')
 })
 
 test('one plan step can start two independent writers and a reader before either delivery',hostOptions,async t=>{

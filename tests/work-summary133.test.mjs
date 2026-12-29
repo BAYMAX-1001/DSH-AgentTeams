@@ -94,7 +94,10 @@ test('133 the original member row separates earlier public results from current 
     flowIndex75:()=>({byRun:new Map()}),pendingResults86:()=>[],teamRounds37:noop,elapsed:noop,workerReceipts107:noop,
     useState:v=>[v,noop],statusName:String,roundExcerpt37:String,RunAlert80:noop,WorkControls:noop,DeliveryClose80:noop
   })
-  const card=()=>render({sid:'main',data:{members:[]},round:{anchor:'u:root',prompt:{},projects:[p]},projects:[p],display:{}})
+  const display={}
+  const card=()=>render({sid:'main',data:{members:[]},round:{anchor:'u:root',prompt:{},projects:[p]},projects:[p],display})
+  assert.doesNotMatch(card(),/上次成员汇报已完成/)
+  display.openRuns=new Set([JSON.stringify(['u:root',p.run,p.thread])])
   assert.match(card(),/上次成员汇报已完成 · 金额列 · \d\d:\d\d:\d\d.*修订中/)
   p.receipt.paused=true
   assert.doesNotMatch(card(),/金额列/)

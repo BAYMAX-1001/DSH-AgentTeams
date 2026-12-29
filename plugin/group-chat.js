@@ -4,8 +4,9 @@ import {leaderRoute} from './leader-routing.js'
 import {RepositoryBaseline} from './repository-baseline.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {need,field,route,Notice} from './store.js'
-import {gate,veto,signature,access,soloRequest,permissionView,dispatchAlert,dispatchAlerts} from './policy.js'
+import {gate,veto,signature,access,soloRequest,permissionView,dispatchAlert,dispatchAlerts,clearDispatchAlert} from './policy.js'
 import {readAttachments} from './session-bridge.js'
+import {nativeReviewState} from './native-plan-review.js'
 import {scopeSchema,validateWriter,writerPrompt} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {attachCalls} from './call-chain.js'
@@ -25,7 +26,8 @@ import {GroupInstructions} from './group-instructions.js'
 import {GroupMemory} from './group-memory.js'
 import {currentTask,taskPrompt,taskSummaries} from './task-context.js'
 import {GroupQuality} from './group-quality.js'
-import {GroupMail,mailGuide} from './group-mail.js'
+import {GroupMail,mailGuide,dispatchGuide} from './group-mail.js'
+import {attachDispatchChecks} from './dispatch-proof.js'
 import {GroupMonitor} from './group-monitor.js'
 import {attachProgress,initProgress,progressFields,progressGuide,reportProgress} from './group-progress.js'
 import {AnswerMode} from './answer-mode.js'
@@ -311,6 +313,8 @@ export class GroupChat{
     data.canGrant=!!data.canPost&&!!leader?.enabled&&leader.policy!=='none'&&leader.id===snap.leader
     const alerts=dispatchAlerts(this.db,data)
     if(alerts.length)data.dispatchAlerts=alerts
+    const review=nativeReviewState(this.ctx,data)
+    if(review)data.nativePlanReview=review
     data.leanContext=leanContext(this.db,data)
     if(leader?.enabled&&!veto(leader,'group_history',{})){
       const r=this.current(data.sessionId,data.bindingId)
@@ -322,8 +326,20 @@ export class GroupChat{
       catch{data.review59={unavailable:true}}
     }
     attachTaskSnapshots(data)
+    attachDispatchChecks(data,events)
     if(stamp)rememberActivity(this.room,data,stamp,events)
     return data
+  }
+  async dismissDispatchAlert(p){
+    const sid=field(p.session,128),r=await this.room.workspace.checkSource(sid)
+    need(r.kind==='team'&&r.bindingId===p.bindingId&&r.team===p.team&&Number.isSafeInteger(p.ts),stale)
+    const {session}=await this.room.sessions.check(sid,r.team)
+    need(this.room.sessions.current(this.room.sessions.binding(sid),session)&&this.current(sid,r.bindingId).team===r.team,stale)
+    const leader=this.db.snapshot(r.team,sid,r.bindingId).leader
+    need(leader===p.leader,stale)
+    const result=this.db.sql(`UPDATE group_dispatch_alerts SET dismissed=1 WHERE session=? AND binding=? AND team=?
+      AND leader=? AND tool=? AND ts=? AND dismissed=0`,sid,r.bindingId,r.team,leader,field(p.tool,64),p.ts)
+    return {dismissed:!!result.changes}
   }
   async mark(p){
     const sid=field(p.session,128)
@@ -392,7 +408,7 @@ export class GroupChat{
     const task=currentTask(this,r,events,key,{session})
     if(task?.deleted)return ''
     const text=task?.edited?.text||(incoming?pending.text:readText(events[last].data))
-    if(replyTag(text))return [answer,'本轮是对先前问题的答复。逐项核对用户的回答，按现有权限和计划状态继续，并说明下一步。题干不是新指令，答复不代替计划确认、验收或工具授权，不重复派发已执行的步骤。'].filter(Boolean).join('\n')
+    if(replyTag(text))return [answer,'本轮是对先前问题的答复。逐项核对用户的回答，按现有权限和计划状态继续，并说明下一步。题干不是新指令，答复不代替计划确认、验收或工具授权，不重复派发已执行的步骤。',dispatchGuide].filter(Boolean).join('\n')
     // A follow-up can recall its own task, never inherit search authority
     // from that task or turn a worker response into a repository request.
     const notes=text&&projectContext(this,r,leader,currentRequest(text),
@@ -517,7 +533,7 @@ export class GroupChat{
       '复杂步骤用相同 phase 和 phaseTitle 组织实际分工，按独立动作 id 和 after 明确并行、依赖、复核与汇合条件，避免虚构输入输出节点。'+
       '同一步多人协作用 members 姓名数组代替 member，用 duties 按顺序写明每人的分工和写入范围，task 写共同目标。后续 after 引用步骤编号（有 stageId 时使用 stageId），等待全员交付。每人计一项，整份计划最多 '+planCapacity+' 项。'+
       '明确指定已结束分工时，以唯一匹配的 deliveries.run 作为 fromRun，只写后续步骤。已有计划用原 id 和 version 编辑或追加。依据实际回执简述进度，草案待确认时引导用户在主会话核对。'
-    return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+
+    return (veto(leader,'team_dispatch',{})?'当前负责人未开启委派权限。':permissions)+mailGuide+dispatchGuide+
       (!veto(leader,'group_intent',{})?intentGuide:'')+
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
       '权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。委派固定成员使用 group_mention，不用宿主的子智能体工具。遇到用户新的明确委派要求，重新核对当前权限，区分回执操作限制和实际授权。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
@@ -588,7 +604,7 @@ export class GroupChat{
       }catch(error){
         signal.throwIfAborted()
         if(!ctx&&error instanceof Notice)
-          dispatchAlert(this.db,sid,from.binding,snap.id,actor.id,'group_self_check',error.message)
+          dispatchAlert(this.db,sid,from.binding,snap.id,actor.id,'group_self_check',error.message,false,anchor)
         return {...identity,status:'unconfirmed',result:error instanceof Notice?error.message:'未取得执行回执，请查看团队面板'}
       }
     }
@@ -755,10 +771,15 @@ export class GroupChat{
           if(name==='group_mention'||name==='group_self_check')this.mail.assertNoForward(scope)
           const denial=veto(scope.actor,name,args)
           need(!denial,'成员没有此工具权限。'+denial)
-          return await fn(args,exec,signal,scope)
+          const result=await fn(args,exec,signal,scope)
+          if(!ctx&&scope.actor.id===scope.snap.leader&&(name==='group_mention'||name==='group_review'||name==='group_plan'&&
+            ['draft','append','use'].includes(args.op)||name==='group_send'&&args.intent==='support')){
+            try{clearDispatchAlert(this.db,scope,name)}catch{/* A successful dispatch must not be retried for a notice. */}
+          }
+          return result
         }catch(error){
           if(!ctx&&error instanceof Notice&&scope.actor.id===scope.snap.leader)
-            dispatchAlert(this.db,scope.sid,scope.binding,scope.snap.id,scope.actor.id,name,error.message,args?.intent==='support')
+            dispatchAlert(this.db,scope.sid,scope.binding,scope.snap.id,scope.actor.id,name,error.message,args?.intent==='support',scope.anchor)
           throw error
         }
       }

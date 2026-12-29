@@ -134,6 +134,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'attention': case 'attentionOpen': case 'attentionRead': case 'watchSettings': return flow.attention.handle(p)
     case 'groupAutomation': return flow.automation.handle(p)
     case 'groupMark': return env.team.group.mark(p)
+    case 'dismissDispatchAlert': return env.team.group.dismissDispatchAlert(p)
     case 'groupFile': return env.team.group.media.download(p)
     case 'groupSharedFile': return env.team.group.media.downloadShared(p)
     case 'groupFileLocation': return env.team.group.media.location(p)

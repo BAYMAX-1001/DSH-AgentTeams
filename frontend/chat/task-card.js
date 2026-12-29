@@ -27,6 +27,8 @@ function cardSteps78(data,projects,workflow,finals){
 }
 function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map(),display}){
   const anchor=round.anchor
+  const review=data.nativePlanReview
+  const awaitingNative=review?.state==='asking'&&workflow?.id===review.id&&workflow?.version===review.version
   const steps=cardSteps78(data,projects,workflow,finals)
   const byId=id=>data.members.find(a=>a.id===id)
   const index=flowIndex75(data)
@@ -109,14 +111,31 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const id=JSON.stringify([anchor,p.run,p.thread])
     const revealed=!!display.reveal&&rows.some(row=>row.props?.['data-group-message']===display.reveal)
     const open=revealed||!!display.openRuns?.has(id)
-    const toggle=()=>{
+    const toggle=event=>{
+      const button=!open&&event?.currentTarget
+      const host=button&&button.closest('[data-conversation-content]')
+      const port=host&&flowPort75(host)
+      const top=port&&button.getBoundingClientRect().top
       const opened=display.openRuns??=new Set()
       if(open)opened.delete(id)
       else opened.add(id)
       change43(sid,data,revealed?{reveal:null}:{})
+      // DSH can snap to the bottom on the resize caused by opening a trail.
+      // Keep this button under the pointer, but never fight manual scrolling.
+      if(port){
+        const view=button.ownerDocument.defaultView
+        const restore=()=>{
+          if(!button.isConnected||button.getAttribute('aria-expanded')!=='true'||
+            port.scrollHeight-port.clientHeight-port.scrollTop>1)return
+          const delta=button.getBoundingClientRect().top-top
+          if(delta< -1)port.scrollTop+=delta
+        }
+        view.requestAnimationFrame(()=>{restore();view.requestAnimationFrame(restore)})
+      }
     }
     const task=p.execution?.task===null?'原要求已移除':p.execution?.task||p.title
-    const hint=work?.goal?'目标 · '+roundExcerpt37(work.goal):counts.get(p.member)>1&&task?roundExcerpt37(task):''
+    const goal=work?.goal?roundExcerpt37(work.goal):''
+    const hint=goal?'目标 · '+goal:counts.get(p.member)>1&&task?roundExcerpt37(task):''
     const prior=working&&!structured?.steps?.length&&work?.previousAchievement
     const previous=prior&&'上次成员汇报已完成 · '+prior.title+' · '+when(prior.at)
     const proof=work?.evidence
@@ -124,21 +143,40 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
     const blocker=work?.blocker&&!(focusText&&structured?.blocker)&&'阻塞 · '+work.blocker
     const next=work?.next&&'下一步 · '+work.next.owner+' · '+work.next.action
     const recovery=work?.recovery
-    const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':label
-    const meta=[!live&&progress&&progress!==state&&state,Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)].filter(Boolean).join(' · ')
+    const state=p.status==='approval'?'待审批':p.receipt?.paused||p.receipt?.state==='paused'?'已暂停':
+      live&&p.status==='running'?'执行中':label
+    const meta=Number.isFinite(time)&&(live?'总计 ':'')+elapsed(time)
+    const guidance=(!recovery||p.receipt?.mayRecheckWrites)&&advice
+    const idle=silent>=30000&&elapsed(silent)+' 未收到新进展'
+    const alert=blocker||issue&&'协作 · '+issue||guidance||idle
+    const tone=alert||structured?.blocker&&working||['blocked','interrupted','failed','rejected','approval'].includes(p.status)?'attention':
+      done?'done':working?'active':'idle'
+    const current=progress&&progress!==state&&roundExcerpt37(progress)
+    const activityText=live&&roundExcerpt37(progress)+(since>=1000?' · '+elapsed(since):'')
+    const summary=alert||focusText||activityText||current||goal||hint
+    // Keep the toggle stable. Expanded evidence belongs to the matching trail.
+    const brief=alert?span('at78-quiet',alert):focusText||activityText?
+      span('at78-live',focusText&&span('at101-focus',focusText),focusText&&activityText&&' · ',
+        activityText&&span('at78-current',activityText)):current||summary&&span('at78-task',summary)
     return h('div',{key:id,className:'at78-member'},
       h('button',{type:'button',className:'at78-person at86-run','data-at78-run':p.run,'data-at86-run':p.run,
-        'aria-expanded':open,'aria-label':[name,hint,achieved,previous,focusText,progress||state,evidence,blocker,next,issue,
+        'aria-expanded':open,'aria-label':[name,state,hint,achieved,previous,focusText,current,idle,evidence,blocker,next,issue,
           recovery?.outcome?.label,recovery?.completed,recovery?.check,recovery?.remaining,receipts,advice,open?'收起分工记录':'展开分工记录'].filter(Boolean).join(' · '),
         onClick:toggle},
-        face(actor||{name},23),h('strong',null,name),
-        span('at78-label',hint&&span('at78-task',hint),
+        face(actor||{name},23),h('strong',{title:name},name),
+        h('span',{className:'at78-status','data-tone':tone,title:state},state),
+        h('span',{className:'at78-label',title:summary||undefined},brief),
+        !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
+        meta&&h('small',null,meta),glyph(open?'down':'chev')),
+      open&&h('div',{className:'at58-events','data-at78-trail':p.run},
+        box('at78-context',
+          !done&&hint&&span('at78-task',hint),
           live&&activity.stage&&span('at78-task',activity.stage),
           achieved&&h('span',{className:'at129-achieved',title:achieved},'成员汇报 · '+achieved,
             step.at>0&&h('time',null,' · '+when(step.at))),
           previous&&span('at78-update',previous),
-          focusText&&h('span',{className:'at101-focus','data-blocked':!!structured.blocker},(achieved?'':'成员汇报 · ')+focusText),
-          live?h('span',{className:'at78-current'},roundExcerpt37(progress),since>=1000?' · '+elapsed(since):''):roundExcerpt37(progress||state),
+          alert&&focusText&&span('at101-focus',focusText),
+          alert&&(activityText||current)&&span('at78-current',activityText||current),
           evidence&&span('at78-update',evidence),
           blocker&&span('at78-quiet',blocker),
           issue&&span('at78-quiet','协作 · '+issue),
@@ -148,14 +186,11 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
             span('',(recovery.outcome?'已核对 · ':'已完成 · ')+recovery.completed),
             span('','待核对 · '+recovery.check),
             span('',(recovery.allowed?'可继续':'暂缓')+' · '+recovery.remaining)),
-          (!work||open)&&receipts&&span('at107-receipts',span('','工具回执 · '+receipts),
+          receipts&&span('at107-receipts',span('','工具回执 · '+receipts),
             activity.lastReceiptAt>0&&h('time',{title:format(activity.lastReceiptAt)},'更新于 '+when(activity.lastReceiptAt))),
-          advice&&(!recovery||p.receipt?.mayRecheckWrites)&&span('at78-quiet',advice),
-          silent>=30000&&span('at78-quiet',elapsed(silent)+' 未收到新进展'),
+          guidance&&span('at78-quiet',guidance),
+          idle&&span('at78-quiet',idle),
           update&&span('at78-update',update)),
-        !open&&pending.has(p.run)&&h('span',{className:'at86-delivery','data-at86-result':pending.get(p.run)},'查看交付'),
-        meta&&h('small',null,meta),glyph(open?'down':'chev')),
-      open&&h('div',{className:'at58-events','data-at78-trail':p.run},
         p.required&&box('at9-subtle','必读资料 · '+p.required.read+'/'+p.required.total+' 已读'+
           (p.required.reason?' · '+p.required.reason:'')),
         p.baseline?.length>0&&box('at9-subtle','仓库基线 · '+p.baseline.map(b=>b.commit+(b.files?' · '+b.files+' 个路径':'')).join('、')),
@@ -191,7 +226,7 @@ function TaskBody78({sid,data,round,projects,workflow,finals=[],trails=new Map()
         glyph('branch'),workflow?'查看全部计划':'查看详情'),
       !workflow&&round.prompt.issueCode&&topics79(sid,data).some(t=>t.key===anchor)&&
         h(Append62,{sid,data,item:round.prompt}),
-      workflow?btn('处理计划',()=>requestAction143(sid,data,{workflow:workflow.id}),'at9-link at143-open'):
+      workflow?!awaitingNative&&btn('处理计划',()=>requestAction143(sid,data,{workflow:workflow.id}),'at9-link at143-open'):
         h(WorkControls,{sid,data,anchor,inline:true,key:anchor})),
     error&&box('at9-error at78-notice',error),
     !workflow&&h(DeliveryClose80,{sid,data,round}))

@@ -323,7 +323,8 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       const phaseTitle=stage.find(t=>t.phaseTitle)?.phaseTitle
       const reason=snapshot.pending&&snapshot.running?'待处理 '+snapshot.pending+' 项，另有 '+snapshot.running+' 项执行中':
         snapshot.reason!==snapshot.label?snapshot.reason:''
-      const adjust=snapshot.state==='running'&&data.groupDelegate&&!plan.held&&plan.tasks.some(t=>!t.run)
+      const adjust=snapshot.state==='running'&&data.groupDelegate&&!plan.held&&plan.tasks.some(t=>!t.run)&&
+        !plan.tasks.some(t=>!t.run&&t.fileTicket)
       return box('at97-round at19-plan-summary',
         box('at9-row',span('at9-fill at9-ell',[phaseTitle,...members].filter(Boolean).join(' · ')),
           span('at9-subtle','分工 '+snapshot.done+' / '+snapshot.total)),

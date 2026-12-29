@@ -56,6 +56,10 @@
 .at43b button:disabled{opacity:.55;cursor:default}
 .at43b .at43b-row{flex:1;gap:3px}
 .at43b .at43b-row b{max-width:26%;font-weight:600}
+@container at43b (width > 570px){
+  .at43b .at43b-list .at43b-face{flex:0 0 21px}
+  .at43b .at43b-list .at43b-row b{flex:0 0 clamp(5em,12cqi,9em);max-width:none;text-align:start}
+}
 .at43b .at43b-time{font-variant-numeric:tabular-nums;color:var(--at9-dim);font-size:11.5px}
 .at43b .at43b-list,.at43b .at43b-controls{max-height:min(24dvh,188px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .at43b .at43b-list .at43b-row,.at43b .at43b-controls{border-top:1px solid var(--at9-border);padding-block:2px}

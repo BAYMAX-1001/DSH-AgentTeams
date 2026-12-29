@@ -4,7 +4,7 @@ import {mkdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {createRequire} from 'node:module'
 import {pathToFileURL} from 'node:url'
-import {setImmediate as tick} from 'node:timers/promises'
+import {setImmediate as tick,setTimeout as delay} from 'node:timers/promises'
 import {fixture,item} from './dispatch-fixture.mjs'
 import {locations,saveBinding} from '../plugin/browser-locations.js'
 import {agentPresetId} from '../plugin/presets.js'
@@ -40,6 +40,29 @@ function tool(f,actor,name='write',file_path=join(f.repo,file),signal=new AbortC
   }
   return {exec,run,end:(result={isError:false})=>f.hooks['tools/result'](exec,result)}
 }
+
+for(const interrupted of [true,false])test('a read-only second dispatch does not reserve the repository for review criteria, interrupted='+interrupted,async t=>{
+  const f=setup(t)
+  const [first]=await f.send([item('修改 '+file,'丙')])
+  await f.pending(1)
+  await f.end('已派发')
+  if(interrupted){
+    await f.restart()
+    if(f.main.status==='running')await f.end('已收到中断回执')
+  }
+  f.user('two','核对交付清单')
+  const [original]=await f.send([item('统计清单')])
+  await f.pending(2)
+  await f.end('已派发')
+  await f.deliver(original,'清单已交付')
+  const {receipts:[review]}=await f.call('group_review',{decisions:[{
+    run:original.run,member:'乙',action:'review',reason:'逐条比对清单，确认 35 条新增无遗漏、7 处改值标注正确'
+  }]})
+  await f.pending(3)
+  assert.equal(f.db.get('SELECT paths FROM group_writer_claims WHERE run=?',review.run).paths,'[]')
+  assert.equal(f.db.get('SELECT status FROM threads WHERE run=?',first.run).status,interrupted?'interrupted':'running')
+  assert.ok(await tool(f,agent(f,review),'write').run())
+})
 
 test('ordinary batch queues only the conflicting branch and wakes it once',async t=>{
   const f=setup(t)
@@ -312,4 +335,125 @@ test('installed DSH pipeline dispatches one body and rejects a stale waiting edi
   assert.match(result.error.message,/重新读取/)
   assert.deepEqual(bodies,[x.exec.callId])
   assert.equal(f.db.get('SELECT count(*) n FROM group_writer_checks').n,0)
+})
+
+test('an interrupted plan owner with a missing write receipt requires a stable main read after restart',async t=>{
+  const f=setup(t)
+  writeFileSync(join(f.repo,file),'before')
+  const [original]=await f.send([item('修改 '+file)])
+  await f.pending(1)
+  const first=tool(f,agent(f,original))
+  assert.equal(await first.run(),undefined)
+  writeFileSync(join(f.repo,file),'partial result')
+  const scope={session:'main',team:f.team,bindingId:f.room.workspace.route('main').bindingId,confirmed:true}
+  const flow=p=>f.room.group.workflow.act({...scope,...p})
+  const plan=await flow({op:'draft',goal:'继续处理订单',tasks:[
+    {id:'A',task:'补充订单',member:f.b,writeScopes:[file]},
+    {id:'B',task:'补充说明',member:f.b,after:['A']}]})
+  await flow({...plan,op:'confirm',stepwise:false})
+  const reason=()=>f.db.get('SELECT reason FROM group_workflow_wait WHERE workflow=? AND node=?',plan.id,'A')?.reason
+  assert.match(reason(),/并行修改/)
+  await f.restart()
+  installPolicy(f.ctx,f.db,f.flow.health)
+  await f.room.group.plan.recover()
+  const w=(await f.room.sessionInfo('main')).workflows.find(w=>w.id===plan.id)
+  const {planContinuations144,continueAction144}=await import('../frontend/composer/continue-plan.mjs')
+  const action=continueAction144(planContinuations144(await f.room.sessionInfo('main')).find(x=>x.w.id===w.id))
+  await flow(action.body)
+  assert.match(reason(),/写入回执待核对/)
+  const bad=tool(f,f.main,'read')
+  assert.equal(await bad.run(),undefined)
+  bad.end({isError:true})
+  const unstable=tool(f,f.main,'read')
+  assert.equal(await unstable.run(),undefined)
+  writeFileSync(join(f.repo,file),'final version')
+  unstable.end()
+  await tick()
+  assert.equal(f.calls.length,1)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_checks WHERE run=?',original.run).n,1)
+  const stable=tool(f,f.main,'read')
+  assert.equal(await stable.run(),undefined)
+  stable.end()
+  await f.pending(2)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_checks WHERE run=?',original.run).n,0)
+  assert.equal(f.db.detail(original.thread).status,'interrupted')
+  assert.equal(reason(),undefined)
+  assert.deepEqual(f.room.group.workflow.runs(plan.id).map(r=>r.node),['A'])
+})
+
+test('two missing receipts require both original-team reads, including across a second restart',async t=>{
+  const f=setup(t)
+  const paths=[file,'src/reports.js'].map(name=>join(f.repo,name))
+  for(const target of paths)writeFileSync(target,'initial')
+  const route=f.room.group.current('other')
+  f.db.tx(()=>saveBinding(f.room,route,{path:f.repo,confirmed:true,scope:'session',locationVersion:locations(f.room,route).locationVersion}))
+  const [owner]=await f.send([item('修改 '+file+' 和 src/reports.js')])
+  await f.pending(1)
+  const actor=agent(f,owner)
+  for(const target of paths){
+    assert.equal(await tool(f,actor,'edit',target).run(),undefined)
+    writeFileSync(target,'unconfirmed')
+  }
+  const flow=p=>f.room.group.workflow.act({session:'other',team:f.team,bindingId:route.bindingId,confirmed:true,...p})
+  const draft=await flow({op:'draft',goal:'整理两个文件',tasks:[
+    {id:'A',task:'修改订单',member:f.b,writeScopes:[file]},
+    {id:'B',task:'修改报告',member:f.a,writeScopes:['src/reports.js']}]})
+  await flow({...draft,op:'confirm',stepwise:false})
+  const restart=async()=>{
+    await f.restart()
+    installPolicy(f.ctx,f.db,f.flow.health)
+    await f.room.group.plan.recover()
+  }
+  const read=async(who,path)=>{
+    const check=tool(f,who,'read',path)
+    assert.equal(await check.run(),undefined)
+    check.end()
+    await tick()
+  }
+  const checks=()=>f.db.get('SELECT count(*) n FROM group_writer_checks WHERE run=?',owner.run).n
+  const {planContinuations144,continueAction144}=await import('../frontend/composer/continue-plan.mjs')
+  const recheck=async()=>{
+    const [target]=planContinuations144(await f.room.sessionInfo('other'))
+    assert.equal(target.kind,'pending')
+    await flow(continueAction144(target).body)
+    assert.equal(f.db.get('SELECT count(*) n FROM group_writer_retired').n,0)
+    assert.equal(f.calls.length,1)
+  }
+  await restart()
+  await read(f.ctx.agents.get('other'),paths[0])
+  assert.equal(checks(),2)
+  await recheck()
+  await read(f.main,paths[0])
+  assert.equal(checks(),1)
+  await recheck()
+  await restart()
+  await read(f.main,paths[0])
+  assert.equal(checks(),1)
+  await recheck()
+  await read(f.main,paths[1])
+  await f.pending(3)
+  assert.equal(checks(),0)
+  assert.deepEqual(f.room.group.workflow.runs(draft.id).map(r=>r.node),['A','B'])
+  assert.equal(f.calls.filter(c=>c.task.run===owner.run).length,1)
+})
+
+test('a missed release of one main write wakes its step while another file stays locked by the same session',async t=>{
+  const f=setup(t)
+  const first=tool(f,f.main),second=tool(f,f.main,'edit',join(f.repo,'src/reports.js'))
+  assert.equal(await first.run(),undefined)
+  assert.equal(await second.run(),undefined)
+  const draft=await f.call('group_plan',{op:'draft',goal:'整理文件',tasks:[
+    {id:'A',task:'核对订单',member:'甲',writeScopes:[file]},
+    {id:'B',task:'核对报告',member:'乙',writeScopes:['src/reports.js']}]})
+  const wf=f.room.group.workflow,settle=wf.settle
+  assert.equal(wf.writerWaiters.get(draft.id).size,2)
+  wf.settle=()=>{}
+  try{first.end()}finally{wf.settle=settle}
+  for(let i=0;i<50&&!f.calls.length;i++)await delay(100)
+  assert.deepEqual(wf.runs(draft.id).map(r=>r.node),['A'])
+  assert.equal(wf.writerWaiters.get(draft.id).size,1)
+  second.end()
+  await f.pending(2)
+  assert.deepEqual(wf.runs(draft.id).map(r=>r.node),['A','B'])
+  assert.equal(wf.writerWaiters.size,0)
 })

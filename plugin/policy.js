@@ -13,6 +13,7 @@ import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
 import {writerGuard} from './group-writers.js'
+import {createHash} from 'node:crypto'
 import {lstatSync,realpathSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep} from 'node:path'
 import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX} from './state.js'
@@ -81,6 +82,9 @@ export function schema(d) {
       WHERE thread='' AND session IN (SELECT session FROM bindings WHERE scope IN ('legacy','room'));
   `)
   const cols=d.prepare('PRAGMA table_info(projects)').all()
+  const alertCols=d.prepare('PRAGMA table_info(group_dispatch_alerts)').all()
+  if(!alertCols.some(c=>c.name==='turnKey'))d.exec('ALTER TABLE group_dispatch_alerts ADD COLUMN turnKey TEXT')
+  if(!alertCols.some(c=>c.name==='dismissed'))d.exec('ALTER TABLE group_dispatch_alerts ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0')
   for(const name of ['revision','planRevision'])if(!cols.some(c=>c.name===name))d.exec('ALTER TABLE projects ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 1')
 }
 export function audit(db,thread,actor,action,detail='',key=null) {
@@ -461,6 +465,10 @@ function toolDenial(ctx,db,link,exec,switching){
 }
 
 const alertMessages={
+  interruptedFile:'同一文件的原分工已中断，本次派单未提交。请先核对原分工和文件。若属于计划，请在主会话点「继续计划」。',
+  pendingWrite:'写入回执缺失，本次派单未提交。请先在原团队会话重新读取并核对文件。',
+  busyFile:'其他分工正在修改文件，本次派单未提交。请核对任务进度和文件占用。',
+  dispatchFailed:'本次委派未提交。请核对成员、任务范围和已有分工。',
   conversation:'负责人处于仅对话模式，请先在智能体档案中调整工具权限。',
   grant:'负责人尚未获得本团队的委派权限。',
   operation:'提交、推送、发布或外发需要单独授权，请核对原问题中允许的操作和目标。',
@@ -468,12 +476,24 @@ const alertMessages={
   confirmation:'本次操作需要你确认，请在原问题下明确可执行的范围。',
   permission:'本次委派受权限或审批规则限制，请核对原问题与负责人权限。'
 }
-export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=false){
+const turnKey=anchor=>anchor?createHash('sha256').update(String(anchor)).digest('hex'):''
+function dispatchTurn(session){
+  try{
+    const id=session.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='user')?.data?.id
+    return id&&'u:'+id
+  }catch{return undefined}
+}
+export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=false,anchor){
   if(!sid||!binding||!team||!leader||!(['group_mention','group_plan','group_review','group_self_check',
     'team_dispatch','team_dispatch_batch'].includes(tool)||tool==='group_send'&&support))return
   // Only store a diagnostic code. A tool argument, host error or model
   // response must never become the content of an authorization prompt.
-  let code=/仅允许文本|仅文本和图片对话|仅对话/.test(reason)?'conversation':
+  // These already have a scoped decision in the main chat. A second alert
+  // would have no action that could resolve that decision.
+  if(/^(?:变更还有待确认的部分|计划有待确认的草案)/.test(reason))return
+  let code=/^同一文件已有并行修改/.test(reason)?(/原分工已中断/.test(reason)?'interruptedFile':'busyFile'):
+    /^写入回执待核对/.test(reason)?'pendingWrite':
+    /仅允许文本|仅文本和图片对话|仅对话/.test(reason)?'conversation':
     /未授权委派|未获委派权限|未授权唤醒空闲成员|委派授权已失效/.test(reason)?'grant':
     /^用户已禁止/.test(reason)?'forbidden':
     /发布|推送|提交|外发/.test(reason)&&/获准|授权|批准|目标环境|目标不明确|等待你确认/.test(reason)?'operation':
@@ -487,16 +507,25 @@ export function dispatchAlert(db,sid,binding,team,leader,tool,reason,support=fal
       const actor=snap.leader===leader&&snap.agents.find(a=>a.id===leader)
       if(actor?.enabled&&veto(actor,'group_review',{}))code=actor.policy==='none'?'conversation':'grant'
     }
+    if(!code&&tool==='group_mention'&&!/已提交相同分工|同一成员已有相同分工|本次请求已有计划|重复请求内容不一致/.test(reason))code='dispatchFailed'
     if(!code)return
-    db.sql('INSERT OR REPLACE INTO group_dispatch_alerts VALUES(?,?,?,?,?,?,?)',
-      sid,tool,binding,team,leader,code,Date.now())
+    db.sql(`INSERT INTO group_dispatch_alerts(session,tool,binding,team,leader,reason,ts,turnKey,dismissed)
+      VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(session,binding,team,leader,tool) DO UPDATE SET
+      reason=excluded.reason,ts=max(excluded.ts,group_dispatch_alerts.ts+1),turnKey=excluded.turnKey,dismissed=0
+      WHERE reason!=excluded.reason OR turnKey IS NOT excluded.turnKey OR
+        (ts<=excluded.ts-600000 AND (dismissed=0 OR turnKey=''))`,
+      sid,tool,binding,team,leader,code,Date.now(),turnKey(anchor))
   }catch{/* Diagnostics can never relax or replace a denial. */}
 }
+export function clearDispatchAlert(db,scope,tool){
+  db.sql(`UPDATE group_dispatch_alerts SET dismissed=1 WHERE session=? AND binding=? AND team=? AND leader=?
+    AND tool=? AND turnKey=? AND dismissed=0`,scope.sid,scope.binding,scope.snap.id,scope.actor.id,tool,turnKey(scope.anchor))
+}
 export function dispatchAlerts(db,{sessionId,bindingId,team,leader,groupDelegate,canGrant}){
-  return db.all('SELECT tool,reason,ts FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND ts>? ORDER BY ts',
+  return db.all('SELECT tool,reason,ts FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND dismissed=0 AND ts>? ORDER BY ts',
     sessionId,bindingId,team,leader??null,Date.now()-600000)
     .filter(a=>Object.hasOwn(alertMessages,a.reason)&&(!groupDelegate||!['conversation','grant'].includes(a.reason)))
-    .map(a=>({...a,canGrant:!!canGrant&&a.reason==='grant',reason:alertMessages[a.reason]}))
+    .map(a=>({...a,canGrant:!!canGrant&&a.reason==='grant',confirmation:a.reason==='confirmation',reason:alertMessages[a.reason]}))
 }
 // Dry run only: reuse the actual guard, without writing audit or usage records.
 // DSH and other guards retain the final decision, including interactive approval.
@@ -670,7 +699,8 @@ export function installPolicy(ctx,db,health) {
       if(!fileVeto(link.root,cwd,exec.arguments))probe=metadata=>readStamp(link.root,exec.arguments,fileVeto,metadata)
     }
     if(reason&&link.scope==='ws-team'&&!link.denied&&link.agent===link.snap?.leader)
-      dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support')
+      dispatchAlert(db,exec.agent.session.id,link.workspace?.bindingId,link.owner,link.agent,exec.name,reason,exec.arguments?.intent==='support',
+        dispatchTurn(exec.agent.session))
     trace.begin(exec,link,reason,local,probe,!reason&&writeTarget(ctx,link,exec))
     const sub=exec.name==='skill'&&link.scope!=='ws-assistant'?' '+String(exec.arguments?.name||''):''
     audit(db,link.thread||'',who?.name||'已删除',reason?'拒绝工具':'调用工具',exec.name+sub+(reason?' · '+reason:''))

@@ -14,7 +14,7 @@ function problem(t,p){
   const receipt=p?.receipt,review=p?.execution?.leaderReview
   const quality=t.quality||p?.quality
   if(!t.run){
-    if(t.reason&&!ordinaryWait.test(t.reason))return ['attention',t.reason,['resumePending']]
+    if(t.reason&&(!ordinaryWait.test(t.reason)||t.reason.includes('原分工已中断')))return ['attention',t.reason,['resumePending']]
     return
   }
   if(t.status==='approval'){

@@ -100,6 +100,6 @@ function TeamRound37({sid,data,anchor,direct,item,row,children}){
         onClick:()=>setExpanded(open?null:key)},
         h('span',{className:'at37-label'},open?'收起本轮':'展开本轮',h('span',{'aria-hidden':true},open?'⌃':'⌄')),
         folded&&people.map(a=>h('span',{key:a.id,className:'at37-person'},
-          face(a,24),h('strong',null,a.name),h('span',null,roundExcerpt37(a.text)))))),
+          face(a,24),h('strong',{title:a.name},a.name),h('span',null,roundExcerpt37(a.text)))))),
     open?children:null)
 }

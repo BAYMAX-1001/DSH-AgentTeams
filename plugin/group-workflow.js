@@ -5,6 +5,7 @@ import {field,need,Notice,route} from './store.js'
 import {prerequisite} from './group-history.js'
 import {GroupReplay} from './group-replay.js'
 export {planCapacity} from './workflow-revisions.js'
+import {reviewProposal} from './native-plan-review.js'
 import {WorkflowRevisions,joinPhases,planCapacity} from './workflow-revisions.js'
 import {WorkflowTurns} from './workflow-turns.js'
 import {WorkflowFocus} from './workflow-focus.js'
@@ -17,7 +18,7 @@ import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
-import {scopeSchema,writerWait,missingWrite} from './group-writers.js'
+import {scopeSchema,writerWait,missingWrite,WriterBusy,writerHolding} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 
 const stale='计划、群聊或成员已变更，请刷新后核对'
@@ -27,6 +28,12 @@ const phaseWait='等待用户确认当前步骤交付并明确推进'
 const phaseOpen=(focus,node)=>!focus||focus.phase===(node.phase||node.stageId||node.id)
 const kinds=['general','develop','fix','verify','review']
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+// Existing databases only have the scheduler's reason. Bind the UI ticket
+// to this particular wait, never to a displayed filename or a member name.
+function fileWait(w,row){
+  if(row?.reason?.startsWith(writerWait)||row?.reason===missingWrite)
+    return hash([w.id,w.version,row.node,row.rowid,row.reason])
+}
 const digest=(snap,a)=>hash([signature(snap,a),a.revision,a.vision,a.policy,a.tools,a.allowDelegate])
 const key=s=>{
   need(typeof s==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(s),'步骤编号仅支持英文、数字、下划线和短横线，最长 32 位')
@@ -159,6 +166,7 @@ const toolProps={
 // ready to claim can create a native mention. No second task runner exists.
 export class GroupWorkflow{
   constructor(group){
+    this.writerWaiters=new Map()
     this.group=group
     this.room=group.room
     this.db=group.db
@@ -472,6 +480,7 @@ export class GroupWorkflow{
     need(root?.kind==='team'&&root.team===team&&root.bindingId===binding,stale)
     const catalog=['draft','edit','append','use','confirm','rerun','skip','suggest','applyRevision'].includes(p.op)?await this.room.runtime.catalog():null
     const {session}=await this.room.sessions.check(sid,team)
+    signal?.throwIfAborted()
     if(!source&&p.op==='suggest')return this.revisions.suggest(p,catalog,session,signal)
     if(!source&&p.op==='notifyStage')return this.focus.stage.notify(p,session)
     if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog)
@@ -672,7 +681,14 @@ export class GroupWorkflow{
       return {id,version:w.version,state:w.state,...automatic?{automatic:true}:{},...stepwise||reopen?{stepwise:true}:{}}
     })
     if(p.pendingOnly===true&&['resumePending','advanceStep'].includes(p.op)&&result.state==='active'){
-      await this.wake(sid,this.continuation(this.read(result.id)))
+      const only=this.continuation(this.read(result.id))
+      if(p.op==='resumePending'&&(p.fileWaits!=null||p.fileNode!=null||p.fileTicket!=null)){
+        const waits=p.fileWaits??[p]
+        need(Array.isArray(waits)&&waits.length&&waits.length<=planCapacity,stale)
+        only.files=Object.fromEntries(waits.map(r=>[field(r?.fileNode,50),field(r?.fileTicket,64)]))
+        need(Object.keys(only.files).length===waits.length,stale)
+      }
+      await this.wake(sid,only)
       return result
     }
     if(['stageCheck','acceptStep'].includes(p.op)||(result.automatic||['advanceStep','confirm','discard','resumePending','rerun','applyRevision','keepMaterial','resolveRequirement'].includes(p.op))&&result.state==='active')await this.wake(sid)
@@ -736,6 +752,10 @@ export class GroupWorkflow{
         }
         const result=await this.act({...args,session:sid,team:snap.id,bindingId:this.group.current(sid).bindingId},
           {anchor,check:()=>{signal.throwIfAborted();return this.group.scope(agent)}})
+        if(args.op==='draft'||args.op==='use'){
+          const reviewed=await reviewProposal(this,agent,scope,result,signal)
+          if(reviewed)return JSON.stringify(reviewed)
+        }
         if(args.op!=='list')return JSON.stringify({...result,notice:result.stepwise?'已启动逐步验收。当前阶段持续接收补充，交付文件须由用户确认并明确推进，不得提前派发下阶段。':result.automatic?'计划已提交调度，按依赖推进，仍遵守团队审批。请简述进度，不得重复派发。':'草案已保存，尚未派发新步骤。请用户在主会话核对草案，使用输入框上方的确认按钮。'})
         const nameOf=id=>snap.agents.find(a=>a.id===id)?.name||'已移出成员'
         const named=({versions,...t})=>t.members?{...t,members:t.members.map(nameOf)}:{...t,member:t.member?nameOf(t.member):''}
@@ -965,11 +985,12 @@ export class GroupWorkflow{
     try{return this.db.db.isTransaction?change():this.db.tx(change)}
     catch(e){if(e instanceof Notice)return false;throw e}
   }
-  claim(id,nodeId,catalog){
+  claim(id,nodeId,catalog,only){
     const w=this.read(id)
     if(w?.state!=='active')return
     const node=w.tasks.find(t=>t.id===nodeId),rows=this.runs(id)
     if(!node||rows.some(r=>r.node===nodeId&&r.current))return
+    if(only?.files)this.assertFileWait(w,only,nodeId)
     if(rows.some(r=>r.node===nodeId))need(node.replay,stale)
     const focus=this.focus.get(w)
     const policy=this.rules(w)
@@ -1011,7 +1032,7 @@ export class GroupWorkflow{
         if(replay)request.push(replay.revision)
         this.room.sessions.record(t,w.session,'mention',actor.id,JSON.stringify(request),hash([w.goal,node]),
           {text:node.duty||node.task,writeScopes:node.writeScopes,kind:node.kind,replace:replay?.previous,
-            collaborator:!!(node.stageId&&node.duty)})
+            collaborator:!!(node.stageId&&node.duty),recheckFile:!!only?.files})
         this.db.sql('INSERT INTO group_workflow_runs VALUES(?,?,?,1)',t.run,id,nodeId)
         this.materials.bindNode(w,node,t.run)
         this.group.control?.work?.pin(w.session,t.run)
@@ -1055,18 +1076,26 @@ export class GroupWorkflow{
     const focus=this.focus.get(w)
     return {id:w.id,version:w.version,phase:focus?.phase,revision:focus?.revision}
   }
+  assertFileWait(w,only,node){
+    const row=this.db.get('SELECT rowid,node,reason FROM group_workflow_wait WHERE workflow=? AND node=?',w.id,node)
+    need(w.version===only.version&&Object.hasOwn(only.files,node)&&fileWait(w,row)===only.files[node]&&
+      w.tasks.some(t=>t.id===node&&!t.supersededBy)&&
+      !this.db.get('SELECT 1 FROM group_workflow_runs WHERE workflow=? AND node=? AND current=1',w.id,node),stale)
+  }
   pendingPlan(sid,only){
     const w=this.read(only.id)
     need(w?.session===sid&&w.state==='active'&&w.version===only.version&&!w.draft.length&&!this.hold(w),stale)
     const f=this.focus.get(w)
     need(f?.phase===only.phase&&f?.revision===only.revision&&f?.notice!=='已归档',stale)
     this.verify(w)
+    if(only.files)for(const node of Object.keys(only.files))this.assertFileWait(w,only,node)
     const rows=this.runs(w.id).filter(r=>r.current)
     for(const r of rows){
       if(r.status==='done'){
         const writes=this.group.monitor?.log?.read(r.run)?.checkpoint?.writes
         need(!writes?.unconfirmed&&!writes?.drifted,'存在未核对的写入，请先核对原分工。')
-      }else need(only.release&&['running','queued','approval'].includes(r.status),
+      }else need(only.release&&['running','queued','approval'].includes(r.status)||
+        only.files&&r.status==='running'&&!this.group.control.isPaused(sid,r.run)&&!this.group.control.isStopped(sid,r.run),
         '分工状态已变化，请先查看最新执行情况。')
     }
     return w
@@ -1096,7 +1125,7 @@ export class GroupWorkflow{
       }
       passes.delete(key)
       if(room.closing||room.flow.closing)return
-      return this.schedule(sid,active(),catalog,!!only)
+      return this.schedule(sid,active(),catalog,only)
     })()
     passes.set(key,pass)
     return pass
@@ -1139,6 +1168,13 @@ export class GroupWorkflow{
         return this.wake(sid)
       }
       if(this.complete(w,current,excluded,progress))continue
+      // Check each selected file independently. A live owner must not hide
+      // the next eligible file, nor discard other nodes' wake-up signals.
+      const watched=this.writerWaiters.get(w.id)
+      if(watched){
+        if(pendingOnly?.files)for(const node of Object.keys(pendingOnly.files))watched.delete(node)
+        if(!pendingOnly?.files||!watched.size)this.writerWaiters.delete(w.id)
+      }
       // Named assignments get first choice. Each claim rechecks membership,
       // busy actors and edge results under BEGIN IMMEDIATE before launching.
       // Prefer a ready successor of an explicitly prioritised delivery.
@@ -1156,6 +1192,7 @@ export class GroupWorkflow{
       const focus=this.focus.get(w)
       const waiting=[]
       for(const node of w.tasks){
+        if(pendingOnly?.files&&!Object.hasOwn(pendingOnly.files,node.id))continue
         if(excluded.has(node.id)||byNode.has(node.id))continue
         // Pausing follow-up collection never releases a phase. This hint
         // also applies to replays, whose pinned dependencies need claim().
@@ -1194,14 +1231,43 @@ export class GroupWorkflow{
           continue
         }
         let launch
-        try{launch=db.tx(()=>this.claim(w.id,node.id,catalog))}
-        catch(e){wait(node,e instanceof Notice?e.message:'调度未完成，请刷新后核对')}
+        try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
+        catch(e){
+          wait(node,e instanceof Notice?e.message:'调度未完成，请刷新后核对')
+          if(e instanceof WriterBusy){
+            if(!this.writerWaiters.has(w.id))this.writerWaiters.set(w.id,new Map())
+            this.writerWaiters.get(w.id).set(node.id,e.watch)
+            this.watchWriters()
+          }
+        }
         if(launch){
           room.flow.launch(launch.task,launch.input)
           busy=this.busy(sid)
         }
       }
     }
+  }
+  watchWriters(){
+    if(this.writerTimer||!this.writerWaiters.size||this.room.closing||this.room.flow.closing)return
+    this.writerTimer=setTimeout(()=>{
+      this.writerTimer=null
+      if(this.room.closing||this.room.flow.closing)return
+      const sessions=new Set(),holding=new Map()
+      for(const [id,waits] of this.writerWaiters){
+        const w=this.db.get("SELECT session FROM group_workflows WHERE id=? AND state='active'",id)
+        if(!w){this.writerWaiters.delete(id);continue}
+        for(const [node,watch] of waits){
+          if(!holding.has(watch))holding.set(watch,writerHolding(this.db,watch))
+          if(holding.get(watch))continue
+          waits.delete(node)
+          sessions.add(w.session)
+        }
+        if(!waits.size)this.writerWaiters.delete(id)
+      }
+      for(const sid of sessions)this.wake(sid).catch(()=>this.room.ctx?.logger?.warn?.('多步计划等待重新核对'))
+      this.watchWriters()
+    },2000)
+    this.writerTimer.unref()
   }
   settle(run){
     const row=this.db.get("SELECT s.session FROM team_session_runs s WHERE s.run=? AND EXISTS "+
@@ -1226,7 +1292,7 @@ export class GroupWorkflow{
       const history=this.runs(w.id)
       const rounds=this.revisions.rounds(w,history)
       const rows=history.filter(r=>r.current)
-      const waiting=rows.length===w.tasks.length?[]:this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id)
+      const waiting=new Map(rows.length===w.tasks.length?[]:this.db.all('SELECT rowid,node,reason FROM group_workflow_wait WHERE workflow=?',w.id).map(r=>[r.node,r]))
       const draftRules=w.draft.length&&this.group.instructions.list(w.session,w.anchor,w.binding)
       const held=this.hold(w)
       const excluded=this.excluded(w,rows)
@@ -1241,12 +1307,13 @@ export class GroupWorkflow{
         const quality=row&&this.group.quality?.result(row.run)
         const answer=row?.status==='done'&&this.group.plan.answer(row)
         const reason=row?row.status==='done'&&(!answer?.text?.trim()||answer.deleted)?'缺少可用的公开交付':''
-          :excluded.get(node.id)||this.hold(w,node)||waiting.find(r=>r.node===node.id)?.reason||'等待调度'
+          :excluded.get(node.id)||this.hold(w,node)||waiting.get(node.id)?.reason||'等待调度'
+        const fileTicket=!row&&reason===waiting.get(node.id)?.reason&&fileWait(w,waiting.get(node.id))
         const phaseRound=rounds.number(node)
         const versions=(attempts.get(node.id)||[]).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
-          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason}
+          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason,...fileTicket&&{fileTicket}}
       })
       const progress=this.progress.inspect(w,rows)
       const stale=w.state==='done'&&(progress.blocked||tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')))

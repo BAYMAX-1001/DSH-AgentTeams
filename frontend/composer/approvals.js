@@ -34,7 +34,7 @@ function rawRequests144(data){
   for(const a of data.dispatchAlerts||[]){
     if(!a.ts||Date.now()-a.ts>600000)continue
     const names={group_plan:'安排多步计划',group_review:'复核并安排后续',group_self_check:'检测成员响应',group_send:'向成员求助'}
-    add(['denial',a.tool,a.ts],'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
+    add(['denial',a.tool,a.ts],a.confirmation?'需要你确认执行范围':'负责人未能派单',{alert:true,denial:a,label:names[a.tool]||'委派成员',task:a.reason})
   }
   for(const a of data.summaryAlerts||[])if(a.run&&!archived(a.anchor)){
     summaries.add(a.run)
@@ -180,10 +180,57 @@ function answered143(sid,data,item){
     confirmedAnswers144.get(live).add(key)
   }
 }
+
+// DSH overlays its composer without unmounting the dock. Only the winner
+// for this session owns the seat. Losing the seat is not a user decision.
+function nativeComposer144(sid){
+  const pending=typeof pendingActions55!=='undefined'&&pendingActions55?.getSnapshot?.()?.get(sid)
+  return ['question','plan-review','approval'].includes(pending?.kind)
+}
+function useNativeComposer144(sid,context){
+  const seat=React.useMemo(()=>{
+    let blocked=nativeComposer144(sid)
+    const snapshot=()=>blocked||nativeComposer144(sid)
+    const subscribe=publish=>{
+      if(!context)return ()=>{}
+      let open=blocked,serial=0,off
+      const sync=async()=>{
+        const next=nativeComposer144(sid)
+        if(open===next)return
+        open=next
+        const ticket=++serial
+        blocked=true;publish()
+        if(open)return
+        // The host can withdraw and republish synchronously. Keep the seat
+        // reserved until an up-to-date read supersedes any earlier poll.
+        await Promise.resolve()
+        if(ticket!==serial)return
+        await refresh(sid,true)
+        if(ticket===serial){blocked=false;publish()}
+      }
+      const bind=()=>{
+        off?.()
+        off=pendingActions55?.subscribe?.(sync)
+        sync()
+      }
+      changes.addEventListener('teamPendingSource144',bind)
+      bind()
+      return ()=>{serial++;off?.();changes.removeEventListener('teamPendingSource144',bind)}
+    }
+    return {subscribe,snapshot}
+  },[sid,context])
+  // DSH consumes this same external store. Subscribe synchronously so a
+  // host takeover cannot paint before a lower-priority dock state update.
+  if(React.useSyncExternalStore)return React.useSyncExternalStore(seat.subscribe,seat.snapshot)
+  const [blocked,wait]=useState(seat.snapshot())
+  onLayout(()=>seat.subscribe(()=>wait(seat.snapshot())),[sid,context])
+  return blocked||seat.snapshot()
+}
+
 // Keep a single compact entry next to the main composer, even after “later”.
 // Fetch a fresh projection on click; a changed ticket never changes the
 // meaning of the user's click (especially after switching rooms).
-function ContinuePlan144({sid,data,plans,inline,reopen}){
+function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
   const [chosen,select]=useState(''),[busy,wait]=useState(false),[issue,report]=useState(null)
   const lock=useRef(false)
   const target=plans.find(t=>t.w.id===chosen)||plans[0]
@@ -231,7 +278,8 @@ function ContinuePlan144({sid,data,plans,inline,reopen}){
     h('button',{type:'button',className:'at9-primary at144-continue',disabled:busy,
       'data-step-next':target.kind==='advance'?w.focus.next[0].id:undefined,
       title:reason,onClick:proceed},busy?'检查中…':'继续计划'))
-  return h('div',{className:'at143-controls at144-resume',role:'group','aria-label':'中断计划'},
+  return h('div',{className:'at143-controls at144-resume',role:'group','aria-label':'中断计划',
+    ...paused&&{hidden:true,style:{display:'none'}}},
     plans.length>1?h('select',{value:w.id,disabled:busy,'aria-label':'选择要继续的计划',onChange:e=>select(e.target.value)},
       ...plans.map(t=>h('option',{key:t.w.id,value:t.w.id},label(t)+' · '+t.reason))):
       h('span',{className:'at144-goal',title:w.goal},label(target)),
@@ -239,7 +287,7 @@ function ContinuePlan144({sid,data,plans,inline,reopen}){
     btn(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
 }
 
-function DispatchApprovals({sid,data,useAccess}){
+function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const [settings,configure]=useState(false)
   const context=useDisplay43(sid,data)
   const plans=React.useMemo(()=>data.workflows?.length?planContinuations144(data):[],[data])
@@ -252,17 +300,32 @@ function DispatchApprovals({sid,data,useAccess}){
     const items=open.filter(it=>!it.silent)
     return {open,items,active:new Set(items.map(it=>it.id))}
   },[requests,answered?.size])
+  const review=data.nativePlanReview
+  const draft=review?.id&&review.version!=null&&items.find(it=>it.plan?.draft?.length&&
+    it.plan.id===review.id&&it.plan.version===review.version)
+  const paused=useNativeComposer144(sid,context)||streams.get(sid)?.view.data!==data||review?.state==='asking'&&
+    data.workflows?.some(w=>w.id===review.id&&w.version===review.version&&w.draft.length)
   onLayout(()=>{
-    if(!context)return
+    if(!context||paused)return
     planHosts144.set(sid,context)
     return ()=>{if(planHosts144.get(sid)===context)planHosts144.delete(sid)}
-  },[sid,context])
+  },[sid,context,paused])
   if(!context)return null
   const pick=action=>requestAction143(sid,data,action)
   const seen=context.deferredApprovals??=new Set()
   for(const key of seen)if(!active.has(key))seen.delete(key)
-  const item=selectedAction143(data,context.action143,open)||items.find(it=>it.id===context.auto143&&!seen.has(it.id))||
+  let selected=selectedAction143(data,context.action143,open)
+  // Treat an explicit native deferral like “later” once for this ticket.
+  // Manual reopening still takes precedence over the automatic queue.
+  if(draft&&review.state==='deferred'&&!seen.has(draft.id)){
+    seen.add(draft.id)
+    if(selected?.plan===draft.plan){selected=undefined;context.action143=null}
+  }
+  const item=selected||items.find(it=>it.id===context.auto143&&!seen.has(it.id))||
     items.find(it=>!seen.has(it.id))
+  // Keep an existing editor mounted under the same key so text, image
+  // selections and plan edits survive. Do not open a new card underneath.
+  if(paused&&!settings&&(!item||item.id!==context.auto143))return null
   context.auto143=item?.id
   const later=()=>{
     if(item&&active.has(item.id))seen.add(item.id)
@@ -276,7 +339,7 @@ function DispatchApprovals({sid,data,useAccess}){
   const inline=related&&item.plan&&(one.kind==='advance'||one.kind==='pending'&&one.todo?.node)&&!item.adjust
   const reopen=one&&!item&&items.length===1&&(items[0].plan===one.w||items[0].project&&items[0].project===one.p)
   const visible=plans.length&&!item?.create&&(inline||!related||item.plan&&['check','failed','branch','pending'].includes(one.kind))
-  const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen}):null
+  const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen,paused}):null
   if(!item){
     if((!items.length||reopen)&&!data.sessionGrant)return resume
     const controls=box('at9-links at143-controls',
@@ -285,7 +348,7 @@ function DispatchApprovals({sid,data,useAccess}){
     return resume?h(React.Fragment,null,resume,controls):controls
   }
   const position=items.findIndex(entry=>entry.id===item.id)
-  const dialog=h(DispatchDialog,{key:item.id,sid,data,item,later,pick,useAccess,items,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
+  const dialog=h(DispatchDialog,{key:item.id,renderFactorySlot,sid,data,item,later,pick,useAccess,items,paused,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
     next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
     count:items.length,index:position+1,configure:()=>configure(true)})
   return item.create?h(React.Fragment,null,dialog,editor):resume&&!inline?h(React.Fragment,null,resume,dialog):dialog
@@ -312,10 +375,21 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
   if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
   if(follow)return h(Followup62,{sid,data,offer,index:teamRounds37(data),item:follow})
   if(delivery)return box('at26-fields',
-    delivery.summary&&box('at9-plain',teamRounds37(data).messages.get(delivery.summary)?.text),
+    delivery.summary&&reviewMarkdown(teamRounds37(data).messages.get(delivery.summary)?.text),
     h(DeliveryClose80,{sid,data,offer,round:delivery}))
   if(item.member)return offer(btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action'))
-  if(item.denial?.canGrant&&data.canGrant&&!data.sessionGrant)return offer(h(SessionGrant143,{sid,data,denial:item.denial}))
+  if(item.denial){
+    const {tool,ts}=item.denial
+    const dismiss=async()=>{
+      try{
+        await api('dismissDispatchAlert',{session:sid,team:data.team,bindingId:data.bindingId,leader:data.leader,tool,ts})
+        await refresh(sid,true)
+      }catch(e){report(e.message||'未能关闭提醒，请刷新后重试。')}
+    }
+    return offer(box('at9-links',item.denial.canGrant&&data.canGrant&&!data.sessionGrant&&
+      h(SessionGrant143,{sid,data,denial:item.denial}),
+      btn('关闭提醒',dismiss,'at9-action at143-dismiss'),error&&box('at9-error',error)))
+  }
   if(!p)return null
   if(item.check)return box('at26-fields',error&&box('at9-error',error),
     h(RecoveryDetails143,{sid,data,p}),
@@ -384,11 +458,12 @@ function useChatSeat143(sid,card,summary,explicit){
   return {seat,locate}
 }
 
-function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit,resumeAction,continuation}){
+function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,items,next,index,count,configure,explicit,resumeAction,continuation,paused}){
   // This slot lives immediately above the native composer. Do not take
   // focus, trap the keyboard or block a user who is still writing.
   const answerRef=useRef(null),card=useRef(null)
   const {seat,locate}=useChatSeat143(sid,card,false,explicit)
+  const hidden=paused?{hidden:true,style:{display:'none'}}:null
   onLayout(()=>{
     if(!resumeAction)return
     const frame=requestAnimationFrame(locate)
@@ -402,6 +477,23 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
   // The same versioned handlers own both surfaces. Only actual decisions
   // are portalled back into the composer, never a report or an editor.
   const offer=node=>node?createPortal(node,slot):null
+  offer.dialog=true
+  // The host owns button layout, keyboard handling and in-flight submission.
+  // Only binary decisions use its approval factory. Never publish a second
+  // request through the model's question channel or grant a remembered denial.
+  if(typeof renderFactorySlot==='function'&&(item.approval||item.work?.confirmation)){
+    offer.approval=({key,allow,reject,ready,...copy},fallback)=>{
+      const canAnswer=()=>!paused&&card.current?.isConnected&&!card.current.hidden&&
+        !nativeComposer144(sid)&&!!activeFlow75(sid,data)?.canPost&&ready()
+      const answer=async fn=>{
+        if(!canAnswer()||await fn()===false)throw Error('审批未完成，请核对最新状态。')
+      }
+      return renderFactorySlot('conversation.approval.card',{
+        requestKey:JSON.stringify(['team',sid,item.id,key]),...copy,canAnswer,
+        onAllow:()=>answer(allow),onReject:()=>answer(reject||later)
+      },{fallback})
+    }
+  }
   const done=()=>pick(null)
   const focus=item.plan?.focus
   const step=focus?.following&&!item.plan.draft.length&&!item.plan.held
@@ -410,7 +502,7 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
     step&&focus.ready?'验收交付':'处理步骤'
   const grant=data.workspaceId&&(item.alert||item.approval||item.work||item.plan&&!data.groupDelegate)
   if(item.create){
-    const author=h('article',{className:'at9 at143-chat-review at144-author at26-fields notranslate',
+    const author=h('article',{...hidden,className:'at9 at143-chat-review at144-author at26-fields notranslate',
       lang:'zh-CN',translate:'no','aria-label':title},
       box('at9-row at144-title',h('strong',{className:'at9-fill'},title),
         btn('取消',done,'at9-link at144-close')),
@@ -418,13 +510,13 @@ function DispatchDialog({sid,data,item,later,pick,useAccess,items,next,index,cou
     return h(React.Fragment,null,h('span',{ref:card,hidden:true}),createPortal(author,seat))
   }
   return h(React.Fragment,null,
-    createPortal(h('article',{className:'at9 at143-chat-review at26-fields notranslate',lang:'zh-CN',translate:'no','aria-label':item.title},
+    createPortal(h('article',{...hidden,className:'at9 at143-chat-review at26-fields notranslate',lang:'zh-CN',translate:'no','aria-label':item.title},
       box('at9-row',h('strong',{className:'at9-fill'},item.title),item.label&&span('at9-subtle',item.label)),
       item.questions?h('ol',null,...item.questions.map(q=>h('li',{key:q.id},q.ask?.reason||q.clarify?.intent?.question||q.task))):
         !item.plan&&item.task&&!['blocked','failed','interrupted'].includes(item.project?.status)&&box('at9-plain',item.ask?.reason||item.task),
       h(ActionBody143,{sid,data,item,later,pick,useAccess,answerRef,offer,done,continuation}),
       item.alert&&box('at9-subtle','未派发的请求不会自动重放。处理后请让负责人继续原任务。')),seat),
-    h('section',{ref:card,className:'at143-approval','aria-label':title,
+    h('section',{...hidden,ref:card,className:'at143-approval','aria-label':title,
     'data-warning':!!(item.alert||item.denial||item.summaryKey||item.deliveryKey||item.title==='执行即将超时'),
     'data-step-choice':step||undefined,'data-topic':item.approval?'approval':item.plan?'plan':item.work?'hold':'other',
     onKeyDown:e=>{

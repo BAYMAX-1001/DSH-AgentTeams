@@ -18,7 +18,7 @@ export async function checkSession143({api,send,click,read,until,from,to,parent,
   const query=selector=>'document.querySelector('+JSON.stringify(selector)+')'
   const card=query('.at-native-dock > .at143-approval')
   const option=selector=>card+'?.querySelector('+JSON.stringify(selector)+')'
-  const once=option('.at9-approval .at9-primary'),allow=option('.at143-session')
+  const once=option('[data-approval-key] button:last-child'),allow=option('.at143-session')
   const revoke=query('.at-native-dock .at143-revoke')
   const capture=async name=>{
     if(process.argv.includes('--screenshots'))await writeFile('.sandbox/session143-'+name+'.png',
@@ -39,6 +39,8 @@ export async function checkSession143({api,send,click,read,until,from,to,parent,
     const title=final?'是否接受成员交付？':'是否允许负责人委派？'
     await until(card+'?.innerText.includes('+JSON.stringify(title)+')&&'+once+'?.clientWidth>0&&'+once+'.disabled===false')
     assert.equal(await read("document.querySelectorAll('.at143-approval').length"),1)
+    assert.equal(await read(card+".querySelectorAll('[data-approval-key]').length"),1)
+    assert.equal(await read(card+".querySelector('.at143-option')"),null)
     assert.equal(await read("document.querySelector('dialog[open]')===null"),true)
     assert.equal(await read(card+".closest('[data-conversation-content]')?.dataset.conversationSession"),session)
     assert.ok(await read(card+'.getBoundingClientRect().top>innerHeight*.35&&'+card+'.getBoundingClientRect().bottom<=innerHeight'))
@@ -296,6 +298,111 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   const scope={session,bindingId:child.bindingId,team:child.team}
   const act=(op,fields)=>api('groupWorkflow',{...scope,op,...fields})
   const data=()=>api('sessionInfo',{session})
+  const nativePlan="document.querySelector('[data-plan-review-key]')"
+  const nativeButton=index=>"Array.from("+nativePlan+".querySelectorAll('section button')).at("+index+")"
+  const showPlan=async()=>{
+    await until(nativePlan+'?.innerText.includes("核对订单字段")')
+    assert.equal(await read("!!document.querySelector('.at143-approval')?.clientWidth"),false)
+    // Check again after the session and sidebar projections have polled.
+    const badge="document.querySelector('[data-at56-status=approval]')"
+    await until(badge+"?.closest('[data-row-key]')?.dataset.rowKey==="+JSON.stringify('session:'+session))
+    await wait(450)
+    const status=await api('sessionActivity',{sessions:[session],includeIdle:true})
+    assert.equal(status.entries[0]?.state,'approval')
+    assert.equal(await read("document.querySelectorAll('[data-plan-review-key]').length"),1)
+    assert.equal(await read("[...document.querySelectorAll('.at143-approval')].some(el=>el.getClientRects().length>0)"),false)
+    assert.equal(await read("!!document.querySelector('.at78-footer .at143-open')?.clientWidth"),false)
+    const view=await data()
+    assert.equal(view.nativePlanReview?.state,'asking')
+    assert.ok(view.workflows.some(w=>w.id===view.nativePlanReview.id&&w.draft.length&&!w.tasks.length))
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/native-plan.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    return view.nativePlanReview
+  }
+  if(process.argv.includes('--proof144')){
+    await api('sessionPost',{...scope,target:lead,text:'PROOF144 请让看图补齐文件并修改订单',requestId:'proof144'})
+    const element="document.querySelector('[data-dispatch-check=misrouted]')"
+    await until(element+'?.clientWidth>0')
+    const view=await data()
+    const answer=view.group.find(m=>m.text?.includes('已按用户要求派发下去修改。'))
+    assert.equal(answer?.dispatchCheck?.state,'misrouted')
+    assert.equal(view.projects.filter(p=>p.anchor===answer.originKey).length,0)
+    assert.equal(await read("document.querySelectorAll('[data-dispatch-check=misrouted]').length"),1)
+    assert.equal(await read(element+".scrollWidth<="+element+".clientWidth"),true)
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/dispatch-proof.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    return
+  }
+  if(process.argv.includes('--nativePlan144')){
+    const dual=process.argv.includes('--dual145')
+    if(dual){
+      const base={...scope,workspaceId:(await data()).workspaceId,scope:'team',patch:{approval:true}}
+      const {version}=await api('teamSettings',{...base,op:'status'})
+      const {confirmation}=await api('teamSettings',{...base,version,op:'preview'})
+      await api('teamSettings',{...base,op:'save',version,confirmed:true,confirmation})
+      await read(`(()=>{
+        window.approvalFrames=[]
+        function tick(){
+          const visible=el=>el.clientWidth>0&&el.clientHeight>0&&getComputedStyle(el).visibility!=='hidden'
+          const surfaces=[...document.querySelectorAll('[data-question-key],[data-plan-review-key],[data-approval-key],.at143-approval:not(:has([data-approval-key]))')]
+            .filter(visible).map(el=>el.hasAttribute('data-plan-review-key')?'plan':el.hasAttribute('data-question-key')?'question':el.hasAttribute('data-approval-key')?'approval':'plugin')
+          if(surfaces.length&&window.approvalFrames.at(-1)!==surfaces.join('+'))window.approvalFrames.push(surfaces.join('+'))
+          window.approvalTick=requestAnimationFrame(tick)
+        }
+        tick()
+      })()`)
+    }
+    await api('sessionPost',{...scope,target:lead,text:'PLANREC144 先给我制定核对订单的计划，等我确认',requestId:'nativePlan144'})
+    const review=await showPlan()
+    await click(nativeButton(-1))
+    await until('!'+nativePlan)
+    for(let i=0;i<55;i++){
+      const w=(await data()).workflows.find(w=>w.id===review.id)
+      if(w?.tasks[0]?.run){
+        assert.equal(w.draft.length,0)
+        assert.equal(w.tasks[0].versions.length,1)
+        if(dual){
+          const current=async()=> (await data()).workflows.find(plan=>plan.id===review.id)
+          const card="document.querySelector('.at-native-dock [data-approval-key]')"
+          for(const label of ['批准修复','仅允许本次','确认接受交付']){
+            await until(card+"?.innerText.includes("+JSON.stringify(label)+")&&"+card+"?.getAttribute('aria-busy')==='false'")
+            await wait(150)
+            assert.equal(await read("document.querySelectorAll('[data-approval-key]').length"),1)
+            assert.equal(await read(card+".scrollWidth<="+card+".clientWidth"),true)
+            assert.equal((await current()).tasks[0].versions.length,1)
+            if(label==='确认接受交付'){
+              const frames=await read('cancelAnimationFrame(window.approvalTick);window.approvalFrames')
+              console.log('Approval frame transitions',frames)
+              assert.deepEqual(frames,['plan','approval'])
+              // Also force each overlay marker to exist one paint before
+              // the pending store publishes. Keep this probe separate
+              // from the real DSH transitions measured above.
+              const race=await read(`(()=>{
+                const card=document.querySelector('.at-native-dock [data-approval-key]')
+                const seat=card.closest('[data-composer-seat]'),shown=()=>!!card.getClientRects().length
+                return ['question','plan-review','approval'].map(kind=>{
+                  const marker=document.createElement('div')
+                  marker.setAttribute('data-'+kind+'-key','late-notification')
+                  marker.textContent='probe'
+                  seat.append(marker)
+                  const yielded=!shown()
+                  marker.remove()
+                  return yielded&&shown()
+                })
+              })()`)
+              assert.deepEqual(race,[true,true,true])
+              console.log('Same-seat overlay precedence',race)
+            }
+            await click(card+".querySelector('button:last-child')")
+          }
+          await until("!"+card)
+          assert.equal((await current()).tasks[0].versions.length,1)
+        }
+        console.log('Native DSH review starts one member once')
+        return
+      }
+      await wait(150)
+    }
+    assert.fail('native review did not start the approved plan')
+  }
   if(process.argv.includes('--batch1441')){
     const modal="document.querySelector('.at-native-dock > .at143-approval')"
     const el=selector=>modal+'?.querySelector('+JSON.stringify(selector)+')'
@@ -448,6 +555,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       assert.match(sent[0].text,/我选择 A「PDF」/)
       assert.doesNotMatch(sent[0].text,/推荐|导入表格/)
       await api('sessionPost',{...scope,target:lead,text:'PLANREC144 先给我制定核对订单的计划，等我确认',requestId:'planrec144'})
+      const review=await showPlan()
+      await click(nativeButton(-2))
+      await until("!"+nativePlan+"&&document.querySelector('.at143-reopen')?.clientWidth>0")
+      await until("document.querySelector('.at78-footer .at143-open')?.clientWidth>0")
+      assert.ok((await data()).workflows.find(w=>w.id===review.id)?.draft.length)
+      await click("document.querySelector('.at143-reopen')")
       await until(el('.at144-plan-options .at144-recommended')+'?.clientWidth>0')
       assert.ok(await read(el('.at144-recommended')+"?.closest('button').innerText.includes('确认并启动')"))
       assert.equal(await read(el('.at144-option-reason')+'?.textContent'),'先查金额能缩小排查范围。')
@@ -669,7 +782,7 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.equal(await read(pick('.at143-default')+'===null'),true)
     await shot('tools')
     const modal="document.querySelector('.at-native-dock > .at143-approval')"
-    const approve=modal+"?.querySelector('.at9-approval .at9-primary')"
+    const approve=modal+"?.querySelector('[data-approval-key] button:last-child')"
     await until(approve+'?.clientWidth>0')
     assert.equal(await read("!!document.querySelector('dialog[open]')"),false)
     assert.equal(await read(modal+".closest('[data-conversation-content]')?.dataset.conversationSession"),session)
@@ -696,6 +809,15 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.equal((await api('teamSettings',{...base,op:'status'})).approval,false)
     await click(approve)
     await until(modal+"?.innerText.includes('是否接受成员交付？')&&"+approve+'?.clientWidth>0')
+    const md="document.querySelector('.at143-chat-review .at144-review-text .at38-markdown')"
+    await until(md+"?.querySelector('h2')?.textContent.includes('订单核对结果')")
+    for(const tag of ['li','table','pre'])assert.ok(await read(md+".querySelector('"+tag+"')?.clientWidth>0"),tag)
+    assert.ok(!await read(md+".innerText.includes('~~~markdown')"))
+    if(process.argv.includes('--screenshots')){
+      await read(md+".scrollIntoView({block:'center'})")
+      await wait(250)
+      await writeFile('.sandbox/delivery-markdown.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    }
     await click(approve)
     await until('!'+modal)
     for(let i=0;i<40;i++){

@@ -47,11 +47,12 @@ function fixture(){
     part('function Delegation58(','function WorkerLog(')+part('function WorkControls(','function QualityReview(')+
     part('function workflowState(','function workflowTimes(')+part('const phaseOf=','function phaseTimeline(')+
     ';({GroupFeed,WorkControls,TaskBody78,cardSteps78})',{
-      h,btn,box,span:box,React:{Fragment:'fragment'},useState,useEffect:noop,runBars:noop,face:noop,glyph:noop,format:noop,tick:noop,
+      h,btn,box,span:box,React:{Fragment:'fragment'},useState,useRef:v=>({current:v}),useEffect:noop,runBars:noop,face:noop,glyph:noop,format:noop,tick:noop,
       GroupMenu:'menu',WorkerLog:'log',Append62:'append',DeliveryFiles:'files',RunAlert80:'alert',DeliveryClose80:'close',
       useDisplay43:()=>display,change43:(sid,data,patch)=>Object.assign(display,patch),collapsed43:()=>false,deadlineTarget:noop,statusName:String,dutyOf:noop,
       locate43:(sid,data,key)=>calls.push({sid,key}),mayPost:d=>d.canPost,elapsed:n=>n/1000+' 秒',
       deliveryEntries:m=>m.deliveries||[],MarkdownText:null,newMessageId:()=>'uniq',activeFlow75:()=>live,
+      scope43:()=>sid,requestAction143:(session,data,request)=>calls.push({session,request:{...request}}),
       openPanel:(id,t)=>calls.push({id,...t}),api:async(action,p)=>calls.push({action,...p}),refresh:noop
     })
   const render=()=>{
@@ -61,7 +62,10 @@ function fixture(){
     const card=all(leader).find(n=>n.type===f.TaskBody78)
     return {leader,body:card.type(card.props)}
   }
-  const controls=()=>{offset=0;return f.WorkControls({sid,data,anchor,inline:true})}
+  const controls=(offer=Object.assign(node=>node,{dialog:true}))=>{
+    offset=0
+    return f.WorkControls({sid,data,anchor,inline:true,offer})
+  }
   return {data,anchor,display,calls,render,controls,feed:()=>f.GroupFeed({sid,data,anchor}),setLive:v=>{live=v}}
 }
 
@@ -270,8 +274,11 @@ test('live member rows separate their current action from an earlier public upda
   const {data,render}=fixture()
   const project=data.projects[0]
   project.execution.monitor.activity={action:'正在运行测试',stage:'计划第 2 / 4 步 · 代码修复',since:Date.now()-12000}
-  const rows=()=>by(render().body,'at78-person')
-  assert.match(text(rows()[0]),/代码修复.*正在运行测试.*上次汇报.*进展 one/)
+  const rows=()=>by(render().body,'at78-member').map(row=>[by(row,'at78-person'),by(row,'at78-context')])
+  assert.match(text(rows()[0]),/正在运行测试/)
+  assert.doesNotMatch(text(rows()[0]),/上次汇报/)
+  by(render().body,'at78-person')[0].props.onClick()
+  assert.match(text(rows()[0]),/正在运行测试.*代码修复.*上次汇报.*进展 one/)
   assert.doesNotMatch(text(rows()[1]),/代码修复|正在运行测试|进展 one/)
   assert.doesNotMatch(text(rows()[0]),/未收到新进展/)
   project.execution.monitor.activity.lastSignalAt=Date.now()-61000
@@ -321,7 +328,10 @@ test('counts, receipt time and advice stay with their worker even without a mode
   data.group=data.group.filter(m=>m.kind!=='progress'||m.run!==p.run)
   p.execution.monitor.activity={action:'等待模型响应',lastReceiptAt:now,notice:'连续 2 次操作未成功',
     operations:[{label:'读取',done:12,raw:'PRIVATE'},{label:'验证命令',failed:2}],advice:'请查看执行日志。'}
-  const rows=()=>by(render().body,'at78-person')
+  const rows=()=>by(render().body,'at78-member').map(row=>[by(row,'at78-person'),by(row,'at78-context')])
+  assert.match(text(rows()[0]),/连续 2 次.*请查看执行日志/)
+  assert.doesNotMatch(text(rows()[0]),/工具回执/)
+  by(render().body,'at78-person')[0].props.onClick()
   assert.match(text(rows()[0]),/工具回执.*读取成功 12 次.*验证命令失败 2 次.*更新于.*连续 2 次.*请查看执行日志/)
   assert.doesNotMatch(text(rows()[0]),/PRIVATE|上次汇报/)
   assert.doesNotMatch(text(rows()[1]),/请查看执行日志|验证命令失败/)
@@ -333,7 +343,23 @@ test('counts, receipt time and advice stay with their worker even without a mode
   assert.doesNotMatch(text(rows()[0]),/读取成功|验证命令失败|准备补充资料/)
 })
 
-test('130.1 the chat button distinguishes approval from pause and checks the pending revision',async()=>{
+test('an inline approval links to the existing chat decision, only the dock submits',async()=>{
+  const {data,calls,controls,anchor}=fixture()
+  Object.assign(data.workControls[0],{mode:'hold',scope:'writes',confirmation:true})
+  const link=controls(node=>node)
+  by(link,'at31-release')[0].props.onClick()
+  assert.deepEqual(calls,[{session:'sid',request:{hold:anchor}}])
+  assert.equal(by(link,'at31-confirm').length,0)
+  let card
+  controls(Object.assign(node=>node,{dialog:true,approval:args=>{card=args}}))
+  assert.deepEqual([...card.key],[anchor,'v1'])
+  assert.equal(card.allowLabel,'批准修复')
+  assert.equal(card.ready(),true)
+  await card.allow()
+  assert.deepEqual(calls.slice(1),[{action:'groupWork',session:'sid',team:'t',bindingId:'b',anchor,op:'release',version:'v1',confirmed:true}])
+})
+
+test('130.1 the fallback chat dialog distinguishes approval from pause and checks the pending revision',async()=>{
   const {data,calls,controls}=fixture()
   const info=data.workControls[0]
   Object.assign(info,{mode:'hold',scope:'writes'})

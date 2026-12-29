@@ -187,7 +187,7 @@ function phaseTimeline(data,w,phase,current,prior){
   if(!current.round)timeline.push({...current,number:0})
   return timeline
 }
-function stepReviewText(w,items,who,report){
+function stepReviewText(w,items,who,report,formatReply=text=>text){
   const {phase,stage}=w.focus
   const quote=text=>'> '+String(text).replace(/\r?\n/g,'\n> ')
   const lines=['# 步骤验收单 · '+phase+' · '+stage,'计划版本 '+w.version,quote(w.goal),'## 分工与验收条件']
@@ -214,7 +214,7 @@ function stepReviewText(w,items,who,report){
   lines.push('## 补充与公开回复')
   if(!items.length)lines.push('暂无公开记录。')
   for(const m of items){
-    lines.push('### '+(m.mine?'我的补充':m.name||'成员')+(m.time?' · '+format(m.time):''),quote(messageText(m)))
+    lines.push('### '+(m.mine?'我的补充':m.name||'成员')+(m.time?' · '+format(m.time):''),quote(formatReply(messageText(m))))
     if(m.media?.length)lines.push('附件 · '+m.media.map(f=>f.name).join('、'))
   }
   return lines.join('\n\n')+'\n'

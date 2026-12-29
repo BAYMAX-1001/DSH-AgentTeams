@@ -80,6 +80,20 @@ function deliveryTable(text,separator){
     h('table',{className:'at38-grid'},h('tbody',null,...rows.map((cells,i)=>
       h('tr',{key:i},...cells.map((value,j)=>h(i?'td':'th',{key:j},value)))))))
 }
+// Approval text is untrusted, exactly like a downloaded Markdown attachment.
+// Reuse the same no-HTML renderer. Only unwrap a complete Markdown envelope,
+// never an ordinary fenced code example within the report.
+function reviewText(text){
+  const wrapped=/^\s*(`{3,}|~{3,})(?:markdown|md)[ \t]*\r?\n([\s\S]*?)\r?\n\1\s*$/i.exec(text)
+  return wrapped&&!wrapped[2].split('\n').some(line=>line.trim()===wrapped[1])?wrapped[2]:text
+}
+function reviewMarkdown(text){
+  if(!text)return null
+  return box('at144-review-text',deliveryBody({f:{name:'交付说明.md'},mode:'markdown',text:reviewText(text)}))
+}
+function approvalDetails(waiting){
+  return waiting.slot?.startsWith('final')?reviewMarkdown(waiting.details):box('at9-plain',waiting.details)
+}
 function deliveryBody(view){
   const {f,mode,image,text,cut}=view
   if(image)return h('img',{className:'at38-picture'+(mode==='original'?' at38-original':''),src:image,alt:f.name,onError:view.failImage})

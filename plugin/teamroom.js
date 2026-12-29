@@ -381,6 +381,8 @@ export class TeamRoom {
   async close(){
     this.closing=true
     this.group.dispatch.close()
+    clearTimeout(this.group.workflow.writerTimer)
+    this.group.workflow.writerWaiters.clear()
     await this.group.workflow.progress.review.close()
     await Promise.allSettled([...this.opening.values(),...this.workspace.opening.values()])
   }

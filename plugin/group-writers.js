@@ -6,16 +6,18 @@ import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
 import {mergeBridge,mergeFile} from './group-merge-bridge.js'
 import {currentDeadline} from './deadline.js'
+import {resumeReadOnly} from './resume-runtime.js'
 
 export const writerWait='同一文件已有并行修改'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
 const changed='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并合并已有修改。'
 const elapsed='等待文件超时，本次未写入，请先核对当前文件和原分工。'
 const cycle='文件写入相互等待，本次未写入。请先完成已有分工，核对文件后再安排后续修改。'
-class WriterBusy extends Notice{
-  constructor(owner,name){
+export class WriterBusy extends Notice{
+  constructor(owner,name,watch=owner){
     super(writerWait+'，等待'+name+'释放文件后自动核对。其他工作可继续。')
     this.owner=owner
+    this.watch=watch
   }
 }
 export const scopeSchema={type:'array',maxItems:16,items:{type:'string'},description:'可能修改文件时请声明预计写入的仓库相对文件或目录。只读留空。仅协调分工，不授予权限，不能隔离命令写入'}
@@ -110,6 +112,12 @@ export function initWriters(db){
     CREATE TABLE IF NOT EXISTS group_writer_checks(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,run TEXT,root TEXT NOT NULL,aliases TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS group_writer_check_root ON group_writer_checks(root);
+    CREATE TABLE IF NOT EXISTS group_writer_retired(
+      generation INTEGER PRIMARY KEY REFERENCES group_writer_claims(generation) ON DELETE CASCADE,
+      interruptedAt INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS group_writer_readbacks(
+      checkId INTEGER PRIMARY KEY,generation INTEGER NOT NULL REFERENCES group_writer_claims(generation) ON DELETE CASCADE,
+      interruptedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS group_merge_conflicts(
       run TEXT NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
       path TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(run,path));
@@ -126,6 +134,19 @@ function state(db){
 }
 export function writerWaiting(db,run){
   for(const w of states.get(db)?.waiters||[])if(w.run===run)return w.reason
+}
+// A fallback for a lost settlement signal. Never use this hint to grant a
+// write. Each newly eligible step must still claim the file in a transaction.
+export function writerHolding(db,watch){
+  // One session can have several independent writes. Track the specific
+  // reservation without retaining a tool call, its arguments or its path.
+  if(watch.mainWrite)return !!db.get('SELECT 1 FROM group_main_writes WHERE id=?',watch.mainWrite)
+  if(typeof watch==='symbol'){
+    for(const p of states.get(db)?.preparing.values()||[])if(p.watch===watch)return true
+    return false
+  }
+  return !!db.get(`SELECT 1 FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+    WHERE s.run=? AND t.status IN ('queued','running','recovering','approval')`,watch)
 }
 export function wakeWriters(db,owner){
   const current=states.get(db)
@@ -194,28 +215,89 @@ function sharedPaths(root,left,right){
   return match
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share}={}){
+// A matching, closed delivery is required even for a legacy declaration.
+// Scope retirement never marks its owner successful or replays the turn.
+function retireInterrupted(room,sid,row){
+  const {db}=room
+  if(!room.group?.control||room.flow?.active.has(row.thread)||row.pid!=null||
+    row.team!==room.workspace.route(sid)?.team||row.team!==room.workspace.route(row.session)?.team||
+    room.group.control.isPaused(row.session,row.run))return false
+  const receipt=db.get(`SELECT d.branch FROM stages s
+    JOIN group_deliveries d ON d.run=s.run AND d.request=s.request AND d.accepted IS NOT NULL
+    JOIN links l ON l.thread=? AND l.agent=s.agent AND l.session=d.branch
+    JOIN work_times w ON w.run=s.run AND w.request=s.request AND w.agent=s.agent AND w.ended>=w.started
+    WHERE s.run=? AND s.agent=? AND s.state IN ('failed','done')`,row.thread,row.run,row.member)
+  if(!receipt)return false
+  const agent=room.ctx?.agents?.get?.(receipt.branch)
+  if(agent&&(agent.status!=='idle'||agent.inbox?.nextStep?.length||agent.inbox?.nextTurn?.length))return false
+  if(db.get(`SELECT 1 FROM group_writer_checks WHERE run=?
+    UNION ALL SELECT 1 FROM group_merge_conflicts WHERE run=?
+    UNION ALL SELECT 1 FROM group_deliveries WHERE run=? AND accepted IS NULL
+    UNION ALL SELECT 1 FROM stages WHERE run=? AND state NOT IN ('failed','done')
+    UNION ALL SELECT 1 FROM work_times WHERE run=? AND ended IS NULL
+    UNION ALL SELECT 1 FROM jobs WHERE run=? AND waiting IS NOT NULL`,...Array(6).fill(row.run)))return false
+  const events=db.all(`SELECT e.agent,e.name,e.state,e.started,e.ended,l.event AS local,d.branch,o.kind,
+    p.target,p.prior,p.result FROM workspace_tool_events e
+    LEFT JOIN workspace_local_file_actions l ON l.event=e.id
+    LEFT JOIN workspace_write_proofs p ON p.event=e.id
+    LEFT JOIN workspace_delivery_operations o ON o.event=e.id
+    LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request WHERE e.run=? LIMIT 513`,row.run)
+  if(events.length>512||db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",row.thread).n>events.length||
+    !events.length&&db.get("SELECT 1 FROM stages WHERE run=? AND json_extract(info,'$.calledTools')",row.run))return false
+  let writes=0,unknown=0
+  for(const e of events){
+    if(e.agent!==row.member||e.branch!==receipt.branch)return false
+    if(e.state==='denied')continue
+    const complete=e.state==='done'&&e.ended!=null&&e.ended>=e.started
+    if(complete&&e.kind&&(resumeReadOnly(e.name)||e.name==='group_progress'))continue
+    // A host can register a tool named "read" or "write". Require the
+    // original local ledger, never just its tool name or a text reply.
+    if(!e.local||!['write','edit'].includes(e.name))return false
+    writes++
+    if(!complete||!e.target||!e.prior||!e.result)unknown++
+  }
+  const log=room.group.monitor?.log?.read(row.run),checkpoint=log?.checkpoint?.writes
+  if(checkpoint?.drifted||log?.risky&&!writes||log?.unconfirmed&&!unknown)return false
+  if(unknown||checkpoint?.unconfirmed){
+    const {n}=db.get('SELECT count(*) n FROM group_writer_readbacks WHERE generation=? AND interruptedAt=?',
+      row.generation,row.updated)
+    if(n<unknown||n<checkpoint?.unconfirmed)return false
+  }
+  db.sql('INSERT OR REPLACE INTO group_writer_retired VALUES(?,?)',row.generation,row.updated)
+  return true
+}
+
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,recheckFile}={}){
   const {db}=room
   const {preparing,active}=state(db)
   for(const [other,p] of preparing){
     if(other===exec||key!==p.key)continue
-    if(overlap({writeScopes:keys},{writeScopes:p.keys}))throw new WriterBusy(p.owner,p.main?'负责人':p.sid===sid&&p.name||'其他成员')
+    if(overlap({writeScopes:keys},{writeScopes:p.keys}))
+      throw new WriterBusy(p.owner,p.main?'负责人':p.sid===sid&&p.name||'其他成员',p.watch??=Symbol())
   }
   // A pre-upgrade job has no declaration. Reconstruct only live jobs
   // from their original inputs, never from an assistant reply or a note.
-  for(const prior of db.all(`SELECT s.run,s.session,j.payload FROM team_session_runs s
+  for(const prior of db.all(`SELECT s.run,s.session,s.request,j.payload,r.node,w.tasks FROM team_session_runs s
     JOIN threads t ON t.id=s.thread AND t.run=s.run JOIN jobs j ON j.run=s.run
+    LEFT JOIN group_workflow_runs r ON r.run=s.run AND r.current=1
+    LEFT JOIN group_workflows w ON w.id=r.workflow AND w.team=s.team AND w.session=s.session
     WHERE s.run!=? AND s.kind IN ('mention','group') AND t.status IN ('queued','running','recovering','approval','interrupted')
       AND NOT EXISTS(SELECT 1 FROM group_writer_claims c WHERE c.run=s.run)`,run||'')){
-    reserveWriter(room,prior.session,prior.run,{legacy:true,text:JSON.parse(prior.payload).text||''})
+    const node=prior.tasks&&JSON.parse(prior.tasks).find(t=>t.id===prior.node)
+    reserveWriter(room,prior.session,prior.run,{legacy:true,readOnly:prior.request?.startsWith('["leader-review","review",'),
+      text:node?.duty||node?.task||JSON.parse(prior.payload).text||'',
+      writeScopes:node?.writeScopes,kind:node?.kind,collaborator:!!(node?.stageId&&node.duty)})
   }
-  const rows=db.all(`SELECT c.run,s.session,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name,t.status FROM group_writer_claims c
+  const rows=db.all(`SELECT c.run,c.generation,s.session,s.team,s.thread,s.member,t.updated,t.pid,c.paths,c.aliases,c.localAnchor,g.root plan,g.stage,p.name,t.status FROM group_writer_claims c
     JOIN team_session_runs s ON s.run=c.run JOIN threads t ON t.id=s.thread AND t.run=s.run
     LEFT JOIN group_steps g ON g.run=c.run
     LEFT JOIN profiles p ON p.id=s.member AND s.session=?
     WHERE c.root=? AND c.paths!='[]' AND (t.status IN ('queued','running','recovering','approval')
       OR (t.status='interrupted' AND EXISTS(SELECT 1 FROM group_deliveries d WHERE d.run=t.run)
-        AND NOT EXISTS(SELECT 1 FROM group_controls h WHERE h.run=t.run AND h.stopped=1)))
+        AND NOT EXISTS(SELECT 1 FROM group_controls h WHERE h.run=t.run AND h.stopped=1)
+        AND NOT EXISTS(SELECT 1 FROM group_writer_retired x WHERE x.generation=c.generation AND x.interruptedAt=t.updated)
+        AND NOT EXISTS(SELECT 1 FROM group_workflow_runs r WHERE r.run=t.run AND r.current=0)
+        AND coalesce(g.current,1)=1 AND coalesce(g.skipped,0)=0))
     AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_replacements r WHERE r.previousRun=t.run)
     AND NOT EXISTS(SELECT 1 FROM group_main_handoffs h WHERE h.run=t.run) ORDER BY c.generation`,sid,key)
@@ -230,7 +312,11 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
       held.push(...refreshed.get(row.paths))
     }
     if(!overlap({writeScopes:keys},{writeScopes:held}))continue
-    need(row.status!=='interrupted',writerWait+'，原分工已中断。请先核对原会话和文件，未自动重发。')
+    if(row.status==='interrupted'){
+      if(recheckFile&&retireInterrupted(room,sid,row))continue
+      if(recheckFile&&db.get('SELECT 1 FROM group_writer_checks WHERE run=?',row.run))throw new Notice(missingWrite)
+      throw new Notice(writerWait+'，原分工已中断。'+(recheckFile?'请先核对原分工的执行记录和文件，未自动重发。':'请在主会话核对后继续计划。'))
+    }
     // Overlapping declarations can run together within one live team.
     // Directory-wide and ambiguous claims keep their exclusive semantics.
     if(share&&row.session===sid&&row.status!=='recovering'){
@@ -239,9 +325,10 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     }
     throw new WriterBusy(row.run,row.name||'其他成员')
   }
-  for(const row of db.all('SELECT session,aliases FROM group_main_writes WHERE root=?',key)){
+  for(const row of db.all('SELECT id,session,aliases FROM group_main_writes WHERE root=?',key)){
     if(main&&row.session===sid)continue
-    if(overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}))throw new WriterBusy('main:'+row.session,'负责人')
+    if(overlap({writeScopes:keys},{writeScopes:JSON.parse(row.aliases)}))
+      throw new WriterBusy('main:'+row.session,'负责人',{mainWrite:row.id})
   }
   for(const row of db.all('SELECT * FROM group_writer_checks WHERE root=?',key)){
     if(reviewed&&replace&&row.run===replace&&run!==replace)continue
@@ -451,7 +538,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     // orphan. It cannot clear a live call, prove success or resend anything.
     const p=describe(link,exec)
     if(!p)return
-    const checks=p.main?db.all(`SELECT id,aliases FROM group_writer_checks WHERE session=? AND root=?`,p.sid,p.key)
+    const checks=p.main?db.all(`SELECT id,aliases,run FROM group_writer_checks WHERE session=? AND root=?`,p.sid,p.key)
       .filter(c=>!active.has(c.id)&&JSON.parse(c.aliases).some(x=>p.keys.some(y=>fold(x)===fold(y)))):[]
     reads.set(exec,{link,p,checks})
   }
@@ -518,8 +605,13 @@ export function writerGuard(room,cwd,ctx,canRead){
           catch(error){
             // A text-only reply cannot silently turn a rejected merge into
             // a successful delivery, including after service recovery.
-            if(previous&&previous!==p.stamp&&error instanceof Notice)
+            if(previous&&previous!==p.stamp&&error instanceof Notice){
+              // Discard the refused merge base, but retain its observed stamp.
+              // If the file is truncated or replaced the non-merge path must
+              // still reject a stale retry until a fresh read.
+              bridge.invalidate(p)
               db.sql('INSERT OR REPLACE INTO group_merge_conflicts VALUES(?,?,?)',p.owner,p.observed,error.message)
+            }
             throw error
           }
         }
@@ -577,12 +669,28 @@ export function writerGuard(room,cwd,ctx,canRead){
           const p=describe(current,exec)
           if(p?.stamp===read.p.stamp&&p.key===read.p.key){
             remember(p)
-            let removed=false
-            for(const c of read.checks)if(db.sql('DELETE FROM group_writer_checks WHERE id=?',c.id).changes)removed=true
+            const removed=read.checks.length&&db.tx(()=>{
+              const owners=new Map()
+              for(const c of read.checks)if(!active.has(c.id)&&db.sql('DELETE FROM group_writer_checks WHERE id=?',c.id).changes){
+                if(!owners.has(c.run))owners.set(c.run,[])
+                owners.get(c.run).push(c.id)
+              }
+              for(const [run,checks] of owners){
+                if(!run)continue
+                const owner=db.get(`SELECT c.run,c.generation,s.session,s.team,s.thread,s.member,t.updated,t.pid
+                  FROM group_writer_claims c JOIN team_session_runs s ON s.run=c.run
+                  JOIN threads t ON t.id=s.thread AND t.run=s.run
+                  WHERE c.run=? AND c.root=? AND s.session=? AND t.status='interrupted'`,run,p.key,p.sid)
+                if(!owner)continue
+                for(const id of checks)db.sql('INSERT INTO group_writer_readbacks VALUES(?,?,?)',id,owner.generation,owner.updated)
+                retireInterrupted(room,p.sid,owner)
+              }
+              return owners.size
+            })
             if(removed)room.group?.workflow?.settle(null)
           }else remember(read.p)
         }else if(write?.token){
-          if(bridge&&!write.main&&bridge.record(write,exec,describe(current,exec))&&!write.merge)
+          if(bridge&&!write.main&&bridge.record(write,exec,describe(current,exec)))
             db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
           if(!write.merge)seen.get(session)?.delete(fold(write.observed))
         }

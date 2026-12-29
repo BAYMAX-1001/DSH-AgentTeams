@@ -81,6 +81,11 @@ function clauseReport138(w,item){
   }))
 }
 
+function FullStageReply144({text}){
+  const [open,setOpen]=useState(false)
+  return h('details',{onToggle:e=>setOpen(e.currentTarget.open)},h('summary',null,'展开完整回复'),
+    open&&reviewMarkdown(text))
+}
 function StageResult101({sid,data,stage,standalone}){
   const {w,phase,title,number,items,status,follow}=stage
   const member=item=>{
@@ -100,13 +105,13 @@ function StageResult101({sid,data,stage,standalone}){
     const clipped=preview!==raw||truncated
     const excerpt=truncated?chars.slice(0,220).join('')+'…':plain
     return h('div',{className:'at101-result',key:item.key,'data-stage-reply':item.key},
-      h('strong',null,item.name||'成员'),
+      h('strong',{title:item.name},item.name||'成员'),
       excerpt&&h('span',null,excerpt),
       !!clauses.length&&h('div',{className:'at138-checks'},
         h('strong',null,'成员自报 · 变更核对'),
         ...clauses.map(c=>h('div',{key:c.id,'data-check-result':c.state},h('b',null,c.state+' · '),c.text,
           c.proof&&h('details',null,h('summary',null,'依据'),box('at9-plain',c.proof))))),
-      clipped&&h('details',null,h('summary',null,'展开完整回复'),box('at9-plain',raw)),
+      clipped&&h(FullStageReply144,{text:raw}),
       !!item.media?.length&&h(DeliveryFiles,{sid,data,item}))
   }
   return h('section',{className:'at101-stage','data-stage-result':phase,'aria-label':'阶段小结 · '+title},

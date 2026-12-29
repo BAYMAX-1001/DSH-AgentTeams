@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm'
 // Mount the source component, including its real DAG, round and review
 // renderers. This fixture does not need a native DSH workspace or a bundle.
 const load=name=>readFileSync(new URL('../frontend/'+name+'.js',import.meta.url),'utf8')
+const reviewText=runInNewContext(load('delivery/preview')+'\nreviewText')
 const controls=load('shared/controls').split('\n').filter(l=>/^const (btn|box|span|opts)=/u.test(l)).join('\n')
 const source=[controls,...['workflow/layout','workflow/rounds','workflow/plan'].map(load),'WorkflowPanel'].join('\n')
 const rows=v=>Array.isArray(v)?v.flatMap(rows):v?.type?[v,...v.children.flatMap(rows)]:[]
@@ -22,7 +23,7 @@ function mount(w,options={}){
     group:[],projects:[],workflows:w?[w]:[]}
   const panel=runInNewContext(source,{
     React:{Fragment:'fragment'},WorkflowGraph:'graph',GroupFeed:'feed',glyph:()=>null,
-    stepDecision:()=>null,deliveryBody:({text})=>text,roundExcerpt37:text=>text,
+    stepDecision:()=>null,reviewText,deliveryBody:({text})=>text,roundExcerpt37:text=>text,
     useState(value){
       const i=at++
       if(!(i in state))state[i]=typeof value==='function'?value():value

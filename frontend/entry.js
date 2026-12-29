@@ -167,7 +167,8 @@ window.__ModuleLoader__.load({
       }),'teams.plan'))
       ctx.inject(['uiSession'],child=>child.effect(()=>{
         pendingActions55=child.uiSession?.pendingInteractions
-        return ()=>{pendingActions55=undefined}
+        fire('teamPendingSource144')
+        return ()=>{pendingActions55=undefined;fire('teamPendingSource144')}
       },'teams.leaderApproval'))
       ctx.inject(['fileActions'],child=>child.effect(()=>{
         fileActions=child.fileActions
@@ -233,7 +234,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.4',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.5',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

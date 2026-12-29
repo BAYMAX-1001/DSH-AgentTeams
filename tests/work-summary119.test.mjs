@@ -142,7 +142,11 @@ test('119 the original card shows the owner and interruption details only on the
   const p={run:'a',thread:'t',name:'甲',status:'blocked',execution:{task:'核对订单'},receipt:{label:'执行中断'},
     workStatus:{run:'a',goal:'核对订单',evidence:{label:'查询有成功回执'},blocker:'连接异常',
       next:{owner:'你',action:'核对原分工'},recovery:{completed:'仅有一条回执',check:'检查原会话',remaining:'暂不续跑'}}}
-  const card=()=>render({sid:'main',data:{members:[]},round:{anchor:'u:order',prompt:{},projects:[p]},projects:[p],display:{}})
+  const display={}
+  const card=()=>render({sid:'main',data:{members:[]},round:{anchor:'u:order',prompt:{},projects:[p]},projects:[p],display})
+  assert.match(card(),/执行中断.*连接异常/)
+  assert.doesNotMatch(card(),/最近依据|下一步/)
+  display.openRuns=new Set([JSON.stringify(['u:order',p.run,p.thread])])
   assert.match(card(),/目标.*核对订单.*最近依据.*查询有成功回执.*阻塞.*连接异常.*下一步.*你.*已完成.*待核对.*暂缓/)
   p.workStatus.run='b'
   assert.doesNotMatch(card(),/查询有成功回执|连接异常/)

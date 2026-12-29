@@ -131,9 +131,11 @@ export function mergeBridge(ctx,canRead){
     const head=heads.get(key(p))
     // Never bridge an unobserved gap, a write by a different session, or a
     // missing receipt. A new successful read establishes a fresh epoch.
-    if(before&&head?.stamp===p.stamp&&head.epoch===before.epoch)
-      mark(key(p),post.stamp,head.epoch)
-    return before?.stamp===p.stamp
+    const continuous=before&&head?.stamp===p.stamp&&head.epoch===before.epoch
+    if(continuous)mark(key(p),post.stamp,head.epoch)
+    // Another writer can commit between a conflict readback and its correction.
+    // A successful, witnessed rebase on that exact read is a correction too.
+    return p.merge?continuous&&before.version===p.merge.version:before?.stamp===p.stamp
   }
   async function prepare(p,exec,previous){
     need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
@@ -216,5 +218,5 @@ export function mergeBridge(ctx,canRead){
   function forget(run){
     for(const [id,item] of snapshots)if(item.owner===run)drop(id)
   }
-  return {capture,record,prepare,apply,child,eligible,forget,original}
+  return {capture,record,prepare,apply,child,eligible,forget,original,invalidate:p=>drop(slot(p))}
 }

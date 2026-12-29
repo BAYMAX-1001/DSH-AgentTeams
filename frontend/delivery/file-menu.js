@@ -185,7 +185,7 @@ function DeliveryList({sid,team,bindingId,files,row,owner,revision,tools}){
     ...files.map((f,i)=>h('div',{className:'at37-file',key:f.key+':'+f.index,onContextMenu:e=>present(e,f),
       onKeyDown:e=>{if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey)present(e,f,true)}},
       h('button',{type:'button',className:'at9-action at37-name',title:'在右侧查看 · 右键选择打开方式',onClick:()=>open(f)},
-        glyph(raster(f)?'image':/\.[ct]sv$/i.test(f.name)?'sheet':'file'),h('span',null,h('strong',null,f.name),
+        glyph(raster(f)?'image':/\.[ct]sv$/i.test(f.name)?'sheet':'file'),h('span',null,h('strong',{title:f.name},f.name),
           h('small',null,(f.author?f.author+' · ':'')+bytes(f.bytes)+(files.filter(v=>v.name===f.name).length>1?' · 附件 '+(i+1):'')))),
       h('button',{type:'button',className:'at9-link','aria-label':'下载 '+f.name,onClick:()=>reader.run(f,'download'),disabled:reader.busy},glyph('download'),'下载'),
       h('button',{type:'button',className:'at9-icon','aria-label':'文件操作 '+f.name,'aria-haspopup':'menu',title:'文件操作和打开方式',

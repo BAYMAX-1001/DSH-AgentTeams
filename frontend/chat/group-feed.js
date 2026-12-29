@@ -137,11 +137,15 @@ function GroupFeed({sid,data,anchor,direct,question}){
     }else if(m.kind==='reply'){
       const answer=box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text))
       const done=completed.has(m.key),leader=m.isLeader??(m.agent===data.leader||who.isLeader)
+      // Only the member the user addressed is the speaker in a direct chat.
+      // Other runs sharing this anchor (plans, retries, handoffs) stay folded.
+      const directAnswer=direct===p.run&&p.kind==='mention'&&m.agent===p.member&&inputs.get(p.run)?.mine&&
+        !p.plan&&!p.workflow&&!p.parent&&!p.receipt?.previousRun
       if(collapse&&round.summary&&!leader&&p.kind==='group'&&m.agent===p.member&&!m.media?.length)continue
       const body=leader?answer:box('at37-delivery',
         box('at37-receipt',done&&'已执行完毕。',original(p),
           round&&!round.prompt.deleted&&btn('定位原问题',()=>locate43(sid,data,round.prompt.key),'at9-link at43c-ref')),
-        trails?answer:h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
+        trails||directAnswer?answer:h('details',{className:'at37-result',key:display?.reveal===m.key?'reveal':'default',
           open:display?.reveal===m.key||undefined},h('summary',null,done?'查看结果':'查看回复'),answer),
         done&&trace(p))
       record(leader&&!(planCard&&p.workflow===workflow.id)?null:p,say(m.key,who,body,h(React.Fragment,null,h(DeliveryFiles,{sid,data,item:m}),

@@ -149,6 +149,10 @@ export const mock=http.createServer(async(req,res)=>{
       ' 导出只取第一页。\n| 门店 | 漏单数（笔） |\n| --- | --- |\n| 一店 | 42 |\n| 二店 | 7 |\n应遍历所有分页。':process.argv.includes('--stores130')?' 导出只取第一页。一店漏了 42 笔，二店漏了 7 笔。':
       process.argv.includes('--regional125')?' 导出只取第一页。华北漏了 42 笔，华南漏了 7 笔。':' 导出只取第一页，漏了 42 笔订单。'
   }else if(ask41&&input.messages.slice(relevant).some(m=>m.role==='tool'))reply41='ACK41-'+ask41[1]
+  if(process.argv.includes('--type145')){
+    if(reply41==='ACK41-A')reply41+=' 已委派报告作者核对订单。请对照原始清单和导出结果，检查跨页数据是否完整，确认后再汇总。'
+    if(reply41==='RESULT41-A')reply41+=' 已逐项核对订单清单和导出文件。两页合计 120 条，订单编号和金额一致，没有遗漏。'
+  }
   // Use the actual receipt rather than a synthetic run id. Validate that
   // the reviewer receives the report and both return to the same leader.
   const read=m=>typeof m.content==='string'?m.content:(m.content||[]).map(part=>part.text||'').join('\n')
@@ -297,6 +301,12 @@ export const mock=http.createServer(async(req,res)=>{
     if(asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
     reply41=received?'BATCH1441-accepted':question
   }
+  if(process.argv.includes('--proof144')&&recent.includes('PROOF144')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PROOF144'))
+    const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
+    invoke62=asked?undefined:['group_send',{member:'看图',text:'请修改订单并补齐交付。'}]
+    reply41='已按用户要求派发下去修改。'
+  }
   if(process.argv.includes('--advice144')&&recent.includes('PLANREC144')){
     const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PLANREC144'))
     const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
@@ -331,7 +341,9 @@ export const mock=http.createServer(async(req,res)=>{
   const text = check143||clauseReply||(cut?'{"cases":[{"id":"API-1","title":"INCOMPLETE-531':scenario&&scenario<=2?'{"cases":[{"id":"API-1","steps":[123]}]}':'')||summary||generated||reply44||reply41|| (markdown?'已交付 `deliverables/报告 38.md`':
     revisions99?revisions99.map(([name])=>'`deliverables/'+name+'`').join('、'):
     bundle?'本期材料已完成，见 `deliverables/门店简报.md` 和 `deliverables/销量.csv`。':
-    agentOutput|| (recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':
+    agentOutput|| (process.argv.includes('--consent143')&&model==='vision'&&recent.includes('核对订单列数')?
+    '~~~markdown\n## 订单核对结果\n\n- 核对完成\n\n| 字段 | 数量 |\n| --- | --- |\n| 订单 | 7 |\n\n```js\nconst count=7\n```\n~~~':
+    recent.includes('CLIP-532')?'图文结果 ![示例图](./clip-result.png)':
     recent.includes('EXTRA-NATIVE-35')&&recent.includes('WAIT-NATIVE-35')&&model==='vision'?'补充已生效':
     append?JSON.stringify({decision:'append',answer:'还需复核金额',tasks:[{member:'编辑',task:'复核金额',after:['开发']}]}) :
     stop&&prompt.includes('仅规划，不执行')?JSON.stringify({tasks:[{member:'看图',task:'单独检查',after:[]},{member:'开发',task:'独立编写',after:[]}]}) :
@@ -381,7 +393,8 @@ export const mock=http.createServer(async(req,res)=>{
       '1. 先按日期筛选订单。','2. 对比列表总数和导出行数。','',
       '| 场景 | 预期 |','| --- | --- |','| 两页订单 | 导出 120 行 |','',
       '```sql','SELECT COUNT(*) FROM orders;','```','','任务编号 `WORK41-B`'
-    ].join('\n'):'WORK41-'+ask41[1]+(process.argv.includes('--estimate110')?' 查询并说明订单导出规则':'')
+    ].join('\n'):'WORK41-'+ask41[1]+(process.argv.includes('--estimate110')?' 查询并说明订单导出规则':
+      process.argv.includes('--type145')?' 对照原始清单和导出文件，分别核对两页订单的编号、金额和导出总数。请保留原始顺序，并说明是否发现重复或遗漏。':'')
     return call('group_mention',{tasks:[{member:'报告作者',task}]})
   }
   if(revisions99){

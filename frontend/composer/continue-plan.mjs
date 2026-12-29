@@ -13,8 +13,7 @@ function planContinuations144(data){
   for(const h of data.workControls||[])if(h.mode!=='release')holds.set(h.anchor,h)
   for(const w of data.workflows){
     const s=w.snapshot,f=w.focus
-    if(!s||!w.id||!w.version||!w.tasks.length||w.archived||w.state==='discarded'||s.state==='done'||f?.notice==='已归档'||
-      data.inboxArchive?.[w.anchor]?.archived)continue
+    if(!s||!w.id||!w.version||!w.tasks.length||w.archived||w.state==='discarded'||s.state==='done'||f?.notice==='已归档')continue
     const work=holds.get(w.anchor)
     const match=t=>{
       const p=rows.get(t.run)
@@ -22,11 +21,18 @@ function planContinuations144(data){
     }
     const tasks=w.tasks.filter(t=>!t.supersededBy&&(t.run||t.status!=='cancelled'))
     const todo=s.todos.find(t=>!t.actions?.includes('resumePending'))||s.todos[0]
-    const add=(kind,reason,p)=>{
+    const files=w.state==='active'?tasks.filter(t=>!t.run&&t.fileTicket):[]
+    const file=files.find(t=>t.id===todo?.node)||files[0]
+    // Archiving a reminder does not close the plan. Keep a manual check
+    // available without re-opening the archived question or failed branch.
+    if(data.inboxArchive?.[w.anchor]?.archived&&(!file||work||w.held||w.draft.length||
+      w.policy?.unknown||todo&&!todo.actions?.includes('resumePending')))continue
+    const add=(kind,reason,p,wait)=>{
       const r=p?.receipt
+      const fileWaits=wait&&files.map(t=>({fileNode:t.id,fileTicket:t.fileTicket}))
       const token=JSON.stringify([w.id,w.anchor,w.version,kind,f?.phase,f?.revision,f?.stamp,
-        work?.version,todo?.id,p?.run,p?.thread,r?.version])
-      result.push({w,kind,reason,p,work,todo,token})
+        work?.version,todo?.id,p?.run,p?.thread,r?.version,fileWaits])
+      result.push({w,kind,reason,p,work,todo,token,wait,fileWaits})
     }
     const check=tasks.find(t=>t.run&&!['running','recovering','approval','queued'].includes(t.status)&&uncertainPlanRun144(match(t)))
     if(check){
@@ -58,6 +64,11 @@ function planContinuations144(data){
       else add(blocked.choice?'choice':'review',blocked.reason)
       continue
     }
+    if(file&&!w.progress?.blocked&&!w.basis?.error&&tasks.every(t=>!t.run||['running','done'].includes(t.status))){
+      const scope=files.length>1?'复查 '+files.length+' 项文件等待 · ':''
+      add('pending',scope+'步骤 '+file.id+' · '+file.reason,null,file)
+      continue
+    }
     if(s.running||tasks.some(t=>t.run&&t.status!=='done'))continue
     if(w.progress?.blocked||w.basis?.error){add('review',w.basis?.error||w.progress.message||s.reason);continue}
     if(w.state==='active'&&tasks.length&&(tasks.some(t=>!t.run)||s.done===s.total))
@@ -73,6 +84,7 @@ function continueAction144(target,items=[]){
   const f=w.focus
   const plan={id:w.id,version:w.version}
   if(kind==='pending')return {api:'groupWorkflow',body:{...plan,op:'resumePending',pendingOnly:true,
+    ...target.fileWaits?.length>1?{fileWaits:target.fileWaits}:target.fileWaits?.[0],
     phase:f?.phase,revision:f?.revision}}
   if(kind==='advance')return {api:'groupWorkflow',body:{...plan,op:'advanceStep',pendingOnly:true,phase:f.phase,revision:f.revision,stamp:f.stamp,target:f.next[0].id}}
   if(kind==='release')return {api:'groupWork',body:{resumePlanId:w.id,anchor:w.anchor,version:work.version,op:'release'}}

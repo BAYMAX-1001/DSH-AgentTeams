@@ -73,6 +73,7 @@ test('8 live writers alternate native write and edit on the same baseline, losin
       }
     }
     let accepted=0,conflicts=0
+    let unresolved
     const wins=Array(width).fill(0)
     for(let round=0;round<rounds;round++){
       const begin=performance.now(),signal=AbortSignal.timeout(30000)
@@ -104,12 +105,14 @@ test('8 live writers alternate native write and edit on the same baseline, losin
       }))
       batches.push(performance.now()-baseTime)
       const changed=new Set()
+      unresolved=undefined
       const expected=lines.slice()
       for(const {lane,slot,to,result} of outcomes){
         if(result.isError){
           assert.ok(collide&&lane<2,'round '+round+' unrelated lane '+lane+' failed: '+result.error?.message)
           assert.match(result.error?.message||'',/冲突|同一位置|重叠|合并|重新读取/)
           conflicts++
+          unresolved=jobs[lane].run
           continue
         }
         assert.equal(result.isError,false)
@@ -146,6 +149,7 @@ test('8 live writers alternate native write and edit on the same baseline, losin
     assert.equal(accepted,width*rounds-conflicts)
     assert.ok(wins.every(n=>n>=rounds-conflicts))
     await Promise.all(jobs.map(j=>f.deliver(j,'已保存各自负责的修改')))
+    for(const {run} of jobs)assert.equal(f.db.get('SELECT status FROM threads WHERE run=?',run).status,run===unresolved?'blocked':'done')
     drained(f,jobs)
     exact(f,lines,'after delivery')
     assert.equal(f.calls.length,width)
@@ -182,6 +186,8 @@ test('hot cell accepts one winner, then all 8 can re-read and change separate to
     assert.equal(f.text(),final)
     drained(f,jobs)
     await Promise.all(jobs.map(j=>f.deliver(j,'已重新核对并提交')))
+    for(const {run} of jobs)assert.equal(f.db.get('SELECT status FROM threads WHERE run=?',run).status,'done')
+    assert.equal(f.db.get('SELECT count(*) n FROM group_merge_conflicts').n,0)
     assert.equal(f.text(),final)
     drained(f,jobs)
   })

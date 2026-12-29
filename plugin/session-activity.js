@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto'
 import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
 import {taskSnapshot} from './task-snapshot.js'
+import {nativeReviewState} from './native-plan-review.js'
 
 // A user label is independent of receipts, approvals and scheduler state.
 // Recheck the live binding under the write lock after reading the host header.
@@ -141,7 +142,7 @@ export function rememberActivity(room,data,stamp,events){
 // only show the last assignment and its siblings, never a prior failed run.
 // Do not read transcripts, tools, prompts or snapshots of historical jobs.
 const runs=`WITH work AS MATERIALIZED (
-  SELECT s.rowid seq,s.run,s.member,t.status,d.state dispatch,wr.workflow,
+  SELECT s.rowid seq,s.run,s.member,t.status,d.state dispatch,wr.workflow,p.run IS NOT NULL legacyStep,
     coalesce(w.anchor,g.anchor,'r:'||p.root,'r:'||s.run) anchor,
     t.status IN ('queued','running','recovering','approval') live
   FROM team_session_runs s
@@ -240,7 +241,9 @@ function memberState(r){
     if(r.retry==='waiting')return ['alert','等待重试']
     if(r.retry==='retrying')return ['running','请求重试中']
     if(r.unconfirmed)return ['waiting','等待接单']
-    if(r.modelWait)return ['waiting','等待模型响应']
+    // Accepted workflow and multi-mention steps alternate between inference
+    // and tools. Only their detail changes until a real gate or interruption.
+    if(r.modelWait)return [r.workflow||r.legacyStep?'running':'waiting','等待模型响应']
     return ['running',r.resuming?'自动续跑中':'执行中']
   }
   if(r.status==='done'&&r.unconfirmed)return ['attention','交付待核对']
@@ -250,7 +253,7 @@ function memberState(r){
   return ['failed',r.status==='interrupted'?'执行中断':'执行失败']
 }
 
-export function summarizeActivity(rows,workflows,leader,inbox){
+export function summarizeActivity(rows,workflows,leader,inbox,askingPlan){
   if(inbox?.hidden?.size)rows=rows.filter(r=>r.live||!inbox.hidden.has(r.run))
   const items=[],drafts=new Set(),planned=new Map(),pendingPlans=new Set(),decisions=new Set()
   const add=(name,state,detail,step)=>{
@@ -292,7 +295,10 @@ export function summarizeActivity(rows,workflows,leader,inbox){
   }
   for(const [id,{state,kind,step,draft}] of planned){
     const name=step?'整体计划 · '+step:'多步计划'
-    if(kind==='draft')drafts.add(add(name,'approval',(draft||1)+' 步待确认'))
+    if(kind==='draft'){
+      const item=add(name,'approval',(draft||1)+' 步待确认')
+      if(id!==askingPlan)drafts.add(item)
+    }
     else if(kind)add(name,badgeKind(kind),badgeDetails[kind],step)
     else if(state==='paused')add(name,'paused','已暂停',step)
     else if(state==='stopped')add(name,'stopped','已停止',step)
@@ -407,7 +413,11 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const cache=activityCache(room),stored=cache.get(session)
     const stamp=revision(room,session,route.team,route.bindingId)
     const inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
-    const summary=summarizeActivity(rows,workflows,leader,inbox)
+    // DSH keeps the leader's tool call running until the user responds.
+    // Only this exact live proposal takes priority over active work.
+    const review=agent&&nativeReviewState(room.ctx,{sessionId:session,team,bindingId,workflows})
+    const asking=review?.state==='asking'?review.id:null
+    const summary=summarizeActivity(rows,workflows,asking?null:leader,inbox,asking)
     if(inbox?.unavailable&&summary?.state==='done')summary.state='alert'
     // A plan's current gates are in SQLite. Rebuild the legacy projection
     // only for conversational deliveries that depend on a host reply.

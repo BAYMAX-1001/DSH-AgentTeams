@@ -34,6 +34,7 @@ function WorkNotice1201({sid,data,source,offer=node=>node}){
 }
 function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
   const [form,edit]=useState(null),[error,report]=useState(''),[busy,lock]=useState(false)
+  const submitting=useRef(false)
   const work=data.workControls?.find(w=>w.anchor===anchor)
   if(!work||!data.canPost)return null
   const held=work.mode==='hold',stopped=work.mode==='halt'
@@ -44,19 +45,33 @@ function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
   const control=(op,icon)=>h('button',{type:'button',className:'at9-link at31-'+op,
     disabled:busy,onClick:()=>show(op),title:actions[op]},glyph(icon),
     inline&&!approval?(op==='release'?'继续':'暂停'):actions[op])
-  const submit=async()=>{
-    if(busy)return
-    lock(true)
+  const submit=async(decision=form)=>{
+    if(busy||submitting.current)return false
+    submitting.current=true;lock(true)
     try{
-      await api('groupWork',{session:sid,bindingId:data.bindingId,team:data.team,anchor,confirmed:true,...form})
+      await api('groupWork',{session:sid,bindingId:data.bindingId,team:data.team,anchor,confirmed:true,...decision})
       edit(null);report('')
-    }catch(e){report(e.message||'操作未确认，请刷新后核对。')}
-    finally{lock(false);refresh(sid,true)}
+      await refresh(sid,true)
+    }catch(e){report(e.message||'操作未确认，请刷新后核对。');refresh(sid,true);return false}
+    finally{submitting.current=false;lock(false)}
   }
   const stale=form&&form.version!==work.version
   const open=work.runs.filter(run=>!work.released.includes(run))
   const choice=open.map(run=>data.projects.find(p=>p.run===run)).filter(Boolean)
   if(inline&&stopped)return null
+  if(inline&&approval&&!offer.approval&&scope43(sid,data)&&!offer.dialog){
+    // The transcript receipt is a link to the one live decision, including
+    // after a rejection. It must not open another confirmation beneath it.
+    return btn(actions.release,()=>requestAction143(sid,data,{hold:anchor}),'at9-link at31-release',busy)
+  }
+  if(inline&&approval&&!form&&offer.approval){
+    const release=()=>submit({op:'release',version:work.version})
+    return box('at78-control',error&&box('at9-error',error),offer(offer.approval({
+      key:[anchor,work.version],title:'是否批准本次分工继续修改？',allowLabel:actions.release,
+      description:'仅放行本次分工的原定范围。拒绝后保持暂停，可稍后处理。',
+      ready:()=>!busy&&!submitting.current,allow:release
+    },control('release','play'))))
+  }
   return h('div',{className:inline?'at78-control':'at26-controls at26-fields','data-confirm':!!form},
     !inline&&held&&box('at9-small',work.released.length?'部分继续 · 其余分支已暂停':work.message||'本次分工已暂停，执行中的模型请求会先结束'),
     !inline&&stopped&&box('at9-small','本次分工已停止。解除后已取消的分支仍需手动重试。'),
@@ -75,7 +90,7 @@ function WorkControls({sid,data,anchor,inline=false,offer=node=>node}){
         approval?'批准后，本次分工可按原范围继续修改。其他分工和独立审批不受影响。':'只解除当前分工的限制，单独暂停的步骤仍需手动继续。'),
       stale&&box('at9-error','分工有变化，请取消后重新核对。'),
       offer(box('at9-links',btn('取消',()=>edit(null),'at9-link',busy),
-        btn('确认'+actions[form.op],submit,'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run)))),
+        btn('确认'+actions[form.op],()=>submit(),'at9-primary at31-confirm',busy||stale||form.op==='wake'&&!form.run)))),
     error&&box('at9-error',error))
 }
 function QualityReview({sid,data,p,plan,disabled=false,compact=false,recovery=false,offer=node=>node}){

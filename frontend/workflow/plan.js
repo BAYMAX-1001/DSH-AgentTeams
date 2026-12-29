@@ -513,7 +513,8 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     const label=f.round?'第 '+f.number+' 轮':w.archived?'未执行':'预览分工'
     return h('button',{key:f.round,type:'button',className:'at9-taskTitle at76-round',title:[briefText(about),briefText(result)].filter(Boolean).join('\n'),
       'data-round-open':f.number,onClick:()=>openFrame(f)},
-      span('at76-ordinal',label),span('at76-about',span('at76-brief',briefText(about)),
+      span('at76-ordinal',label),span('at76-about',...work.map(t=>h('span',{key:t.id,className:'at76-assignment'},
+        h('strong',{title:who(t.member)},who(t.member)),span('at76-brief',briefText(t.duty||t.task)))),
         result&&span('at76-brief at9-subtle',briefText(result)),
         stamp&&h('time',{className:'at9-subtle'},format(stamp))),
       state&&h('span',{className:'at76-tone','data-tone':state[0]},state[1]),glyph('chev'))
@@ -778,7 +779,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
       h('details',{key:token,'data-step-review':'',onToggle:e=>{if(e.currentTarget.open){markReviewed(token);if(f.stageReview)inspectSources()}}},
         h('summary',null,name),
         seen&&h('div',{className:'at-step-preview',tabIndex:0,'aria-label':'步骤验收单预览'},
-          deliveryBody({f:{name},mode:'markdown',text:text()}))),
+          deliveryBody({f:{name},mode:'markdown',text:stepReviewText(w,items,who,summary,reviewText)}))),
       box('at9-row',btn('下载验收单',()=>downloadQa(name,text()),'at9-link',f.stageReview&&!summary),span('at9-fill'),
         canReview&&offer(dialog&&(!seen||sheet?.error)?
           btn(sheet?.error?'重新核对验收单':'查看验收单',openSheet,'at9-primary at143-open-review',pending||!f.ready||sheet?.loading):
@@ -928,10 +929,18 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
     box('at143-step-options',h('b',null,'步骤 '+(t.stageId||t.id)+' · '+who(t.member)),node))
   const controls=w?.tasks.length>0&&typeof WorkControls==='function'&&data.canPost&&h(WorkControls,{sid,data,offer:w.held?offer:undefined,anchor:w.anchor})
   const unclaimed=w?.state==='active'&&w.snapshot?.todos?.find(t=>t.node&&!t.run&&t.actions?.includes('resumePending'))
+  // The multi-plan switcher can have another plan selected. A button on
+  // this plan must only submit the file tickets belonging to this revision.
+  const checkPending=()=>{
+    if(!w.tasks.some(t=>!t.run&&t.fileTicket))return act(action('resumePending'))
+    const target=planContinuations144(data).find(t=>t.w.id===w.id&&t.w.version===w.version)
+    if(!target?.fileWaits?.length)return report(target?.reason||'计划已变化，请核对当前待办。')
+    return act(continueAction144(target).body)
+  }
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
     unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
-      unclaimed.reason,offer(continuation||btn('重新检查并继续',()=>act(action('resumePending')),'at9-primary',pending))),
+      unclaimed.reason,offer(continuation||btn(unclaimed.reason?.includes('文件')?'继续计划':'重新检查并继续',checkPending,'at9-primary',pending))),
     legacy&&h('section',{className:'at26-fields at63-prior','data-plan-recovery':''},
       h('strong',null,'请确认旧计划的推进方式'),
       box('at9-plain',w.policy.reason||'缺少旧计划的推进记录。确认前不会派发后续步骤。'),
@@ -1011,7 +1020,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         box('at9-small',t.versions?.find(v=>v.run===t.run)?.excerpt||t.task)))),
     dialog&&btn(additional?'收起其他操作':'其他操作与计划详情',()=>more(!additional),'at9-link at143-more',pending),
     !compact&&data.canPost&&!proposal&&!legacy&&box('at9-links',!w.draft.length&&w.tasks.length<planCapacity&&claim('追加步骤',()=>start('append')),
-      !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',()=>act(action('resumePending')),true),
+      !w.held&&w.tasks.some(t=>!t.run)&&claim('重新检查待办',checkPending,true),
       claim('存为模板',()=>{rename('');confirm(action('saveTemplate'))},true)),
     !compact&&w.tasks.length>0&&w.anchor.startsWith('w:')&&h('details',null,h('summary',null,'本计划的群聊记录'),h(GroupFeed,{sid,data,anchor:w.anchor})))
   const planning=!w&&!chain

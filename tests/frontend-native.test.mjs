@@ -2428,7 +2428,7 @@ test('extension reports stale requests and disappears when the log no longer rep
   assert.equal(sent().length,1)
 })
 
-test('native receipts require the exact delivery and show compact worker results with direct original-session links',async t=>{
+test('native receipts require the exact delivery and direct mentions show the full reply with its original-session link',async t=>{
   const f=workspaceFixture(t),{feed}=f
   const anchor='r:r'
   const p={run:'r',thread:'p',kind:'mention',member:'writer',name:'小鱼',sessionId:'side-r',status:'running',
@@ -2476,11 +2476,20 @@ test('native receipts require the exact delivery and show compact worker results
   reply.agent='writer'
   assert.match(group.render(),/收到委派，正在执行。.*已执行完毕。/)
   assert.doesNotMatch(group.scope.text,/新进展|旧进展|已交付/)
+  assert.equal(group.find('at37-result'),undefined)
+  assert.equal(group.find('at9-answer').children[0].props.text,reply.text)
+  assert.doesNotMatch(group.scope.text,/查看结果|查看回复/)
+  input.mine=false
+  input.agent='lead'
+  group.render()
   const detail=group.find('at37-result')
   assert.equal(detail.type,'details')
   assert.ok(!detail.props.open)
   assert.equal(detail.children[0].label,'查看结果')
   assert.equal(detail.children[1].children[0].props.text,reply.text)
+  input.mine=true
+  delete input.agent
+  group.render()
   assert.equal(group.scope.nodes.find(n=>n.type?.name==='DeliveryFiles').props.item.key,'m:2')
   const menu=group.scope.nodes.find(n=>n.type?.name==='GroupMenu'&&n.props.item.key==='m:2')
   assert.equal(menu.props.item.text,reply.text)
@@ -2686,6 +2695,7 @@ test('143 simultaneous approvals remain selectable, defer independently, ignore 
     run:'r'+i,thread:'t'+i,name:'成员'+i,member:'writer',status:'approval',anchor:'u:'+i,
     waiting:{slot:i%2?'final'+i:'plan'+i,title:'委派'+i,details:'请处理'+i}
   }))
+  projects[127].waiting.details='~~~markdown\n## 请处理127\n\n- 订单\n\n![图](https://example.org/test.png)\n~~~'
   Object.assign(f.feed,{group:[],projects,workflows:[{archived:true,id:'old',tasks:[],draft:[{}]}]})
   f.replies.detail=p=>({...projects.find(a=>a.thread===p.id),id:p.id,owner:'a',stages:[]})
   const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
@@ -2703,7 +2713,10 @@ test('143 simultaneous approvals remain selectable, defer independently, ignore 
   const last=get()
   const body=childView(f,last,'ActionBody143'),view=childView(f,body,'TaskView')
   await flush();view.render()
-  assert.match(view.scope.text,/请处理127/)
+  const content=view.scope.nodes.find(n=>n.type==='native-markdown')
+  assert.equal(content.props.omitHtml,true)
+  assert.match(content.props.text,/^## 请处理127\n\n- 订单/)
+  assert.doesNotMatch(content.props.text,/!\[图\]|~~~/)
   projects[127].waiting={...projects[127].waiting,slot:'final-new'}
   await press(view,'at9-primary')
   assert.match(view.scope.text,/审批已变化/)
@@ -2786,4 +2799,173 @@ test('143 a denied call can be authorized for future delegations only and revoca
       scope:'session',patch:{sessionGrant:enable},version:'v',confirmation:'scope-token',confirmed:true})
     assert.ok(!f.calls.some(c=>['sessionPost','approve','groupWorkflow'].includes(c.action)))
   }
+})
+
+test('a confirmation alert can be closed in the main conversation without approval or re-dispatch',async t=>{
+  const f=workspaceFixture(t),ts=Date.now()
+  Object.assign(f.feed,{group:[],leader:'lead',projects:[],workflows:[],dispatchAlerts:[{
+    tool:'group_plan',ts,confirmation:true,reason:'请在原问题下确认范围'
+  }]})
+  f.replies.dismissDispatchAlert=()=>{f.feed.dispatchAlerts=[];return {ok:true}}
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
+  await flush();dock.render();await flush();dock.render()
+  const prompts=childView(f,dock,'DispatchApprovals'),dialog=childView(f,prompts,'DispatchDialog')
+  assert.equal(dialog.find('at143-approval').props['aria-label'],'需要你确认执行范围')
+  await press(childView(f,dialog,'ActionBody143'),'at143-dismiss')
+  await flush();dock.render()
+  assert.deepEqual(f.calls.filter(c=>c.action==='dismissDispatchAlert'),[{
+    action:'dismissDispatchAlert',session:f.sid,team:'a',bindingId:'bind1',leader:'lead',tool:'group_plan',ts}])
+  assert.ok(!f.calls.some(c=>['sessionPost','approve','groupWorkflow','teamSettings'].includes(c.action)))
+  assert.ok(!childView(f,dock,'DispatchApprovals').scope.nodes.some(n=>n.type?.name==='DispatchDialog'))
+})
+
+// Re-render the same approval slot across native registry changes and room
+// publications. This fixture deliberately uses fresh, immutable feed objects.
+async function nativePrompts144(t,initial,extra={}){
+  const listeners=new Set(),registry=new Map()
+  const f=fixture(t,undefined,ctx=>{
+    ctx.uiSession={pendingInteractions:{
+      getSnapshot:()=>registry,
+      subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}
+    }}
+  })
+  const emit=(kind,sid=f.sid)=>{
+    if(kind)registry.set(sid,{kind,sessionId:sid,key:kind+sid})
+    else registry.delete(sid)
+    for(const fn of listeners)fn()
+  }
+  const route={bindingId:'bind1',workspaceId:'ws1',active:true,kind:'team',leader:'lead'}
+  Object.assign(f.identity,route)
+  Object.assign(f.feed,route,{projects:[],group:[{key:'u:p',mine:true,text:'核对周报'}],workflows:[],...extra})
+  f.input.draft='原生输入框里尚未发送的内容'
+  emit(initial)
+  const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
+  await flush();dock.render();await flush();dock.render()
+  const props=()=>dock.scope.nodes.find(n=>n.type?.name==='DispatchApprovals').props
+  const options=props(),actions=childView(f,dock,'DispatchApprovals')
+  const render=()=>{
+    dock.render()
+    Object.assign(options,props())
+    actions.render()
+    return actions.scope.nodes.find(n=>n.type?.name==='DispatchDialog')?.props
+  }
+  assert.equal(listeners.size,1)
+  t.after(()=>assert.equal(listeners.size,0))
+  return {...f,actions,emit,render,reads:()=>f.calls.filter(c=>c.action==='sessionInfo').length}
+}
+const nativeDraft144=()=>({id:'draft',version:7,anchor:'u:p',goal:'核对周报',state:'draft',tasks:[],
+  draft:[{id:'A',member:'writer',after:[],acceptance:[],tools:[],kind:'general',task:'核对数字'}]})
+
+test('native question, plan review and approval share one seat until a fresh read drops expired work',async t=>{
+  const f=await nativePrompts144(t,'question',{dispatchAlerts:[{tool:'group_plan',ts:Date.now(),reason:'旧提醒'}]})
+  const reads=f.reads()
+  assert.equal(f.render(),undefined)
+  f.emit('plan-review');f.emit('approval')
+  f.emit(null);f.emit('question')
+  await flush()
+  assert.equal(f.render(),undefined)
+  assert.equal(f.reads(),reads)
+  const first=Promise.withResolvers()
+  f.replies.sessionInfo=()=>first.promise
+  f.emit(null)
+  await flush()
+  assert.equal(f.reads(),reads+1)
+  assert.equal(f.render(),undefined,'no stale reminder while a fresh read is in flight')
+  f.emit('approval')
+  first.resolve({...f.feed})
+  await flush()
+  assert.equal(f.render(),undefined,'a newer interaction still owns this session')
+  f.replies.sessionInfo=()=>({...f.feed,dispatchAlerts:[],workflows:[nativeDraft144()]})
+  f.emit(null)
+  await flush()
+  const current=f.render()
+  assert.equal(current.item.plan.id,'draft')
+  assert.equal(current.count,1)
+  assert.equal(current.paused,false)
+  assert.equal(f.reads(),reads+2)
+  assert.ok(f.calls.every(c=>['identity','sessionInfo'].includes(c.action)))
+  assert.equal(f.remote.length,0)
+})
+
+test('native interactions hide both halves of a mounted decision without replacing its editor or touching another session',async t=>{
+  const f=await nativePrompts144(t,null,{groupDelegate:true,workflows:[nativeDraft144()]})
+  const retain=(parent,name)=>{
+    const read=()=>parent.scope.nodes.find(n=>n.type?.name===name)
+    const {type,props}=read(),view=f.mount(type,props)
+    view.sync=()=>{
+      const next=read()
+      assert.equal(next?.type,type)
+      assert.equal(next.props.key,props.key)
+      Object.assign(props,next.props)
+      view.render()
+    }
+    return view
+  }
+  const dialog=retain(f.actions,'DispatchDialog'),body=retain(dialog,'ActionBody143'),editor=retain(body,'WorkflowPanel')
+  editor.scope.nodes.find(n=>n.type==='button'&&n.label==='调整分工').props.onClick()
+  editor.render()
+  fill(editor,'A 要求','用户正在编辑的分工')
+  const update=()=>{
+    f.render();dialog.sync();body.sync();editor.sync()
+    assert.equal(control(editor,'A 要求').props.value,'用户正在编辑的分工')
+  }
+  const before=f.reads()
+  f.emit('approval','other')
+  update()
+  assert.ok(!dialog.find('at143-approval').props.hidden)
+  f.emit('question')
+  update()
+  for(const cls of ['at143-approval','at143-chat-review']){
+    assert.equal(dialog.find(cls).props.hidden,true)
+    assert.equal(dialog.find(cls).props.style.display,'none')
+  }
+  assert.equal(f.ctx.commandUi['team-plan'].available(f.sessionContext),false)
+  f.emit(null,'other')
+  await flush();update()
+  assert.equal(f.reads(),before)
+  assert.equal(dialog.find('at143-approval').props.hidden,true)
+  f.replies.sessionInfo=()=>structuredClone(f.feed)
+  f.emit(null)
+  await flush();update()
+  assert.equal(f.reads(),before+1)
+  assert.ok(!dialog.find('at143-approval').props.hidden)
+  assert.ok(!dialog.find('at143-chat-review').props.hidden)
+  assert.equal(f.ctx.commandUi['team-plan'].available(f.sessionContext),true)
+  assert.equal(f.input.draft,'原生输入框里尚未发送的内容')
+  assert.ok(f.calls.every(c=>['identity','sessionInfo'].includes(c.action)))
+})
+
+test('a native plan review suppresses the matching draft through commit and a deferral remains manually reopenable',async t=>{
+  const draft=nativeDraft144(),ticket={id:draft.id,version:draft.version}
+  const f=await nativePrompts144(t,'plan-review',{workflows:[draft],nativePlanReview:{...ticket,state:'asking'}})
+  const publish=async data=>{
+    f.replies.sessionInfo=()=>({...f.feed,...data})
+    f.emit('plan-review');f.emit(null)
+    await flush()
+    return f.render()
+  }
+  assert.equal(await publish({}),undefined,'the server is still processing this review')
+  assert.equal(f.actions.scope.tree,null)
+  assert.equal((await publish({nativePlanReview:undefined})).item.plan.id,'draft','missing provider leaves a usable fallback')
+  assert.equal((await publish({})).paused,true,'a mounted draft also yields to the server review')
+  assert.equal(await publish({nativePlanReview:{...ticket,state:'deferred'}}),undefined)
+  assert.ok(f.actions.find('at143-reopen'))
+  await press(f.actions,'at143-reopen')
+  assert.equal(f.render().item.plan.version,7)
+  assert.equal((await publish({nativePlanReview:{...ticket,state:'deferred'}})).item.plan.version,7)
+  assert.equal((await publish({workflows:[{...draft,version:8}]})).item.plan.version,8)
+  assert.equal((await publish({nativePlanReview:{...ticket,id:'other',state:'asking'}})).item.plan.id,'draft')
+  assert.equal(await publish({workflows:[],nativePlanReview:undefined}),undefined)
+  assert.ok(f.calls.every(c=>['identity','sessionInfo'].includes(c.action)))
+})
+
+test('a deferred additional step keeps the continue entry and does not automatically confirm or grant anything',async t=>{
+  const draft={...nativeDraft144(),tasks:[{id:'prior',status:'done'}],
+    snapshot:{state:'pending',reason:'等待确认',todos:[{kind:'draft',id:'pending',actions:['confirm','edit']}]}}
+  const f=await nativePrompts144(t,null,{workflows:[draft],nativePlanReview:{id:draft.id,version:7,state:'deferred'}})
+  assert.equal(f.render(),undefined)
+  const resume=childView(f,f.actions,'ContinuePlan144')
+  await press(resume,'at144-continue')
+  assert.equal(f.render().item.plan.id,'draft')
+  assert.ok(f.calls.every(c=>['identity','sessionInfo'].includes(c.action)))
 })

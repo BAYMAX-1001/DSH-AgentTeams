@@ -155,7 +155,7 @@ function TaskBar({sid,data,input,useAccess}){
     return h('div',{key:p.run,className:'at43b-row','data-at43b-run':p.run,'data-open':p===chosen},
       h('button',{type:'button',className:'at9-taskTitle',title:label,'aria-label':'查看进度 · '+label,
         onClick:()=>progress(t)},
-        span('at43b-face',face(person||{name},21)),h('b',{className:'at9-ell'},name),
+        span('at43b-face',face(person||{name},21)),h('b',{className:'at9-ell',title:name},name),
         span('at43b-task at9-ell at9-fill',task),
         level&&span('at43b-level',level,h('span',null,'优先级')),
         h('span',{className:'at9-state '+p.status,'data-state':r.state},status),

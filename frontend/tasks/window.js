@@ -76,7 +76,7 @@ function WindowContent({sid,data,options,nav,busy,act,archive}){
       stale&&box('at9-error','分工或轮次已变，请重新核对。',
         btn('沿用草稿',()=>{locked.current=JSON.stringify(stamp);pick('');tell('已按当前轮次更新，请核对收件人。')},'at9-link')),
       btn(running?'发送补充':'开始下一轮',follow,'at9-primary at10-follow',busy||stale||!draft.trim()||!!target&&!targets.some(a=>a.id===target))),
-    waiting&&box('at9-approval',h('strong',null,waiting.title),box('at9-plain',waiting.details),
+    waiting&&box('at9-approval',h('strong',null,waiting.title),approvalDetails(waiting),
       allow&&box('',h('input',{type:'text',value:note,disabled:busy,maxLength:3000,'aria-label':'审批备注',placeholder:'审批备注（可选）',
         onChange:e=>memo(e.target.value)}),
         box('at9-row',btn('批准',()=>post('approve',{slot:waiting.slot,yes:true,note}),'at9-primary at10-approve',busy),

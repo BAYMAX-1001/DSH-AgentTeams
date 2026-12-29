@@ -139,7 +139,10 @@ export class GroupDispatch{
           text,approval,image:parts.image,file:parts.file},catalog,null,{parentSession:sid,groupTarget:true,confirmPlan,defer:true,onBegin:t=>{
           run=t.run
           task={...t,title:text.slice(0,60)}
-          room.sessions.record(t,sid,'group',member.id,request,hash,{text,writeScopes,replace,anchor})
+          // Independent receipt reviewers cannot write under the tool policy.
+          // Their criteria describe the author's changes, not a write scope.
+          room.sessions.record(t,sid,'group',member.id,request,hash,{text,writeScopes,replace,anchor,
+            readOnly:!!spec?.reviewOf})
           group.media.record(t,sid,parts)
           if(notice&&replace)group.workflow.materials.copy(replace,run)
           group.workflow.materials.bind(root,anchor,run,inputs[index])
@@ -166,7 +169,10 @@ export class GroupDispatch{
         need(db.sql("UPDATE threads SET status='running',pid=? WHERE id=? AND run=? AND status='queued'",process.pid,thread,run).changes,stale)
         launches.push({task,input})
       }
-      return {member:member.name,run,thread,anchor,status:'submitted',result:'已提交后台执行，结束后自动通知。请简短确认分工并结束本轮。'}
+      const waitingForFile=!!db.get('SELECT 1 FROM group_writer_queue WHERE run=?',run)
+      return {member:member.name,run,thread,anchor,status:'submitted',...waitingForFile?{waitingForFile}:{},
+        result:waitingForFile?'已登记，等待文件释放，成员尚未接单。释放后自动核对，无需重派。':
+          '已提交后台调度，尚不代表接单。请按回执简短说明分工并结束本轮。'}
     })
   }
   // A user-confirmed retry gets its own run. Never enroll a direct mention,

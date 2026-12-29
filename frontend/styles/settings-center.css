@@ -326,3 +326,32 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 .at144-resume>select{font:inherit;color:inherit;border:0;background:transparent}
 .at144-resume>[role=status]{flex:1 1 48%;text-align:right}
 .at144-resume>.at144-continue{flex:none;min-height:28px;padding:3px 10px;font-size:13px;font-weight:600}
+
+/* A composer overlay can mount before its registry notification. Yield in
+   the same paint, scoped to this seat and excluding our own native card. */
+[data-composer-seat]:has(:is([data-question-key],[data-plan-review-key],[data-approval-key]):not(.at-native-dock *,[hidden],[hidden] *))
+  .at-native-dock>.at143-approval{display:none!important}
+/* Only strip the plugin card when the DSH factory actually mounted.
+   Older hosts keep the original controls and frame. */
+.at143-approval:has([data-approval-key]){
+  border:0;padding:4px;box-shadow:none;overflow:visible;margin:0 auto}
+.at143-approval:has([data-approval-key]) .at143-head{justify-content:flex-end;margin:0}
+.at143-approval [data-approval-key]{padding:4px 0 0;width:100%;max-width:100%;box-sizing:border-box}
+.at143-options:has([data-approval-key]){grid-template-columns:minmax(0,1fr)}
+.at143-approval [data-approval-key]>*{box-sizing:border-box}
+.at143-approval[data-topic=approval]:not(:has(.at143-options *)){visibility:hidden}
+.at143-approval:has([data-approval-key]) .at143-head strong{display:none}
+.at143-approval .at143-body:has([data-approval-key]){max-height:min(42dvh,360px);padding:2px 4px 6px}
+.at143-options .at145-extra{margin:0;justify-content:flex-end}
+.at143-approval:has([data-approval-key]):not(:has(.at143-choose,.at145-extra input)){
+  display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;align-items:center}
+.at143-approval:has([data-approval-key]):not(:has(.at143-choose,.at145-extra input))
+:is(.at143-body,.at143-body>div,.at143-options,.at143-consent){display:contents}
+.at143-approval:has([data-approval-key]) .at143-head{grid-column:2;grid-row:1}
+.at143-approval:has([data-approval-key]) .at145-extra{grid-column:1;grid-row:1;justify-content:start}
+.at143-approval [data-approval-key]{grid-column:1/-1;min-width:0}
+.at143-options .at145-extra input{flex:1 1 150px}
+.at9 .at143-options .at145-extra .at9-link{padding:2px 0;font-size:12px;color:var(--at9-sea)}
+
+.at143-chat-review>.at9-row:first-child{flex-wrap:wrap}
+.at143-chat-review>.at9-row:first-child>.at9-fill{flex:1 0 auto;max-width:100%}
