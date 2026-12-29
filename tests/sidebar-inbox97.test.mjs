@@ -57,11 +57,13 @@ test('pending counts belong to questions, survive restart and stay in sync with 
 test('inbox count remains available while busy, without repeated timeline reads',async t=>{
   const f=fixture(t)
   await delivered(f,'root')
-  const read=f.room.sessionInfo.bind(f.room)
+  const full=t.mock.method(f.room,'sessionInfo')
+  const read=f.room.group.projectActivity.bind(f.room.group)
   let reads=0
-  f.room.sessionInfo=(...args)=>{reads++;return read(...args)}
+  f.room.group.projectActivity=(...args)=>{reads++;return read(...args)}
   await Promise.all([view(f),view(f)])
   assert.equal(reads,1)
+  assert.equal(full.mock.callCount(),0)
   for(let i=0;i<5;i++)assert.equal((await view(f)).pending,1)
   assert.equal(reads,1)
   f.user('two','另一个问题')

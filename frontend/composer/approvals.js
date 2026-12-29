@@ -405,6 +405,7 @@ function FileReview({sid,data,action,offer,pick}){
   const r=action.fileReview
   const ids=new Set(r.owners),owners=data.projects.filter(p=>ids.has(p.run)&&p.thread)
   const sources=[...new Map((r.sources||[]).map(source=>[source.run,source])).values()],inspect=!!(r.blocked&&r.canInspect&&r.inspectToken)
+  const uncertain=sources.some(s=>s.uncertain?.length)
   const origin=async source=>{
     if(!current()||lock.current)return
     try{
@@ -445,8 +446,10 @@ function FileReview({sid,data,action,offer,pick}){
     }catch(e){report(e.message||'未能继续计划，请重新核对。');return false}
     finally{lock.current=false;wait(false)}
   }
-  const title=inspect?'只读核对步骤 '+r.node+' 的文件？':r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':'已核对文件，继续步骤 '+r.node+'？'
+  const title=inspect?'只读核对步骤 '+r.node+' 的文件？':r.blocked?'重新检查步骤 '+r.node+' 的文件占用？':
+    uncertain?'确认原操作已停止，继续步骤 '+r.node+'？':'已核对文件，继续步骤 '+r.node+'？'
   const description=inspect?'只检查当前文件和旧分工记录，核对后仍需确认。':r.blocked?'核对后重新检查。满足条件时继续未开始的步骤，仍需确认时会先询问。':
+    uncertain?'请确认旧工具已停止，且文件现状符合预期。仅解除所列文件的占用，不会重发旧任务。':
     '解除旧分工的文件占用，只派发未开始的步骤。保留原始记录和审批要求。'
   const label=inspect?'核对当前文件':r.blocked?'重新检查':'已核对，继续计划'
   const fallback=box('at9-links',decisionButton146('取消',cancel,'at9-link',busy),
@@ -462,10 +465,18 @@ function FileReview({sid,data,action,offer,pick}){
     ...sources.map(source=>h('div',{key:'source:'+source.run,className:'at149-source'},
       box('at9-links',h('strong',null,source.session===sid?'本会话':source.title||'原团队会话'),
         source.name&&span('at9-subtle',source.name),
+        source.run&&span('at9-subtle','分工 #'+source.run.slice(0,8)),
         source.updated&&span('at9-subtle',new Date(source.updated).toLocaleString()),
         source.session!==sid&&btn('查看原会话',()=>origin(source),'at9-link at149-origin',busy)),
-      ...[['待核对',r.blocked&&source.required],['已读取',source.checked],['路径不存在',source.missing],['合并冲突',source.conflicts]]
-        .filter(([,list])=>list?.length).map(([kind,list])=>h('div',{key:kind,className:'at9-plain'},kind+' · '+list.join('、'))))),
+      !!source.uncertain?.length&&box('at9-plain at-file-operation',
+        box('at9-subtle','原分工已中断。'+(source.paths?.includes('.')?'曾申请整个工作区。':'')+'无法从记录确认这些工具改过哪些文件。'),
+        ...source.uncertain.map(op=>h('div',{key:op.id},
+          op.name+' · '+op.state+(op.started?' · '+new Date(op.started).toLocaleString():'')+' · #'+op.id)),
+        source.uncertainCount>source.uncertain.length&&box('at9-subtle','共 '+source.uncertainCount+' 条异常，显示最后 '+source.uncertain.length+' 条。')),
+      ...[['待核对',r.blocked&&source.required],['已读取',!source.versions?.length&&source.checked],['路径不存在',source.missing],['合并冲突',source.conflicts]]
+        .filter(([,list])=>list?.length).map(([kind,list])=>h('div',{key:kind,className:'at9-plain'},kind+' · '+list.join('、'))),
+      ...(source.versions||[]).map(f=>h('div',{key:'version:'+f.name,className:'at9-plain'},
+        '已读取 · '+f.name+' · '+f.size.toLocaleString()+' 字节 · 修改于 '+new Date(f.mtime).toLocaleString())))),
     r.inspectToken&&!r.blocked&&box('at9-subtle','文件可读不代表旧写入成功。若文件缺失或存在冲突，请先确认实际结果。'),
     ...owners.map(p=>h('div',{key:p.run},box('at9-links',
       h('strong',null,p.name||'原分工'),btn(log===p.run?'收起执行日志':'查看执行日志',()=>showLog(log===p.run?'':p.run),'at9-link at-file-log'),

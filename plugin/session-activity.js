@@ -77,9 +77,13 @@ export function pendingActivity(data){
 const revisionSQL=`SELECT
   (SELECT max(rowid) FROM group_prompt_replies WHERE session=?1 AND binding=?3) replies,
   (SELECT json_group_array(json_array(s.run,t.status,t.updated,c.revision,d.state,v.action,v.nextRun,
+     st.seq,st.state,receipt.sent,receipt.accepted,
      CASE WHEN d.state='done' THEN (SELECT version FROM group_summary_choices WHERE run=s.run) END,
      (SELECT max(version) FROM group_verdicts WHERE run=s.run)))
      FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+     LEFT JOIN stages st ON st.run=s.run AND st.agent=s.member
+       AND st.seq=(SELECT max(seq) FROM stages WHERE run=s.run AND agent=s.member)
+     LEFT JOIN group_deliveries receipt ON receipt.run=s.run AND receipt.request=st.request
      LEFT JOIN group_controls c ON c.run=s.run LEFT JOIN group_dispatches d ON d.run=s.run
      LEFT JOIN group_leader_reviews v ON v.run=s.run
      WHERE s.session=?1 AND s.team=?2) runs,
@@ -363,24 +367,158 @@ function rememberTurn(room,sid,stamp,state,ttl=60000){
   cache.set(sid,{stamp,state,until:Date.now()+ttl})
   return state
 }
-async function readTerminal(room,sid,stamp,after){
-  const ob=await room.ctx.sessionQuery.observeSession(sid)
-  try{
-    if(ob?.header?.id!==sid||!Number.isSafeInteger(ob.cursor)||!ob.data?.readEvents)
-      return rememberTurn(room,sid,stamp,undefined,4000)
-    // A single tool-heavy turn can exceed a page. Carry two flags across
-    // reads, never retain messages or cross an earlier turn boundary.
-    let end=ob.cursor+1,state
-    const scan={after}
-    while(end>0&&!room.closing&&!room.ctx.agents?.get?.(sid)){
-      const start=Math.max(0,end-512)
-      const page=await ob.data.readEvents(start,end)
-      if(page.length!==end-start)return rememberTurn(room,sid,stamp,undefined,4000)
-      state=terminalTurn(page,scan)
-      if(!scan.more)break
-      end=start
+// A plain @mention belongs to the plugin. Only questions/changes rooted
+// in DSH need native events to establish pending, acceptance or archive.
+const nativeRoots=`SELECT anchor AS key FROM group_jobs WHERE session=? AND anchor GLOB 'u:*'
+  UNION SELECT source FROM group_addenda WHERE session=? AND binding=? AND source GLOB 'u:*'`
+// Without any exceptions, every direct mention has a verified last stage,
+// receipt and public reply. Check *all* assignments, not just the visible
+// newest one, so an earlier failure cannot silently lose its reminder.
+const needsInbox=`SELECT 1 FROM team_session_runs s
+  JOIN threads t ON t.id=s.thread AND t.owner=s.team
+  LEFT JOIN stages st ON st.run=s.run AND st.agent=s.member
+    AND st.seq=(SELECT max(seq) FROM stages WHERE run=s.run AND agent=s.member)
+  LEFT JOIN group_deliveries d ON d.run=st.run AND d.request=st.request
+  WHERE s.session=?1 AND s.team=?2 AND (
+    s.kind!='mention' OR t.status!='done' OR t.run!=s.run OR st.state IS NOT 'done' OR d.accepted IS NULL
+    OR EXISTS(SELECT 1 FROM group_controls WHERE run=s.run AND (paused OR stopped))
+    OR EXISTS(SELECT 1 FROM group_verdicts WHERE run=s.run)
+    OR EXISTS(SELECT 1 FROM group_leader_reviews WHERE run=s.run)
+    OR NOT EXISTS(SELECT 1 FROM messages m WHERE m.thread=s.thread AND json_extract(m.data,'$.run')=s.run
+      AND json_extract(m.data,'$.kind')='reply' AND json_extract(m.data,'$.agentId')=s.member
+      AND length(trim(json_extract(m.data,'$.text')))>0))
+  UNION ALL SELECT 1 FROM group_marks WHERE session=?1
+  UNION ALL SELECT 1 FROM group_holds WHERE session=?1
+  UNION ALL SELECT 1 FROM group_addenda WHERE session=?1 LIMIT 1`
+const liveSession=(room,sid)=>room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
+const pageSize=512,maxPages=4
+// For exceptionally long turns, resume on the next poll at the same
+// immutable host cut. Between polls keep only offsets, IDs and turn flags.
+const scans=new WeakMap()
+function scanCache(room){
+  if(!scans.has(room))scans.set(room,new Map())
+  return scans.get(room)
+}
+function indexTurns(scan,page,start,recent){
+  // Index only windows with evidence. A very long turn can span many
+  // pages of successful tool output that never need to be read again.
+  let window
+  for(let i=page.length-1;i>=0;i--){
+    const {type,data}=page[i]
+    const item=inboxEvent(page[i])
+    if(item){
+      recent.set(start+i,item)
+      if(!window)scan.turn.push(window=[start+i,start+i+1])
+      else window[0]=start+i
     }
-    if(!room.closing&&!room.ctx.agents?.get?.(sid))rememberTurn(room,sid,stamp,state)
+    if(type==='user/message'){
+      if(data?.source?.kind==='user'&&scan.remaining.delete('u:'+data.id))scan.keep=true
+      if(data?.source?.kind==='agentteams-group-result')scan.keep=true
+    }
+    if(type==='turn/start'||start+i===0){
+      if(scan.keep)for(const range of scan.turn)scan.ranges.push(range)
+      window=null
+      scan.turn=[]
+      scan.keep=false
+      if(!scan.remaining.size)return true
+    }
+  }
+  return false
+}
+// Keep only inputs to the shared inbox rules. In particular, no tool
+// arguments, output, model stream or retry payload spans a page boundary.
+function inboxEvent(e){
+  const {type,data,seq,time}=e
+  if(type==='tool/result'){
+    if(data?.error||data?.message?.isError)return {type,data:{error:true}}
+  }else if(type==='tool/call')return {type,data:{name:data?.name}}
+  else if(type==='assistant/message')return {type,time,seq,data:{message:data?.message,interrupted:data?.interrupted}}
+  else if(['turn/start','turn/end','user/message','step/start','agent/inbox/spliced','session/end-seed','command/done'].includes(type))return e
+}
+function inboxPage(events,page,roots){
+  for(let i=page.length-1;i>=0;i--){
+    const entry=inboxEvent(page[i])
+    if(!entry)continue
+    const {type,data}=entry
+    events.push(entry)
+    if(roots&&type==='user/message'&&data?.source?.kind==='user')roots.delete('u:'+data.id)
+    if(roots&&!roots.size&&type==='turn/start')return
+  }
+}
+function projectInbox(room,route,stamp,events){
+  const data=room.group.projectActivity(route,events)
+  rememberActivity(room,data,stamp,events)
+}
+function currentRead(room,job){
+  const {session,stamp,bindingId,team,signal}=job
+  if(signal.aborted||room.closing||liveSession(room,session))return
+  const route=room.group.current(session,bindingId)
+  if(route.team===team&&revision(room,session,team,bindingId)===stamp)return route
+}
+// readEvents has no cancellation parameter. Break its link to the room
+// and prior pages on abort, even when the underlying promise never settles.
+function hostRead(job,result,opening=false){
+  const {signal}=job
+  const {promise,resolve,reject}=Promise.withResolvers()
+  const cancel=()=>reject(signal.reason)
+  signal.addEventListener('abort',cancel,{once:true})
+  job.pending=Promise.resolve(result).then(value=>{
+    if(!signal.aborted)resolve(value)
+    else if(opening)value?.[Symbol.dispose]?.()
+  },reject)
+  return promise.finally(()=>signal.removeEventListener('abort',cancel))
+}
+async function readTail(room,job){
+  const {session,stamp,after,roots,signal}=job
+  const ob=await hostRead(job,room.ctx.sessionQuery.observeSession(session,{signal,projectionMode:roots?'all':'none'}),true)
+  try{
+    if(!currentRead(room,job))return
+    need(ob?.header?.id===session&&!ob.header.origin&&!ob.header.parentSession&&
+      Number.isSafeInteger(ob.cursor)&&ob.cursor>=-1&&ob.data?.readEvents,'历史不可用')
+    if(roots)room.workspace.verify(job.bindingId,{id:session,header:ob.header,observedPreset:ob.projections?.values?.agentPreset})
+    const cache=scanCache(room),prior=cache.get(session),{cursor,revision}=ob
+    cache.delete(session)
+    const scan=prior?.stamp===stamp&&prior.cursor===cursor&&prior.revision===revision&&!!roots===!!prior.remaining?
+      prior:{stamp,cursor,revision,after,end:cursor+1,turn:[],keep:true,ranges:[],remaining:roots&&new Set(roots)}
+    const read=async(start,end)=>{
+      const page=await hostRead(job,ob.data.readEvents(start,end))
+      signal.throwIfAborted()
+      need(!room.closing&&!liveSession(room,session)&&page.length===end-start,'历史不完整')
+      return page
+    }
+    // On a normal one-page hit reuse this page. For older inbox prompts,
+    // revisit only their turns and the latest turn, skipping unrelated chat.
+    const events=[],recent=new Map()
+    let state,complete=false
+    const upper=scan.end
+    for(let i=0;scan.end>0&&i<maxPages;i++){
+      const start=Math.max(0,scan.end-pageSize)
+      const page=await read(start,scan.end)
+      scan.end=start
+      if(roots){
+        complete=indexTurns(scan,page,start,recent)
+      }else{
+        state=terminalTurn(page,scan)
+        complete=!scan.more
+      }
+      if(complete)break
+    }
+    if(!complete&&scan.end){
+      if(cache.size>=80)cache.delete(cache.keys().next().value)
+      cache.set(session,scan)
+      return
+    }
+    if(roots){
+      need(!scan.remaining.size,'待办缺少原始记录')
+      for(const [a,b] of scan.ranges){
+        if(a>=upper)inboxPage(events,await read(a,b))
+        else for(let i=b-1;i>=a;i--)if(recent.has(i))events.push(recent.get(i))
+      }
+    }
+    const route=currentRead(room,job)
+    if(!route)return
+    if(roots)projectInbox(room,route,stamp,events.reverse())
+    else rememberTurn(room,session,stamp,state)
   }finally{ob?.[Symbol.dispose]?.()}
 }
 export function sessionActivity(room,sessions,missing,includeIdle=false){
@@ -413,26 +551,43 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const workflows=db.all(plans,session,route.team,route.bindingId)
     const cache=activityCache(room),stored=cache.get(session)
     const stamp=revision(room,session,route.team,route.bindingId)
-    const inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
+    let inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
+    const live=liveSession(room,session)
+    const needsProjection=!inbox&&missing&&!workflows.length&&rows.some(r=>!r.workflow)
+    if(needsProjection){
+      const roots=new Set(db.all(nativeRoots,session,session,bindingId).map(r=>r.key))
+      if(!roots.size&&!db.get(needsInbox,{'?1':session,'?2':team})){
+        if(cache.size>=512&&!cache.has(session))cache.delete(cache.keys().next().value)
+        cache.set(session,inbox={stamp,pending:0})
+      }
+      else if(roots.size&&!live?.snapshotEvents)missing.push({session,stamp,team,bindingId,roots})
+      else try{
+        let events
+        if(roots.size){
+          events=[]
+          inboxPage(events,live.snapshotEvents(),roots)
+          need(!roots.size,'待办超出最近记录')
+          events.reverse()
+        }
+        projectInbox(room,route,stamp,events)
+        if(cache.get(session)?.stamp===stamp)inbox=cache.get(session)
+      }catch{
+        cache.set(session,inbox={stamp,unavailable:true,until:Date.now()+4000})
+      }
+    }
     // DSH keeps the leader's tool call running until the user responds.
     // Only this exact live proposal takes priority over active work.
     const review=agent&&nativeReviewState(room.ctx,{sessionId:session,team,bindingId,workflows})
     const asking=review?.state==='asking'?review.id:null
     const summary=summarizeActivity(rows,workflows,asking?null:leader,inbox,asking)
     if(inbox?.unavailable&&summary?.state==='done')summary.state='alert'
-    // A plan's current gates are in SQLite. Rebuild the legacy projection
-    // only for conversational deliveries that depend on a host reply.
-    if(!inbox&&missing&&!workflows.length&&rows.some(r=>!r.workflow)){
-      missing.push({session,stamp})
-      if(summary?.state==='done')summary.state='checking'
-    }
+    if(!inbox&&needsProjection&&summary?.state==='done')summary.state='checking'
     // Only a fully archived, inactive question can yield to a newer direct
     // turn. Active members, unresolved gates and unarchived results win.
     const archived=rows.length&&!workflows.length&&inbox?.archived?.size&&
       (!summary||summary.state==='done')&&rows.every(r=>!r.live&&inbox.archived.has(r.run))
     if(archived||(!summary&&!rows.length&&!workflows.length)){
       const after=archived?inbox.after:undefined
-      const live=agent?.session||room.ctx.sessions?.get?.(session)
       const saved=terminalCache(room).get(session)
       let state
       if(live?.snapshotEvents)state=rememberTurn(room,session,stamp,terminalTurn(live.snapshotEvents(),{after}))
@@ -440,8 +595,13 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
         const until=saved?.stamp===stamp?saved.until:0
         if(until>Date.now())state=saved.state
         if(missing&&room.ctx.sessionQuery?.observeSession&&
-          (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000))
-          missing.push({session,stamp,terminal:true,until,after})
+          (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000)){
+          missing.push({session,stamp,team,bindingId,until,after})
+          if(includeIdle&&until<=Date.now()){
+            entries.push({...scope,state:'checking',count:0,total:0,done:0,items:[]})
+            continue
+          }
+        }
       }
       if(state){
         const detail={done:'已完成',failed:'执行失败',stopped:'已停止'}[state]
@@ -456,52 +616,78 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
   return {entries}
 }
 
-// A cold list may include rooms that have never been opened in this tab.
-// Materialize only changed snapshots with owner access through the same
-// read-only path as the panel. Do not bind a room or wake a dormant agent.
+// Two active leases. Some host versions do not cancel a pending page
+// read, so retain a separate hard cap on *all* unresolved host calls.
+// A timed-out call owns no observer or waiting poll. Its late completion
+// only releases the outstanding slot. Never start a duplicate for it.
 const reading=new WeakMap()
+export function closeActivity(room){
+  for(const job of reading.get(room)?.values()||[])job.cancel()
+}
+function createRead(request){
+  const {promise,resolve}=Promise.withResolvers()
+  const controller=new AbortController()
+  const done=()=>{clearTimeout(timer);resolve()}
+  const job={...request,signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
+  const timer=setTimeout(job.cancel,1000)
+  return job
+}
+function startRead(room,loads,request){
+  const {session,stamp,roots}=request
+  const job=createRead(request)
+  loads.set(session,job)
+  readTail(room,job).catch(()=>{
+    try{if(!currentRead(room,job))return}catch{return}
+    // A host failure cannot verify a completed delivery. Retry on the
+    // normal polling interval, keeping later sessions eligible.
+    if(roots)activityCache(room).set(session,{stamp,unavailable:true,until:Date.now()+4000})
+    else rememberTurn(room,session,stamp,undefined,4000)
+  }).finally(()=>{
+    if(job.signal.aborted&&job.pending){
+      const forget=loads.delete.bind(loads,session)
+      job.pending.then(forget,forget)
+    }else loads.delete(session)
+    job.done()
+  })
+  return job
+}
 export async function listActivity(room,sessions,includeIdle=false){
   const missing=[]
   const first=sessionActivity(room,sessions,missing,includeIdle)
   if(!missing.length)return first
   if(!reading.has(room))reading.set(room,new Map())
   const loads=reading.get(room),waiting=[]
-  // Prioritize uncached rooms. A batch can contain 80 rows, so resolve
-  // up to ten small tails per poll without ever opening more than two at
-  // once. Full team projections retain their two-per-request limit.
-  // SQLite IN does not preserve sidebar order. Keep the selected row at
-  // the head of each class, without starving older terminal refreshes.
+  // Prefer the selected cold row over a refresh of a still-valid result.
+  // SQLite IN does not preserve sidebar order.
   const order=new Map(sessions.map((id,i)=>[id,i]))
-  const queue=[...new Map(missing.map(x=>[x.session,x])).values()]
-    .sort((a,b)=>Number(!!a.terminal)-Number(!!b.terminal)||a.until-b.until||order.get(a.session)-order.get(b.session))
-  const deferred=[]
-  let full=0,started=0
-  for(const {session,stamp,terminal,after,until} of queue){
-    if(started>=10||!terminal&&full++>=2){
-      // Do not accelerate refreshes of still-valid results. Only pending
-      // IDs from this request can be returned, never transcript data.
-      if(includeIdle&&!(until>Date.now()))deferred.push([session,terminal?'tail':'room'])
-      continue
+  missing.sort((a,b)=>(a.until||0)-(b.until||0)||order.get(a.session)-order.get(b.session))
+  const deadline=performance.now()+1600
+  for(const request of missing.slice(0,10)){
+    while(!room.closing&&performance.now()<deadline){
+      const active=loads.get(request.session)
+      if(active){
+        waiting.push(active.ready)
+        break
+      }
+      const busy=[...loads.values()].filter(job=>!job.signal.aborted)
+      if(busy.length>=2){
+        await Promise.race(busy.map(job=>job.ready))
+        continue
+      }
+      if(loads.size>=4)break
+      // Another poll or an opened panel can have completed this lookup
+      // while we were waiting for capacity.
+      const cache=request.roots?activityCache(room):terminalCache(room)
+      const saved=cache.get(request.session)
+      if(saved?.stamp===request.stamp&&(!saved.until||saved.until>Math.max(Date.now(),request.until||0)))break
+      waiting.push(startRead(room,loads,request).ready)
+      break
     }
-    if(loads.has(session)){waiting.push(loads.get(session));continue}
-    if(loads.size>=2&&terminal&&waiting.length)await Promise.all(waiting.splice(0))
-    if(loads.size>=2||room.closing)break
-    started++
-    const data=activityCache(room)
-    const request=(terminal?readTerminal(room,session,stamp,after).catch(()=>rememberTurn(room,session,stamp,undefined,4000)):
-      room.sessionInfo(session).then(snapshot=>{
-      if(!snapshot.canPost||snapshot.kind!=='team'||!snapshot.active)
-        data.set(session,{stamp,pending:0})
-    }).catch(()=>{
-      // A failed lookup is not evidence of completion. Avoid starving
-      // other sessions if the host cannot open this one.
-      data.set(session,{stamp,unavailable:true,until:Date.now()+15000})
-    })).finally(()=>loads.delete(session))
-    loads.set(session,request)
-    waiting.push(request)
   }
   await Promise.all(waiting)
-  const result=sessionActivity(room,sessions,[],includeIdle)
-  if(started&&deferred.length)result.deferred=deferred
+  const pending=[]
+  const result=sessionActivity(room,sessions,pending,includeIdle)
+  const deferred=pending.filter(x=>!(x.until>Date.now())).map(x=>[x.session,'tail'])
+  if(includeIdle&&deferred.length)result.deferred=deferred
   return result
 }

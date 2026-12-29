@@ -1,12 +1,13 @@
 import {realpathSync,statSync,lstatSync} from 'node:fs'
 import {dirname,relative,resolve} from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {need} from './notice.js'
 import {mergeText} from './group-text-merge.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
 import {observeDocument} from './document-read.js'
 
 const limit=1024*1024
+const incomplete='请完整读取同一版本的文件后再替换整份内容。若有缺页或行被截断，请补读或用 edit 精确修改。'
 const reread='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并保留已有修改。'
 const conflict='同一文件的修改有冲突，未覆盖现有内容。请重新读取文件，将冲突位置和需要保留的改动交给负责人协调。'
 const complete='已自动合并其他成员的修改。继续修改前请重新读取最新文件。'
@@ -40,6 +41,76 @@ export function mergeFile(root,path){
   }catch{return false}
 }
 
+// Keep only hashes of the rows actually returned by successful native reads.
+// Window order and overlap are immaterial. A gap must remain a gap even when
+// the sum of the window lengths is greater than the number of lines.
+function addWindow(proof,{offset,lines}){
+  const end=offset+lines.length
+  const parts=[]
+  let start=offset
+  function add(until){
+    if(start>=until)return
+    let hash=createHash('sha256')
+    function finish(end){
+      if(start===end)return
+      parts.push({start,end,digest:hash.digest('hex')})
+      start=end
+      hash=createHash('sha256')
+    }
+    for(let i=start;i<until;i++){
+      const {text}=lines[i-offset]
+      // A smaller document window can return a previously clipped row in
+      // full. Isolate these rows for replacement, still verify literal markers.
+      const clipped=/\.\.\. \(line truncated to \d+ chars\)$/.test(text)
+      if(clipped)finish(i)
+      hash.update(text).update('\n')
+      if(clipped)finish(i+1)
+      proof.longest=Math.max(proof.longest,text.length)
+    }
+    finish(until)
+  }
+  for(const part of proof.parts){
+    if(part.start>=offset&&part.end<=end)continue
+    add(Math.min(part.start,end))
+    parts.push(part)
+    start=Math.max(start,part.end)
+  }
+  add(end)
+  // Bound highly fragmented reads. A subsequent full pass can start afresh.
+  proof.parts=parts.length<=1024?parts:[]
+}
+
+// DSH omits the BOM, CR in CRLF and the final newline from numbered rows.
+// Check their actual text, not just line numbers or a truncation marker. The
+// largest retained line is bounded by what the tool already returned.
+async function matches(proof,chunks){
+  let row=1,part=0,hash=createHash('sha256'),tail='',first=true
+  function line(text){
+    const page=proof.parts[part]
+    if(!page)return false
+    hash.update(text.replace(/\r$/,'')).update('\n')
+    if(++row===page.end){
+      if(hash.digest('hex')!==page.digest)return false
+      hash=createHash('sha256')
+      part++
+    }
+    return true
+  }
+  for await(let chunk of chunks){
+    if(!chunk)continue
+    if(chunk.includes('\0'))return false
+    if(first){chunk=chunk.replace(/^\uFEFF/,'');first=false}
+    let start=0
+    for(let end;(end=chunk.indexOf('\n',start))>=0;start=end+1){
+      if(!line(tail+chunk.slice(start,end)))return false
+      tail=''
+    }
+    tail+=chunk.slice(start)
+    if(tail.length>proof.longest+1)return false
+  }
+  return (!tail||line(tail))&&row===proof.total+1&&part===proof.parts.length
+}
+
 function literal(text,args){
   const lf=s=>s.replaceAll('\r\n','\n')
   const old=lf(args.old_string),value=lf(args.new_string),source=lf(text)
@@ -54,7 +125,7 @@ function literal(text,args){
 export function mergeBridge(ctx,canRead){
   const fs=service(ctx)
   if(!fs?.readBytes||!fs?.resolve||!fs?.stat||!ctx.emit||!ctx.waterfall||!ctx.tools?.execute)return
-  const observed=new WeakMap(),snapshots=new Map(),heads=new Map(),children=new Map()
+  const observed=new WeakMap(),snapshots=new Map(),heads=new Map(),children=new Map(),proofs=new Map()
   let bytes=0
   ctx.on('fs/observed',(target,observation,exec)=>{
     if(exec?.name==='read')observeDocument(exec,target,observation)
@@ -64,21 +135,24 @@ export function mergeBridge(ctx,canRead){
   // Some DSH profiles do not enable the optional observation policy.
   // Narrow only the current guarded write. Never override a host denial.
   const intents=new WeakMap()
+  const expected=(name,version)=>name==='edit'?{version}:version==='-'?{kind:'createIfAbsent'}:{kind:'replaceIfVersion',version}
+  const agrees=(intent,want)=>intent&&intent.kind===want.kind&&intent.version===want.version
   for(const name of ['write','edit']){
     ctx.on('fs/'+name+'-intent',async(target,exec,next)=>{
       const prior=await next()
       const guard=intents.get(exec)
       if(!guard)return prior
       need(exec.name===name&&target.targetKey===guard.target.targetKey,reread)
-      if(prior!==undefined){
-        need(prior?.version===guard.version&&(name==='edit'||prior.kind==='replaceIfVersion'),reread)
-        return prior
-      }
-      return name==='edit'?{version:guard.version}:{kind:'replaceIfVersion',version:guard.version}
+      const want=expected(name,guard.version)
+      if(prior===undefined)return want
+      need(agrees(prior,want),reread)
+      return prior
     },{global:true})
   }
-  const key=p=>JSON.stringify([p.sid,p.key,p.target])
-  const slot=p=>JSON.stringify([p.owner,key(p)])
+  // Only the witnessed version chain spans trusted sessions. A read base is
+  // private to that exact session and run, even for the same member.
+  const key=p=>JSON.stringify([p.mergeDomain||null,p.mergeDomain?null:p.sid,p.key,p.target])
+  const slot=p=>JSON.stringify([p.sid,p.owner,key(p)])
   const eligible=p=>p&&!p.main&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
   function drop(id){
     const old=snapshots.get(id)
@@ -114,6 +188,44 @@ export function mergeBridge(ctx,canRead){
     const event=observed.get(exec)
     return event&&sameLocal(fs.processPath(event.target),p.target)&&event.version
   }
+  function cover(p,exec,result){
+    if(!p.shared||witnessed(p,exec)!==p.stamp.split('\0')[1])return
+    const {offset,lines,totalLines}=result.meta||{}
+    if(!Number.isSafeInteger(offset)||offset<1||offset!==(exec.arguments.offset??1)||
+       !Number.isSafeInteger(totalLines)||totalLines<0||!Array.isArray(lines)||
+       offset+lines.length>totalLines+1||lines.length>(exec.arguments.limit??Infinity)||
+       !lines.every((row,i)=>row.number===offset+i&&typeof row.text==='string'&&!row.text.includes('\n')))return
+    const id=slot(p),old=proofs.get(id)
+    const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader?{...old}:
+      {owner:p.owner,reader:p.reader,stamp:p.stamp,total:totalLines,parts:[],longest:0}
+    addWindow(proof,{offset,lines})
+    proofs.delete(id)
+    proofs.set(id,proof)
+    if(proofs.size>256)proofs.delete(proofs.keys().next().value)
+  }
+  async function requireFull(p,exec,previous,base){
+    const proof=proofs.get(slot(p))
+    need(proof?.stamp===previous&&proof.reader===p.reader,incomplete)
+    let next=1
+    for(const part of proof.parts){
+      need(part.start===next,incomplete)
+      next=part.end
+    }
+    need(next===proof.total+1,incomplete)
+    need(canRead(p,exec),reread)
+    if(base?.stamp===previous){
+      need(await matches(proof,[base.text]),incomplete)
+      return
+    }
+    // Non-mergeable files and main-session writes have no cached source.
+    // Stream once on a whole-file attempt, never once per read window.
+    const fs=service(ctx),signal=exec.signal,version=p.stamp.split('\0')[1]
+    need(previous===p.stamp&&fs?.streamText,reread)
+    const target=await fs.resolve(p.original,{signal})
+    need(sameLocal(fs.processPath(target),p.target)&&(await fs.stat(target,signal))?.version===version,reread)
+    need(await matches(proof,await fs.streamText(target,signal)),incomplete)
+    need((await fs.stat(target,signal))?.version===version&&canRead(p,exec),reread)
+  }
   async function capture(p,exec,result,latest){
     if(!eligible(p)||result.isError||!witnessed(p,exec))return
     const snap=await read(p,exec)
@@ -123,21 +235,17 @@ export function mergeBridge(ctx,canRead){
     mark(path,p.stamp,epoch)
     const id=slot(p)
     drop(id)
-    // A windowed view can support an exact edit. A whole-file replacement
-    // must have been based on the entire file.
-    const meta=result.meta,lines=snap.text.replace(/^\uFEFF/,'').replace(/\r?\n$/,'').split(/\r?\n/)
-    const full=meta?.offset===1&&meta.lines?.length===meta.totalLines&&meta.totalLines===lines.length&&
-      meta.lines.every(({number,text},i)=>number===i+1&&text===lines[i])
-    snapshots.set(id,{owner:p.owner,...snap,epoch,stamp:p.stamp,full})
+    snapshots.set(id,{owner:p.owner,...snap,epoch,stamp:p.stamp})
     bytes+=snap.text.length*2
     while(bytes>16*limit||snapshots.size>256)drop(snapshots.keys().next().value)
   }
   function record(p,exec,post){
     const id=slot(p),before=snapshots.get(id)
+    proofs.delete(id)
     drop(id)
     if(!post||!eligible(post)||witnessed(post,exec)!==post.stamp.split('\0')[1])return
     const head=heads.get(key(p))
-    // Never bridge an unobserved gap, a write by a different session, or a
+    // Never bridge an unobserved gap, a write outside the shared domain, or a
     // missing receipt. A new successful read establishes a fresh epoch.
     const continuous=before&&head?.stamp===p.stamp&&head.epoch===before.epoch
     if(continuous)mark(key(p),post.stamp,head.epoch)
@@ -146,17 +254,21 @@ export function mergeBridge(ctx,canRead){
     return p.merge?continuous&&before.version===p.merge.version:before?.stamp===p.stamp
   }
   async function prepare(p,exec,previous){
-    need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
-    const base=snapshots.get(slot(p)),head=heads.get(key(p))
-    if(previous===p.stamp){
-      if(exec.name==='write')need(base?.full&&base.stamp===previous,'请完整读取文件后再替换整份内容。')
+    need(sameLocal(p.original,p.target),reread)
+    if(p.stamp.split('\0')[1]==='-'){
+      need(exec.name==='write',reread)
       return
     }
+    need(lstatSync(p.target).nlink===1,reread)
+    need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
+    const base=snapshots.get(slot(p)),head=heads.get(key(p))
+    if(exec.name==='write')await requireFull(p,exec,previous,base)
+    if(previous===p.stamp)return
+    need(eligible(p),reread)
     need(base&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
     const current=await read(p,exec)
     need(current.version===p.stamp.split('\0')[1]&&base.version!==current.version&&base.target.targetKey===current.target.targetKey,reread)
     const edit=exec.name==='edit',args=exec.arguments
-    need(edit||base.full,'请完整读取文件后再合并整份内容。')
     const local=edit?literal(base.text,args):args.content
     const result=mergeText(base.text,local,current.text)
     need(result.ok,conflict+' '+(result.reason||''))
@@ -182,14 +294,14 @@ export function mergeBridge(ctx,canRead){
     intents.set(exec,snap)
     try{
       const actual=await ctx.waterfall(edit?'fs/edit-intent':'fs/write-intent',snap.target,exec,()=>undefined)
-      need(actual?.version===snap.version&&(edit||actual.kind==='replaceIfVersion'),reread)
+      need(agrees(actual,expected(exec.name,snap.version)),reread)
       exec.signal.throwIfAborted()
       return await next()
     }finally{intents.delete(exec)}
   }
   async function original(p,exec,next){
     const version=p.stamp.split('\0')[1]
-    need(eligible(p),reread)
+    need(p.shared&&sameLocal(p.original,p.target),reread)
     const target=await service(ctx).resolve(p.original,{signal:exec.signal})
     need(sameLocal(fs.processPath(target),p.target),reread)
     return guarded(exec,{version,target},next)
@@ -225,6 +337,7 @@ export function mergeBridge(ctx,canRead){
   }
   function forget(run){
     for(const [id,item] of snapshots)if(item.owner===run)drop(id)
+    for(const [id,item] of proofs)if(item.owner===run)proofs.delete(id)
   }
   // A granted edit alone never authorizes a pre-image read. Only reuse the
   // version observed through DSH for this run (including a verified rebase).
@@ -235,5 +348,8 @@ export function mergeBridge(ctx,canRead){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,record,prepare,apply,child,eligible,forget,original,evidence,invalidate:p=>drop(slot(p))}
+  return {capture,cover,record,prepare,apply,child,eligible,forget,original,evidence,invalidate(p){
+    proofs.delete(slot(p))
+    drop(slot(p))
+  }}
 }

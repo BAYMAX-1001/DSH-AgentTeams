@@ -4,7 +4,7 @@ import {archiveInbox} from '../plugin/inbox-archive.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-test('archive + 10000 old turns: cold burst, warm polls, one history scan',async t=>{
+test('archive + 10000 old turns: cold burst and warm polls share just the last page',async t=>{
   const f=fixture(t)
   const job=await f.room.sessionPost('main',{text:'旧分工',target:f.a})
   await f.pending(1); await f.deliver(job,new Error('failed'))
@@ -26,6 +26,7 @@ test('archive + 10000 old turns: cold burst, warm polls, one history scan',async
   f.ctx.sessionQuery.observeSession=async id=>{
      open++
      return {header:f.main.session.header,cursor:events.length-1,data:{readEvents:(a,b)=>{
+       assert.equal(b,events.length);assert.equal(b-a,512)
        reads++;return events.slice(a,b)
      }},[Symbol.dispose](){dispose++}}
   }
@@ -40,7 +41,7 @@ test('archive + 10000 old turns: cold burst, warm polls, one history scan',async
   const cold=performance.now()-t0
   const warm=[]
   for(let i=0;i<500;i++){const s=performance.now();await check();warm.push(performance.now()-s)}
-  assert.equal(full.mock.callCount(),1); assert.equal(reads,Math.ceil(events.length/512))
+  assert.equal(full.mock.callCount(),0); assert.equal(reads,1);assert.equal(open,1)
   assert.equal(open,dispose)
   assert.equal(f.restores.length,0);assert.equal(f.calls.length,1)
   console.log({cold128:Math.round(cold),warm500P95:warm.sort((a,b)=>a-b)[474].toFixed(2),reads,events:events.length,projections:full.mock.callCount(),open,dispose})

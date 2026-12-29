@@ -669,7 +669,8 @@ export function installPolicy(ctx,db,health) {
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
   const writers=writerGuard(health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}},session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
-    if(!link||link.run!==p.owner||link.denied)return false
+    if(!link||link.denied)return false
+    if(p.main?(!isLeader(link)||p.owner!=='main:'+p.session.id):link.run!==p.owner)return false
     const read={...exec,name:'read',arguments:{file_path:p.target}}
     return !toolDenial(ctx,db,link,read,handoff(exec.agent))&&!workToolDenial(health?.team?.group?.control,link,read)
   })

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { need, field, Notice } from './store.js'
 import { access, audit, bindSession, canDelegate, gate, signature } from './policy.js'
 import { GroupChat } from './group-chat.js'
+import { closeActivity } from './session-activity.js'
 import { SessionBridge } from './session-bridge.js'
 import { TeamWorkspaces } from './workspace.js'
 import { mainModel } from './group-model.js'
@@ -380,6 +381,7 @@ export class TeamRoom {
 
   async close(){
     this.closing=true
+    closeActivity(this)
     this.group.dispatch.close()
     clearTimeout(this.group.workflow.writerTimer)
     this.group.workflow.writerWaiters.clear()

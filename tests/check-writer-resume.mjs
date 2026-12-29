@@ -30,13 +30,14 @@ export async function checkWriterResume({home,api,send,click,read,until,from,par
     assert.ok(old)
     db.exec('BEGIN IMMEDIATE')
     assert.equal(db.prepare("UPDATE threads SET status='interrupted',pid=NULL WHERE run=? AND status='done'").run(run).changes,1)
-    const blocked=process.argv.includes('--writerBlocked')
+    const orphan=process.argv.includes('--writerOrphan')
+    const blocked=orphan||process.argv.includes('--writerBlocked')
     const failedRead=blocked||process.argv.includes('--writerFailedRead')
     const inspect=process.argv.includes('--writerInspect')
     if(inspect)db.prepare('INSERT INTO group_merge_conflicts VALUES(?,?,?)').run(run,'src/orders.js','已中断的冲突')
     let event
     if(failedRead)event=db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
-      VALUES(?,?,'test',?,'','read',?,10,?)`).run(run,target,old.request,blocked?'running':'failed',blocked?null:11).lastInsertRowid
+      VALUES(?,?,'test',?,'','read',?,?,?)`).run(run,target,old.request,blocked?'running':'failed',Date.now()-1000,blocked?null:Date.now()).lastInsertRowid
     else for(let i=0;i<5;i++)db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
       VALUES(?,?,'test',?,'','pwsh','done',?,?)`).run(run,target,old.request,10+i,11+i)
     db.exec('COMMIT')
@@ -68,19 +69,18 @@ export async function checkWriterResume({home,api,send,click,read,until,from,par
         await until(button+'?.clientWidth>0&&!'+button+'?.disabled')
         await click(button)
       }
-      if(recheck){
-        await expectCard('重新检查')
+      if(recheck||orphan){
+        await expectCard('核对当前文件')
         const details="document.querySelector('[data-chat-flow] .at-file-block')"
-        await until(details+"?.innerText.includes('未结束')")
+        await until(details+"?.innerText.includes('已中断')")
+        await until("document.querySelector('[data-chat-flow] .at-file-operation')?.innerText.includes('缺少结束记录')")
+        assert.ok((await read("document.querySelector('[data-chat-flow] .at149-source')?.innerText")).includes('src/orders.js'))
         if(process.argv.includes('--screenshots'))writeFileSync('.sandbox/file-block.png',
           Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-        await click(approve)
-        await until("document.querySelector('[data-chat-flow] .at9-error')?.innerText.includes('未重新派单')")
-        await expectCard('重新检查')
         assert.ok((await plan()).tasks.every(t=>!t.run))
-        // A late result closes the interrupted read. Recheck may now
-        // offer a decision, but must not count as approval of that decision.
-        assert.equal(db.prepare("UPDATE workspace_tool_events SET state='failed',ended=11 WHERE id=? AND run=? AND state='running'")
+        // A late result closes the interrupted read. Inspection may now
+        // offer a different decision, but must not approve that decision.
+        if(!orphan)assert.equal(db.prepare("UPDATE workspace_tool_events SET state='failed',ended=started+1 WHERE id=? AND run=? AND state='running'")
           .run(event,run).changes,1)
         await click(approve)
       }
@@ -129,7 +129,7 @@ export async function checkWriterResume({home,api,send,click,read,until,from,par
     assert.equal(db.prepare('SELECT count(*) n FROM group_deliveries WHERE run=?').get(run).n,1)
     assert.equal(db.prepare("SELECT status FROM threads WHERE run=?").get(run).status,'interrupted')
     await until('!'+card+'&&!'+button)
-    console.log(blocked?'Unfinished read, recheck, late failed result':failedRead?'Historical failed read':'Historical commands',
+    console.log(orphan?'Orphaned tool, explicit inspection and release':blocked?'Unfinished read, recheck, late failed result':failedRead?'Historical failed read':'Historical commands',
       'native dismissal, approval, two distinct steps, no replay OK')
   }finally{db.close()}
 }

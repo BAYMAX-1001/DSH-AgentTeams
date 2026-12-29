@@ -4,7 +4,7 @@ import test from 'node:test'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {runInNewContext} from 'node:vm'
 import {listActivity} from '../plugin/session-activity.js'
-import {fixture} from './dispatch-fixture.mjs'
+import {fixture,item} from './dispatch-fixture.mjs'
 
 const source=readFileSync(new URL('../frontend/sessions/activity.js',import.meta.url),'utf8')
 function sidebar(t,ids,respond){
@@ -71,36 +71,30 @@ async function cold(t,count,delegated){
   const read=f.room.sessionInfo.bind(f.room)
   f.room.sessionInfo=async id=>{seen.rooms.push(id);return read(id)}
   const ui=sidebar(t,ids,batch=>listActivity(f.room,batch,true))
-  return {f,ids,seen,ui}
+  return {f,ids,seen,ui,events,headers}
 }
 
-test('cold delegated sessions prioritize selected row and drain only deferred snapshots without restoring agents',async t=>{
+test('cold direct mentions verify every receipt on the first poll without opening any host history',async t=>{
   const n=Number(process.env.ACTIVITY_ROOMS||30)
   assert.ok(n>=30&&n<=80)
   const {f,ids,seen,ui}=await cold(t,n,n)
   const real=!!process.env.ACTIVITY_REALTIME
   const start=performance.now()
-  let waits=0
-  for(let i=0;i<Math.ceil(n/2);i++){
-    assert.equal(ui.delay(),60)
-    if(i)waits+=ui.delay()
-    await ui.next({real})
-    assert.equal(seen.open,0)
-    assert.equal(ui.states.get(ids.at(-1)),'done')
-    assert.equal([...ui.states.values()].filter(x=>x==='done').length,Math.min(n,(i+1)*2))
-  }
-  assert.equal(seen.rooms.length,n)
-  assert.equal(seen.rooms[0],ids.at(-1))
-  assert.equal(new Set(seen.rooms).size,n)
-  assert.ok(ui.pages.slice(1).every(p=>p.length<=2||p.length===n))
-  assert.equal(ui.delay(),5000)
+  const projection=t.mock.method(f.room.group,'projectActivity')
+  assert.equal(ui.delay(),60)
+  await ui.next({real})
   const elapsed=Math.round(performance.now()-start)
+  assert.equal(ui.pages[0][0],ids.at(-1))
+  assert.equal([...ui.states.values()].filter(x=>x==='done').length,n)
+  assert.equal(ui.delay(),5000)
+  const warm=performance.now()
   await ui.next()
-  assert.equal(seen.rooms.length,n)
-  assert.equal(seen.peak,2)
+  assert.equal([...ui.states.values()].filter(x=>x==='done').length,n)
+  assert.equal(projection.mock.callCount(),0)
+  assert.deepEqual(seen,{rooms:[],tails:[],open:0,peak:0})
   assert.equal(f.restores.length,0)
   assert.equal(f.calls.length,n)
-  t.diagnostic(JSON.stringify({n,real,waits,elapsed,pages:ui.pages.length-1,reads:seen.rooms.length,peak:seen.peak}))
+  t.diagnostic(JSON.stringify({n,real,firstAndAllMs:elapsed,warmMs:Math.round(performance.now()-warm),reads:seen.tails.length,peak:seen.peak}))
 })
 
 test('80 dormant direct answers get ten bounded tail checks per pass, without full projections',async t=>{
@@ -119,20 +113,173 @@ test('80 dormant direct answers get ten bounded tail checks per pass, without fu
   assert.equal(f.restores.length,0)
 })
 
-test('mixed cold rows keep selected direct answers in the first pass and load each team once',async t=>{
+test('mixed cold rows keep selected direct answers in the first pass and read only unresolved tails',async t=>{
   const {ids,seen,ui}=await cold(t,30,12)
-  for(let i=0;i<6;i++){
+  for(let i=0;i<2;i++){
     const start=seen.tails.length
     await ui.next()
-    assert.equal(seen.rooms.length,2*(i+1))
+    assert.equal(seen.rooms.length,0)
     assert.ok(seen.tails.length-start<=10)
     assert.equal(seen.open,0)
     assert.equal(ui.states.get(ids.at(-1)),'done')
   }
   assert.equal(ui.delay(),5000)
   assert.equal(seen.peak,2)
-  assert.equal(seen.tails.length,30)
-  assert.equal(new Set(seen.tails).size,30)
+  assert.equal(seen.tails[0],ids.at(-1))
+  assert.equal(seen.tails.length,18)
+  assert.deepEqual(new Set(seen.tails),new Set(ids.slice(12)))
+  assert.equal([...ui.states.values()].filter(x=>x==='done').length,30)
+})
+
+test('a receipt change invalidates a fast result and an older failed mention stays pending',async t=>{
+  const f=fixture(t)
+  const first=await f.room.sessionPost('main',{text:'核对一',target:f.a})
+  await f.pending(1)
+  await f.deliver(first,'已交付')
+  const row=async()=>(await listActivity(f.room,['main'],true)).entries[0]
+  assert.equal((await row()).state,'done')
+  f.db.sql('UPDATE group_deliveries SET accepted=NULL WHERE run=?',first.run)
+  assert.equal((await row()).state,'attention')
+  const next=await f.room.sessionPost('main',{text:'核对二',target:f.b})
+  await f.pending(2)
+  await f.deliver(next,'已交付')
+  assert.equal((await row()).pending,1)
+  assert.notEqual((await row()).state,'done')
+})
+
+test('two ignored aborts cannot starve healthy histories or publish their late result',async t=>{
+  const {f,ids,seen,events}=await cold(t,30,0)
+  const gate=Promise.withResolvers(),held=ids.slice(0,2)
+  const original=f.ctx.sessionQuery.observeSession
+  const signals=[]
+  f.ctx.sessionQuery.observeSession=async(id,{signal,projectionMode})=>{
+    assert.equal(projectionMode,'none')
+    if(held.includes(id)){
+      signals.push(signal)
+      // One open and one page ignore cancellation independently.
+      if(id===held[0])await gate.promise
+      const ob=await original(id)
+      if(id===held[1])ob.data.readEvents=async()=>{await gate.promise;return events}
+      return ob
+    }
+    return original(id)
+  }
+  const poll=batch=>listActivity(f.room,batch,true)
+  const first=Array.from({length:6},()=>poll(held))
+  const healthy=ids.slice(2)
+  for(let i=0;i<3;i++){
+    const response=await poll(healthy)
+    assert.equal(response.entries.filter(x=>x.state==='done').length,Math.min(28,10*(i+1)))
+    assert.equal(response.deferred?.length||0,Math.max(0,28-10*(i+1)))
+  }
+  for(const r of await Promise.all(first)){
+    assert.deepEqual(new Set(r.deferred.map(([s])=>s)),new Set(held))
+    assert.ok(r.entries.every(x=>x.state==='checking'))
+  }
+  assert.equal(signals.length,2)
+  assert.ok(signals.every(s=>s.aborted))
+  assert.equal(seen.open,0)
+  assert.equal(seen.tails.length,28)
+  gate.resolve()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(seen.open,0)
+  assert.equal(seen.tails.length,28,'a cancelled open never reads an event')
+  f.ctx.sessionQuery.observeSession=original
+  events.at(-1).data.reason.kind='error'
+  assert.ok((await poll(held)).entries.every(x=>x.state==='failed'))
+  assert.deepEqual(f.restores,[])
+})
+
+test('a saturated pool backs off, caps outstanding opens and drops the late observers after closing',async t=>{
+  const {f,ids,seen,ui}=await cold(t,12,0)
+  const original=f.ctx.sessionQuery.observeSession,gate=Promise.withResolvers(),signals=[]
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    signals.push(signal)
+    await gate.promise
+    return original(id)
+  }
+  await ui.next()
+  assert.equal(ui.delay(),1600)
+  for(let i=0;i<4;i++)await ui.next()
+  assert.equal(signals.length,4)
+  assert.ok(signals.every(s=>s.aborted))
+  assert.equal(ui.delay(),1600)
+  assert.ok([...ui.states.values()].every(s=>s!=='done'))
+  await f.room.close()
+  gate.resolve()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(seen.open,0)
+  assert.equal(seen.tails.length,0)
+})
+
+test('cold pending questions behind long unrelated history resume by offsets and never become completed',async t=>{
+  const f=fixture(t)
+  f.user('first','请核对原问题')
+  const [job]=await f.send([item('核对记录')])
+  await f.pending(1)
+  await f.end('已派发')
+  await f.deliver(job,'已交付')
+  await f.end('需要核对')
+  for(let i=0;i<1350;i++){
+    f.log('turn/start')
+    f.log('user/message',{id:'new'+i,source:{kind:'user'},content:[{type:'text',text:'私人问题'}]})
+    f.log('assistant/message',{message:{id:'answer'+i,content:[{type:'text',text:'私人答复'}]}})
+    f.log('turn/end',{reason:{kind:'completed'}})
+  }
+  const events=f.events.slice()
+  await f.restart({dormant:true})
+  let reads=0,disposed=0,opened=0
+  f.ctx.sessionQuery.observeSession=async()=>{
+    opened++
+    return {header:f.main.session.header,cursor:events.length-1,revision:'one',
+      data:{readEvents(a,b){
+        reads++
+        assert.ok(b-a<=512)
+        return events.slice(a,b)
+      }},[Symbol.dispose](){disposed++}}
+  }
+  const full=t.mock.method(f.room,'sessionInfo')
+  const poll=()=>listActivity(f.room,['main'],true)
+  for(let i=1;i<=2;i++){
+    const r=await poll()
+    assert.equal(r.entries[0].state,'checking')
+    assert.deepEqual(r.deferred,[['main','tail']])
+    assert.equal(reads,i*4)
+    assert.equal(disposed,opened)
+  }
+  const r=await poll(),row=r.entries[0]
+  assert.equal(row.state,'review')
+  assert.equal(row.pending,1)
+  assert.doesNotMatch(JSON.stringify(r),/私人|原问题|核对记录/)
+  assert.deepEqual(await poll(),r)
+  assert.equal(opened,3)
+  assert.equal(opened,disposed)
+  assert.equal(full.mock.callCount(),0)
+  assert.deepEqual(f.restores,[])
+})
+
+test('a room opened explicitly releases paged tool bodies, retaining error and dispatch evidence',async t=>{
+  const {f,ids,headers}=await cold(t,2,0)
+  let pages=0,disposed=0
+  f.ctx.sessionQuery.observeSession=async id=>({header:headers.get(id),cursor:2047,data:{
+    readEvents(a,b){
+      pages++
+      return Array.from({length:b-a},(_,i)=>({type:'tool/result',seq:i+a,data:{message:{
+        toolCallId:'call-'+(i+a),isError:i===0,content:[{type:'text',text:i===1?
+          '未派单，收件人没有本轮执行分支':Buffer.alloc(8192,65+i%20).toString()}]}}}))
+    }
+  },[Symbol.dispose](){disposed++}})
+  const events=await f.room.group.events(ids[0])
+  assert.equal(pages,4)
+  assert.equal(disposed,1)
+  assert.equal(events.length,2048)
+  for(const [i,e] of events.entries()){
+    const msg=e.data.message
+    assert.equal(msg.isError,i%512===0)
+    assert.equal(msg.toolCallId,'call-'+i)
+    if(i%512===1)assert.match(msg.content[0].text,/未派单/)
+    else assert.equal(msg.content.length,0)
+  }
 })
 
 test('cold queue yields to normal polling on stalls, request errors, active changes and page hide',async t=>{
