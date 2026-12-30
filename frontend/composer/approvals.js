@@ -94,7 +94,7 @@ function rawRequests144(data){
     if(card.ready&&round){
       const mark=data.inboxArchive?.[anchor],delivery=round.prompt.delivery80
       const silent=!!mark?.readReply&&mark.readReply===delivery.readReply&&!mark.restored
-      add(['delivery',anchor,delivery.version],'确认交付或提出修改',{delivery:round,task:round.prompt.text,silent})
+      add(['delivery',anchor,delivery.version,delivery.revision],'确认交付或提出修改',{delivery:round,task:round.prompt.text,silent})
     }
   }
   // A generated plan has its own versioned confirmation. Do not queue a
@@ -300,6 +300,57 @@ function ContinuePlan144({sid,data,plans,inline,reopen,paused}){
     decisionButton146(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
 }
 
+function archiveTarget25(item){
+  if(item.adjust||item.fileReview||item.silent)return
+  if(item.delivery){
+    const {version,revision}=item.delivery.prompt.delivery80
+    return {kind:'delivery',anchor:item.delivery.anchor,version,revision}
+  }
+  const w=item.plan,f=w?.focus
+  if(item.archiveOnly&&w.state==='done'&&f?.following&&f.accepted&&!f.returning&&!f.next?.length&&
+    !w.draft.length&&!w.held&&!f.notice)return {kind:'plan',id:w.id,version:w.version,
+      phase:f.phase,revision:f.revision,stamp:f.stamp}
+}
+
+// A new completion may offer one native question. Revisiting a conversation
+// or dismissing the question leaves a small, optional entry in the dock.
+function ArchiveAdvice25({sid,data,item,target,automatic,paused,inspect,next}){
+  const request=useRef(null),[waiting,wait]=useState(false),[issue,report]=useState(null)
+  const ask=async(manual=false)=>{
+    if(request.current||paused||nativeComposer144(sid)||!activeFlow75(sid,data))return
+    const ctrl=request.current=new AbortController()
+    wait(true);report(null)
+    try{
+      const result=await api('archiveAdvice',{session:sid,bindingId:data.bindingId,team:data.team,
+        leader:data.leader,...target},ctrl.signal)
+      if(ctrl.signal.aborted)return
+      if(result.choice==='details')inspect()
+      if(result.choice==='busy'&&manual)report({message:'负责人正在处理其他请求，请稍后再试。'})
+      if(result.choice==='changed')report({message:'交付已变化，请重新核对。'})
+      if(result.choice==='unavailable')report({message:'当前无法打开原生提问，可查看详情或直接回复负责人。'})
+      if(result.choice==='unsent')report({message:'未确认发送，请核对主会话。',text:result.text})
+      await refresh(sid,true)
+    }catch(e){
+      if(!ctrl.signal.aborted)report({message:e.message||'请核对最新进度。'})
+    }finally{if(request.current===ctrl){request.current=null;wait(false)}}
+  }
+  useEffect(()=>{
+    const timer=automatic&&setTimeout(()=>{
+      const input=facade(sid),draft=input?.state.getSnapshot()
+      if(!document.hidden&&document.hasFocus()&&draft?.phase==='plain'&&!draft.draft&&
+        !draft.attachmentIds?.length&&!draft.occurrences?.length&&!input.draftSnapshot?.quotes?.length&&
+        !input.editor?.isComposing?.())ask()
+    },300)
+    return ()=>{clearTimeout(timer);request.current?.abort();request.current=null}
+  },[])
+  return h('div',{className:'at9-links at143-controls',...paused&&{hidden:true,style:{display:'none'}}},
+    decisionButton146('归档建议',()=>ask(true),'at9-link at25-advice',waiting),
+    decisionButton146('查看详情',inspect,'at9-link at25-details',waiting),
+    next&&decisionButton146('下一项',next,'at9-link at143-next',waiting),
+    issue&&h('span',{role:'status'},issue.message),
+    issue?.text&&h('textarea',{readOnly:true,value:issue.text,'aria-label':'我的回复'}))
+}
+
 function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const [settings,configure]=useState(false)
   const context=useDisplay43(sid,data)
@@ -314,6 +365,9 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
     return {open,items,active:new Set(items.map(it=>it.id))}
   },[requests,answered?.size])
   const review=data.nativePlanReview
+  const previous=useRef()
+  const prior=previous.current
+  onLayout(()=>{previous.current=active},[active])
   const draft=review?.id&&review.version!=null&&items.find(it=>it.plan?.draft?.length&&
     it.plan.id===review.id&&it.plan.version===review.version)
   const registry=useNativeComposer144(sid,context)
@@ -364,6 +418,14 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
     return resume?h(React.Fragment,null,resume,controls):controls
   }
   const position=items.findIndex(entry=>entry.id===item.id)
+  const target=archiveTarget25(item)
+  if(target&&context.action143?.inspectArchive!==item.id){
+    const question=h(ArchiveAdvice25,{key:item.id,sid,data,item,target,paused,
+      automatic:!!prior&&!prior.has(item.id)&&!paused&&!selected&&items.length===1,
+      inspect:()=>pick({id:item.id,inspectArchive:item.id}),
+      next:items.length>1?()=>pick({id:items[(position+1)%items.length].id}):null})
+    return h(React.Fragment,null,permission,resume,question)
+  }
   const dialog=h(DispatchDialog,{key:item.id,renderFactorySlot,sid,data,item,later,pick,useAccess,items,paused,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
     next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
     count:items.length,index:position+1,configure:()=>configure(true)})
@@ -513,9 +575,7 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
   if(notice)return h(WorkNotice1201,{sid,data,offer,source:notice})
   if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
   if(follow)return h(Followup62,{sid,data,offer,index:teamRounds37(data),item:follow})
-  if(delivery)return box('at26-fields',
-    delivery.summary&&reviewMarkdown(teamRounds37(data).messages.get(delivery.summary)?.text),
-    h(DeliveryClose80,{sid,data,offer,round:delivery}))
+  if(delivery)return h(DeliveryClose80,{sid,data,offer,round:delivery})
   if(item.member)return offer(btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action'))
   if(item.denial){
     const {tool,ts}=item.denial

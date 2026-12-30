@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import {setImmediate as flush} from 'node:timers/promises'
 import {fixture} from './dispatch-fixture.mjs'
-import {listActivity} from '../plugin/session-activity.js'
+import {listActivity,invalidateActivity} from '../plugin/session-activity.js'
+import {join} from 'node:path'
 
 const source=readFileSync(new URL('../frontend/sessions/activity.js',import.meta.url),'utf8')
 const area=()=>({getItem(){return this.text},setItem(_,text){this.text=text}})
@@ -214,6 +215,117 @@ test('blocked reads cannot fill more than four slots or revive stale state after
   assert.equal(seen.closed,4)
   assert.equal(seen.opens.length,4)
   assert.deepEqual(f.restores,[])
+})
+
+test('a previously unseen device uses only a route-checked display hint after a backend restart',async t=>{
+  const {f,ids,tick,poll,control,seen}=await setup(t,8)
+  const first=windowView(t,ids,poll)
+  await first.poll()
+  for(let i=0;i<12;i++)await tick(10)
+  await first.poll()
+  assert.ok(ids.every(id=>first.label(id)==='已完成'))
+  first.close()
+  await f.restart({dormant:true})
+  f.ctx.agents.clear()
+  const file=readFileSync(join(f.db.base,'sidebar-hints.json'),'utf8')
+  assert.equal(JSON.parse(file).length,ids.length)
+  assert.doesNotMatch(file,/PRIVATE|main|room-|binding|session|team/)
+  control.delay=()=>1800
+  control.reason='error'
+  const device=windowView(t,ids,poll)
+  assert.equal(seen.opens.length,ids.length)
+  await device.poll()
+  for(let i=0;i<50&&!device.rows.get('main')?.preview;i++){await flush();await device.poll()}
+  for(const id of ids){
+    assert.equal(device.label(id),'已完成')
+    assert.equal(device.rows.get(id).state,'checking')
+    assert.equal(device.rows.get(id).items.length,0)
+    assert.ok(device.rows.get(id).preview)
+  }
+  f.ctx.workspaceRegistry.archivedSessionIds.push(ids.at(-1))
+  await tick(200)
+  await device.poll()
+  assert.equal(device.rows.get(ids.at(-1)),undefined)
+  for(let i=0;i<100;i++)await tick(100)
+  await device.poll()
+  assert.equal(device.label('main'),'失败')
+  assert.ok(!device.rows.get('main').preview)
+  assert.deepEqual(f.restores,[])
+})
+
+test('native turns invalidate the terminal badge before TTL even without a plugin write',async t=>{
+  const {f,ids,tick,poll,control}=await setup(t)
+  const ui=windowView(t,ids,poll)
+  await ui.poll();await tick(0);await ui.poll()
+  assert.equal(ui.label('main'),'已完成')
+  invalidateActivity(f.room,'main')
+  control.reason='error'
+  await ui.poll()
+  assert.equal(ui.label('main'),'…')
+  assert.ok(!ui.rows.get('main').preview)
+  await tick(0);await ui.poll()
+  assert.equal(ui.label('main'),'失败')
+  assert.equal(ui.label(ids[1]),'已完成')
+  assert.deepEqual(f.restores,[])
+})
+
+test('failed opens are distinguishable from empty sessions and recover automatically',async t=>{
+  const {f,ids,tick,poll}=await setup(t)
+  const ui=windowView(t,ids,poll)
+  const open=f.ctx.sessionQuery.observeSession
+  f.ctx.sessionQuery.observeSession=async()=>{throw Error('disk')}
+  await ui.poll();await tick(0);await ui.poll()
+  assert.equal(ui.label('main'),'历史暂不可用')
+  f.ctx.sessionQuery.observeSession=open
+  await tick(4100);await ui.poll();await tick(0);await ui.poll()
+  assert.equal(ui.label('main'),'已完成')
+})
+
+test('a stalled first page cannot block later pages and a timed out request recovers',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()})
+  const ids=Array.from({length:201},(_,n)=>'s'+n)
+  let slow=true,active=0,peak=0
+  const ui=runInNewContext(source+';({watchActivity56,pollActivity56,activity56})',{
+    document:Object.assign(new EventTarget(),{hidden:true}),AbortController,setTimeout,clearTimeout,Date,
+    async api(_,body,signal){
+      peak=Math.max(peak,++active)
+      try{
+        if(slow&&body.sessions.includes('s0'))await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('timeout'))))
+        return {background:true,entries:body.sessions.map(session=>({session,state:'done',items:[]}))}
+      }finally{active--}
+    }
+  })
+  const off=ids.map(id=>ui.watchActivity56(id,()=>{}))
+  t.after(()=>off.forEach(stop=>stop()))
+  const state=id=>ui.activity56.get(id).value
+  for(let n=0;n<5;n++){
+    const poll=ui.pollActivity56()
+    await flush()
+    assert.equal(state('s200').state,'done')
+    assert.equal(active,1)
+    t.mock.timers.tick(9000)
+    await poll
+  }
+  assert.equal(peak,2)
+  assert.ok(state('s0').historyUnavailable)
+  slow=false
+  await ui.pollActivity56()
+  assert.ok(ids.every(id=>state(id).state==='done'))
+})
+
+test('virtualized rows mounting continuously do not debounce the whole first page',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()})
+  const calls=[],doc=Object.assign(new EventTarget(),{hidden:false})
+  const ui=runInNewContext(source+';({watchActivity56})',{document:doc,AbortController,setTimeout,clearTimeout,Date,
+    api:async(_,body)=>{calls.push(body.sessions);return {entries:[],background:true}}})
+  const off=[]
+  t.after(()=>off.forEach(stop=>stop()))
+  for(let n=0;n<40;n++){
+    off.push(ui.watchActivity56('r'+n,()=>{}))
+    t.mock.timers.tick(20);await flush()
+    if(n===2)assert.equal(calls[0]?.length,3)
+  }
+  assert.ok(calls.length>1&&calls.length<16)
 })
 
 if(process.env.ACTIVITY_STRESS==='1')for(const overlap of [false,true])

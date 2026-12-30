@@ -22,13 +22,17 @@ window.__ModuleLoader__.load({
     // The sidebar must never bind the corresponding session or wake its agent.
     const activity56=new Map()
     const mountedActivity144=new Set()
-    let activityTimer56,activityPoll56,activityAgain56=false
+    let activityTimer56,activityPoll56,activityAgain56=false,activityDue56=0
     let backgroundDelay56=160
     function scheduleActivity56(delay=60,deadline=0){
+      // Mounting more virtual rows must not keep postponing the first batch.
+      if(!document.hidden&&activityDue56&&activityDue56<=Date.now()+delay)return
       clearTimeout(activityTimer56)
+      activityDue56=0
       if(document.hidden||!activity56.size)return
       if(activityPoll56){activityAgain56=true;return}
-      activityTimer56=setTimeout(()=>pollActivity56(deadline),delay)
+      activityDue56=Date.now()+delay
+      activityTimer56=setTimeout(()=>{activityDue56=0;return pollActivity56(deadline)},delay)
     }
     function publishActivity56(sub,row){
       if(JSON.stringify(sub.value)===JSON.stringify(row))return
@@ -87,6 +91,7 @@ window.__ModuleLoader__.load({
       if(key)badgeHints56??=readBadges56()
       const hint=badgeHints56?.get(key)
       if(row.state==='checking'&&!row.historyUnavailable&&!row.discardBadge){
+        if(key&&badgeStates56.has(row.preview?.state)&&Number.isSafeInteger(row.preview.pending)&&row.preview.pending>=0)return row
         if(hint&&Date.now()-hint.time<badgeAge56)return {...row,preview:{state:hint.state,pending:hint.pending}}
         return {...row,loading:true}
       }
@@ -133,30 +138,45 @@ window.__ModuleLoader__.load({
       if(!extra)deadline=Date.now()+1600
       const ctrl=activityPoll56=new AbortController()
       let progress=false,background=false
-      try{
-        for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
-          const sessions=list.slice(start,start+80)
+      // A slow or timed-out first page must not starve every page behind it.
+      // Keep a single poll generation and at most two in-flight batches.
+      let cursor=0
+      const drain=async()=>{
+        while(cursor<list.length&&!ctrl.signal.aborted){
+          const sessions=list.slice(cursor,cursor+80)
+          cursor+=80
           // A manual save may finish while this batch is reading an older label.
           const before=new Map(sessions.map(id=>{
             const sub=activity56.get(id)
             return [id,{sub,value:sub?.value}]
           }))
-          const timer=setTimeout(()=>ctrl.abort(),9000)
+          const page=new AbortController(),cancel=()=>page.abort()
+          ctrl.signal.addEventListener('abort',cancel,{once:true})
+          const timer=setTimeout(cancel,9000)
           let response
-          try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},ctrl.signal)}
+          try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},page.signal)}
           catch(error){
             if(error?.status===401||error?.status===403)response={entries:[],background:true}
-          }finally{clearTimeout(timer)}
-          if(ctrl!==activityPoll56)return
+          }finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',cancel)}
+          if(ctrl!==activityPoll56||ctrl.signal.aborted)return
           // A timeout did not supply a replacement snapshot. A successful
           // response that omits a session still clears an invalid binding.
-          if(!response||ctrl.signal.aborted)continue
+          if(!Array.isArray(response?.entries)||page.signal.aborted){
+            for(const [id,{sub,value}] of before){
+              if(!sub||activity56.get(id)!==sub||sub.value!==value||!value)continue
+              sub.failedAt??=Date.now()
+              if(Date.now()-sub.failedAt>=30000)
+                publishActivity56(sub,{session:id,state:'checking',historyUnavailable:true,items:[]})
+            }
+            continue
+          }
           if(response.background)background=true
           const batch=new Map((response.entries||[]).map(row=>[row.session,row]))
           const deferred=new Map(response.deferred||[])
           for(const id of sessions){
             const sub=activity56.get(id)
             if(!sub||sub!==before.get(id).sub||sub.value!==before.get(id).value)continue
+            sub.failedAt=undefined
             sub.background=response.background
             if(response.background&&sub.value?.badgeVersion!==batch.get(id)?.badgeVersion)forgetBadge56(sub.value?.badgeVersion)
             const row=response.background?sidebarRow56(batch.get(id),deferred.has(id)):batch.get(id)
@@ -170,6 +190,10 @@ window.__ModuleLoader__.load({
               ['state','step','pending','done','count','total','kind'].some(k=>row[k]!==prior[k]))for(const request of mountedActivity144)request(id)
           }
         }
+      }
+      try{
+        if(list.length>80)await Promise.all([drain(),drain()])
+        else await drain()
       }finally{
         if(ctrl===activityPoll56){
           storeBadges56()
@@ -217,6 +241,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange',visibility56)
           globalThis.removeEventListener?.('storage',badgeStorageChanged56)
           clearTimeout(activityTimer56)
+          activityDue56=0
           activityPoll56?.abort()
           activityPoll56=null
           activityAgain56=false
@@ -224,9 +249,12 @@ window.__ModuleLoader__.load({
       }
     }
     function useActivity56(id){
-      const [row,set]=useState(()=>activity56.get(id)?.value)
-      useEffect(()=>watchActivity56(id,set),[id])
-      return row?.session===id?row:undefined
+      const [state,set]=useState(()=>activity56.has(id)?{id,row:activity56.get(id).value}:null)
+      useEffect(()=>watchActivity56(id,row=>set({id,row})),[id])
+      if(!id)return
+      if(state?.id===id)return state.row
+      if(activity56.has(id))return activity56.get(id).value
+      return {session:id,state:'checking',initial:true,loading:true,items:[]}
     }
     // A first @mention is plugin-owned. DSH renders a blank tree item without
     // trailing slots until the first native prompt. Decorate only those rows,
@@ -296,7 +324,7 @@ window.__ModuleLoader__.load({
       attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
       done:['已完成','check','#177865','#78d8c2']
     }
-    const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading?'…':row.historySlow?'读取较慢':tones56[row.state][0]
+    const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading||row.historySlow?'…':tones56[row.state][0]
     function tone56(state){
       const [,,light,dark]=tones56[state]
       return 'light-dark('+light+','+dark+')'
@@ -7681,13 +7709,14 @@ window.__ModuleLoader__.load({
       function stageResults101(sid,data,stages,standalone=false){
         if(!stages.length||data.sessionId!==sid||!data.bindingId)return null
         const [latest,...older]=stages
-        const accepted=latest.w.focus?.phase===latest.phase&&latest.w.focus.accepted&&
-          latest.w.snapshot?.todos?.some(t=>t.kind==='archive'&&t.actions?.includes('finishStep'))
+        const gate=latest.w.focus?.phase===latest.phase&&latest.w.snapshot?.todos?.length===1&&latest.w.snapshot.todos[0]
+        const accepted=latest.w.focus?.accepted&&gate?.kind==='archive'&&gate.actions?.includes('finishStep')
+        const final=gate?.kind==='review'&&gate.afterAccept==='finish'
         const show=stage=>h(StageResult101,{key:stage.key,sid,data,stage,standalone})
         const history=older.length>0&&h('details',{className:'at101-history'},
           h('summary',null,'查看之前的阶段小结（'+older.length+'）'),...older.map(show))
-        if(standalone||accepted)return h('details',{className:standalone?'at101-standalone':'at101-stages',key:latest.key,open:!accepted},
-          h('summary',null,accepted?'第 '+latest.number+' 步已验收 · 查看阶段小结':'整体计划 · 阶段小结'),show(latest),history)
+        if(standalone||accepted||final)return h('details',{className:standalone?'at101-standalone':'at101-stages',key:latest.key,open:!accepted&&!final},
+          h('summary',null,accepted?'第 '+latest.number+' 步已验收 · 查看阶段小结':final?'查看最后一步交付':'整体计划 · 阶段小结'),show(latest),history)
         return h('div',{className:'at101-stages'},h('strong',null,'阶段小结'),show(latest),history)
       }
       function standaloneStages101(sid,data,index){
@@ -12583,7 +12612,7 @@ window.__ModuleLoader__.load({
           if(card.ready&&round){
             const mark=data.inboxArchive?.[anchor],delivery=round.prompt.delivery80
             const silent=!!mark?.readReply&&mark.readReply===delivery.readReply&&!mark.restored
-            add(['delivery',anchor,delivery.version],'确认交付或提出修改',{delivery:round,task:round.prompt.text,silent})
+            add(['delivery',anchor,delivery.version,delivery.revision],'确认交付或提出修改',{delivery:round,task:round.prompt.text,silent})
           }
         }
         // A generated plan has its own versioned confirmation. Do not queue a
@@ -12789,6 +12818,57 @@ window.__ModuleLoader__.load({
           decisionButton146(busy?'检查中…':'继续计划',proceed,'at9-action at144-continue'+(reopen?' at143-reopen':''),busy))
       }
 
+      function archiveTarget25(item){
+        if(item.adjust||item.fileReview||item.silent)return
+        if(item.delivery){
+          const {version,revision}=item.delivery.prompt.delivery80
+          return {kind:'delivery',anchor:item.delivery.anchor,version,revision}
+        }
+        const w=item.plan,f=w?.focus
+        if(item.archiveOnly&&w.state==='done'&&f?.following&&f.accepted&&!f.returning&&!f.next?.length&&
+          !w.draft.length&&!w.held&&!f.notice)return {kind:'plan',id:w.id,version:w.version,
+            phase:f.phase,revision:f.revision,stamp:f.stamp}
+      }
+
+      // A new completion may offer one native question. Revisiting a conversation
+      // or dismissing the question leaves a small, optional entry in the dock.
+      function ArchiveAdvice25({sid,data,item,target,automatic,paused,inspect,next}){
+        const request=useRef(null),[waiting,wait]=useState(false),[issue,report]=useState(null)
+        const ask=async(manual=false)=>{
+          if(request.current||paused||nativeComposer144(sid)||!activeFlow75(sid,data))return
+          const ctrl=request.current=new AbortController()
+          wait(true);report(null)
+          try{
+            const result=await api('archiveAdvice',{session:sid,bindingId:data.bindingId,team:data.team,
+              leader:data.leader,...target},ctrl.signal)
+            if(ctrl.signal.aborted)return
+            if(result.choice==='details')inspect()
+            if(result.choice==='busy'&&manual)report({message:'负责人正在处理其他请求，请稍后再试。'})
+            if(result.choice==='changed')report({message:'交付已变化，请重新核对。'})
+            if(result.choice==='unavailable')report({message:'当前无法打开原生提问，可查看详情或直接回复负责人。'})
+            if(result.choice==='unsent')report({message:'未确认发送，请核对主会话。',text:result.text})
+            await refresh(sid,true)
+          }catch(e){
+            if(!ctrl.signal.aborted)report({message:e.message||'请核对最新进度。'})
+          }finally{if(request.current===ctrl){request.current=null;wait(false)}}
+        }
+        useEffect(()=>{
+          const timer=automatic&&setTimeout(()=>{
+            const input=facade(sid),draft=input?.state.getSnapshot()
+            if(!document.hidden&&document.hasFocus()&&draft?.phase==='plain'&&!draft.draft&&
+              !draft.attachmentIds?.length&&!draft.occurrences?.length&&!input.draftSnapshot?.quotes?.length&&
+              !input.editor?.isComposing?.())ask()
+          },300)
+          return ()=>{clearTimeout(timer);request.current?.abort();request.current=null}
+        },[])
+        return h('div',{className:'at9-links at143-controls',...paused&&{hidden:true,style:{display:'none'}}},
+          decisionButton146('归档建议',()=>ask(true),'at9-link at25-advice',waiting),
+          decisionButton146('查看详情',inspect,'at9-link at25-details',waiting),
+          next&&decisionButton146('下一项',next,'at9-link at143-next',waiting),
+          issue&&h('span',{role:'status'},issue.message),
+          issue?.text&&h('textarea',{readOnly:true,value:issue.text,'aria-label':'我的回复'}))
+      }
+
       function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
         const [settings,configure]=useState(false)
         const context=useDisplay43(sid,data)
@@ -12803,6 +12883,9 @@ window.__ModuleLoader__.load({
           return {open,items,active:new Set(items.map(it=>it.id))}
         },[requests,answered?.size])
         const review=data.nativePlanReview
+        const previous=useRef()
+        const prior=previous.current
+        onLayout(()=>{previous.current=active},[active])
         const draft=review?.id&&review.version!=null&&items.find(it=>it.plan?.draft?.length&&
           it.plan.id===review.id&&it.plan.version===review.version)
         const registry=useNativeComposer144(sid,context)
@@ -12853,6 +12936,14 @@ window.__ModuleLoader__.load({
           return resume?h(React.Fragment,null,resume,controls):controls
         }
         const position=items.findIndex(entry=>entry.id===item.id)
+        const target=archiveTarget25(item)
+        if(target&&context.action143?.inspectArchive!==item.id){
+          const question=h(ArchiveAdvice25,{key:item.id,sid,data,item,target,paused,
+            automatic:!!prior&&!prior.has(item.id)&&!paused&&!selected&&items.length===1,
+            inspect:()=>pick({id:item.id,inspectArchive:item.id}),
+            next:items.length>1?()=>pick({id:items[(position+1)%items.length].id}):null})
+          return h(React.Fragment,null,permission,resume,question)
+        }
         const dialog=h(DispatchDialog,{key:item.id,renderFactorySlot,sid,data,item,later,pick,useAccess,items,paused,continuation:inline&&resume,explicit:!!context.action143,resumeAction:context.action143?.resumeToken&&context.action143,
           next:items.length>(position<0?0:1)?()=>pick({id:items[(position+1)%items.length].id}):null,
           count:items.length,index:position+1,configure:()=>configure(true)})
@@ -13002,9 +13093,7 @@ window.__ModuleLoader__.load({
         if(notice)return h(WorkNotice1201,{sid,data,offer,source:notice})
         if(clarify)return h(TaskContract93,{sid,data,item:clarify,dialog:true,onDraft:later})
         if(follow)return h(Followup62,{sid,data,offer,index:teamRounds37(data),item:follow})
-        if(delivery)return box('at26-fields',
-          delivery.summary&&reviewMarkdown(teamRounds37(data).messages.get(delivery.summary)?.text),
-          h(DeliveryClose80,{sid,data,offer,round:delivery}))
+        if(delivery)return h(DeliveryClose80,{sid,data,offer,round:delivery})
         if(item.member)return offer(btn('定位原问题并补充',()=>{later();locate43(sid,data,item.member.key)},'at9-action'))
         if(item.denial){
           const {tool,ts}=item.denial
@@ -18793,7 +18882,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.24',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.25',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

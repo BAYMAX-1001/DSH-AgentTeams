@@ -126,13 +126,14 @@ function StageResult101({sid,data,stage,standalone}){
 function stageResults101(sid,data,stages,standalone=false){
   if(!stages.length||data.sessionId!==sid||!data.bindingId)return null
   const [latest,...older]=stages
-  const accepted=latest.w.focus?.phase===latest.phase&&latest.w.focus.accepted&&
-    latest.w.snapshot?.todos?.some(t=>t.kind==='archive'&&t.actions?.includes('finishStep'))
+  const gate=latest.w.focus?.phase===latest.phase&&latest.w.snapshot?.todos?.length===1&&latest.w.snapshot.todos[0]
+  const accepted=latest.w.focus?.accepted&&gate?.kind==='archive'&&gate.actions?.includes('finishStep')
+  const final=gate?.kind==='review'&&gate.afterAccept==='finish'
   const show=stage=>h(StageResult101,{key:stage.key,sid,data,stage,standalone})
   const history=older.length>0&&h('details',{className:'at101-history'},
     h('summary',null,'查看之前的阶段小结（'+older.length+'）'),...older.map(show))
-  if(standalone||accepted)return h('details',{className:standalone?'at101-standalone':'at101-stages',key:latest.key,open:!accepted},
-    h('summary',null,accepted?'第 '+latest.number+' 步已验收 · 查看阶段小结':'整体计划 · 阶段小结'),show(latest),history)
+  if(standalone||accepted||final)return h('details',{className:standalone?'at101-standalone':'at101-stages',key:latest.key,open:!accepted&&!final},
+    h('summary',null,accepted?'第 '+latest.number+' 步已验收 · 查看阶段小结':final?'查看最后一步交付':'整体计划 · 阶段小结'),show(latest),history)
   return h('div',{className:'at101-stages'},h('strong',null,'阶段小结'),show(latest),history)
 }
 function standaloneStages101(sid,data,index){

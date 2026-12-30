@@ -57,7 +57,10 @@ async function simulate(t,dir,baseline){
       off.push(ui.watchActivity56(id,row=>{
         if(!row)return
         r.label=ui.badge56(row)
-        if(r.label==='读取较慢')r.slow=true
+        if(row.historySlow){
+          assert.equal(r.label,baseline?'读取较慢':'…')
+          r.slow=true
+        }
         if(r.label==='已完成')r.first??=Date.now()-start
       }))
     }

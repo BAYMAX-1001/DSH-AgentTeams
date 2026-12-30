@@ -229,9 +229,46 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
           assert.equal(data.projects[0].status,'blocked')
         }
         await done()
+        if(process.argv.includes('--sidebar25')){
+          await send('Page.enable')
+          await send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+            const fetch0=window.fetch
+            window.polls25=[]
+            window.labels25=[]
+            window.fetch=async function(...args){
+              if(args[0]==='/plugins/dsh-agent-teams-local/api'&&args[1]?.body){
+                const call=JSON.parse(args[1].body)
+                if(call.action==='sessionActivity'){
+                  const resp=await fetch0.apply(this,args)
+                  const data=await resp.clone().json()
+                  polls25.push([call.background,data.background])
+                  if(polls25.length===1)await new Promise(resolve=>setTimeout(resolve,1300))
+                  return resp
+                }
+              }
+              return fetch0.apply(this,args)
+            }
+            function observe(){
+              const row=document.querySelector('[data-row-key="session:${to}"]')
+              if(row){
+                const label=row.dataset.at56Blank||row.querySelector('[data-at56-status]')?.textContent||''
+                if(labels25.at(-1)!==label)labels25.push(label)
+              }
+              requestAnimationFrame(observe)
+            }
+            observe()
+          })()`})
+        }
         await send('Page.reload',{ignoreCache:true})
+        if(process.argv.includes('--sidebar25'))await until("window.polls25?.length>0")
         await until("document.querySelector('[data-conversation-session]')?.dataset.conversationSession==="+JSON.stringify(to))
         await done()
+        if(process.argv.includes('--sidebar25')){
+          const [polls,labels]=await read('[polls25,labels25]')
+          console.log('Real DSH cold mount, delayed response',polls,labels)
+          assert.deepEqual(polls[0],[true,true])
+          assert.deepEqual(labels,['…','已完成'])
+        }
         if(process.argv.includes('--screenshots'))await writeFile('.sandbox/archive-after-reload.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
         console.log('Archived member failure stayed archived, new direct answer retained its done badge after reload')
         return
@@ -549,7 +586,17 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
         await send('Page.reload',{ignoreCache:true})
         await wait(750)
         assert.deepEqual(await state('待你验收'),reopened)
-        await click(button99('确认并归档'))
+        if(process.argv.includes('--delivery25')){
+          const ask="document.querySelector('.at25-advice')",native="document.querySelector('[data-question-key]')"
+          await until(ask+'?.disabled===false')
+          assert.equal(await read(native+'===null'),true)
+          assert.equal(await read("!!document.querySelector('.at143-chat-review')?.clientWidth"),false)
+          await click(ask)
+          await until(native+"?.innerText.includes('请先核对交付')")
+          await click("[..."+native+".querySelectorAll('[role=radio]')].find(el=>el.innerText.includes('确认并归档'))")
+          await click(native+".querySelector('footer button:last-child:not(:disabled)')")
+          await until('!'+native+'&&!'+ask)
+        }else await click(button99('确认并归档'))
         const accepted=await state('已确认归档')
         assert.ok(accepted.closed&&accepted.closedAt&&!accepted.automatic)
         assert.equal(accepted.revision,2)

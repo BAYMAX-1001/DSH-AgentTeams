@@ -2,13 +2,17 @@
 // The sidebar must never bind the corresponding session or wake its agent.
 const activity56=new Map()
 const mountedActivity144=new Set()
-let activityTimer56,activityPoll56,activityAgain56=false
+let activityTimer56,activityPoll56,activityAgain56=false,activityDue56=0
 let backgroundDelay56=160
 function scheduleActivity56(delay=60,deadline=0){
+  // Mounting more virtual rows must not keep postponing the first batch.
+  if(!document.hidden&&activityDue56&&activityDue56<=Date.now()+delay)return
   clearTimeout(activityTimer56)
+  activityDue56=0
   if(document.hidden||!activity56.size)return
   if(activityPoll56){activityAgain56=true;return}
-  activityTimer56=setTimeout(()=>pollActivity56(deadline),delay)
+  activityDue56=Date.now()+delay
+  activityTimer56=setTimeout(()=>{activityDue56=0;return pollActivity56(deadline)},delay)
 }
 function publishActivity56(sub,row){
   if(JSON.stringify(sub.value)===JSON.stringify(row))return
@@ -67,6 +71,7 @@ function sidebarRow56(row,deferred){
   if(key)badgeHints56??=readBadges56()
   const hint=badgeHints56?.get(key)
   if(row.state==='checking'&&!row.historyUnavailable&&!row.discardBadge){
+    if(key&&badgeStates56.has(row.preview?.state)&&Number.isSafeInteger(row.preview.pending)&&row.preview.pending>=0)return row
     if(hint&&Date.now()-hint.time<badgeAge56)return {...row,preview:{state:hint.state,pending:hint.pending}}
     return {...row,loading:true}
   }
@@ -113,30 +118,45 @@ async function pollActivity56(deadline=0){
   if(!extra)deadline=Date.now()+1600
   const ctrl=activityPoll56=new AbortController()
   let progress=false,background=false
-  try{
-    for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
-      const sessions=list.slice(start,start+80)
+  // A slow or timed-out first page must not starve every page behind it.
+  // Keep a single poll generation and at most two in-flight batches.
+  let cursor=0
+  const drain=async()=>{
+    while(cursor<list.length&&!ctrl.signal.aborted){
+      const sessions=list.slice(cursor,cursor+80)
+      cursor+=80
       // A manual save may finish while this batch is reading an older label.
       const before=new Map(sessions.map(id=>{
         const sub=activity56.get(id)
         return [id,{sub,value:sub?.value}]
       }))
-      const timer=setTimeout(()=>ctrl.abort(),9000)
+      const page=new AbortController(),cancel=()=>page.abort()
+      ctrl.signal.addEventListener('abort',cancel,{once:true})
+      const timer=setTimeout(cancel,9000)
       let response
-      try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},ctrl.signal)}
+      try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},page.signal)}
       catch(error){
         if(error?.status===401||error?.status===403)response={entries:[],background:true}
-      }finally{clearTimeout(timer)}
-      if(ctrl!==activityPoll56)return
+      }finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',cancel)}
+      if(ctrl!==activityPoll56||ctrl.signal.aborted)return
       // A timeout did not supply a replacement snapshot. A successful
       // response that omits a session still clears an invalid binding.
-      if(!response||ctrl.signal.aborted)continue
+      if(!Array.isArray(response?.entries)||page.signal.aborted){
+        for(const [id,{sub,value}] of before){
+          if(!sub||activity56.get(id)!==sub||sub.value!==value||!value)continue
+          sub.failedAt??=Date.now()
+          if(Date.now()-sub.failedAt>=30000)
+            publishActivity56(sub,{session:id,state:'checking',historyUnavailable:true,items:[]})
+        }
+        continue
+      }
       if(response.background)background=true
       const batch=new Map((response.entries||[]).map(row=>[row.session,row]))
       const deferred=new Map(response.deferred||[])
       for(const id of sessions){
         const sub=activity56.get(id)
         if(!sub||sub!==before.get(id).sub||sub.value!==before.get(id).value)continue
+        sub.failedAt=undefined
         sub.background=response.background
         if(response.background&&sub.value?.badgeVersion!==batch.get(id)?.badgeVersion)forgetBadge56(sub.value?.badgeVersion)
         const row=response.background?sidebarRow56(batch.get(id),deferred.has(id)):batch.get(id)
@@ -150,6 +170,10 @@ async function pollActivity56(deadline=0){
           ['state','step','pending','done','count','total','kind'].some(k=>row[k]!==prior[k]))for(const request of mountedActivity144)request(id)
       }
     }
+  }
+  try{
+    if(list.length>80)await Promise.all([drain(),drain()])
+    else await drain()
   }finally{
     if(ctrl===activityPoll56){
       storeBadges56()
@@ -197,6 +221,7 @@ function watchActivity56(id,set){
       document.removeEventListener('visibilitychange',visibility56)
       globalThis.removeEventListener?.('storage',badgeStorageChanged56)
       clearTimeout(activityTimer56)
+      activityDue56=0
       activityPoll56?.abort()
       activityPoll56=null
       activityAgain56=false
@@ -204,9 +229,12 @@ function watchActivity56(id,set){
   }
 }
 function useActivity56(id){
-  const [row,set]=useState(()=>activity56.get(id)?.value)
-  useEffect(()=>watchActivity56(id,set),[id])
-  return row?.session===id?row:undefined
+  const [state,set]=useState(()=>activity56.has(id)?{id,row:activity56.get(id).value}:null)
+  useEffect(()=>watchActivity56(id,row=>set({id,row})),[id])
+  if(!id)return
+  if(state?.id===id)return state.row
+  if(activity56.has(id))return activity56.get(id).value
+  return {session:id,state:'checking',initial:true,loading:true,items:[]}
 }
 // A first @mention is plugin-owned. DSH renders a blank tree item without
 // trailing slots until the first native prompt. Decorate only those rows,
@@ -276,7 +304,7 @@ const tones56={
   attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
   done:['已完成','check','#177865','#78d8c2']
 }
-const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading?'…':row.historySlow?'读取较慢':tones56[row.state][0]
+const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading||row.historySlow?'…':tones56[row.state][0]
 function tone56(state){
   const [,,light,dark]=tones56[state]
   return 'light-dark('+light+','+dark+')'

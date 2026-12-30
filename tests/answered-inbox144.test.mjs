@@ -15,7 +15,7 @@ function mount(data){
     h,box:(className,...children)=>h('div',{className},...children),
     btn:(title,onClick,className)=>h('button',{title,onClick,className}),
     decisionButton146:(title,onClick,className)=>h('button',{title,onClick,className}),
-    React:{useMemo:fn=>fn()},useState:initial=>[initial,()=>{}],onLayout(){},fire(){},streams,
+    React:{useMemo:fn=>fn()},useState:initial=>[initial,()=>{}],useRef:current=>({current}),onLayout(){},fire(){},streams,
     currentRun:s=>s==='running',recoverableQuality:()=>false,failedExecution:()=>false
   })
   const render=(latest=view.data)=>{
@@ -121,9 +121,14 @@ test('read-eligible Q&A stays explicitly accessible without inflating the pendin
   pending.later()
   assert.equal(reopen(f.render()).title,'待你处理 · 1')
   for(const mark of [{readReply:'a:r',restored:true},{readReply:'a:stale'}]){
-    const shown=f.render({...d,inboxArchive:{'u:q':mark}}).props
-    assert.equal(shown.count,1)
-    assert.equal(shown.item.delivery.anchor,'u:q')
+    const restored={...d,inboxArchive:{'u:q':mark}}
+    const shown=f.render(restored).children.find(child=>child?.props?.target)?.props
+    assert.equal(f.dispatchRequests(restored).filter(i=>!i.silent).length,1)
+    assert.equal(shown.target.kind,'delivery')
+    assert.equal(shown.target.anchor,'u:q')
+    shown.inspect()
+    assert.equal(f.render().props.item.delivery.anchor,'u:q')
+    f.requestAction143(d.sessionId,restored,null)
   }
 })
 

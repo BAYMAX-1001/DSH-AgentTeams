@@ -6,6 +6,7 @@ import {leaderInbox80} from './inbox-model.js'
 import {taskSnapshot} from './task-snapshot.js'
 import {nativeReviewState} from './native-plan-review.js'
 import {pollVersions} from './poll-version.js'
+import {sidebarHints,closeHints} from './sidebar-hints.js'
 
 // A user label is independent of receipts, approvals and scheduler state.
 // Recheck the live binding under the write lock after reading the host header.
@@ -731,7 +732,13 @@ export function sessionActivity(room,sessions,missing,includeIdle=false,sidebar=
         const changed=saved?.changed||saved?.proof&&saved.proof.provider!==persistence(room)?.identity
         if(changed&&sidebar)scope.discardBadge=true
         const until=!changed&&saved?.stamp===stamp?saved.until:0
-        if(until>Date.now())state=saved.state
+        if(until>Date.now()){
+          if(sidebar&&saved.unavailable){
+            entries.push({...scope,state:'checking',historyUnavailable:true,count:0,total:0,done:0,items:[]})
+            continue
+          }
+          state=saved.state
+        }
         if(missing&&room.ctx.sessionQuery?.observeSession&&
           (until<=Date.now()||(sidebar||sessions.length>16)&&saved?.state&&until-Date.now()<15000)){
           // A periodic refresh of a known slow history can go straight
@@ -772,6 +779,18 @@ const reading=new WeakMap()
 // retry tier and timestamps, never an observer, event page or job.
 const attempts=new WeakMap()
 const queues=new WeakMap()
+// A native question or answer need not touch a single plugin table.
+// Discard only this session's derived reads, including a read that was
+// started before the turn and might finish after the live agent is gone.
+export function invalidateActivity(room,id){
+  byRoom.get(room)?.delete(id)
+  const cache=terminals.get(room)
+  if(cache?.has(id))cache.set(id,{changed:true})
+  scans.get(room)?.delete(id)
+  queues.get(room)?.pending.delete(id)
+  attempts.get(room)?.delete(id)
+  reading.get(room)?.get(id)?.cancel()
+}
 export function closeActivity(room){
   const queue=queues.get(room)
   if(queue){
@@ -782,6 +801,7 @@ export function closeActivity(room){
   }
   for(const job of reading.get(room)?.values()||[])job.cancel()
   attempts.delete(room)
+  return closeHints(room)
 }
 // Foreground queries retain their one-second deadline. The sidebar has
 // already returned, so its first background read can use the retry budget
@@ -815,7 +835,10 @@ function startRead(room,loads,request,previous){
       if(cache.size>=maxBadges&&!cache.has(session))cache.delete(cache.keys().next().value)
       cache.set(session,{stamp,unavailable:true,until:Date.now()+4000})
     }
-    else rememberTurn(room,session,stamp,undefined,4000)
+    else{
+      rememberTurn(room,session,stamp,undefined,4000)
+      terminalCache(room).get(session).unavailable=true
+    }
   }).finally(()=>{
     if(!room.closing&&(job.more||job.retry)){
       let recent=attempts.get(room)
@@ -895,7 +918,7 @@ export async function listActivity(room,sessions,includeIdle=false,background=fa
   const missing=[]
   const first=sessionActivity(room,sessions,missing,includeIdle,sidebar)
   if(sidebar)first.background=true
-  if(!missing.length)return first
+  if(!missing.length)return sidebar?sidebarHints(room,first):first
   if(!reading.has(room))reading.set(room,new Map())
   const loads=reading.get(room),waiting=[]
   // Prefer the selected cold row over a refresh of a still-valid result.
@@ -924,7 +947,7 @@ export async function listActivity(room,sessions,includeIdle=false,background=fa
     (a.last||0)-(b.last||0)||order.get(a.session)-order.get(b.session))
   if(sidebar){
     enqueueSidebar(room,loads,missing,now)
-    return markPending(room,loads,first,missing,includeIdle)
+    return sidebarHints(room,markPending(room,loads,first,missing,includeIdle))
   }
   const deadline=performance.now()+1600
   let count=0

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import {checkPath,uiCheck} from './ui-check.js'
 import {archiveInbox} from './inbox-archive.js'
 import {confirmDelivery} from './delivery-close.js'
+import {archiveAdvice} from './native-archive.js'
 import {projectReview} from './project-review.js'
 import {sampleAction,sampleRequest} from './review-stats.js'
 import {setContextMode} from './workspace-efficiency.js'
@@ -35,7 +36,7 @@ import {projectReferences} from './project-references.js'
 import {teamSettings} from './team-settings.js'
 import {deliveryAction} from './main-delivery.js'
 import {repositoryBinding} from './repository-binding.js'
-import {listActivity,setSessionProgress} from './session-activity.js'
+import {listActivity,setSessionProgress,invalidateActivity} from './session-activity.js'
 import {evidence} from './task-evidence.js'
 import {TaskWindows} from './task-windows.js'
 import {installTeamContext} from './team-context.js'
@@ -161,6 +162,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupIntent': return env.team.group.intents.act(p)
     case 'archiveInbox': return archiveInbox(env.team.group,p)
     case 'confirmDelivery': return confirmDelivery(env.team.group,p)
+    case 'archiveAdvice': return archiveAdvice(env.team,p,signal)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p,signal)
     case 'groupWorkflow': return env.team.group.workflow.act(p,undefined,signal)
@@ -283,7 +285,7 @@ export function handler(call) {
           params.action==='groupToolDefault'?'修改工具默认授权需在本机 DSH 中操作':
           params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
-      if(params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
+      if(params.action==='archiveAdvice'||params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)
@@ -349,6 +351,8 @@ export function apply(ctx) {
   }, 'teams.store')
   setTeamsState(state)
   ctx.on('session/event',(session,event)=>{
+    if(event.type==='turn/start'||event.type==='user/message'||event.type==='turn/end')
+      invalidateActivity(team,session.id)
     if(event.type==='model/selection'&&rememberModel(db,session,event.data)){
       // A previously unavailable choice may have left a delivery waiting.
       queueMicrotask(()=>{

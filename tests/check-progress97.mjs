@@ -1338,6 +1338,42 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
   assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
   if(process.argv.includes('--separate-finish')){
     await verify(true)
+    const native="document.querySelector('[data-question-key]')"
+    const advice="document.querySelector('.at25-advice')"
+    const choose=async label=>{
+      await until(native+"?.innerText.includes('已验收')&&"+native+".innerText.includes('推荐')")
+      assert.equal(await read("!!document.querySelector('.at143-chat-review,.at143-approval')?.clientWidth"),false)
+      assert.equal(await read(native+".querySelectorAll('[role=radio]').length"),3)
+      await click("[..."+native+".querySelectorAll('[role=radio]')].find(el=>el.innerText.includes("+JSON.stringify(label)+"))")
+      await click(native+".querySelector('footer button:last-child:not(:disabled)')")
+      await until('!'+native)
+    }
+    await until(native+"?.clientWidth>0")
+    await capture('archive-native')
+    if(process.argv.includes('--archiveReply25')){
+      const reply='请说明最后一步的验证范围，先不要归档。'
+      await click(native+".querySelector('textarea')")
+      await send('Input.insertText',{text:reply})
+      await click(native+".querySelector('footer button:last-child:not(:disabled)')")
+      await until('!'+native)
+      const answers=async()=> (await data()).group.filter(m=>m.mine&&m.text.includes(reply)).length
+      for(let i=0;i<50&&!await answers();i++)await wait(100)
+      assert.equal(await answers(),1)
+      await send('Page.reload',{ignoreCache:true})
+      await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
+      await wait(1400)
+      assert.equal(await answers(),1)
+      assert.equal(await read(native+'===null'),true)
+      assert.notEqual((await current()).focus.notice,'已归档')
+      assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
+      console.log('Free reply delivered once to the leader. No archive, replay or repeated question after refresh.')
+      return
+    }
+    await choose('稍后处理')
+    await until(advice+'?.disabled===false')
+    assert.notEqual((await current()).focus.notice,'已归档')
+    await click(advice)
+    await choose('查看详情')
     await until(stage+"?.textContent.includes('待归档')")
     await badge('archive','待归档 2/2')
     if(process.argv.includes('--archive23')){
@@ -1373,6 +1409,8 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       const reopen="document.querySelector('.at-native-dock .at143-reopen')"
       await until('!'+modal+'&&'+reopen+'?.clientWidth>0')
       await click(reopen)
+      await until(advice+'?.disabled===false')
+      await click("document.querySelector('.at25-details')")
       await until(action('完成并归档')+'!=null')
       assert.deepEqual((await current()).tasks.map(t=>t.run),runs)
       await send('Emulation.setDeviceMetricsOverride',{width:2000,height:1000,deviceScaleFactor:1,mobile:false})
@@ -1381,7 +1419,12 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
       await send('Emulation.clearDeviceMetricsOverride')
       await wait(320)
     }
-    await click(action('完成并归档'))
+    await click(action('稍后处理'))
+    await click("document.querySelector('.at-native-dock .at143-reopen')")
+    await until(advice+'?.disabled===false')
+    await click(advice)
+    await choose('完成并归档')
+    await until('!'+advice)
   }else await verify()
   await until('!'+modal+'&&!'+transcript)
   await graphOnly()
