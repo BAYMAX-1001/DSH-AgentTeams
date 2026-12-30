@@ -63,7 +63,7 @@ function Delegation58({sid,data,round,display,rows,trails}){
   }
   const render=m=>h('div',{key:m.key,className:'at58-result','data-group-message':m.key},
     box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
-    dispatchNotice154(m.dispatchCheck),
+    dispatchNotice154(m.dispatchCheck,sid,data,m.originKey),
     h(DeliveryFiles,{sid,data,item:m}),
     box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
       h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
@@ -99,7 +99,13 @@ function Delegation58({sid,data,round,display,rows,trails}){
 }
 // The native turn tail is hidden while its acknowledgement is merged into
 // the delegation card. Keep the receipt warning with either copy of the text.
-function dispatchNotice154(check){
-  return check&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
-    h('strong',null,check.title),h('span',null,check.detail))
+function dispatchNotice154(check,sid,data,anchor){
+  if(!check)return null
+  const plans=anchor&&['rejected','partial','planned','unconfirmed','draft'].includes(check.state)&&
+    planContinuations144(data).filter(t=>t.w.anchor===anchor)
+  return h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
+    h('strong',null,check.title),
+    h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件。':check.detail),
+    plans?.length===1?h(ContinuePlan144,{sid,data,plans,inline:true}):
+      check.interruptedFile&&data.canPost&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'))
 }

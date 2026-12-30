@@ -32,7 +32,7 @@ test('same request detects redundant assignments and competing writers atomicall
   await f.deliver(queued,'已更新')
 })
 
-test('same filename in separate directories, read-only analysis and separate requirements do not compete',async t=>{
+test('separate paths and read-only analysis run together, the same member queues the next write',async t=>{
   const f=fixture(t)
   f.user('a','分别核对')
   const jobs=await f.send([item('更新 a/index.ts'),item('更新 b/index.ts','乙'),item('只读核实，不要修改 a/index.ts','乙')])
@@ -40,9 +40,12 @@ test('same filename in separate directories, read-only analysis and separate req
   await f.end('已派')
   f.user('b','另一独立问题')
   const second=await f.send([item('修改 a/index.ts','乙')])
+  assert.equal(second[0].waitingForMember,true)
+  assert.equal(f.calls.length,3)
+  await done(f,jobs.slice(1))
   await f.pending(4)
   await f.end('已派')
-  await done(f,[...jobs,...second])
+  await done(f,[jobs[0],...second])
 })
 
 test('disagreeing checks and missing evidence identify exact runs and narrow only the requested revision',async t=>{

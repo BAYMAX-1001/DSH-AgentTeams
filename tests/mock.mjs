@@ -319,6 +319,12 @@ export const mock=http.createServer(async(req,res)=>{
     invoke62=asked?undefined:['group_mention',{tasks:[{member:'看图',task:'核对订单列数'}]}]
     reply41='已收到工具回执。'
   }
+  if(process.argv.includes('--failedDispatch22')&&model==='coder'&&recent.includes('FAIL22')){
+    const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('FAIL22'))
+    const asked=input.messages.slice(k+1).some(m=>m.role==='tool')
+    invoke62=asked?undefined:['group_mention',{tasks:[{member:'看图',task:'修改 src/orders.js',writeScopes:['src/orders.js']}]}]
+    reply41='请核对派单结果。'
+  }
   if(process.argv.includes('--proof144')&&recent.includes('PROOF144')){
     const k=input.messages.findLastIndex(m=>m.role==='user'&&read(m).includes('PROOF144'))
     const asked=input.messages.slice(k+1).some(m=>m.role==='tool')

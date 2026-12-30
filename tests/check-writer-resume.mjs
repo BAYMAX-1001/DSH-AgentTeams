@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {setTimeout as wait} from 'node:timers/promises'
 
 // Recreate a pre-ledger interruption in a disposable DSH profile only.
-export async function checkWriterResume({home,api,send,click,read,until,from,parent,session,child,target}){
+export async function checkWriterResume({home,api,send,click,read,until,from,parent,session,child,target,lead}){
   assert.equal(dirname(home),realpathSync.native(tmpdir()))
   assert.match(basename(home),/^dsh-agent-teams-test-[a-zA-Z0-9]+$/)
   const paths=globSync('**/teams.sqlite',{cwd:home,exclude:['**/node_modules/**']})
@@ -41,6 +41,24 @@ export async function checkWriterResume({home,api,send,click,read,until,from,par
     else for(let i=0;i<5;i++)db.prepare(`INSERT INTO workspace_tool_events(run,agent,slot,request,path,name,state,started,ended)
       VALUES(?,?,'test',?,'','pwsh','done',?,?)`).run(run,target,old.request,10+i,11+i)
     db.exec('COMMIT')
+    if(process.argv.includes('--failedDispatch22')){
+      await api('sessionPost',{...scope,target:lead,text:'FAIL22 请让看图修改 src/orders.js',requestId:'failed-22'})
+      const notice="document.querySelector('[data-dispatch-check=rejected]')"
+      await until(notice+'?.clientWidth>0')
+      const text=await read(notice+'.innerText')
+      assert.match(text,/派单未成功/)
+      assert.match(text,/原分工已中断/)
+      assert.doesNotMatch(text,/继续计划/)
+      assert.equal((await data()).workflows?.length||0,0)
+      const button=notice+"?.querySelector('button')"
+      assert.equal(await read(button+'?.innerText'),'查看任务记录')
+      await click(button)
+      await until("document.querySelector('[aria-label=全部团队任务]')?.clientWidth>0")
+      assert.equal(db.prepare('SELECT count(*) n FROM team_session_runs WHERE session=?').get(session).n,0)
+      assert.equal(db.prepare('SELECT count(*) n FROM group_writer_releases').get().n,0)
+      console.log('Failed dispatch opened records without a plan, duplicate run or release')
+      return
+    }
     if(process.argv.includes('--mentionRecovery')){
       const input="document.querySelector('[data-composer-card] [contenteditable=true]')"
       await click(`document.querySelector('.at26-members button[aria-label="点名 看图"]')`)

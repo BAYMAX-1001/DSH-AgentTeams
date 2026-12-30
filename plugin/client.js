@@ -7394,7 +7394,7 @@ window.__ModuleLoader__.load({
         }
         const render=m=>h('div',{key:m.key,className:'at58-result','data-group-message':m.key},
           box('at9-answer',MarkdownText?h(MarkdownText,{text:m.text,labels:markdownLabels}):span('at9-plain',m.text)),
-          dispatchNotice154(m.dispatchCheck),
+          dispatchNotice154(m.dispatchCheck,sid,data,m.originKey),
           h(DeliveryFiles,{sid,data,item:m}),
           box('at58-buttons',btn(copied?.key===m.key?copied.text:'复制',e=>copy(e,m),'at9-link'),h(GroupMenu,{sid,data,item:m}),
             h('details',{className:'at86-tools'},h('summary',null,'更多操作'),
@@ -7430,9 +7430,15 @@ window.__ModuleLoader__.load({
       }
       // The native turn tail is hidden while its acknowledgement is merged into
       // the delegation card. Keep the receipt warning with either copy of the text.
-      function dispatchNotice154(check){
-        return check&&h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
-          h('strong',null,check.title),h('span',null,check.detail))
+      function dispatchNotice154(check,sid,data,anchor){
+        if(!check)return null
+        const plans=anchor&&['rejected','partial','planned','unconfirmed','draft'].includes(check.state)&&
+          planContinuations144(data).filter(t=>t.w.anchor===anchor)
+        return h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
+          h('strong',null,check.title),
+          h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件。':check.detail),
+          plans?.length===1?h(ContinuePlan144,{sid,data,plans,inline:true}):
+            check.interruptedFile&&data.canPost&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'))
       }
       // Derive results from the current public snapshot. Never copy reply bodies
       // or attachment metadata into the host transcript or local storage.
@@ -8606,7 +8612,7 @@ window.__ModuleLoader__.load({
             item.deleted?box('at9 at9-subtle at18-removed','此消息已移除'):
               item.edited&&box('at9 at9-question at18-own',h(GroupMenu,{sid,data,item,native:true}),span('at9-prompt',item.text)),
             notice,
-            !mine&&item.dispatchCheck&&dispatchNotice154(item.dispatchCheck),
+            !mine&&item.dispatchCheck&&dispatchNotice154(item.dispatchCheck,sid,data,item.originKey),
             own&&!!data.workNotices?.length&&h(WorkNotice1201,{sid,data,source:key,key}),
             contract&&h(TaskContract93,{key:JSON.stringify([sid,data.team,data.bindingId,key]),sid,data,item}),
             mine?showFeed&&h(GroupFeed,{sid,data,anchor:key}):h(TeamRound37,{sid,data,item,row},
@@ -12887,6 +12893,7 @@ window.__ModuleLoader__.load({
           return offer(box('at26-fields',box('at9-plain',item.denial.reason),
             box('at9-links',item.denial.canGrant&&data.canGrant&&!data.sessionGrant&&
             h(SessionGrant143,{sid,data,denial:item.denial}),
+            item.denial.code==='interruptedFile'&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'),
             btn('关闭提醒',dismiss,'at9-action at143-dismiss'),error&&box('at9-error',error))))
         }
         if(!p)return null
@@ -18645,7 +18652,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.21',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.22',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

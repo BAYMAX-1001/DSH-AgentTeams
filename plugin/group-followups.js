@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {field,need,Notice} from './store.js'
 import {signature,soloRequest,veto} from './policy.js'
 import {sensitive} from './group-review.js'
-import {userSpeech} from './user-instruction.js'
+import {userSpeech,distributedWork} from './user-instruction.js'
 import {draftRequest} from './workflow-policy.js'
 import {operationOrder} from './operation-scope.js'
 import {cycleIntent,cyclePlan,explicitRepair,publicationLimit,impactIntent,impactTitle,impactGate,impactReason,nextStep,diagnosis,readIntent} from './leader-cycle.js'
@@ -92,7 +92,7 @@ function restriction(text){
     for(const sentence of body.match(/[^。！!；;？?]+[？?]?/gu)||[]){
       if(questionOnly.test(sentence.trim()))continue
       for(const clause of sentence.split(/[，,]/u)){
-        let part=clause.replace(/\s/g,'').replace(/撤掉|撤下|取消掉/gu,'撤销')
+        let part=distributedWork(clause).replace(/\s/g,'').replace(/撤掉|撤下|取消掉/gu,'撤销')
         // Withdrawing a numbered requirement is local to that item. Keep
         // processing any accompanying pause, operation or whole-plan stop.
         if(numberedWithdrawal.test(part)||localUndo.test(part))continue

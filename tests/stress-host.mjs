@@ -17,6 +17,7 @@ const cases={
   compact17:'host --picker --compact17',
   branchApproval16:'--branchApproval16',branchDefaults:'--branchApproval16 --branchDefaults',
   mentionRecovery:'--progress97 --writerResume --writerCross --mentionRecovery',
+  failedDispatch22:'--progress97 --writerResume --writerCross --failedDispatch22',
   writerOrphan:'--progress97 --writerResume --writerOrphan',
   writerOrphanCross:'--progress97 --writerResume --writerOrphan --writerCross',
   writerCross:'--progress97 --writerResume --writerInspect --writerCross',

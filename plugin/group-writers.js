@@ -14,9 +14,10 @@ import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
 import {advanceMerge,checkReadback,readbackTarget,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
 import {requiredWrites} from './required-writes.js'
+import {distributedWork} from './user-instruction.js'
 
 export const writerWait='同一文件已有并行修改'
-const interruptedWrite=writerWait+'，原分工已中断。请在主会话点名并写明具体文件，或在继续计划时核对旧分工。'
+const interruptedWrite=writerWait+'，原分工已中断。请先核对原分工和文件。单独派单时，在主会话点名并写明具体文件。'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
 const changed='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并合并已有修改。'
 const unverified='无法安全核对必改文件的原始版本，本次未写入。请检查路径、读取权限和文件现状。'
@@ -34,6 +35,13 @@ export class WriterBusy extends Notice{
     super(writerWait+'，等待'+name+'释放文件后自动核对。其他工作可继续。')
     this.owner=owner
     this.watch=watch
+  }
+}
+export const memberWait='等待指定成员空闲，开工前会重新核对文件和权限，无需重派。'
+class MemberBusy extends WriterBusy{
+  constructor(owner){
+    super(owner)
+    this.message=memberWait
   }
 }
 // Only a user check of a new assignment or unstarted workflow node can
@@ -64,7 +72,7 @@ function intent(text){
   for(const clause of text.replace(/^\s*>.*$|\x60\x60\x60[\s\S]*?\x60\x60\x60/gmu,'').split(/[，,。；;\n]/u)){
     const part=clause.trim()
     if(/^[“「『"]/.test(part))continue
-    if(readOnly.test(part)){
+    if(readOnly.test(distributedWork(part))){
       // A trailing exclusion can qualify just one file or "other files".
       // Keep the explicit duties from this clause, never the excluded path.
       for(const path of requiredWrites(part)){
@@ -161,10 +169,13 @@ function aliases(root,paths){
 export function initWriters(db){
   db.db.exec(`CREATE TABLE IF NOT EXISTS group_writer_claims(
     generation INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT UNIQUE NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
-    root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT,onDemand INTEGER);
+    root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT,onDemand INTEGER,memberWrite INTEGER);
     CREATE INDEX IF NOT EXISTS group_writer_root ON group_writer_claims(root) WHERE paths!='[]';
     CREATE TABLE IF NOT EXISTS group_writer_queue(
       run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS group_dispatch_pending(
+      run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE,
+      binding TEXT NOT NULL,reason TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS group_writer_checks(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,run TEXT,root TEXT NOT NULL,aliases TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS group_writer_check_root ON group_writer_checks(root);
@@ -189,13 +200,16 @@ export function initWriters(db){
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL);`)
   // Prior rows keep their exact declarations, including legacy repository
   // reservations. No walk of old sessions and no retroactive releases.
-  if(!db.all('PRAGMA table_info(group_writer_claims)').some(c=>c.name==='onDemand'))
+  const columns=db.all('PRAGMA table_info(group_writer_claims)')
+  if(!columns.some(c=>c.name==='onDemand'))
     db.db.exec('ALTER TABLE group_writer_claims ADD COLUMN onDemand INTEGER')
+  if(!columns.some(c=>c.name==='memberWrite'))
+    db.db.exec('ALTER TABLE group_writer_claims ADD COLUMN memberWrite INTEGER')
   initWriterDelivery(db)
 }
 
-// The queue records unstarted jobs, never an instruction to replay a tool.
-// Only live JS calls have continuations. A restart cannot recreate one.
+// Only pre-dispatch reservations can be recovered. A live tool wait never
+// creates a dispatch ticket and cannot be replayed after a restart.
 const states=new WeakMap()
 function state(db){
   if(!states.has(db))states.set(db,{waiters:new Set(),preparing:new Map(),active:new Map()})
@@ -203,6 +217,34 @@ function state(db){
 }
 export function writerWaiting(db,run){
   for(const w of states.get(db)?.waiters||[])if(w.run===run)return w.reason
+}
+
+// Plans and direct writes share the same live roster. A file waiter occupies
+// neither a member nor a file. Earlier member waiters have priority on wake,
+// but do not count towards the concurrent plan limit.
+export function memberSlots(db,sid,except){
+  const rows=db.all(`SELECT s.member,s.run,c.generation,q.run queued,
+    (c.paths!='[]' OR c.onDemand=1 OR c.memberWrite=1) writing
+    FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run
+    LEFT JOIN group_writer_claims c ON c.run=s.run
+    LEFT JOIN group_writer_queue q ON q.run=s.run
+    LEFT JOIN group_dispatch_pending p ON p.run=q.run
+    WHERE s.session=? AND s.kind IN ('group','mention') AND t.status IN ('running','recovering','approval')
+    AND (q.run IS NULL OR p.reason='member')`,sid).filter(r=>r.run!==except)
+  return rows
+}
+function memberOwner(db,sid,run){
+  const current=db.get(`SELECT s.member,c.generation FROM team_session_runs s
+    JOIN group_writer_claims c ON c.run=s.run WHERE s.run=? AND s.session=?`,run,sid)
+  need(current,invalid)
+  return memberSlots(db,sid,run).find(r=>r.member===current.member&&r.writing&&
+    (!r.queued||r.generation<current.generation))?.run
+}
+function earlierPlan(db,run){
+  return db.get(`SELECT 1 FROM team_session_runs s JOIN group_writer_claims c ON c.run=s.run
+    JOIN group_workflows w ON w.session=s.session AND w.team=s.team AND w.state='active'
+    JOIN group_member_turns a ON a.workflow=w.id AND a.version=w.version
+    WHERE s.run=? AND a.member=s.member AND a.through<c.generation LIMIT 1`,run)
 }
 // A fallback for a lost settlement signal. Never use this hint to grant a
 // write. Each newly eligible step must still claim the file in a transaction.
@@ -246,7 +288,7 @@ function circular(db,run,owner){
   }
   return false
 }
-async function waitUntilFree(room,run,signal,until,claim,waitingFor){
+async function waitUntilFree(room,run,signal,until,claim,waitingFor,postpone){
   const {db}=room,{waiters,preparing}=state(db)
   let waiting=false
   // The leader may itself have to approve the member holding this file.
@@ -274,6 +316,7 @@ async function waitUntilFree(room,run,signal,until,claim,waitingFor){
     }catch(error){
       if(!(error instanceof WriterBusy))throw error
       need(!circular(db,run,error.owner),cycle)
+      postpone?.(error)
       waiting=true
       const remaining=remainingMs()
       need(remaining>0,expired)
@@ -699,7 +742,8 @@ export function reserveWriter(room,sid,run,write={}){
   const local=!bound&&!existing&&!declared.length&&!before&&write.anchor?JSON.stringify([sid,write.anchor]):null
   // The next manual stage has not become eligible yet. Do not let it
   // take a lock that an earlier stage in a different plan may still need.
-  let waiting=!!(write.queue&&write.plan&&write.stage>1&&paths.length)
+  const binding=(write.schedule||write.workflow)&&(paths.length||inferred.writes)&&room.workspace.route(sid)?.bindingId
+  let waiting=!!(write.queue&&write.plan&&write.stage>1&&(paths.length||binding))
   if(paths.length&&!write.legacy){
     need(!before||before.root===key,'原分工仓库已变化，请先核对写入范围')
     // Keep all previous claims, but a missing receipt for one file cannot
@@ -725,32 +769,100 @@ export function reserveWriter(room,sid,run,write={}){
     if(bound&&!write.observed)declareDelivery(db,run,root,resolved,{...write,text})
     return
   }
-  db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor,onDemand) VALUES(?,?,?,?,?,?)',
-    run,key,JSON.stringify(paths),JSON.stringify(keys),local,onDemand?1:null)
+  db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor,onDemand,memberWrite) VALUES(?,?,?,?,?,?,?)',
+    run,key,JSON.stringify(paths),JSON.stringify(keys),local,onDemand?1:null,inferred.writes?1:null)
   const inspecting=!inferred.writes&&(inspection.test(text)||readOnly.test(text)||inferred.advisory||['review','verify'].includes(write.kind))
   if(bound&&!write.legacy&&!write.readOnly&&!inspecting)declareDelivery(db,run,root,resolved,{...write,text})
-  if(waiting)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
+  const member=write.schedule&&binding&&!waiting&&(memberOwner(db,sid,run)||earlierPlan(db,run))
+  if(waiting||member)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
+  if(binding)db.sql('INSERT INTO group_dispatch_pending VALUES(?,?,?)',run,binding,member?'member':waiting?'file':'ready')
   if(before&&write.reviewed&&write.replace!==run)db.sql('DELETE FROM group_writer_checks WHERE run=?',write.replace)
+}
+
+// Restore the same unsent run only. The pending row spans the interval
+// between winning both resources and creating the first durable stage.
+// Missing or contradictory evidence always goes through receipt inspection.
+export function restoreDeclaration(room,task,input){
+  const {db}=room,{id,run}=task
+  const row=db.get(`SELECT s.session,s.member,s.team,p.binding FROM group_dispatch_pending p
+    JOIN team_session_runs s ON s.run=p.run JOIN threads t ON t.id=s.thread AND t.run=s.run
+    JOIN group_writer_claims c ON c.run=p.run
+    WHERE p.run=? AND t.id=? AND t.status='recovering' AND s.kind IN ('group','mention')
+    AND p.reason IN ('ready','member','file','paused')
+    AND NOT EXISTS(SELECT 1 FROM stages WHERE run=p.run)
+    AND NOT EXISTS(SELECT 1 FROM group_deliveries WHERE run=p.run)
+    AND NOT EXISTS(SELECT 1 FROM work_times WHERE run=p.run)
+    AND NOT EXISTS(SELECT 1 FROM workspace_tool_events WHERE run=p.run)
+    AND NOT EXISTS(SELECT 1 FROM links WHERE thread=s.thread)
+    AND NOT EXISTS(SELECT 1 FROM group_writer_checks WHERE run=p.run)
+    AND NOT EXISTS(SELECT 1 FROM group_jobs WHERE run=p.run AND parent IS NOT NULL)`,run,id)
+  need(row&&input.parentSession===row.session&&input.target===row.member&&row.team===task.snap.id&&
+    !input.workspaceBinding&&!room.group.control.isStopped(row.session,run),invalid)
+  need(room.group.current(row.session,row.binding).team===row.team,invalid)
+  validateWriter(room,row.session,run)
+  db.sql('INSERT OR IGNORE INTO group_writer_queue VALUES(?)',run)
 }
 
 export function waitForDeclaration(room,task,actor,signal){
   const {db}=room,{run,parentSession:sid}=task
-  if(!db.get('SELECT 1 FROM group_writer_queue WHERE run=?',run))return
-  const until=Date.now()+1000*Math.min(actor.timeout||900,task.snap.timeout||900,
+  const ticket=db.get(`SELECT p.binding,p.reason FROM group_writer_queue q
+    LEFT JOIN group_dispatch_pending p ON p.run=q.run WHERE q.run=?`,run)
+  if(!ticket)return
+  const until=ticket.binding?Infinity:Date.now()+1000*Math.min(actor.timeout||900,task.snap.timeout||900,
     actor.totalTimeout||Infinity,task.snap.totalTimeout||Infinity)
-  return waitUntilFree(room,run,signal,()=>until,()=>{
+  const reason=value=>{
+    if(!ticket.binding||ticket.reason===value)return
+    db.sql('UPDATE group_dispatch_pending SET reason=? WHERE run=?',value,run)
+    ticket.reason=value
+  }
+  let offered=false
+  const claim=()=>{
     validateWriter(room,sid,run)
     const c=db.get(`SELECT c.*,g.root plan,g.stage FROM group_writer_claims c
       JOIN threads t ON t.run=c.run AND t.status='running' LEFT JOIN group_steps g ON g.run=c.run
       WHERE c.run=?`,run)
     need(c&&!room.group.control.isStopped(sid,run),invalid)
+    if(ticket.binding){
+      need(room.group.current(sid,ticket.binding).team===task.snap.id,invalid)
+      if(room.group.control.isPaused(sid,run))return false
+    }
     const root=writerRoot(room,sid)
     const keys=JSON.parse(c.aliases)
     if(root)keys.push(...aliases(root,JSON.parse(c.paths)).keys)
-    checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor,paths:JSON.parse(c.paths),share:state(db).merge})
+    if(keys.length)checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor,paths:JSON.parse(c.paths),share:state(db).merge})
+    if(ticket.binding){
+      const owner=memberOwner(db,sid,run)
+      if(owner)throw new MemberBusy(owner)
+      if(!offered&&earlierPlan(db,run))return 'plan'
+      room.group.validateExecution(task,actor)
+      reason('ready')
+    }
     need(db.sql('DELETE FROM group_writer_queue WHERE run=?',run).changes,invalid)
-  }).catch(error=>{
-    if(db.db.isOpen!==false)db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
+    return true
+  }
+  const enter=async()=>{
+    for(;;){
+      const admitted=await waitUntilFree(room,run,signal,()=>until,claim,null,e=>{
+        offered=false
+        reason(e instanceof MemberBusy?'member':'file')
+      })
+      if(admitted===true)return
+      if(admitted==='plan'){
+        // Offer the earlier node one ordinary scheduling pass. A paused,
+        // ineligible or file-blocked plan must not reserve a member.
+        offered=true
+        await room.group.workflow.wake(sid)
+      }else{
+        reason('paused')
+        await room.group.control.wait(task,signal)
+      }
+    }
+  }
+  return enter().catch(error=>{
+    if(db.db.isOpen!==false&&!room.closing&&!room.flow?.closing){
+      db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
+      if(ticket.binding)db.sql('DELETE FROM group_dispatch_pending WHERE run=?',run)
+    }
     throw error
   })
 }

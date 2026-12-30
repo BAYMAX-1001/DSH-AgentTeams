@@ -91,9 +91,11 @@ test('declared directory and supplement cannot race a writer or lock neighboring
   await assert.rejects(f.act(b,'supplement',{text:other}),/并行修改/)
   assert.equal(f.db.get('SELECT count(*) n FROM group_notes').n,0)
   await f.deliver(a,'完成')
+  assert.equal(f.calls.length,2)
+  assert.equal(f.room.group.control.summary('main',queued.run).code,'member_wait')
+  await f.deliver(b,'完成')
   await f.pending(3)
   await f.deliver(queued,'完成')
-  await f.deliver(b,'完成')
 })
 
 test('directory links and hard links refer to the same file',async t=>{

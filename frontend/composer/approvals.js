@@ -528,6 +528,7 @@ function ActionBody143({sid,data,item,later,pick,useAccess,answerRef,offer,done,
     return offer(box('at26-fields',box('at9-plain',item.denial.reason),
       box('at9-links',item.denial.canGrant&&data.canGrant&&!data.sessionGrant&&
       h(SessionGrant143,{sid,data,denial:item.denial}),
+      item.denial.code==='interruptedFile'&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'),
       btn('关闭提醒',dismiss,'at9-action at143-dismiss'),error&&box('at9-error',error))))
   }
   if(!p)return null

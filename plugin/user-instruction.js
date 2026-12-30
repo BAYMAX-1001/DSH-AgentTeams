@@ -6,6 +6,19 @@ const header=/^\s*(?:[-—]+\s*(?:转发|forwarded message)|【(?:转发(?:消�
 const quotedLine=/^\s*(?:[>＞]|(?:“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*')\s*[。！!？?]?\s*$)/u
 const endMaterial=/^\s*(?:[-—]+\s*)?(?:(?:以上|上面)(?:均|都)?(?:是|为)(?:上述|全部|完整)?(?:日志|记录|原文|示例|引用|转述|聊天记录|附件|文件)|(?:日志|引用|转发|原文|示例)(?:原文)?结束)/u
 
+// Disambiguate the adverb in “请分别修改” before stripping spaces.
+// Keep “这部分别改”, “评分 别改” and negative instructions intact. This
+// is only for detecting holds and write intent, never for granting access.
+export function distributedWork(clause){
+  if(!clause.includes('分别'))return clause
+  return clause.replace(/分别(?=\s*(?:直接|先|再|继续|马上|立刻|自行|同时)?\s*(?:修改|修复|修正|改|写入|做|执行|处理|操作|推进|回归|动手|编辑|更新|删除|补齐))/gu,
+    (word,index)=>{
+      const before=clause.slice(0,index).trimEnd()
+      if(/不|禁止|请勿|无需|别|暂停|停止/u.test(before))return word
+      return !before||/(?:请|麻烦|帮我|需要|务必|你们|大家|各位|成员|智能体|两人|两位|甲|乙|丙|丁|先|再|各自|同时|并且|并|然后|接下来|[：:])$/u.test(before)?'各自':word
+    })
+}
+
 export function userSpeech(text,spans){
   const body=[]
   let pasted=false

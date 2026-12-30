@@ -1,7 +1,7 @@
 // A tool error may contain prompts, arguments or secrets. Only display
 // fixed diagnostics. Never use a message or a historical event as a grant.
 export const dispatchReasons={
-  interruptedFile:'同一文件的原分工已中断，本次派单未提交。请先核对原分工和文件。若属于计划，请在主会话点「继续计划」。',
+  interruptedFile:'同一文件的原分工已中断，本次派单未提交。请先核对原分工和文件。单独派单时，在主会话 @成员 并写明具体文件，按提示核对占用。',
   pendingWrite:'写入回执缺失，本次派单未提交。请先在原团队会话重新读取并核对文件。',
   busyFile:'其他分工正在修改文件，本次派单未提交。文件释放后请核对任务进度，避免重复派发。',
   dispatchFailed:'DSH 没有返回可识别的派单原因。请展开本轮执行日志查看失败的工具调用，核对是否已接单。',

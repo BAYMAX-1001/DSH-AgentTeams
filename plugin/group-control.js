@@ -9,7 +9,7 @@ import {resumeReason} from './group-resume.js'
 import {mainModel} from './group-model.js'
 import {checkRemainingSend,copyRemaining,remainingHistory,remainingReview,remainingText,verifyRemaining,operationOutcome} from './group-remaining.js'
 import {recheckWrites} from './group-recheck.js'
-import {reserveWriter,writerWaiting} from './group-writers.js'
+import {reserveWriter,writerWaiting,memberWait} from './group-writers.js'
 
 const stale='成员任务或群聊已变更，请刷新后核对'
 const busy='原成员仍在执行或有待处理消息，请等待退出后核对'
@@ -195,6 +195,8 @@ export class GroupControl{
       const now=Date.now(),reason='上次执行中断，未自动重发。请检查成员会话、工具记录和文件。'
       if(!this.db.sql("UPDATE threads SET status='interrupted',updated=?,pid=NULL WHERE id=? AND run=? AND status='recovering'",
         now,id,run).changes)return
+      this.db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
+      this.db.sql('DELETE FROM group_dispatch_pending WHERE run=?',run)
       this.db.sql("UPDATE stages SET state='failed',ts=? WHERE run=? AND state IN ('running','stopping')",now,run)
       this.db.sql('UPDATE work_times SET ended=?,error=? WHERE run=? AND ended IS NULL',now,reason,run)
       this.db.sql('UPDATE group_controls SET paused=0,revision=revision+1 WHERE run=?',run)
@@ -329,8 +331,8 @@ export class GroupControl{
     }
     const waiting=status==='running'&&!held&&!ctrl?.stopped&&writerWaiting(db,run)
     if(waiting){
-      set(accepted?'accepted':'queued','等待文件',waiting)
-      state.code='writer_wait'
+      set(accepted?'accepted':'queued',waiting===memberWait?'等待成员':'等待文件',waiting)
+      state.code=waiting===memberWait?'member_wait':'writer_wait'
     }
     const now=Date.now(),tokens=stages.filter(s=>s.tokens!=null)
     return {...state,priority,accepted,acceptedAt:acceptedAt??null,resumes,resumeReason:resumeReason(resumed?.resume),checkpoint:resumed?.checkpoint,paused:held,toolCount,supplements,...prev,nextRun:next?.run,

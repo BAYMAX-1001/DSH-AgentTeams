@@ -5,7 +5,7 @@ import {LiveWork} from './live.js'
 import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
-import {waitForDeclaration,wakeWriters,checkWriterDelivery} from './group-writers.js'
+import {waitForDeclaration,wakeWriters,checkWriterDelivery,restoreDeclaration} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {fingerprint} from './workspace-knowledge.js'
@@ -230,6 +230,9 @@ export class Flow {
       if(this.closing)return
       const control=this.team?.group?.control
       if(control?.owns(run)){
+        if(this.db.get('SELECT 1 FROM group_dispatch_pending WHERE run=?',run)){
+          try{this.resume(id,true,run,true);continue}catch{} // fall back to inspection
+        }
         // Never issue a normal request to a runtime without read-only recovery.
         let blocked=inspectionBlocker(control,id,run,typeof this.runtime.inspectRequest==='function')
         if(blocked===null){
@@ -245,11 +248,11 @@ export class Flow {
       }
     }
   }
-  resume(id,automatic=false,approvedRun=null) {
+  resume(id,automatic=false,approvedRun=null,unsent=false) {
     const d=this.db.detail(id)
     if(this.team?.group?.control?.owns(d.run))need(d.run===approvedRun,'请在本群核对后单独重试此成员')
     const task={id,run:d.run,snap:d.snapshot,title:d.title}
-    if(automatic&&approvedRun===d.run)task.inspectOnly=true
+    if(automatic&&approvedRun===d.run&&!unsent)task.inspectOnly=true
     const j=this.db.get('SELECT * FROM jobs WHERE run=?',d.run)
     need(!this.closing&&!this.active.has(id)&&j&&!j.waiting&&['interrupted','blocked','recovering'].includes(d.status),'任务当前无法恢复')
     const input=JSON.parse(j.payload)
@@ -273,6 +276,7 @@ export class Flow {
     }
 
     this.db.tx(()=>{
+      if(unsent)restoreDeclaration(this.team,task,input)
       need(this.db.sql("UPDATE threads SET status='running',pid=?,updated=? WHERE id=? AND status=? AND run=?",process.pid,Date.now(),id,d.status,d.run).changes,'任务已被恢复')
       if(!automatic){
         this.db.sql("UPDATE stages SET state='pending',request=NULL WHERE run=? AND state='failed'",d.run)
@@ -462,6 +466,7 @@ export class Flow {
           })
         }else if(!inspect){
           db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
+          if(groupControl)db.sql('DELETE FROM group_dispatch_pending WHERE run=?',run)
           if(!out)bindRequirements?.(run,request)
           this.live.start(run,slot,a.id,request)
           groupControl?.attach(run,request,notes)

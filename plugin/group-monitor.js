@@ -290,7 +290,7 @@ export class GroupMonitor{
       attachLog(p.execution,p.progress?.at(-1))
       const phase=phases.get(p.run),activity=p.execution.monitor?.activity
       if(p.status==='running'&&!['paused','stopping','replaced'].includes(r.state)){
-        const wait=r.code==='writer_wait'?r.label:pending?.phase==='waiting'||!pending&&children.length?label:
+        const wait=['writer_wait','member_wait'].includes(r.code)?r.label:pending?.phase==='waiting'||!pending&&children.length?label:
           !r.accepted?'等待接单':activity?.phase==='等待模型'?'等待模型响应':null
         if(wait)Object.assign(p.execution,{waiting:true,label:wait})
       }

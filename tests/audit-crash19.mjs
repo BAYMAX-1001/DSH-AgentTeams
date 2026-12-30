@@ -12,6 +12,25 @@ if(process.argv[2]==='child'){
  assert.equal(dirname(dir),home)
  assert.match(basename(dir),/^fault-[a-z0-9]{6}$/i)
  globalThis.testCrashPath=dir
+ if(point.startsWith('queue-')){
+   const {fixture,item}=await import('../.sandbox/crash19-fixture.mjs')
+   const f=fixture({after(){}})
+   f.user('human','请分别修改订单文件')
+   const jobs=[]
+   for(let i=0;i<9;i++){
+     const task='修改 src/orders'+i+'.js'
+     jobs.push(i%2?(await f.send([item(task)],'direct'+i))[0]:
+       await f.room.sessionPost('main',{text:'@甲 '+task,requestId:'user'+i}))
+   }
+   await f.pending(1)
+   writeFileSync(join(dir,'meta.json'),JSON.stringify({jobs,leader:f.leader,a:f.a,b:f.b,team:f.team,events:f.events}))
+   if(point==='queue-waiting')process.exit(84)
+   if(point==='queue-ready')f.room.group.workerPrompt=()=>process.exit(85)
+   if(point==='queue-stage')f.flow.runtime.request=()=>process.exit(86)
+   await f.deliver(jobs[0],'完成')
+   await f.pending(2)
+   process.exit(87)
+ }
  const {mergeHost}=await import('../.sandbox/crash19-merge.mjs')
  const f=await mergeHost({after(){}},{base:'old\n',file:'src/order.txt'})
  const p=await f.call('group_plan',{op:'draft',goal:'修改后输出报告',tasks:[
@@ -45,7 +64,9 @@ if(process.argv[2]==='child'){
  writeFileSync('.sandbox/crash19-fixture.mjs',aux)
  writeFileSync('.sandbox/crash19-merge.mjs',readFileSync('tests/merge-host-fixture.mjs','utf8').replace('./dispatch-fixture.mjs','./crash19-fixture.mjs'))
  const {fixture}=await import('../.sandbox/crash19-fixture.mjs')
- for(let round=1;round<=Number(process.env.FAULT_ROUNDS||1);round++)for(const [point,exit] of [['before',81],['after',82],['receipt',83]])test('abrupt writer exit '+point+' '+round,async t=>{
+ const faults=process.env.QUEUE_FAULTS?[['queue-waiting',84],['queue-ready',85],['queue-stage',86],['queue-received',87]]:
+   [['before',81],['after',82],['receipt',83]]
+ for(let round=1;round<=Number(process.env.FAULT_ROUNDS||1);round++)for(const [point,exit] of faults)test('abrupt writer exit '+point+' '+round,async t=>{
  const dir=mkdtempSync(join(home,'fault-'))
  assert.equal(dirname(dir),home)
  assert.match(basename(dir),/^fault-[a-z0-9]{6}$/i)
@@ -57,6 +78,26 @@ if(process.argv[2]==='child'){
  const meta=globalThis.savedIds=JSON.parse(readFileSync(join(dir,'meta.json'),'utf8'))
  const f=fixture({after(fn){clean.push(fn)}},{extras:['丙','丁']})
  f.events.push(...meta.events)
+ if(meta.jobs){
+   const dispatched=exit>=86?2:1
+   const expected=meta.jobs.slice(dispatched)
+   for(const [i,j] of expected.entries()){
+     await Promise.all(Array.from({length:32},()=>f.flow.recover()))
+     await f.pending(i+1)
+     assert.equal(f.calls[i].task.run,j.run)
+     assert.equal((await f.deliver(j,'完成')).status,'done')
+   }
+   assert.deepEqual(f.calls.map(c=>c.task.run),expected.map(j=>j.run))
+   const status=i=>f.db.get('SELECT status FROM threads WHERE run=?',meta.jobs[i].run).status
+   assert.equal(status(0),exit===84?'interrupted':'done')
+   if(dispatched===2)assert.equal(status(1),'interrupted')
+   assert.equal(f.db.get('SELECT count(*) n FROM group_writer_queue').n,0)
+   assert.equal(f.db.get('SELECT count(*) n FROM group_dispatch_pending').n,0)
+   assert.equal(f.db.get('SELECT count(*) n FROM stages').n,meta.jobs.length)
+   assert.equal(f.db.get('SELECT count(*) n FROM group_deliveries').n,meta.jobs.length-Number(exit===86))
+   assert.equal(f.db.get('PRAGMA integrity_check').integrity_check,'ok')
+   return
+ }
  const file=()=>readFileSync(join(dir,'repo','src/order.txt'),'utf8')
  const expected=point==='before'?'old\n':'new\n'
  assert.equal(file(),expected)

@@ -240,7 +240,11 @@ export class SessionBridge {
     if(kind==='mention'||kind==='group'){
       // Plans keep unlaunched nodes in their scheduler. Ordinary mentions
       // already have a stable run and can wait without asking for a new one.
-      reserveWriter(this.room,session,task.run,{...write,queue:/^\["(?:user|group|group-plan)",/.test(request)})
+      const queue=/^\["(?:user|group|group-plan)",/.test(request)
+      // A synchronous child must return to its caller. It cannot queue
+      // behind its own parent. Workflow nodes already use the plan gate.
+      const schedule=queue&&(kind!=='group'||!JSON.parse(request)[2])
+      reserveWriter(this.room,session,task.run,{...write,queue,schedule,workflow:request.startsWith('["workflow",')})
       const text=write.text??this.db.get("SELECT json_extract(payload,'$.text') text FROM jobs WHERE run=?",task.run)?.text
       this.room.group.baseline.capture(task.run,session,text,write.writeScopes)
     }

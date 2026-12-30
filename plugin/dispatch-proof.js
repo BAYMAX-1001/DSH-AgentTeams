@@ -15,6 +15,7 @@ const messages={
   unconfirmed:['未确认接单','分工已登记，但执行中断或失败。请先核对分工记录和执行日志。'],
   message:['仅传信，未派单','收件人没有本轮执行分支。这条消息不会启动任务，请让负责人正式委派。'],
   waiting:['等待文件','分工已登记。文件释放后会重新核对，暂时无需重派。'],
+  member:['等待成员','分工已登记。成员空闲后会重新核对文件和权限，无需重派。'],
   approval:['等待审批','分工已登记，尚需审批。请在主会话处理。'],
   queued:['等待接单','分工已登记，尚未收到成员接单回执。'],
   draft:['草案待确认','计划尚未启动，请先确认草案。'],
@@ -238,6 +239,7 @@ export function attachDispatchChecks(data,events){
       if(partial(turn,work))state='partial'
       else if(work.some(p=>!p.receipt?.nextRun&&['blocked','failed','interrupted'].includes(p.status)&&p.receipt?.accepted===false))state='unconfirmed'
       else if(work.some(p=>p.receipt?.code==='writer_wait'))state='waiting'
+      else if(work.some(p=>p.receipt?.code==='member_wait'))state='member'
       else if(work.some(p=>p.receipt?.state==='approval'&&!p.receipt.accepted))state='approval'
       else if(work.some(p=>['sending','queued','preparing'].includes(p.receipt?.state)&&!p.receipt.accepted))state='queued'
     }else if(sources&&failed==='group_review')state='followup'
@@ -257,6 +259,7 @@ export function attachDispatchChecks(data,events){
     const why=code&&dispatchReasons[code]
     const cancelled=code==='refused'||code==='cancelled'
     answer.dispatchCheck={state,title:cancelled&&state==='rejected'?'本次未派单':title,
+      ...code==='interruptedFile'&&{interruptedFile:true},
       detail:(counts||'')+(why?(state==='partial'?why+' 已有分工请勿重复派发。':why):detail)}
   }
 }

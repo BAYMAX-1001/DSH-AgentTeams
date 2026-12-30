@@ -18,7 +18,7 @@ import {heldNode} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {userInstruction} from './delegation-scope.js'
 import {sensitive} from './completion-policy.js'
-import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterBlocked,WriterReview,writerHolding} from './group-writers.js'
+import {scopeSchema,writerWait,missingWrite,WriterBusy,WriterBlocked,WriterReview,writerHolding,memberSlots} from './group-writers.js'
 import {LargeInspection,withInspection} from './group-writer-inspect.js'
 import {fileReason,waitKey,ownerDelays,queueWake,combineWake,WaitScopes} from './workflow-file-waits.js'
 import {normalizeScopes} from './control.js'
@@ -187,6 +187,8 @@ export class GroupWorkflow{
       'CREATE TABLE IF NOT EXISTS group_workflow_templates(id TEXT PRIMARY KEY,team TEXT NOT NULL,name TEXT NOT NULL,'+
       'tasks TEXT NOT NULL,UNIQUE(team,name));'+
       'CREATE TABLE IF NOT EXISTS group_workflow_wait(workflow TEXT,node TEXT,reason TEXT,PRIMARY KEY(workflow,node));'+
+      'CREATE TABLE IF NOT EXISTS group_member_turns(workflow TEXT,node TEXT,version INTEGER,member TEXT,through INTEGER,'+
+        'PRIMARY KEY(workflow,node),FOREIGN KEY(workflow,node) REFERENCES group_workflow_wait(workflow,node) ON DELETE CASCADE);'+
       'CREATE TABLE IF NOT EXISTS group_workflow_basis(workflow TEXT PRIMARY KEY REFERENCES group_workflows(id),'+
       'run TEXT NOT NULL REFERENCES team_session_runs(run),stamp TEXT NOT NULL);')
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_progress_mode(session TEXT PRIMARY KEY,binding TEXT NOT NULL,team TEXT NOT NULL,mode TEXT NOT NULL)')
@@ -835,11 +837,15 @@ export class GroupWorkflow{
     return hold&&!heldNode(hold,node)?'':'本次工作已暂停'
   }
   busy(sid,except){
-    const list=this.db.all("SELECT s.member,s.run FROM team_session_runs s JOIN threads t ON t.id=s.thread AND t.run=s.run "+
-      "WHERE s.session=? AND s.kind IN ('group','mention') AND t.status IN ('running','recovering','approval') "+
-      "AND NOT EXISTS(SELECT 1 FROM group_writer_queue q WHERE q.run=s.run)",sid)
-      .filter(r=>r.run!==except)
-    return {full:list.length>=3,members:new Set(list.map(r=>r.member))}
+    const rows=memberSlots(this.db,sid,except),live=rows.filter(r=>!r.queued)
+    return {full:live.length>=3,members:new Set(rows.map(r=>r.member)),rows}
+  }
+  taken(busy,w,node,member){
+    if(!busy.members.has(member))return false
+    if(!node.member||busy.rows.some(r=>r.member===member&&!r.queued))return true
+    const ticket=this.db.get('SELECT through FROM group_member_turns WHERE workflow=? AND node=? AND version=? AND member=?',
+      w.id,node.id,w.version,member)
+    return !ticket||busy.rows.some(r=>r.member===member&&r.generation<=ticket.through)
   }
   // Only an explicit, confirmed replay can pin an older dependency.
   results(w,node,rows,canRead=true){
@@ -1033,7 +1039,7 @@ export class GroupWorkflow{
     const lane=a=>JSON.stringify([a.provider,a.model])
     const load=new Map()
     for(const a of snap.agents)if(busy.members.has(a.id))load.set(lane(a),(load.get(lane(a))||0)+1)
-    const actor=candidates.filter(a=>!busy.members.has(a.id))
+    const actor=candidates.filter(a=>!this.taken(busy,w,node,a.id))
       .sort((a,b)=>(load.get(lane(a))||0)-(load.get(lane(b))||0))[0]
     need(actor,node.member?'等待指定成员空闲':'等待符合条件的空闲成员领取')
     let task
@@ -1228,6 +1234,13 @@ export class GroupWorkflow{
           const {lastInsertRowid}=db.sql('INSERT OR REPLACE INTO group_workflow_wait VALUES(?,?,?)',w.id,node.id,reason)
           row={rowid:lastInsertRowid,node:node.id,reason}
         }
+        if(node.member&&(reason==='等待指定成员空闲'||reason==='等待并行名额')){
+          // Compare against the monotonic writer sequence, not wall clocks.
+          // Only a ready named node gets a turn. Changing the wait removes it.
+          db.sql(`INSERT INTO group_member_turns VALUES(?,?,?,?,(SELECT coalesce(max(generation),0) FROM group_writer_claims))
+            ON CONFLICT(workflow,node) DO UPDATE SET version=excluded.version,member=excluded.member,through=excluded.through
+            WHERE version!=excluded.version OR member!=excluded.member`,w.id,node.id,w.version,node.member)
+        }
         this.waitScopes.remember(w,row,scope,owner)
         return row
       }
@@ -1262,7 +1275,7 @@ export class GroupWorkflow{
         if(!node.replay){
           const missing=node.after.find(id=>!byNode.has(id)||byNode.get(id).status==='running')
           if(missing){wait(node,'等待前置步骤 '+missing);continue}
-          const reason=busy.full?'等待并行名额':node.member&&busy.members.has(node.member)?'等待指定成员空闲':''
+          const reason=busy.full?'等待并行名额':node.member&&this.taken(busy,w,node,node.member)?'等待指定成员空闲':''
           if(reason){
             if(!node.after.length&&!focus){wait(node,reason);continue}
             if(node.after.every(id=>byNode.get(id)?.status==='done')){

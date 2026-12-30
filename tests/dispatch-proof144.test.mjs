@@ -167,8 +167,31 @@ test('an interrupted owner cannot silently swallow the second assignment or a si
   assert.equal(f.calls.length,1)
   const info=await f.room.sessionInfo('main')
   assert.match(info.dispatchAlerts?.[0]?.reason||'',/原分工已中断/)
+  assert.doesNotMatch(info.dispatchAlerts[0].reason,/继续计划/)
+  assert.equal(info.workflows?.length||0,0)
   await f.end('已派单。')
   assert.equal((await proof(f))?.state,'missing')
+})
+
+test('failed direct call with an interrupted owner gives a record lookup, never a phantom plan',async t=>{
+  const f=fixture(t)
+  f.user('one','更新订单')
+  await f.send([item('修改 orders.js')])
+  await f.pending(1)
+  await f.end('已派发。')
+  await f.restart()
+  f.user('two','修正文件')
+  const args={tasks:[{...item('修正分页','乙'),writeScopes:['orders.js']}]}
+  const error=await f.call('group_mention',args).then(()=>assert.fail('unexpected dispatch'),e=>e)
+  assert.match(error.message,/原分工已中断/)
+  logged(f,'group_mention',args,error.message,true)
+  await f.end('派单未成功。')
+  const p=await proof(f)
+  assert.equal(p.state,'rejected')
+  assert.equal(p.interruptedFile,true)
+  assert.match(p.detail,/@成员/)
+  assert.doesNotMatch(p.detail,/继续计划/)
+  assert.equal(f.calls.length,1)
 })
 
 test('the second dispatch reports waiting for an exclusive path, then starts once after release',async t=>{

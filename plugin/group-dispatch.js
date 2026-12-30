@@ -172,7 +172,10 @@ export class GroupDispatch{
         need(db.sql("UPDATE threads SET status='running',pid=? WHERE id=? AND run=? AND status='queued'",process.pid,thread,run).changes,stale)
         launches.push({task,input})
       }
-      const waitingForFile=!!db.get('SELECT 1 FROM group_writer_queue WHERE run=?',run)
+      const wait=db.get('SELECT p.reason FROM group_writer_queue q LEFT JOIN group_dispatch_pending p ON p.run=q.run WHERE q.run=?',run)
+      if(wait?.reason==='member')return {member:member.name,run,thread,anchor,status:'submitted',waitingForMember:true,
+        result:'已登记，等待指定成员空闲，尚未接单。开工前自动核对文件和权限，无需重派。'}
+      const waitingForFile=!!wait
       return {member:member.name,run,thread,anchor,status:'submitted',...waitingForFile?{waitingForFile}:{},
         result:waitingForFile?'已登记，等待文件释放，成员尚未接单。释放后自动核对，无需重派。':
           '已提交后台调度，尚不代表接单。请按回执简短说明分工并结束本轮。'}
