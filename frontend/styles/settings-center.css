@@ -198,7 +198,6 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
   box-sizing:border-box;min-height:28px;height:auto;padding:4px 10px;line-height:18px;white-space:nowrap;
   border:1px solid light-dark(#ebd6aa,#806231);border-radius:var(--dsw-radius-sm,8px);
   background:light-dark(#fff8ea,#30281e);color:light-dark(#794707,#f6c685)}
-.at143-controls .at143-granted{padding:0;margin:0}
 .at143-approval .at97-stage{padding:0;background:transparent;gap:2px}
 .at143-approval .at97-stage .at9-action{border-radius:12px}
 
@@ -331,7 +330,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 /* A composer overlay can mount before its registry notification. Yield in
    the same paint, scoped to this seat and excluding our own native card. */
 [data-composer-seat]:has(:is([data-question-key],[data-plan-review-key],[data-approval-key]):not(.at-native-dock *,[hidden],[hidden] *))
-  .at-native-dock>:is(.at143-approval,.at143-controls,.at143-permission){display:none!important}
+  .at-native-dock>:is(.at143-approval,.at143-controls){display:none!important}
 /* Only strip the plugin card when the DSH factory actually mounted.
    Older hosts keep the original controls and frame. */
 .at143-approval:has([data-approval-key]){

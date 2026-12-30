@@ -47,10 +47,6 @@
 .at143-inbox-confirm>span{flex:1 1 294px;min-width:0}
 .at143-inbox-confirm>.at9-error{flex-basis:100%}
 .at143-inbox-confirm>.at9-links{margin-inline-start:auto}
-.at-native-dock>.at143-permission{min-width:0;max-width:100%;margin-block:0 2px}
-.at-native-dock .at143-granted{align-items:center;gap:4px;font-size:12px;padding:0;margin:0}
-.at-native-dock .at143-granted .at9-subtle{color:var(--dsw-alias-label-secondary,var(--at9-dim))}
-.at-native-dock .at143-granted .at143-revoke{font-size:12px;padding:2px 6px;min-height:24px;height:auto;color:var(--at9-sea)}
 @media(forced-colors:active){
   .at143-approval[data-team-controls=dsh] button[data-team-control]{border:1px solid ButtonText}
 }

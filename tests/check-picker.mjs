@@ -67,7 +67,11 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     const edit58="document.querySelector('[data-composer-card] [contenteditable=true]')"
     if(process.argv.includes('--grant23')){
       const root="document.querySelector('[data-conversation-session]')?.dataset.conversationSession"
-      const revoke="document.querySelector('.at-native-dock .at143-revoke')"
+      const quiet=async()=>{
+        await until("document.querySelector('.at-native-dock[data-at37-team]')!=null&&"+edit58+"?.clientWidth>0")
+        assert.equal(await read("document.querySelector('.at143-permission,.at143-controls,.at143-granted,.at143-revoke,.at143-approval')"),null)
+        assert.equal(await read("document.body.innerText.includes('本会话已允许委派')"),false)
+      }
       await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
       const id=await read(root)
       const current=()=>api('sessionInfo',{session:id})
@@ -75,22 +79,27 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       console.log('Fresh chat',data.kind,data.canPost,data.groupDelegate,data.sessionGrant)
       assert.equal(data.sessionGrant,true)
       assert.equal(data.groupDelegate,true)
-      await until(revoke+'?.clientWidth>0')
+      await quiet()
       await writeFile('.sandbox/grant23-fresh.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-      await click(revoke)
-      await until('!'+revoke)
+      const scope={session:id,bindingId:data.bindingId,team:data.team,workspaceId:data.workspaceId,scope:'session'}
+      const {version}=await api('teamSettings',{...scope,op:'status'})
+      const input={...scope,version,patch:{sessionGrant:false}}
+      await api('teamSettings',{...input,op:'preview'})
+      await api('teamSettings',{...input,op:'save',confirmed:true})
       assert.equal((await current()).sessionGrant,false)
       await send('Page.reload',{ignoreCache:true})
       await wait(900)
       await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
       assert.equal(await read(root),id)
+      await quiet()
       assert.equal((await current()).sessionGrant,false)
       await click(edit58)
       await send('Input.insertText',{text:'请确认收到'})
       for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       await until("document.querySelector('.at18-native[data-group-message^=\"a:\"]')!=null")
       await click("[...document.querySelectorAll('button,[role=button],a')].find(e=>e.clientWidth&&e.innerText?.trim().startsWith('新会话'))")
-      await until(root+'!=='+JSON.stringify(id)+'&&'+revoke+'?.clientWidth>0')
+      await until(root+'&&'+root+'!=='+JSON.stringify(id))
+      await quiet()
       const fresh=await api('sessionInfo',{session:await read(root)})
       assert.equal(fresh.sessionGrant,true)
       assert.notEqual(fresh.bindingId,data.bindingId)

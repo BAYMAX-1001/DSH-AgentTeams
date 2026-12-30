@@ -358,11 +358,9 @@ function DispatchApprovals({sid,data,useAccess,renderFactorySlot}){
   const visible=plans.length&&!item?.create&&!item?.fileReview&&(inline||!related||item.plan&&['check','failed','branch','pending'].includes(one.kind))
   const resume=visible?h(ContinuePlan144,{sid,data,plans,inline,reopen,paused}):null
   if(!item){
-    if((!items.length||reopen)&&!data.sessionGrant)return resume
-    const pending=!reopen&&items.length>0
-    const controls=h('div',{className:pending?'at9-links at143-controls':'at143-permission',...paused&&{hidden:true,style:{display:'none'}}},
-      pending&&decisionButton146('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'),
-      data.sessionGrant&&h(SessionGrant143,{sid,data}))
+    if(!items.length||reopen)return resume
+    const controls=h('div',{className:'at9-links at143-controls',...paused&&{hidden:true,style:{display:'none'}}},
+      decisionButton146('待你处理 · '+items.length,()=>pick({id:items[0].id}),'at9-link at143-reopen'))
     return resume?h(React.Fragment,null,resume,controls):controls
   }
   const position=items.findIndex(entry=>entry.id===item.id)
@@ -716,35 +714,32 @@ function DispatchDialog({renderFactorySlot,sid,data,item,later,pick,useAccess,it
 function SessionGrant143({sid,data,denial}){
   const lock=useRef(false)
   const [busy,wait]=useState(false),[error,report]=useState('')
-  const enable=!!denial
   const change=async()=>{
     if(lock.current)return
     const params={session:sid,bindingId:data.bindingId,team:data.team,workspaceId:data.workspaceId}
     const stillCurrent=()=>{
       const live=activeFlow75(sid,data)
       return live?.canPost&&!nativeComposer144(sid)&&live.leader===data.leader&&live.workspaceId===data.workspaceId&&
-        (enable?live.canGrant&&!live.sessionGrant&&live.dispatchAlerts?.some(a=>
-          a.canGrant&&a.tool===denial.tool&&a.ts===denial.ts):live.sessionGrant)
+        live.canGrant&&!live.sessionGrant&&live.dispatchAlerts?.some(a=>
+          a.canGrant&&a.tool===denial.tool&&a.ts===denial.ts)
     }
     lock.current=true;wait(true);report('')
     try{
       const stale='当前会话或授权已变化，请核对后重试。'
       if(!stillCurrent())throw Error(stale)
       const before=await api('teamSettings',{...params,op:'status'})
-      if(!before.version||before.sessionGrant!==!enable||!stillCurrent())throw Error(stale)
-      const input={...params,version:before.version,scope:'session',patch:{sessionGrant:enable}}
+      if(!before.version||before.sessionGrant!==false||!stillCurrent())throw Error(stale)
+      const input={...params,version:before.version,scope:'session',patch:{sessionGrant:true}}
       const preview=await api('teamSettings',{...input,op:'preview'})
-      if(!stillCurrent()||preview.sessionGrant!==enable||preview.version!==before.version)throw Error(stale)
+      if(!stillCurrent()||preview.sessionGrant!==true||preview.version!==before.version)throw Error(stale)
       const saved=await api('teamSettings',{...input,op:'save',confirmation:preview.confirmation,confirmed:true})
-      if(saved.sessionGrant!==enable)throw Error(stale)
+      if(saved.sessionGrant!==true)throw Error(stale)
     }catch(e){report(e.message||'授权未能保存，请核对后重试。')}
     finally{try{await refresh(sid,true)}finally{lock.current=false;wait(false)}}
   }
-  return box(enable?'at143-choices':'at9-links at143-granted',
-    !enable&&span('at9-subtle','本会话已允许委派'),
-    h(TeamButton146,{type:'button',variant:enable?'outline':'ghost',size:'sm',className:enable?'at143-option at143-session':'at9-link at143-revoke',
-      'aria-label':enable?undefined:'撤销本会话授权',
-      title:enable?'只允许本会话后续普通委派，保留交付审批和单独确认。不会重放未派发的请求。':'仅撤销本会话对后续普通委派的默认允许',
-      disabled:busy,onClick:change},enable?'本会话默认允许':'撤销'),
+  return box('at143-choices',
+    h(TeamButton146,{type:'button',variant:'outline',size:'sm',className:'at143-option at143-session',
+      title:'只允许本会话后续普通委派，保留交付审批和单独确认。不会重放未派发的请求。',
+      disabled:busy,onClick:change},'本会话默认允许'),
     error&&box('at9-error',error))
 }

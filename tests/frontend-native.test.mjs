@@ -2824,7 +2824,7 @@ test('143 allow for this chat sends only the scoped delegation approval once and
   }
 })
 
-test('143 a denied call can be authorized for future delegations only and revocation affects the same session only',async t=>{
+test('143 a denied call can be authorized for future delegations only, an existing grant adds no composer row',async t=>{
   for(const enable of [true,false]){
     const f=workspaceFixture(t)
     Object.assign(f.feed,{group:[],sessionGrant:!enable,canGrant:true,dispatchAlerts:enable?[{
@@ -2834,8 +2834,13 @@ test('143 a denied call can be authorized for future delegations only and revoca
     const dock=f.slot('conversation.input.dock:local-agent-teams',{input:f.input,session:{sessionId:f.sid},useAccess:()=>true})
     await flush();dock.render();await flush();dock.render()
     const prompts=childView(f,dock,'DispatchApprovals')
-    const view=childView(f,enable?childView(f,childView(f,prompts,'DispatchDialog'),'ActionBody143'):prompts,'SessionGrant143')
-    await press(view,enable?'at143-session':'at143-revoke')
+    if(!enable){
+      assert.ok(!prompts.find('at143-granted')&&!prompts.find('at143-controls')&&!prompts.find('at143-permission')&&!prompts.find('at143-revoke'))
+      assert.ok(!f.calls.some(c=>c.action==='teamSettings'))
+      continue
+    }
+    const view=childView(f,childView(f,childView(f,prompts,'DispatchDialog'),'ActionBody143'),'SessionGrant143')
+    await press(view,'at143-session')
     const calls=f.calls.filter(c=>c.action==='teamSettings')
     assert.deepEqual(calls.map(c=>c.op),['status','preview','save'])
     assert.deepEqual(calls.at(-1),{action:'teamSettings',op:'save',session:f.sid,bindingId:'bind1',workspaceId:'ws1',team:'a',
