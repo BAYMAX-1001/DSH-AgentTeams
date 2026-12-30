@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
       const resp = await fetch('/plugins/dsh-agent-teams-local/api',{method:'POST',
         headers:{'Content-Type':'application/json','X-Dsh-Teams':'1'},body:JSON.stringify({action,...params}),signal})
       const data = await resp.json().catch(() => ({}))
-      if(!resp.ok||data.error)throw new Error(data.error||'无法连接团队服务（'+resp.status+'）')
+      if(!resp.ok||data.error)throw Object.assign(new Error(data.error||'无法连接团队服务（'+resp.status+'）'),{status:resp.status})
       return data
     }
     function downloadQa(name,text){
@@ -238,7 +238,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.23',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.24',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

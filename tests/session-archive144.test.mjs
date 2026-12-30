@@ -115,6 +115,20 @@ test('archiving a mixed parallel question suppresses both member rows, not a new
   assert.equal(row.state,'done')
   assert.deepEqual(row.items.map(x=>x.name),['负责人'])
   assert.equal(f.calls.length,2)
+  // The archived failure is still in SQLite. While the native question
+  // is loading after restart it must not become a new failure badge.
+  const events=f.events.slice()
+  await f.restart({dormant:true})
+  f.ctx.sessionQuery.observeSession=async()=>({header:f.main.session.header,
+    cursor:events.length-1,revision:'one',data:{readEvents:(a,b)=>events.slice(a,b)},[Symbol.dispose](){}})
+  const sidebar=async()=>(await listActivity(f.room,['main'],true,true)).entries[0]
+  const initial=await sidebar()
+  assert.equal(initial.state,'checking')
+  assert.deepEqual(initial.items,[])
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal((await sidebar()).state,'done')
+  assert.equal(f.calls.length,2)
+  assert.deepEqual(f.restores,[])
 })
 
 for(const op of ['archive','read'])test('a successful '+op+' keeps the delivery result until the next human turn',async t=>{

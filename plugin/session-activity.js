@@ -30,6 +30,9 @@ export async function setSessionProgress(room,p){
 // text or archive keys to the sidebar. The normal room snapshot primes this
 // cache even when the right hand panel is closed.
 const byRoom=new WeakMap()
+// Keep enough compact entries for multiple disjoint 80-row viewports.
+// History pages, event payloads and leases never enter this cache.
+const maxBadges=1024
 // Reuse only a completed plan badge. Its key is the existing, bounded inbox
 // entry, so replacing the feed also drops the old calculation. Relevant
 // writes, external commits and a live leader invalidate this path.
@@ -125,7 +128,7 @@ export function rememberActivity(room,data,stamp,events){
   const current=revision(room,sessionId,team,bindingId)
   if(stamp!==current)return
   const cache=activityCache(room)
-  if(cache.size>=512&&!cache.has(sessionId))cache.delete(cache.keys().next().value)
+  if(cache.size>=maxBadges&&!cache.has(sessionId))cache.delete(cache.keys().next().value)
   const plans=new Map(),hidden=new Set()
   for(const w of data.workflows||[]){
     if(!w.snapshot||w.archived||w.snapshot.state==='done')continue
@@ -369,7 +372,7 @@ function terminalCache(room){
 }
 function rememberTurn(room,sid,stamp,state,ttl=60000,tier,proof){
   const cache=terminalCache(room)
-  if(cache.size>=512&&!cache.has(sid))cache.delete(cache.keys().next().value)
+  if(cache.size>=maxBadges&&!cache.has(sid))cache.delete(cache.keys().next().value)
   cache.set(sid,{stamp,state,until:Date.now()+ttl,tier,proof})
   return state
 }
@@ -458,7 +461,7 @@ function projectInbox(room,route,stamp,events){
 }
 function currentRead(room,job){
   const {session,stamp,bindingId,team,signal}=job
-  if(signal.aborted||room.closing||liveSession(room,session))return
+  if(signal?.aborted||room.closing||liveSession(room,session))return
   // A panel or live session may have supplied newer evidence while a
   // background read was in flight, even without changing the SQLite stamp.
   if((job.roots?activityCache(room):terminalCache(room)).get(session)!==job.previous)return
@@ -506,8 +509,8 @@ async function readTail(room,job){
   // decisions, projections, live sessions, or a changed archive boundary.
   if(!roots&&provider&&previous?.stamp===stamp&&previous.proof?.provider===provider&&
      previous.proof.after===after){
-    let meta
-    try{meta=await hostRead(job,store.stat(session,{signal}))}
+    let meta,checked=false
+    try{meta=await hostRead(job,store.stat(session,{signal}));checked=true}
     catch{signal.throwIfAborted()}
     if(!currentRead(room,job))return
     if(meta?.header?.id===session&&!meta.header.origin&&!meta.header.parentSession&&
@@ -515,6 +518,9 @@ async function readTail(room,job){
       rememberTurn(room,session,stamp,previous.state,60000,job.tier,previous.proof)
       return
     }
+    // Once the host has contradicted a cached result, don't display it
+    // even if the replacement history takes a long time to open.
+    if(checked||persistence(room)?.identity!==provider)previous.changed=true
   }
   // Inbox reads need exactly one native projection to check the active
   // preset. Replaying every registered UI projection can dominate a long
@@ -549,8 +555,15 @@ async function readTail(room,job){
       if(cache.size>=maxScans)cache.delete(cache.keys().next().value)
       cache.set(session,scan)
     }
+    // Charge synchronous page access and indexing, not time asleep on
+    // disk or yielded to another window. The job deadline still bounds
+    // wall time, and the page limit bounds the lifetime of the snapshot.
+    let budget=sliceMs
     const read=async(start,end)=>{
-      const page=await hostRead(job,ob.data.readEvents(start,end))
+      const begin=performance.now()
+      const result=ob.data.readEvents(start,end)
+      budget-=performance.now()-begin
+      const page=await hostRead(job,result)
       signal.throwIfAborted()
       need(!room.closing&&!liveSession(room,session)&&page.length===end-start,'历史不完整')
       return page
@@ -564,10 +577,9 @@ async function readTail(room,job){
     // re-decoding) the same log every four pages. Limit time and work;
     // release on every exit and never retain a lease between polls.
     const limit=snapshot?snapshotPages:prepared?preparedPages:maxPages
-    const sliceEnd=performance.now()+sliceMs
     for(let i=0;scan.end>0;i++){
       if(i&&i%maxPages===0){
-        if(i>=limit||performance.now()>=sliceEnd)break
+        if(i>=limit||budget<=0)break
         recent.clear()
         upper=scan.end
         await yieldRead()
@@ -583,6 +595,7 @@ async function readTail(room,job){
         if(job.retry&&revision!=null&&scan.end<cursor+1)checkpoint()
         throw error
       }
+      const begin=performance.now()
       scan.end=start
       if(roots){
         complete=indexTurns(scan,page,start,recent)
@@ -590,6 +603,7 @@ async function readTail(room,job){
         state=terminalTurn(page,scan)
         complete=!scan.more
       }
+      budget-=performance.now()-begin
       if(complete)break
     }
     if(!complete&&scan.end){
@@ -621,7 +635,7 @@ export function sessionHasWork(room,sid){
   return false
 }
 
-export function sessionActivity(room,sessions,missing,includeIdle=false){
+export function sessionActivity(room,sessions,missing,includeIdle=false,sidebar=false){
   need(Array.isArray(sessions)&&sessions.length<=80&&sessions.every(s=>typeof s==='string'&&s.length>0&&s.length<=128),'会话列表无效')
   const entries=[]
   if(!sessions.length||room.closing)return {entries}
@@ -661,13 +675,16 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const leader=agent?.status==='running'?(group.dispatch.summarizing(agent.session)?'summary':'running'):null
     const workflows=hasPlans?db.all(plans,session,route.team,route.bindingId):[]
     const stamp=revision(room,session,route.team,route.bindingId)
+    // A display hint may be looked up only after checking the current
+    // binding and task revision. The browser never supplies a state to us.
+    if(sidebar&&!workflows.length)scope.badgeVersion=createHash('sha256').update(JSON.stringify([session,stamp])).digest('hex')
     let inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
     const live=liveSession(room,session)
     const needsProjection=!inbox&&missing&&!workflows.length&&rows.some(r=>!r.workflow)
     if(needsProjection){
       const roots=new Set(db.all(nativeRoots,session,session,bindingId).map(r=>r.key))
       if(!roots.size&&!db.get(needsInbox,{'?1':session,'?2':team})){
-        if(cache.size>=512&&!cache.has(session))cache.delete(cache.keys().next().value)
+        if(cache.size>=maxBadges&&!cache.has(session))cache.delete(cache.keys().next().value)
         cache.set(session,inbox={stamp,pending:0})
       }
       else if(roots.size&&!live?.snapshotEvents)missing.push({session,stamp,team,bindingId,roots})
@@ -691,6 +708,15 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
     const asking=review?.state==='asking'?review.id:null
     const summary=summarizeActivity(rows,workflows,asking?null:leader,inbox,asking)
     if(inbox?.unavailable&&summary?.state==='done')summary.state='alert'
+    // Native archive and reply evidence can hide a historical failure or
+    // resolve an input request. Don't flash an unverified member outcome
+    // as the session's current state while fetching that evidence.
+    if(sidebar&&!inbox&&needsProjection&&!leader&&
+        ['done','failed','stopped','input','attention'].includes(summary?.state)&&
+        rows.every(r=>!r.live&&r.dispatch!=='pending'&&r.dispatch!=='sent')){
+      entries.push({...scope,state:'checking',count:0,total:0,done:0,items:[]})
+      continue
+    }
     if(!inbox&&needsProjection&&summary?.state==='done')summary.state='checking'
     // Only a fully archived, inactive question can yield to a newer direct
     // turn. Active members, unresolved gates and unarchived results win.
@@ -702,10 +728,12 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
       let state
       if(live?.snapshotEvents)state=rememberTurn(room,session,stamp,terminalTurn(live.snapshotEvents(),{after}))
       else{
-        const until=saved?.stamp===stamp?saved.until:0
+        const changed=saved?.changed||saved?.proof&&saved.proof.provider!==persistence(room)?.identity
+        if(changed&&sidebar)scope.discardBadge=true
+        const until=!changed&&saved?.stamp===stamp?saved.until:0
         if(until>Date.now())state=saved.state
         if(missing&&room.ctx.sessionQuery?.observeSession&&
-          (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000)){
+          (until<=Date.now()||(sidebar||sessions.length>16)&&saved?.state&&until-Date.now()<15000)){
           // A periodic refresh of a known slow history can go straight
           // to the background. A different binding or revision starts cold.
           missing.push({session,stamp,team,bindingId,until,after,tier:until?saved.tier:undefined})
@@ -735,7 +763,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
   return {entries}
 }
 
-// Two active leases. Some host versions do not cancel a pending page
+// Some host versions do not cancel a pending page
 // read, so retain a separate hard cap on *all* unresolved host calls.
 // A timed-out call owns no observer or waiting poll. Its late completion
 // only releases the outstanding slot. Never start a duplicate for it.
@@ -743,27 +771,35 @@ const reading=new WeakMap()
 // Rotate incomplete reads behind untouched rows. Keep only the revision,
 // retry tier and timestamps, never an observer, event page or job.
 const attempts=new WeakMap()
+const queues=new WeakMap()
 export function closeActivity(room){
+  const queue=queues.get(room)
+  if(queue){
+    clearTimeout(queue.timer)
+    clearImmediate(queue.wake)
+    queue.pending.clear()
+    queues.delete(room)
+  }
   for(const job of reading.get(room)?.values()||[])job.cancel()
   attempts.delete(room)
 }
-// A cold row gets the original one second. Give a consistently slower
-// host a chance to finish without extending the foreground poll. At most
-// one such retry runs per room, leaving capacity for first-time reads.
+// Foreground queries retain their one-second deadline. The sidebar has
+// already returned, so its first background read can use the retry budget
+// without cancelling an almost-complete read and starting over.
 const budgets=[1000,4000,12000,30000]
 function createRead(request,previous){
   const {promise,resolve}=Promise.withResolvers()
   const controller=new AbortController()
   const tier=request.tier||0
   const done=()=>{clearTimeout(timer);clearTimeout(yieldTimer);resolve()}
-  const job={...request,previous,signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
+  const job={...request,previous,started:Date.now(),signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
   const yieldTimer=tier?setTimeout(()=>{job.background=true;resolve()},60):undefined
   const timer=setTimeout(()=>{
     const now=Date.now()
     job.retry={tier:Math.min(tier+1,budgets.length-1),since:request.since??now,
       retryAt:now+Math.min(30000,4000*2**tier)}
     job.cancel()
-  },budgets[tier])
+  },budgets[request.sidebar?Math.min(tier+1,budgets.length-1):tier])
   return job
 }
 function startRead(room,loads,request,previous){
@@ -774,28 +810,91 @@ function startRead(room,loads,request,previous){
     try{if(!currentRead(room,job))return}catch{return}
     // A host failure cannot verify a completed delivery. Retry on the
     // normal polling interval, keeping later sessions eligible.
-    if(roots)activityCache(room).set(session,{stamp,unavailable:true,until:Date.now()+4000})
+    if(roots){
+      const cache=activityCache(room)
+      if(cache.size>=maxBadges&&!cache.has(session))cache.delete(cache.keys().next().value)
+      cache.set(session,{stamp,unavailable:true,until:Date.now()+4000})
+    }
     else rememberTurn(room,session,stamp,undefined,4000)
   }).finally(()=>{
     if(!room.closing&&(job.more||job.retry)){
       let recent=attempts.get(room)
       if(!recent)attempts.set(room,recent=new Map())
       recent.delete(session)
-      if(recent.size>=512)recent.delete(recent.keys().next().value)
-      recent.set(session,Object.assign(job.retry||{tier:request.tier},{stamp,at:performance.now()}))
+      if(recent.size>=maxBadges)recent.delete(recent.keys().next().value)
+      const at=performance.now()
+      recent.set(session,Object.assign(job.retry||{tier:request.tier},{stamp,at}))
+      if(request.sidebar&&job.more&&!job.retry&&request.expires>Date.now()){
+        const queue=queues.get(room)
+        if(queue&&queue.pending.size<maxBadges)queue.pending.set(session,{...request,last:at,resume:1})
+      }
     }
     if(job.signal.aborted&&job.pending){
       job.previous=job.roots=undefined
+      // A provider which never settles must not retain the whole room.
+      // The next subscribed poll wakes the queue after this slot clears.
       const forget=loads.delete.bind(loads,session)
       job.pending.then(forget,forget)
     }else loads.delete(session)
     job.done()
+    wakeQueue(room)
   })
   return job
 }
-export async function listActivity(room,sessions,includeIdle=false){
+// All sidebars share one queue per backend. Never await disk in a row
+// request. Queued work expires when its subscribers stop polling.
+function wakeQueue(room){
+  const queue=queues.get(room)
+  if(!queue?.pending.size||queue.wake||room.closing)return
+  queue.wake=setImmediate(()=>{
+    queue.wake=null
+    if(!room.closing&&queues.get(room)===queue)pumpQueue(room,queue)
+  })
+}
+function pumpQueue(room,queue){
+  const loads=reading.get(room),now=Date.now()
+  clearTimeout(queue.timer)
+  // Two normal readers. Allow two additional slots only when existing
+  // reads have spent 200 ms waiting. A late uncancellable read still
+  // occupies its slot. Never exceed four outstanding host calls.
+  const busy=[...loads.values()].filter(job=>!job.signal.aborted)
+  let fresh=busy.filter(job=>now-job.started<200).length
+  const drain=scans.get(room)?.size>=maxScans/2
+  const candidates=drain?[...queue.pending].sort((a,b)=>(b[1].resume||0)-(a[1].resume||0)):queue.pending
+  for(const [id,request] of candidates){
+    if(loads.size>=4||fresh>=2)break
+    queue.pending.delete(id)
+    if(loads.has(id)||request.expires<=now)continue
+    const prior=attempts.get(room)?.get(id)
+    if(prior?.stamp===request.stamp&&(prior.retryAt>now||prior.at>(request.last||0)))continue
+    try{if(!currentRead(room,request))continue}catch{continue}
+    attempts.get(room)?.delete(id)
+    startRead(room,loads,request,request.previous)
+    fresh++
+  }
+  if(queue.pending.size&&loads.size<4&&fresh>=2){
+    queue.timer=setTimeout(()=>wakeQueue(room),200)
+    queue.timer.unref?.()
+  }
+}
+function enqueueSidebar(room,loads,missing,now){
+  let queue=queues.get(room)
+  if(!queue)queues.set(room,queue={pending:new Map()})
+  for(const request of missing){
+    const id=request.session
+    const prior=attempts.get(room)?.get(id)
+    if(loads.has(id)||prior?.stamp===request.stamp&&prior.retryAt>now)continue
+    if(queue.pending.size>=maxBadges&&!queue.pending.has(id))continue
+    const previous=(request.roots?activityCache(room):terminalCache(room)).get(id)
+    queue.pending.set(id,{...request,previous,expires:now+6000,sidebar:true})
+  }
+  wakeQueue(room)
+}
+export async function listActivity(room,sessions,includeIdle=false,background=false){
+  const sidebar=background&&includeIdle
   const missing=[]
-  const first=sessionActivity(room,sessions,missing,includeIdle)
+  const first=sessionActivity(room,sessions,missing,includeIdle,sidebar)
+  if(sidebar)first.background=true
   if(!missing.length)return first
   if(!reading.has(room))reading.set(room,new Map())
   const loads=reading.get(room),waiting=[]
@@ -823,6 +922,10 @@ export async function listActivity(room,sessions,includeIdle=false){
   const now=Date.now(),refresh=r=>r.until>now?r.until:0
   missing.sort((a,b)=>refresh(a)-refresh(b)||(b.resume||0)-(a.resume||0)||
     (a.last||0)-(b.last||0)||order.get(a.session)-order.get(b.session))
+  if(sidebar){
+    enqueueSidebar(room,loads,missing,now)
+    return markPending(room,loads,first,missing,includeIdle)
+  }
   const deadline=performance.now()+1600
   let count=0
   for(const request of missing){
@@ -845,7 +948,9 @@ export async function listActivity(room,sessions,includeIdle=false){
         continue
       }
       if(busy.length>=2){
-        await Promise.race(busy.filter(job=>!job.background).map(job=>job.ready))
+        const waiting=busy.filter(job=>!job.background&&!job.sidebar)
+        if(!waiting.length)break
+        await Promise.race(waiting.map(job=>job.ready))
         continue
       }
       if(loads.size>=4)break
@@ -853,7 +958,7 @@ export async function listActivity(room,sessions,includeIdle=false){
       // while we were waiting for capacity.
       const cache=request.roots?activityCache(room):terminalCache(room)
       const saved=cache.get(request.session)
-      if(saved?.stamp===request.stamp&&(!saved.until||saved.until>Math.max(Date.now(),request.until||0)))break
+      if(!saved?.changed&&saved?.stamp===request.stamp&&(!saved.until||saved.until>Math.max(Date.now(),request.until||0)))break
       attempts.get(room)?.delete(request.session)
       count++
       waiting.push(startRead(room,loads,request,saved).ready)
@@ -863,6 +968,9 @@ export async function listActivity(room,sessions,includeIdle=false){
   await Promise.all(waiting)
   const pending=[]
   const result=sessionActivity(room,sessions,pending,includeIdle)
+  return markPending(room,loads,result,pending,includeIdle)
+}
+function markPending(room,loads,result,pending,includeIdle){
   const deferred=pending.filter(x=>!(x.until>Date.now())).map(x=>[x.session,'tail'])
   if(includeIdle&&deferred.length){
     result.deferred=deferred

@@ -99,7 +99,8 @@ for(const interrupted of [true,false])test('a cold sidebar cannot acquire or rel
   assert.equal((await f.deliver(job,'已完成')).status,interrupted?'blocked':'done')
 })
 
-for(const interrupted of [false,true])test('read-only inbox snapshots cannot change a competing writer decision, interrupted='+interrupted,hostOptions,async t=>{
+for(const background of [false,true])for(const interrupted of [false,true])
+test('read-only inbox snapshots cannot change a competing writer decision, interrupted='+interrupted+' background='+background,hostOptions,async t=>{
   const f=await cold(t,interrupted),prior=f.claim(f.old)
   const gate=Promise.withResolvers(),started=Promise.withResolvers(),open=f.ctx.sessionQuery.observeSession
   const get=f.ctx.get.bind(f.ctx)
@@ -119,9 +120,16 @@ for(const interrupted of [false,true])test('read-only inbox snapshots cannot cha
       return data.readEvents(a,b)
     }}
   }}
-  const status=f.badge()
+  const read=async()=>background?(await listActivity(f.room,['main'],true,true)).entries[0].state:f.badge()
+  const status=read()
   try{
-    await Promise.race([started.promise,status])
+    if(background){
+      assert.equal(await status,'checking')
+      const row=(await listActivity(f.room,['main'],true,true)).entries[0]
+      assert.equal(row.state,'checking')
+      assert.deepEqual(row.items,[])
+      await started.promise
+    }else await Promise.race([started.promise,status])
     assert.equal(snapshots,1)
     const job=await f.room.sessionPost('other',{text:'@乙 修改订单导出逻辑'})
     await f.pending(3)
@@ -138,7 +146,10 @@ for(const interrupted of [false,true])test('read-only inbox snapshots cannot cha
     // A competing write can exhaust the snapshot slice. Only the normal
     // revisioned path may continue beyond it.
     let final=await status
-    for(let n=0;n<3&&final==='checking';n++)final=await f.badge()
+    for(let n=0;n<15&&final==='checking';n++){
+      await new Promise(resolve=>setImmediate(resolve))
+      final=await read()
+    }
     assert.equal(final,interrupted?'attention':'review')
     assert.equal(snapshots,1)
     assert.deepEqual(f.claim(f.old),prior)

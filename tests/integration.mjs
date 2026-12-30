@@ -111,11 +111,13 @@ try {
         do{
           if(polls)await delay(60)
           const t=performance.now()
-          const result=await api('sessionActivity',{sessions:[session],includeIdle:true})
+          const result=await api('sessionActivity',{sessions:[session],includeIdle:true,background:true})
+          assert.equal(result.background,true)
           backendMs+=performance.now()-t
           polls++
           const row=result.entries.find(r=>r.session===session)
           assert.ok(row,'missing seeded session')
+          if(polls===1)console.log('First sidebar response',JSON.stringify({ms:Math.round(backendMs),state:row.state}))
           status=row.state
           if(!result.deferred?.length)break
         }while(performance.now()-start<45000)

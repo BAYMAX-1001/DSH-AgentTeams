@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
       const resp = await fetch('/plugins/dsh-agent-teams-local/api',{method:'POST',
         headers:{'Content-Type':'application/json','X-Dsh-Teams':'1'},body:JSON.stringify({action,...params}),signal})
       const data = await resp.json().catch(() => ({}))
-      if(!resp.ok||data.error)throw new Error(data.error||'无法连接团队服务（'+resp.status+'）')
+      if(!resp.ok||data.error)throw Object.assign(new Error(data.error||'无法连接团队服务（'+resp.status+'）'),{status:resp.status})
       return data
     }
     function downloadQa(name,text){
@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
     const activity56=new Map()
     const mountedActivity144=new Set()
     let activityTimer56,activityPoll56,activityAgain56=false
+    let backgroundDelay56=160
     function scheduleActivity56(delay=60,deadline=0){
       clearTimeout(activityTimer56)
       if(document.hidden||!activity56.size)return
@@ -34,6 +35,76 @@ window.__ModuleLoader__.load({
       sub.value=row
       for(const update of sub.listeners)update(row)
     }
+    // Display-only hints. Keys are server-generated digests covering the
+    // session, current team/binding and work revision. Do not persist row IDs,
+    // menu permissions, member names, task details or live states.
+    const badgeStorage56='agentteams.sidebar.24'
+    const badgeStates56=new Set(['done','failed','stopped','review','attention','input','decision','approval'])
+    let badgeHints56
+    const badgeAge56=7*86400000
+    let memoryOnly56=false
+    const badgeChanges56=new Set()
+    function readBadges56(){
+      const map=new Map()
+      if(memoryOnly56)return badgeHints56||map
+      try{
+        const text=localStorage.getItem(badgeStorage56)
+        if(!text||text.length>160000)return map
+        const data=JSON.parse(text)
+        if(!Array.isArray(data))return map
+        for(const item of data.slice(-1024)){
+          if(!Array.isArray(item))continue
+          const [key,state,pending,time]=item
+          if(typeof key==='string'&&/^[a-f0-9]{64}$/.test(key)&&badgeStates56.has(state)&&
+            Number.isSafeInteger(pending)&&pending>=0&&Number.isSafeInteger(time)&&
+            time<=Date.now()&&time>Date.now()-badgeAge56)map.set(key,{state,pending,time})
+        }
+      }catch{return badgeHints56||map}
+      return map
+    }
+    function forgetBadge56(key){
+      if(key&&badgeHints56?.delete(key))badgeChanges56.add(key)
+    }
+    function storeBadges56(){
+      if(!badgeChanges56.size)return
+      // Another window may have verified a different set of sessions since
+      // this window loaded. Merge only this poll's changes into its snapshot.
+      const changes=Array.from(badgeChanges56,key=>[key,badgeHints56.get(key)])
+      badgeChanges56.clear()
+      badgeHints56=readBadges56()
+      for(const [key,h] of changes){
+        badgeHints56.delete(key)
+        if(h)badgeHints56.set(key,h)
+      }
+      while(badgeHints56.size>1024)badgeHints56.delete(badgeHints56.keys().next().value)
+      if(memoryOnly56)return
+      const data=Array.from(badgeHints56,([key,h])=>[key,h.state,h.pending,h.time])
+      try{localStorage.setItem(badgeStorage56,JSON.stringify(data))}catch{memoryOnly56=true}
+    }
+    function sidebarRow56(row,deferred){
+      if(!row)return
+      const key=row.badgeVersion
+      if(key)badgeHints56??=readBadges56()
+      const hint=badgeHints56?.get(key)
+      if(row.state==='checking'&&!row.historyUnavailable&&!row.discardBadge){
+        if(hint&&Date.now()-hint.time<badgeAge56)return {...row,preview:{state:hint.state,pending:hint.pending}}
+        return {...row,loading:true}
+      }
+      if(!key)return row
+      if(!deferred&&badgeStates56.has(row.state)&&!row.discardBadge){
+        const pending=row.pending||0
+        if(!hint||hint.state!==row.state||hint.pending!==pending||Date.now()-hint.time>86400000){
+          badgeHints56.delete(key)
+          badgeHints56.set(key,{state:row.state,pending,time:Date.now()})
+          if(badgeHints56.size>1024)badgeHints56.delete(badgeHints56.keys().next().value)
+          badgeChanges56.add(key)
+        }
+      }else forgetBadge56(key)
+      return row.state==='checking'&&!row.historyUnavailable?{...row,loading:true}:row
+    }
+    // Keep the actual state for subscriptions, menus and panel refresh. Only
+    // the visible badge and its hover card may show a previous observation.
+    const visibleBadge56=row=>row?.preview?{...row,...row.preview,historySlow:false,items:[],total:0,count:0}:row
     // A cold sidebar can have dozens of dormant rooms. Between regular polls
     // ask only for rows deferred by the server, in one bounded batch. No
     // second observer or retained list of session IDs survives an unmount.
@@ -45,6 +116,7 @@ window.__ModuleLoader__.load({
       const i=ids.indexOf(selected)
       if(i>0)ids.unshift(...ids.splice(i,1))
       if(!extra)return ids
+      if(ids.some(id=>activity56.get(id).background))return ids.filter(id=>activity56.get(id).deferred)
       const batch=[]
       let rooms=0
       for(const id of ids){
@@ -60,7 +132,7 @@ window.__ModuleLoader__.load({
       const list=activityBatch149(extra)
       if(!extra)deadline=Date.now()+1600
       const ctrl=activityPoll56=new AbortController()
-      let progress=false
+      let progress=false,background=false
       try{
         for(let start=0;start<list.length&&!ctrl.signal.aborted;start+=80){
           const sessions=list.slice(start,start+80)
@@ -71,29 +143,36 @@ window.__ModuleLoader__.load({
           }))
           const timer=setTimeout(()=>ctrl.abort(),9000)
           let response
-          try{response=await api('sessionActivity',{sessions,includeIdle:true},ctrl.signal)}
-          catch{}finally{clearTimeout(timer)}
+          try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},ctrl.signal)}
+          catch(error){
+            if(error?.status===401||error?.status===403)response={entries:[],background:true}
+          }finally{clearTimeout(timer)}
           if(ctrl!==activityPoll56)return
           // A timeout did not supply a replacement snapshot. A successful
           // response that omits a session still clears an invalid binding.
           if(!response||ctrl.signal.aborted)continue
+          if(response.background)background=true
           const batch=new Map((response.entries||[]).map(row=>[row.session,row]))
           const deferred=new Map(response.deferred||[])
           for(const id of sessions){
-            const sub=activity56.get(id),row=batch.get(id)
+            const sub=activity56.get(id)
             if(!sub||sub!==before.get(id).sub||sub.value!==before.get(id).value)continue
+            sub.background=response.background
+            if(response.background&&sub.value?.badgeVersion!==batch.get(id)?.badgeVersion)forgetBadge56(sub.value?.badgeVersion)
+            const row=response.background?sidebarRow56(batch.get(id),deferred.has(id)):batch.get(id)
+            if(!deferred.has(id)&&row&&row.state!=='checking'&&(!response.background||sub.deferred))progress=true
             sub.deferred=deferred.get(id)
-            if(!sub.deferred&&row&&row.state!=='checking')progress=true
             // Only refresh a room already mounted in this window. Fast plans
             // can change from idle to review between two room reads.
             const prior=sub.value
             publishActivity56(sub,row)
-            if(prior&&row&&
+            if(prior&&!prior.initial&&row&&
               ['state','step','pending','done','count','total','kind'].some(k=>row[k]!==prior[k]))for(const request of mountedActivity144)request(id)
           }
         }
       }finally{
         if(ctrl===activityPoll56){
+          storeBadges56()
           activityPoll56=null
           const subs=[...activity56.values()]
           const pending=subs.some(sub=>sub.deferred)
@@ -101,16 +180,30 @@ window.__ModuleLoader__.load({
           // Yield to ordinary polling after a failed/stalled page. Enforce
           // a full pass at the usual busy interval so live changes stay fresh.
           const more=!activityAgain56&&pending&&progress&&subs.some(sub=>sub.deferred&&!waitingHistory56(sub.value))
-          scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
+          if(background&&pending&&!activityAgain56){
+            if(progress)backgroundDelay56=160
+            scheduleActivity56(Math.min(backgroundDelay56,Math.max(60,deadline-Date.now())),deadline)
+            if(!progress)backgroundDelay56=Math.min(800,backgroundDelay56*2)
+          }else{
+            backgroundDelay56=160
+            scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
+          }
           activityAgain56=false
         }
       }
     }
     const visibility56=()=>scheduleActivity56()
+    function badgeStorageChanged56(event){
+      if(!memoryOnly56&&!badgeChanges56.size&&(event.key===badgeStorage56||event.key===null))badgeHints56=undefined
+    }
     function watchActivity56(id,set){
       if(!id)return
-      if(!activity56.size)document.addEventListener('visibilitychange',visibility56)
-      const sub=activity56.get(id)||{listeners:new Set()}
+      if(!activity56.size){
+        document.addEventListener('visibilitychange',visibility56)
+        globalThis.addEventListener?.('storage',badgeStorageChanged56)
+        if(!memoryOnly56)badgeHints56=undefined
+      }
+      const sub=activity56.get(id)||{listeners:new Set(),value:{session:id,state:'checking',initial:true,loading:true,items:[]}}
       activity56.set(id,sub)
       sub.listeners.add(set)
       set(sub.value)
@@ -122,6 +215,7 @@ window.__ModuleLoader__.load({
         }
         if(!activity56.size){
           document.removeEventListener('visibilitychange',visibility56)
+          globalThis.removeEventListener?.('storage',badgeStorageChanged56)
           clearTimeout(activityTimer56)
           activityPoll56?.abort()
           activityPoll56=null
@@ -160,7 +254,8 @@ window.__ModuleLoader__.load({
             e.clientX||e.clientY?{x:e.clientX,y:e.clientY}:{x:rect.left,y:rect.bottom})
         }
         el.addEventListener('contextmenu',open)
-        const paint=row=>{
+        const paint=value=>{
+          const row=visibleBadge56(value)
           el.toggleAttribute('data-at143-follow',isFollowing143(row))
           if(!row||!tones56[row.state]){
             delete el.dataset.at56Blank
@@ -201,7 +296,7 @@ window.__ModuleLoader__.load({
       attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
       done:['已完成','check','#177865','#78d8c2']
     }
-    const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.historySlow?'读取较慢':tones56[row.state][0]
+    const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading?'…':row.historySlow?'读取较慢':tones56[row.state][0]
     function tone56(state){
       const [,,light,dark]=tones56[state]
       return 'light-dark('+light+','+dark+')'
@@ -273,10 +368,12 @@ window.__ModuleLoader__.load({
         }
       })
     }
-    function badge56(row){
+    function badge56(value){
+      const row=visibleBadge56(value)
       const [,icon]=tones56[row.state],label=activityLabel56(row)
       const count=activitySuffix56(row)
-      return h('span',{'data-at56-status':row.state,'data-at143-follow':isFollowing143(row)?'':undefined,'aria-label':'团队'+label+count,style:{
+      return h('span',{'data-at56-status':row.state,'data-at143-follow':isFollowing143(row)?'':undefined,
+        'aria-label':row.loading?'正在核对会话状态':'团队'+label+count+(row.preview?'，上次核实的状态，正在更新':''),style:{
         display:'inline-flex',alignItems:'center',gap:3,fontSize:11,fontWeight:550,lineHeight:'18px',
         whiteSpace:'nowrap',borderRadius:6,padding:'0 5px',fontVariantNumeric:'tabular-nums',
         color:tone56(row.state),background:'color-mix(in srgb,currentColor 9%,transparent)'}},
@@ -289,12 +386,13 @@ window.__ModuleLoader__.load({
       return isFollowing143(row)?h('span',{hidden:true,'data-at143-follow':''}):null
     }
     function TeamStatusHover({sessionId}){
-      const row=useActivity56(sessionId)
-      if(!row||(!tones56[row.state]&&!isFollowing143(row)))return null
+      const row=visibleBadge56(useActivity56(sessionId))
+      if(!row||row.initial||(!tones56[row.state]&&!isFollowing143(row)))return null
       const line={display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}
       return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
         isFollowing143(row)&&h('strong',{className:'at143-followed'},'持续关注'),
         tones56[row.state]&&h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
+        row.preview&&h('span',null,'上次核实的状态，正在后台更新。'),
         row.state==='checking'&&h('span',null,row.historyUnavailable?'暂时无法核实进度，可打开此会话查看。读取恢复后会自动更新。':
           row.historySlow?'正在后台重试读取会话历史。':'正在读取会话历史。'),
         row.pending>0&&h('div',{style:line},h('strong',null,'待我处理'),h('span',null,row.pending+' 个问题 · 负责人待办')),
@@ -18695,7 +18793,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.23',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.24',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}
