@@ -396,7 +396,7 @@ const needsInbox=`SELECT 1 FROM team_session_runs s
   UNION ALL SELECT 1 FROM group_holds WHERE session=?1
   UNION ALL SELECT 1 FROM group_addenda WHERE session=?1 LIMIT 1`
 const liveSession=(room,sid)=>room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
-const pageSize=512,maxPages=4
+const pageSize=512,maxPages=4,maxScans=80,readBatch=10
 // For exceptionally long turns, resume on the next poll at the same
 // immutable host cut. Between polls keep only offsets, IDs and turn flags.
 const scans=new WeakMap()
@@ -469,7 +469,11 @@ function hostRead(job,result,opening=false){
   signal.addEventListener('abort',cancel,{once:true})
   job.pending=Promise.resolve(result).then(value=>{
     if(!signal.aborted)resolve(value)
-    else if(opening)value?.[Symbol.dispose]?.()
+    else{
+      // The host recovered. Allow a fresh read, never publish this stale one.
+      if(job.retry&&(opening?value?.data?.readEvents:Array.isArray(value)))job.retry.retryAt=0
+      if(opening)value?.[Symbol.dispose]?.()
+    }
   },reject)
   return promise.finally(()=>signal.removeEventListener('abort',cancel))
 }
@@ -509,8 +513,9 @@ async function readTail(room,job){
       if(complete)break
     }
     if(!complete&&scan.end){
-      if(cache.size>=80)cache.delete(cache.keys().next().value)
+      if(cache.size>=maxScans)cache.delete(cache.keys().next().value)
       cache.set(session,scan)
+      job.more=true
       return
     }
     if(roots){
@@ -651,15 +656,22 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
 // A timed-out call owns no observer or waiting poll. Its late completion
 // only releases the outstanding slot. Never start a duplicate for it.
 const reading=new WeakMap()
+// Rotate incomplete reads behind untouched rows. Keep only the revision and
+// timestamps, never the observer, event pages, owner information or job.
+const attempts=new WeakMap()
 export function closeActivity(room){
   for(const job of reading.get(room)?.values()||[])job.cancel()
+  attempts.delete(room)
 }
 function createRead(request){
   const {promise,resolve}=Promise.withResolvers()
   const controller=new AbortController()
   const done=()=>{clearTimeout(timer);resolve()}
   const job={...request,signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
-  const timer=setTimeout(job.cancel,1000)
+  const timer=setTimeout(()=>{
+    job.retry={retryAt:Date.now()+4000}
+    job.cancel()
+  },1000)
   return job
 }
 function startRead(room,loads,request){
@@ -673,6 +685,13 @@ function startRead(room,loads,request){
     if(roots)activityCache(room).set(session,{stamp,unavailable:true,until:Date.now()+4000})
     else rememberTurn(room,session,stamp,undefined,4000)
   }).finally(()=>{
+    if(!room.closing&&(job.more||job.retry)){
+      let recent=attempts.get(room)
+      if(!recent)attempts.set(room,recent=new Map())
+      recent.delete(session)
+      if(recent.size>=512)recent.delete(recent.keys().next().value)
+      recent.set(session,Object.assign(job.retry||{},{stamp,at:performance.now()}))
+    }
     if(job.signal.aborted&&job.pending){
       const forget=loads.delete.bind(loads,session)
       job.pending.then(forget,forget)
@@ -690,15 +709,37 @@ export async function listActivity(room,sessions,includeIdle=false){
   // Prefer the selected cold row over a refresh of a still-valid result.
   // SQLite IN does not preserve sidebar order.
   const order=new Map(sessions.map((id,i)=>[id,i]))
-  missing.sort((a,b)=>(a.until||0)-(b.until||0)||order.get(a.session)-order.get(b.session))
+  const recent=attempts.get(room)
+  // Multiple windows can rotate through more long histories than the
+  // cursor cache fits. Concurrent polls all choose their order before the
+  // first read returns. Leave half the cache for that next wave of new
+  // scans. Under pressure, advance existing cursors of this revision first.
+  const cursors=scans.get(room)
+  const drain=cursors?.size>=maxScans/2
+  if(recent)for(const request of missing){
+    const prior=recent.get(request.session)
+    if(prior?.stamp===request.stamp)request.last=prior.at
+    if(drain&&cursors.get(request.session)?.stamp===request.stamp)request.resume=1
+  }
+  // Expired results need the same turn as never-read rows. Only a
+  // still-usable result is safe to refresh after the entire cold queue.
+  const now=Date.now(),refresh=r=>r.until>now?r.until:0
+  missing.sort((a,b)=>refresh(a)-refresh(b)||(b.resume||0)-(a.resume||0)||
+    (a.last||0)-(b.last||0)||order.get(a.session)-order.get(b.session))
   const deadline=performance.now()+1600
-  for(const request of missing.slice(0,10)){
+  let count=0
+  for(const request of missing){
+    if(count===readBatch)break
     while(!room.closing&&performance.now()<deadline){
       const active=loads.get(request.session)
       if(active){
+        if(active.signal.aborted)break
+        count++
         waiting.push(active.ready)
         break
       }
+      const last=attempts.get(room)?.get(request.session)
+      if(last?.stamp===request.stamp&&(last.retryAt>Date.now()||last.at>(request.last||0)))break
       const busy=[...loads.values()].filter(job=>!job.signal.aborted)
       if(busy.length>=2){
         await Promise.race(busy.map(job=>job.ready))
@@ -710,6 +751,8 @@ export async function listActivity(room,sessions,includeIdle=false){
       const cache=request.roots?activityCache(room):terminalCache(room)
       const saved=cache.get(request.session)
       if(saved?.stamp===request.stamp&&(!saved.until||saved.until>Math.max(Date.now(),request.until||0)))break
+      attempts.get(room)?.delete(request.session)
+      count++
       waiting.push(startRead(room,loads,request).ready)
       break
     }
@@ -718,6 +761,17 @@ export async function listActivity(room,sessions,includeIdle=false){
   const pending=[]
   const result=sessionActivity(room,sessions,pending,includeIdle)
   const deferred=pending.filter(x=>!(x.until>Date.now())).map(x=>[x.session,'tail'])
-  if(includeIdle&&deferred.length)result.deferred=deferred
+  if(includeIdle&&deferred.length){
+    result.deferred=deferred
+    const recent=attempts.get(room)
+    if(recent){
+      const blocked=loads.size>=4&&[...loads.values()].every(job=>job.signal.aborted)
+      const slow=new Set(pending.filter(r=>{
+        const prior=recent.get(r.session)
+        return blocked||loads.get(r.session)?.signal.aborted||prior?.stamp===r.stamp&&prior.retryAt>Date.now()
+      }).map(r=>r.session))
+      for(const row of result.entries)if(row.state==='checking'&&slow.has(row.session))row.historySlow=true
+    }
+  }
   return result
 }

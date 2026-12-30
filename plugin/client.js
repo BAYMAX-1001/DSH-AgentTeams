@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
       const batch=[]
       let rooms=0
       for(const id of ids){
+        if(activity56.get(id).value?.historySlow)continue
         const kind=activity56.get(id).deferred
         if(kind==='tail'||kind==='room'&&rooms++<2)batch.push(id)
         if(batch.length===10)break
@@ -98,7 +99,7 @@ window.__ModuleLoader__.load({
           const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle'].includes(value.state))
           // Yield to ordinary polling after a failed/stalled page. Enforce
           // a full pass at the usual busy interval so live changes stay fresh.
-          const more=!activityAgain56&&pending&&progress
+          const more=!activityAgain56&&pending&&progress&&subs.some(sub=>sub.deferred&&!sub.value?.historySlow)
           scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
           activityAgain56=false
         }
@@ -166,7 +167,7 @@ window.__ModuleLoader__.load({
             el.style.removeProperty('--at56-tone')
             return
           }
-          el.dataset.at56Blank=tones56[row.state][0]+activitySuffix56(row)
+          el.dataset.at56Blank=activityLabel56(row)+activitySuffix56(row)
           el.dataset.at56Status=row.state
           el.style.setProperty('--at56-tone',tone56(row.state))
         }
@@ -196,9 +197,10 @@ window.__ModuleLoader__.load({
       alert:['异常','info','#b04915','#ffad74'],failed:['失败','info','#bf3a43','#ff9c9c'],
       input:['待补充','chat','#9a5106','#ffc078'],review:['待验收','panel','#935609','#ffcc7a'],
       decision:['待确认','panel','#935609','#ffcc7a'],advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
-      attention:['待处理','panel','#935609','#ffcc7a'],checking:['核对中','clock','#606976','#b4becd'],
+      attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
       done:['已完成','check','#177865','#78d8c2']
     }
+    const activityLabel56=row=>row.historySlow?'读取较慢':tones56[row.state][0]
     function tone56(state){
       const [,,light,dark]=tones56[state]
       return 'light-dark('+light+','+dark+')'
@@ -271,7 +273,7 @@ window.__ModuleLoader__.load({
       })
     }
     function badge56(row){
-      const [label,icon]=tones56[row.state]
+      const [,icon]=tones56[row.state],label=activityLabel56(row)
       const count=activitySuffix56(row)
       return h('span',{'data-at56-status':row.state,'data-at143-follow':isFollowing143(row)?'':undefined,'aria-label':'团队'+label+count,style:{
         display:'inline-flex',alignItems:'center',gap:3,fontSize:11,fontWeight:550,lineHeight:'18px',
@@ -292,6 +294,7 @@ window.__ModuleLoader__.load({
       return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
         isFollowing143(row)&&h('strong',{className:'at143-followed'},'持续关注'),
         tones56[row.state]&&h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
+        row.state==='checking'&&h('span',null,row.historySlow?'历史读取较慢，系统会自动重试。':'正在读取会话历史。'),
         row.pending>0&&h('div',{style:line},h('strong',null,'待我处理'),h('span',null,row.pending+' 个问题 · 负责人待办')),
         ...row.items.map(({state,name,detail},key)=>h('div',{key,style:line},
           h('span',{style:{maxWidth:116,whiteSpace:'nowrap',textOverflow:'ellipsis',overflow:'hidden'}},name),
@@ -18642,7 +18645,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.20',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.21',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

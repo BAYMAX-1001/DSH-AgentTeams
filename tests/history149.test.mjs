@@ -202,6 +202,7 @@ test('a saturated pool backs off, caps outstanding opens and drops the late obse
   assert.equal(ui.delay(),1600)
   for(let i=0;i<4;i++)await ui.next()
   assert.equal(signals.length,4)
+  assert.ok([...ui.ui.activity56.values()].every(s=>s.value.historySlow))
   assert.ok(signals.every(s=>s.aborted))
   assert.equal(ui.delay(),1600)
   assert.ok([...ui.states.values()].every(s=>s!=='done'))
@@ -210,6 +211,122 @@ test('a saturated pool backs off, caps outstanding opens and drops the late obse
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(seen.open,0)
   assert.equal(seen.tails.length,0)
+})
+
+test('cooperative timeouts do not monopolize the next poll or cause a fast retry loop',async t=>{
+  const {f,ids,ui,seen}=await cold(t,12,0)
+  ui.select(ids[0])
+  const fast=f.ctx.sessionQuery.observeSession
+  const slow=new Set(ids.slice(0,4)),attempts=[]
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  f.ctx.sessionQuery.observeSession=async (id,options)=>{
+    if(!slow.has(id))return fast(id,options)
+    attempts.push(id)
+    const {signal}=options
+    const timeout=new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    if(id===ids[1]){
+      const ob=await fast(id,options)
+      ob.data.readEvents=()=>timeout
+      return ob
+    }
+    return timeout
+  }
+  await ui.next()
+  assert.equal(ui.delay(),1600)
+  assert.deepEqual(attempts,ids.slice(0,4))
+  assert.ok(ids.every(id=>ui.states.get(id)==='checking'))
+  assert.deepEqual(ids.filter(id=>ui.ui.activity56.get(id).value.historySlow),ids.slice(0,4))
+  await ui.next()
+  assert.deepEqual(attempts,ids.slice(0,4))
+  assert.ok(ids.slice(4).every(id=>ui.states.get(id)==='done'))
+  assert.equal(ui.delay(),1600)
+  assert.equal(seen.open,0)
+  assert.ok(seen.peak<=2)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_claims').n,0)
+  now+=4100
+  f.ctx.sessionQuery.observeSession=fast
+  await ui.next()
+  assert.ok(ids.every(id=>ui.states.get(id)==='done'))
+  assert.ok([...ui.ui.activity56.values()].every(s=>!s.value.historySlow))
+  assert.equal(ui.delay(),5000)
+  assert.deepEqual(f.restores,[])
+})
+
+test('expired timeouts rotate behind untouched histories even when every poll is far apart',async t=>{
+  const {f,ids,seen}=await cold(t,14,0)
+  const fast=f.ctx.sessionQuery.observeSession
+  const attempts=[]
+  let now=Date.now()
+  t.mock.method(Date,'now',()=>now)
+  // Mix cold rows with an expired result. Neither may be starved.
+  await listActivity(f.room,[ids.at(-1)],true)
+  now+=120000
+  seen.tails.length=0
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    if(!ids.slice(0,4).includes(id))return fast(id)
+    attempts.push(id)
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+  }
+  await listActivity(f.room,ids,true)
+  now+=60000
+  const result=await listActivity(f.room,ids,true)
+  assert.equal(result.entries.filter(row=>row.state==='done').length,10)
+  assert.deepEqual(attempts,ids.slice(0,4))
+  assert.deepEqual(seen.tails,ids.slice(4))
+})
+
+test('an incomplete scan yields to later rows and resumes from its own cursor',async t=>{
+  const {f,ids,events,headers}=await cold(t,12,0)
+  const deep=[...events.slice(0,2),...Array(2500).fill({type:'step/start'}),...events.slice(2)]
+  const pages=[]
+  f.ctx.sessionQuery.observeSession=async id=>{
+    const source=ids.indexOf(id)<10?deep:events
+    return {header:headers.get(id),cursor:source.length-1,revision:'stable',
+      data:{readEvents(a,b){pages.push([id,b]);return source.slice(a,b)}},[Symbol.dispose](){}}
+  }
+  const poll=()=>listActivity(f.room,ids,true)
+  assert.equal((await poll()).deferred.length,12)
+  assert.equal(pages.length,40)
+  assert.equal((await poll()).deferred.length,2)
+  assert.deepEqual(pages.slice(40,42).map(p=>p[0]),ids.slice(10))
+  assert.ok((await poll()).entries.every(r=>r.state==='done'))
+  assert.equal(pages.length,52)
+  assert.equal(pages.filter(([id,b])=>id===ids[0]&&b===deep.length).length,1)
+})
+
+test('full sidebars drain deep histories without repeatedly evicting one another’s cursors',async t=>{
+  const count=Number(process.env.ACTIVITY_WINDOWS||2)
+  assert.ok(Number.isInteger(count)&&count>=2&&count<=6)
+  const {f,ids,events,headers}=await cold(t,count*80,0)
+  const deep=[...events.slice(0,2),...Array(4500).fill({type:'step/start'}),...events.slice(2)]
+  const reads=new Map()
+  let open=0,peak=0,starts=0
+  f.ctx.sessionQuery.observeSession=async id=>{
+    peak=Math.max(peak,++open)
+    return {header:headers.get(id),cursor:deep.length-1,revision:'stable',
+      data:{readEvents(a,b){
+        if(b===deep.length)starts++
+        reads.set(id,(reads.get(id)||0)+1)
+        return deep.slice(a,b)
+      }},[Symbol.dispose](){open--}}
+  }
+  const windows=Array.from({length:count},(_,i)=>ids.slice(i*80,i*80+80))
+  const completed=new Set()
+  let passes=0
+  while(passes<36&&completed.size<ids.length){
+    passes++
+    const poll=batch=>listActivity(f.room,batch,true)
+    const results=count===2?[await poll(windows[0]),await poll(windows[1])]:await Promise.all(windows.map(poll))
+    for(const result of results)for(const row of result.entries)if(row.state==='done')completed.add(row.session)
+    assert.equal(open,0)
+  }
+  t.diagnostic(JSON.stringify({completed:completed.size,passes,starts,pages:[...reads.values()].reduce((a,b)=>a+b,0),peak}))
+  assert.equal(completed.size,ids.length)
+  assert.equal(reads.size,ids.length)
+  assert.ok(starts<=ids.length*1.5,'excessive cold restarts')
+  assert.ok(peak<=2)
+  assert.deepEqual(f.restores,[])
 })
 
 test('cold pending questions behind long unrelated history resume by offsets and never become completed',async t=>{

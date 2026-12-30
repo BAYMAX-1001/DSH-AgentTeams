@@ -1,5 +1,5 @@
 // DSH_BIN=<local DSH entry point> node --test tests/isolated-pressure20.mjs
-// ROOM_COUNT=10 ROOM_ROUNDS=6 ROOM_COMPACT=1 ROOM_REPO=both|git|plain
+// ROOM_COUNT=10 ROOM_ROUNDS=6 ROOM_COMPACT=1 ROOM_REPO=both|git|plain ROOM_ON_DEMAND=0|1
 import assert from 'node:assert/strict'
 import {AsyncLocalStorage} from 'node:async_hooks'
 import {execFileSync} from 'node:child_process'
@@ -12,6 +12,7 @@ import {writerWaiting} from '../plugin/group-writers.js'
 
 const sessions=Number(process.env.ROOM_COUNT??10),width=3,total=sessions*width
 const rounds=Number(process.env.ROOM_ROUNDS??6)
+const onDemand=process.env.ROOM_ON_DEMAND==='1'
 const compact=process.env.ROOM_COMPACT??'1',repo=process.env.ROOM_REPO??'both'
 assert.ok(process.env.DSH_BIN,'Set DSH_BIN to the local DSH entry point')
 assert.ok(Number.isInteger(sessions)&&sessions>=2&&sessions<=40,'ROOM_COUNT must be 2..40')
@@ -82,7 +83,8 @@ async function dispatch(f){
         locationVersion:locations(f.room,route).locationVersion}))
     }
     const act=body=>wf.act({session:sid,team:f.team,bindingId:f.room.workspace.route(sid).bindingId,confirmed:true,...body})
-    const tasks=members.map((member,j)=>({member,id:'W'+j,task:'修改 '+file+' 第'+(i*width+j)+'项',writeScopes:[file]}))
+    const tasks=members.map((member,j)=>({member,id:'W'+j,...onDemand?
+      {task:'修改订单第'+(i*width+j)+'项'}:{task:'修改 '+file+' 第'+(i*width+j)+'项',writeScopes:[file]}}))
     const draft=await act({op:'draft',goal:'核对订单',tasks})
     await act({...draft,op:'confirm',stepwise:false})
     plans.push({id:draft.id,sid})
@@ -125,6 +127,8 @@ test('isolated member workspaces under concurrent writes · '+mode,{timeout:3000
   const f=await mergeHost(t,{file,base:format(lines)})
   const checkRepo=prepare(f,format(lines),mode==='git')
   const {plans,jobs,actors}=await dispatch(f)
+  const claims=()=>f.db.all('SELECT paths FROM group_writer_claims WHERE onDemand=1').map(r=>JSON.parse(r.paths))
+  assert.deepEqual(claims(),onDemand?Array.from({length:total},()=>[]):[])
   const hosts=await checkpoints(t,f,actors)
   const storage=join(f.db.base,'isolated-workspaces')
   const folders=new Map()
@@ -219,11 +223,12 @@ test('isolated member workspaces under concurrent writes · '+mode,{timeout:3000
   assert.equal(new Set(folders.values()).size,total,'every branch has an independent directory')
   assert.ok(peakDrafts>=Math.min(total,64),'concurrent proposals must coexist up to the staging limit')
   assert.equal(compactions,compact==='1'?sessions:0)
+  if(onDemand)assert.deepEqual(claims(),Array.from({length:total},()=>[file]))
   await Promise.all(jobs.map(async job=>assert.equal((await f.deliver(job,'已核对修改')).status,'done')))
   for(const plan of plans)assert.equal(f.room.group.workflow.read(plan.id).state,'done')
   drained()
   checkRepo(true)
   assert.equal(f.db.get('PRAGMA quick_check').quick_check,'ok')
-  t.diagnostic(JSON.stringify({mode,sessions,branches:total,rounds,commits,conflicts,compactions,
+  t.diagnostic(JSON.stringify({mode,onDemand,sessions,branches:total,rounds,commits,conflicts,compactions,
     workspaces:folders.size,peakDrafts,elapsedMs:Math.round(performance.now()-started)}))
 })

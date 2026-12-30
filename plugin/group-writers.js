@@ -16,6 +16,7 @@ import {advanceMerge,checkReadback,readbackTarget,declareDelivery,deliveryPrompt
 import {requiredWrites} from './required-writes.js'
 
 export const writerWait='同一文件已有并行修改'
+const interruptedWrite=writerWait+'，原分工已中断。请在主会话点名并写明具体文件，或在继续计划时核对旧分工。'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
 const changed='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并合并已有修改。'
 const unverified='无法安全核对必改文件的原始版本，本次未写入。请检查路径、读取权限和文件现状。'
@@ -160,7 +161,7 @@ function aliases(root,paths){
 export function initWriters(db){
   db.db.exec(`CREATE TABLE IF NOT EXISTS group_writer_claims(
     generation INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT UNIQUE NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
-    root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT);
+    root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT,onDemand INTEGER);
     CREATE INDEX IF NOT EXISTS group_writer_root ON group_writer_claims(root) WHERE paths!='[]';
     CREATE TABLE IF NOT EXISTS group_writer_queue(
       run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE);
@@ -186,6 +187,10 @@ export function initWriters(db){
       path TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(run,path));
     CREATE TEMP TABLE IF NOT EXISTS group_main_writes(
       id INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL);`)
+  // Prior rows keep their exact declarations, including legacy repository
+  // reservations. No walk of old sessions and no retroactive releases.
+  if(!db.all('PRAGMA table_info(group_writer_claims)').some(c=>c.name==='onDemand'))
+    db.db.exec('ALTER TABLE group_writer_claims ADD COLUMN onDemand INTEGER')
   initWriterDelivery(db)
 }
 
@@ -489,9 +494,9 @@ function writerBlock(row,sid,paths,block,missing=false){
     paths:sameSession&&block.paths?.length?block.paths:paths})
 }
 
-// Commands cannot provide a native compare-and-replace receipt. Arbitration
-// applies only during a foreground call. Never turn a command into a grant
-// to read, write, or retire any old file claim.
+// Commands cannot provide a native compare-and-replace receipt. The live
+// mutex lasts for the foreground call. An unscoped writer must also keep
+// its repository reservation if the command's outcome becomes uncertain.
 export function claimCommand(room,sid,run,exec,preview){
   const {root,bound}=location(room,sid)
   if(!root)return
@@ -504,6 +509,14 @@ export function claimCommand(room,sid,run,exec,preview){
   const {db}=room,key=hash(fold(root)),paths=['.']
   const id=db.tx(()=>{
     checkOwners(room,sid,root,key,paths,{run,replace:run,paths,exec})
+    // An opaque command has no reliable per-file receipt. Persist the
+    // conservative scope *before* dispatch so process loss cannot erase it.
+    // Do not promote a capability probe, failed admission or explicit scope.
+    if(!preview&&bound&&run){
+      validateWriter(room,sid,run)
+      db.sql(`UPDATE group_writer_claims SET paths=json_insert(paths,'$[#]','.'),
+        aliases=json_insert(aliases,'$[#]','.'),onDemand=NULL WHERE run=? AND root=? AND onDemand=1`,run,key)
+    }
     if(!preview)return db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',
       'command:'+sid,key,JSON.stringify(paths)).lastInsertRowid
   })
@@ -571,7 +584,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
         writerRoot(room,row.session)===root&&recoverySource(room,sid,row,root)
       const pending=scope(row,held,reviews,!!peer)
       if(pending?.files?.length===0)continue
-      if(!recheckFile)throw new Notice(writerWait+'，原分工已中断。请在主会话核对后继续计划。')
+      if(!recheckFile)throw new Notice(interruptedWrite)
       const before=reviews?.length
       let recovery
       if(reviews&&(recheckFile.recovery||row.session!==sid)){
@@ -667,8 +680,19 @@ export function reserveWriter(room,sid,run,write={}){
   const declared=reviewing?[]:normalizeScopes(write.writeScopes)
   if(write.supplement&&!inferred.paths.length&&!inferred.writes)return
   const paths=[...new Set([...declared,...inferred.paths,...before?JSON.parse(before.paths):[]])]
+  let onDemand=false
   if(!paths.length&&bound&&(inferred.writes||['develop','fix'].includes(write.kind)&&
-    !write.readOnly&&!inferred.advisory&&!readOnly.test(text)&&!inspection.test(text)))paths.push('.')
+    !write.readOnly&&!inferred.advisory&&!readOnly.test(text)&&!inspection.test(text))){
+    // Only new assignments with the native guarded tool pipeline may defer
+    // an *inferred* root. Explicit scopes, reassignments and old work stay
+    // conservative. Actual edit/write claims are made in the guard below.
+    if(state(db).merge&&!write.legacy&&!write.replace&&!write.supplement&&
+      !/(?:整个|全部|全量|全)(?:仓库|项目|目录)|\b(?:entire|whole) (?:repo(?:sitory)?|project|directory)\b/iu.test(text)){
+      paths.push(...requiredWrites(text,write.collaborator?[]:write.acceptance))
+      onDemand=!paths.length
+    }else paths.push('.')
+  }
+  if(onDemand)need(!write.recheckFile?.approval&&!write.recheckFile?.inspect,'文件占用已变化，请重新核对后再派发。')
   const {keys,existing}=root?aliases(root,paths):{keys:paths}
   // With no repository, actual shared file or declared scope, bare filenames
   // in unrelated questions may refer to independent private work.
@@ -701,8 +725,8 @@ export function reserveWriter(room,sid,run,write={}){
     if(bound&&!write.observed)declareDelivery(db,run,root,resolved,{...write,text})
     return
   }
-  db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor) VALUES(?,?,?,?,?)',
-    run,key,JSON.stringify(paths),JSON.stringify(keys),local)
+  db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor,onDemand) VALUES(?,?,?,?,?,?)',
+    run,key,JSON.stringify(paths),JSON.stringify(keys),local,onDemand?1:null)
   const inspecting=!inferred.writes&&(inspection.test(text)||readOnly.test(text)||inferred.advisory||['review','verify'].includes(write.kind))
   if(bound&&!write.legacy&&!write.readOnly&&!inspecting)declareDelivery(db,run,root,resolved,{...write,text})
   if(waiting)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
@@ -732,8 +756,9 @@ export function waitForDeclaration(room,task,actor,signal){
 }
 
 export function writerPrompt(db,run){
-  const claim=db.get("SELECT paths FROM group_writer_claims WHERE run=?",run)
-  if(claim)return (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
+  const claim=db.get("SELECT paths,onDemand FROM group_writer_claims WHERE run=?",run)
+  if(claim)return (claim.onDemand?'尚未声明完整写入范围，按实际文件核对。遇到中断占用请报告具体文件，不要改用命令绕开核对。':'')+
+    (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
     deliveryPrompt(db,run)+
     '修改前用本地 read 读取最新文件，优先用 edit 精确修改自己的部分。同一文件可并行分工。受支持的文本修改先在独立工作区暂存，每次写入由系统合并、校验并通过原生工具提交。交付前核对合并后的调用和业务结果，说明未验证的部分。冲突时保留文件，向负责人报告位置及双方意图，勿强行覆盖。版本不明须重读，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
 }
@@ -795,6 +820,7 @@ function version(file){
   return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')
 }
 const failure=e=>e instanceof Notice?e.message:'无法核对本次写入范围，请确认原分工后重试'
+const rejectedWrite=e=>e.message===changed||e.message===missingWrite||e.message===interruptedWrite
 const mainTeam=link=>link.workspace?.kind==='team'&&link.scope==='ws-team'
 const localTool=(link,exec)=>!exec.host&&!exec.parent?.host&&(mainTeam(link)||link.project?.kind==='team')
 const writeTool=exec=>exec.name==='write'||exec.name==='edit'
@@ -1206,7 +1232,7 @@ export function writerGuard(room,cwd,ctx,canRead){
         }
       }catch(e){
         discard(exec)
-        if(e.message===changed)refused(p,e)
+        if(rejectedWrite(e))refused(p,e)
         if(preparing.has(exec))release(exec.agent.session,exec.callId||exec,false)
         return failure(e)
       }
@@ -1254,7 +1280,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           if(before||!p.main)preparing.set(exec,p)
         })
       }catch(e){
-        if(e.message===changed)refused(preparing.get(exec),e)
+        if(rejectedWrite(e))refused(preparing.get(exec),e)
         return failure(e)
       }
     },
