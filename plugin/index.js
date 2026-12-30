@@ -87,7 +87,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'projectReferences': return projectReferences(env.team,p)
     case 'acceptanceLibrary': return acceptanceLibrary(env.team,p)
     case 'repositoryBinding': return repositoryBinding(env.team,p)
-    case 'sessionActivity': return listActivity(env.team,p.sessions,p.includeIdle===true,p.background===true)
+    case 'sessionActivity': return listActivity(env.team,p.sessions,p.includeIdle===true,p.background===true,p.showDetached===true)
     case 'setSessionProgress': return setSessionProgress(env.team,p)
     case 'projectReview': return projectReview(env.team,p)
     case 'contextMode': return setContextMode(env.team,p)

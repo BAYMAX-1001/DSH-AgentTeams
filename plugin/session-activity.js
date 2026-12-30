@@ -372,6 +372,7 @@ function terminalCache(room){
   return terminals.get(room)
 }
 function rememberTurn(room,sid,stamp,state,ttl=60000,tier,proof){
+  coldHints.get(room)?.delete(sid)
   const cache=terminalCache(room)
   if(cache.size>=maxBadges&&!cache.has(sid))cache.delete(cache.keys().next().value)
   cache.set(sid,{stamp,state,until:Date.now()+ttl,tier,proof})
@@ -506,6 +507,25 @@ async function readTail(room,job){
   const {session,stamp,after,roots,signal}=job
   const store=persistence(room),provider=store?.identity
   const previous=job.previous
+  // Only on a cold, display-only request. The ordinary observation, on
+  // the same bounded queue, still verifies the whole history. Give other
+  // cold rows a turn before doing that more expensive work.
+  if(job.quick){
+    if(!provider){job.more=true;return}
+    const {tailHint}=await import('./sidebar-tail.js')
+    signal.throwIfAborted()
+    const state=await hostRead(job,tailHint(store,session,signal,rows=>terminalTurn(rows,{after})))
+    if(!currentRead(room,job)||persistence(room)?.identity!==provider)return
+    if(state){
+      let hints=coldHints.get(room)
+      if(!hints)coldHints.set(room,hints=new Map())
+      if(hints.size>=maxBadges)hints.delete(hints.keys().next().value)
+      hints.set(session,{stamp,provider,after,state,until:Date.now()+30000})
+    }
+    // Never turn a spare preview slot into a third full decoder.
+    job.more=true
+    return
+  }
   // A terminal badge is display-only. Never use this shortcut for inbox
   // decisions, projections, live sessions, or a changed archive boundary.
   if(!roots&&provider&&previous?.stamp===stamp&&previous.proof?.provider===provider&&
@@ -636,23 +656,32 @@ export function sessionHasWork(room,sid){
   return false
 }
 
-export function sessionActivity(room,sessions,missing,includeIdle=false,sidebar=false){
+const coldHints=new WeakMap()
+export function sessionActivity(room,sessions,missing,includeIdle=false,sidebar=false,showDetached=false){
   need(Array.isArray(sessions)&&sessions.length<=80&&sessions.every(s=>typeof s==='string'&&s.length>0&&s.length<=128),'会话列表无效')
   const entries=[]
   if(!sessions.length||room.closing)return {entries}
   const {db,group}=room
   // Read labels in the batch lookup, outside the expensive inbox cache.
   // A change is visible on the next poll without reloading any transcript.
-  const routes=db.all(`SELECT r.session,r.binding bindingId,w.team,p.progress manualProgress,
+  const routes=db.all(`SELECT r.session,r.binding bindingId,w.team,w.workspaceId,p.progress manualProgress,
     EXISTS(SELECT 1 FROM team_session_runs s WHERE s.session=r.session AND s.team=w.team) hasRuns,
     EXISTS(SELECT 1 FROM group_workflows g WHERE g.session=r.session AND g.team=w.team
       AND g.binding=r.binding AND g.state!='discarded') hasPlans
     FROM conversation_routes r JOIN workspace_bindings w ON w.id=r.binding
     LEFT JOIN team_session_progress p ON p.session=r.session AND p.binding=r.binding AND p.team=w.team
     WHERE r.kind='team' AND r.state='ready' AND r.session IN (${sessions.map(()=>'?').join(',')})`,...sessions)
-  for(const {session,bindingId,team,manualProgress,hasRuns,hasPlans} of routes){
+  for(const {session,bindingId,team,workspaceId,manualProgress,hasRuns,hasPlans} of routes){
     let route
-    try{route=group.current(session,bindingId)}catch{continue}
+    try{route=group.current(session,bindingId)}catch{
+      // For a removed team/workspace disclose no previous badge, routing
+      // metadata or actions. Other denials, including archives, stay hidden.
+      const registry=room.ctx.workspaceRegistry
+      if(sidebar&&showDetached&&registry?.get&&!registry.archivedSessionIds?.includes(session)&&
+         (!registry.get(workspaceId)||!db.get('SELECT 1 FROM profiles WHERE id=?',team)))
+        entries.push({session,state:'detached',items:[]})
+      continue
+    }
     if(route.team!==team)continue
     const scope={session,bindingId,team,...manualProgress&&{manualProgress}}
     const agent=room.ctx.agents?.get?.(session)
@@ -745,7 +774,10 @@ export function sessionActivity(room,sessions,missing,includeIdle=false,sidebar=
           // to the background. A different binding or revision starts cold.
           missing.push({session,stamp,team,bindingId,until,after,tier:until?saved.tier:undefined})
           if(includeIdle&&until<=Date.now()){
-            entries.push({...scope,state:'checking',count:0,total:0,done:0,items:[]})
+            const hint=sidebar&&!changed&&coldHints.get(room)?.get(session)
+            const preview=hint?.stamp===stamp&&hint.after===after&&hint.until>Date.now()&&
+              hint.provider===persistence(room)?.identity?{state:hint.state,pending:0,provisional:true}:undefined
+            entries.push({...scope,state:'checking',count:0,total:0,done:0,items:[],...preview&&{preview}})
             continue
           }
         }
@@ -783,6 +815,7 @@ const queues=new WeakMap()
 // Discard only this session's derived reads, including a read that was
 // started before the turn and might finish after the live agent is gone.
 export function invalidateActivity(room,id){
+  coldHints.get(room)?.delete(id)
   byRoom.get(room)?.delete(id)
   const cache=terminals.get(room)
   if(cache?.has(id))cache.set(id,{changed:true})
@@ -792,6 +825,7 @@ export function invalidateActivity(room,id){
   reading.get(room)?.get(id)?.cancel()
 }
 export function closeActivity(room){
+  coldHints.delete(room)
   const queue=queues.get(room)
   if(queue){
     clearTimeout(queue.timer)
@@ -849,7 +883,7 @@ function startRead(room,loads,request,previous){
       recent.set(session,Object.assign(job.retry||{tier:request.tier},{stamp,at}))
       if(request.sidebar&&job.more&&!job.retry&&request.expires>Date.now()){
         const queue=queues.get(room)
-        if(queue&&queue.pending.size<maxBadges)queue.pending.set(session,{...request,last:at,resume:1})
+        if(queue&&queue.pending.size<maxBadges)queue.pending.set(session,{...request,last:at,resume:1,quick:false})
       }
     }
     if(job.signal.aborted&&job.pending){
@@ -877,15 +911,21 @@ function wakeQueue(room){
 function pumpQueue(room,queue){
   const loads=reading.get(room),now=Date.now()
   clearTimeout(queue.timer)
-  // Two normal readers. Allow two additional slots only when existing
-  // reads have spent 200 ms waiting. A late uncancellable read still
-  // occupies its slot. Never exceed four outstanding host calls.
+  // Up to two new full decoders. Bounded tail previews can fill spare
+  // slots immediately. Even an uncancellable host call owns its slot.
   const busy=[...loads.values()].filter(job=>!job.signal.aborted)
-  let fresh=busy.filter(job=>now-job.started<200).length
+  let fresh=busy.filter(job=>!job.quick&&now-job.started<200).length
   const drain=scans.get(room)?.size>=maxScans/2
-  const candidates=drain?[...queue.pending].sort((a,b)=>(b[1].resume||0)-(a[1].resume||0)):queue.pending
+  // A browser expands a long list a page at a time. Full validation of
+  // previously painted rows must not queue ahead of each new visible page.
+  // Preserve FIFO inside each class and stop demoting a job after 3 s.
+  const hints=coldHints.get(room)
+  const priority=([id,req])=>drain?-(req.resume||0):
+    hints?.get(id)?.until>now+27000?1:0
+  const candidates=drain||hints?.size?[...queue.pending].sort((a,b)=>priority(a)-priority(b)):queue.pending
   for(const [id,request] of candidates){
-    if(loads.size>=4||fresh>=2)break
+    if(loads.size>=4)break
+    if(fresh>=2&&!request.quick)continue
     queue.pending.delete(id)
     if(loads.has(id)||request.expires<=now)continue
     const prior=attempts.get(room)?.get(id)
@@ -893,7 +933,7 @@ function pumpQueue(room,queue){
     try{if(!currentRead(room,request))continue}catch{continue}
     attempts.get(room)?.delete(id)
     startRead(room,loads,request,request.previous)
-    fresh++
+    if(!request.quick)fresh++
   }
   if(queue.pending.size&&loads.size<4&&fresh>=2){
     queue.timer=setTimeout(()=>wakeQueue(room),200)
@@ -909,14 +949,16 @@ function enqueueSidebar(room,loads,missing,now){
     if(loads.has(id)||prior?.stamp===request.stamp&&prior.retryAt>now)continue
     if(queue.pending.size>=maxBadges&&!queue.pending.has(id))continue
     const previous=(request.roots?activityCache(room):terminalCache(room)).get(id)
-    queue.pending.set(id,{...request,previous,expires:now+6000,sidebar:true})
+    const quick=!request.roots&&!previous&&request.last==null&&/^session-[a-f0-9-]{36}$/i.test(id)&&
+      typeof persistence(room)?.root==='string'
+    queue.pending.set(id,{...request,previous,expires:now+6000,sidebar:true,quick})
   }
   wakeQueue(room)
 }
-export async function listActivity(room,sessions,includeIdle=false,background=false){
+export async function listActivity(room,sessions,includeIdle=false,background=false,showDetached=false){
   const sidebar=background&&includeIdle
   const missing=[]
-  const first=sessionActivity(room,sessions,missing,includeIdle,sidebar)
+  const first=sessionActivity(room,sessions,missing,includeIdle,sidebar,showDetached)
   if(sidebar)first.background=true
   if(!missing.length)return sidebar?sidebarHints(room,first):first
   if(!reading.has(room))reading.set(room,new Map())

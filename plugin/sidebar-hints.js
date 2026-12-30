@@ -62,7 +62,7 @@ export function sidebarHints(room,result){
     if(!key)continue
     const saved=store.map.get(key)
     if(!row.discardBadge&&!row.historyUnavailable&&row.state==='checking'){
-      if(valid(saved,now))row.preview={state:saved[1],pending:saved[2]}
+      if(!row.preview&&valid(saved,now))row.preview={state:saved[1],pending:saved[2]}
       continue
     }
     store.touched?.add(key)

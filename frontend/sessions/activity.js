@@ -24,6 +24,32 @@ function publishActivity56(sub,row){
 // menu permissions, member names, task details or live states.
 const badgeStorage56='agentteams.sidebar.24'
 const badgeStates56=new Set(['done','failed','stopped','review','attention','input','decision','approval'])
+// Same document only. A remounted badge is a paint hint, never an action
+// target. Keep no routes, tasks, member names, menu permissions or messages.
+const folded56=new Map()
+function rememberBadge56(id,row){
+  const prior=folded56.get(id)
+  folded56.delete(id)
+  if(!row||row.discardBadge||row.historyUnavailable)return
+  const visible=row.preview||row
+  if(!badgeStates56.has(visible.state))return
+  const provisional=!!row.preview?.provisional
+  const same=prior&&prior.key===row.badgeVersion&&prior.state===visible.state&&prior.provisional===provisional
+  if(row.preview&&!provisional&&!same)return
+  const at=row.preview&&same?prior.at:Date.now()
+  folded56.set(id,{state:visible.state,pending:visible.pending||0,key:row.badgeVersion,provisional,at})
+  if(folded56.size>1024)folded56.delete(folded56.keys().next().value)
+}
+function initialBadge56(id){
+  const row={session:id,state:'checking',initial:true,loading:true,items:[]}
+  const prior=folded56.get(id),age=prior&&Date.now()-prior.at
+  if(prior&&age>=0&&age<(prior.provisional?15000:60000)){
+    row.badgeVersion=prior.key
+    row.preview={state:prior.state,pending:prior.pending,provisional:prior.provisional}
+    row.loading=false
+  }else if(prior)folded56.delete(id)
+  return row
+}
 let badgeHints56
 const badgeAge56=7*86400000
 let memoryOnly56=false
@@ -134,9 +160,12 @@ async function pollActivity56(deadline=0){
       ctrl.signal.addEventListener('abort',cancel,{once:true})
       const timer=setTimeout(cancel,9000)
       let response
-      try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true},page.signal)}
+      try{response=await api('sessionActivity',{sessions,includeIdle:true,background:true,showDetached:true},page.signal)}
       catch(error){
-        if(error?.status===401||error?.status===403)response={entries:[],background:true}
+        if(error?.status===401||error?.status===403){
+          folded56.clear()
+          response={entries:[],background:true}
+        }
       }finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',cancel)}
       if(ctrl!==activityPoll56||ctrl.signal.aborted)return
       // A timeout did not supply a replacement snapshot. A successful
@@ -145,8 +174,10 @@ async function pollActivity56(deadline=0){
         for(const [id,{sub,value}] of before){
           if(!sub||activity56.get(id)!==sub||sub.value!==value||!value)continue
           sub.failedAt??=Date.now()
-          if(Date.now()-sub.failedAt>=30000)
+          if(Date.now()-sub.failedAt>=30000){
+            folded56.delete(id)
             publishActivity56(sub,{session:id,state:'checking',historyUnavailable:true,items:[]})
+          }
         }
         continue
       }
@@ -165,6 +196,7 @@ async function pollActivity56(deadline=0){
         // Only refresh a room already mounted in this window. Fast plans
         // can change from idle to review between two room reads.
         const prior=sub.value
+        rememberBadge56(id,row)
         publishActivity56(sub,row)
         if(prior&&!prior.initial&&row&&
           ['state','step','pending','done','count','total','kind'].some(k=>row[k]!==prior[k]))for(const request of mountedActivity144)request(id)
@@ -180,7 +212,7 @@ async function pollActivity56(deadline=0){
       activityPoll56=null
       const subs=[...activity56.values()]
       const pending=subs.some(sub=>sub.deferred)
-      const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle'].includes(value.state))
+      const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle','detached'].includes(value.state))
       // Yield to ordinary polling after a failed/stalled page. Enforce
       // a full pass at the usual busy interval so live changes stay fresh.
       const more=!activityAgain56&&pending&&progress&&subs.some(sub=>sub.deferred&&!waitingHistory56(sub.value))
@@ -207,7 +239,7 @@ function watchActivity56(id,set){
     globalThis.addEventListener?.('storage',badgeStorageChanged56)
     if(!memoryOnly56)badgeHints56=undefined
   }
-  const sub=activity56.get(id)||{listeners:new Set(),value:{session:id,state:'checking',initial:true,loading:true,items:[]}}
+  const sub=activity56.get(id)||{listeners:new Set(),value:initialBadge56(id)}
   activity56.set(id,sub)
   sub.listeners.add(set)
   set(sub.value)
@@ -234,7 +266,7 @@ function useActivity56(id){
   if(!id)return
   if(state?.id===id)return state.row
   if(activity56.has(id))return activity56.get(id).value
-  return {session:id,state:'checking',initial:true,loading:true,items:[]}
+  return initialBadge56(id)
 }
 // A first @mention is plugin-owned. DSH renders a blank tree item without
 // trailing slots until the first native prompt. Decorate only those rows,
@@ -302,7 +334,7 @@ const tones56={
   input:['待补充','chat','#9a5106','#ffc078'],review:['待验收','panel','#935609','#ffcc7a'],
   decision:['待确认','panel','#935609','#ffcc7a'],advance:['待推进','branch','#6745b7','#c5adff'],archive:['待归档','folder','#177865','#78d8c2'],
   attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
-  done:['已完成','check','#177865','#78d8c2']
+  detached:['仅供查阅','info','#606976','#b4becd'],done:['已完成','check','#177865','#78d8c2']
 }
 const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.loading||row.historySlow?'…':tones56[row.state][0]
 function tone56(state){
@@ -381,7 +413,7 @@ function badge56(value){
   const [,icon]=tones56[row.state],label=activityLabel56(row)
   const count=activitySuffix56(row)
   return h('span',{'data-at56-status':row.state,'data-at143-follow':isFollowing143(row)?'':undefined,
-    'aria-label':row.loading?'正在核对会话状态':'团队'+label+count+(row.preview?'，上次核实的状态，正在更新':''),style:{
+    'aria-label':row.loading?'正在核对会话状态':'团队'+label+count+(row.preview?.provisional?'，最近记录预览，正在核实':row.preview?'，上次核实的状态，正在更新':''),style:{
     display:'inline-flex',alignItems:'center',gap:3,fontSize:11,fontWeight:550,lineHeight:'18px',
     whiteSpace:'nowrap',borderRadius:6,padding:'0 5px',fontVariantNumeric:'tabular-nums',
     color:tone56(row.state),background:'color-mix(in srgb,currentColor 9%,transparent)'}},
@@ -395,12 +427,13 @@ function TeamStatusBadge({sessionId}){
 }
 function TeamStatusHover({sessionId}){
   const row=visibleBadge56(useActivity56(sessionId))
-  if(!row||row.initial||(!tones56[row.state]&&!isFollowing143(row)))return null
+  if(!row||row.initial&&!row.preview||(!tones56[row.state]&&!isFollowing143(row)))return null
   const line={display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}
   return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
     isFollowing143(row)&&h('strong',{className:'at143-followed'},'持续关注'),
     tones56[row.state]&&h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
-    row.preview&&h('span',null,'上次核实的状态，正在后台更新。'),
+    row.preview&&h('span',null,row.preview.provisional?'根据最近记录预览，正在核实完整历史。':'上次核实的状态，正在后台更新。'),
+    row.state==='detached'&&h('span',null,'原团队或工作区已移除，无法核实任务进度。'),
     row.state==='checking'&&h('span',null,row.historyUnavailable?'暂时无法核实进度，可打开此会话查看。读取恢复后会自动更新。':
       row.historySlow?'正在后台重试读取会话历史。':'正在读取会话历史。'),
     row.pending>0&&h('div',{style:line},h('strong',null,'待我处理'),h('span',null,row.pending+' 个问题 · 负责人待办')),
