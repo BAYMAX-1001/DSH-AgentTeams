@@ -28,6 +28,34 @@ function interruption(reason,requestId,{recover,timeout}={}){
   if(reason?.kind==='error'&&reason.error)return temporary(reason.error)
 }
 
+// A checkpoint replaces visible context only. Verify the complete host
+// transaction against the original journal before skipping its four records.
+// Never use summary text as delivery, tool, or authorization evidence.
+function verifiedCheckpoint(events,i,turn,end,seen){
+  if(i+3>=end)return false
+  const start=events[i],summary=events[i+1],message=events[i+2],finish=events[i+3]
+  const id=start.data?.compactionId,source=message.data?.source,op=message.surfaceOp
+  const seqs=summary.data?.shadowedSeqs,range=summary.data?.shadowedRange,refs=message.sourceEventSeqs
+  if(!id||typeof id!=='string'||seen.has(id)||start.data.turn!==turn||
+    summary.type!=='compaction/summary'||summary.data?.compactionId!==id||
+    message.type!=='user/message'||message.data?.role!=='user'||source?.kind!=='compact-checkpoint'||
+    source.compactionId!==id||source.rpcId!=null||op?.op!=='replace'||
+    finish.type!=='compaction/end'||finish.data?.error||finish.data?.compactionId!==id||finish.data.turn!==turn||
+    start.surfaceOp!=null||summary.surfaceOp!=null||finish.surfaceOp!=null||
+    !Array.isArray(seqs)||!seqs.length||!Array.isArray(refs)||refs.length!==seqs.length+2||
+    refs[0]!==start.seq||refs[1]!==summary.seq||op.startSeq!==seqs[0]||op.endSeq!==seqs.at(-1)||
+    range?.start!==op.startSeq||range.end!==op.endSeq)return false
+  const unique=new Set()
+  for(const [j,seq] of seqs.entries()){
+    const e=events[i+seq-start.seq]
+    if(!Number.isSafeInteger(seq)||seq<0||seq>=start.seq||e?.seq!==seq||
+       refs[j+2]!==seq||unique.has(seq)||!(e.surfaceOp==='append'||e.surfaceOp?.op==='replace'))return false
+    unique.add(seq)
+  }
+  seen.add(id)
+  return true
+}
+
 const bookkeeping=new Set(['session/title','session/title-llm-request','session-log-deepseek/delivery-accepted'])
 const context=new Set(['runtime-context','skill-catalog','time-context','latest-reminder','agent-instructions','agentteams-effort'])
 const onRoute=(source,a)=>source?.provider===a.provider&&source?.model===a.model
@@ -45,9 +73,18 @@ export function latestDelivery(session,events,requestId,{writeReview=false}={}){
   const input=inputs[0]
   if(inputs.length!==1||input.data.role!=='user'||input.data.source.kind!=='user'||input.surfaceOp!=='append'||
     input.seq<=events[begin].seq||input.seq>=events[end].seq||!input.data.content?.length)return
+  const checkpoints=new Set()
+  let through=-1
   for(let i=begin+1;i<events.length;i++){
     const event=events[i]
     if(event.seq!==events[i-1].seq+1)return
+    if(i<=through)continue
+    if(event.type==='compaction/start'){
+      if(!verifiedCheckpoint(events,i,turn,end,checkpoints))return
+      through=i+3
+      continue
+    }
+    if(event.type.startsWith('compaction/'))return
     // DSH appends an empty lifecycle marker on restore. A fork instead
     // carries { inherited: true } and cannot own this delivery.
     // DSH can append a change-summary announcement after ending a turn.
@@ -88,6 +125,12 @@ function checkedTurn(session,events,requestId,a,options,collect){
   for(let i=begin+1;i<end;i++){
     const event=events[i],{type,data}=event
     if(bookkeeping.has(type))continue
+    if(type==='compaction/start'){
+      // latestDelivery already verified the entire replacement and sequence.
+      if(!open||calls.size||!onRoute(events[i+1].data,a))return
+      i+=3
+      continue
+    }
     if(type==='agent/inbox/spliced'){
       // The driver claims the queued prompt just before opening step 1.
       if(step||data.outcome||data.target!=='next-turn'||data.inserted?.length!==0||data.removedCount!==1)return

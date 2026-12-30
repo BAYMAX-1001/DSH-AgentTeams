@@ -239,7 +239,7 @@ export function mergeBridge(ctx,canRead,db){
     const event=observed.get(exec)
     return event&&sameLocal(fs.processPath(event.target),p.target)&&event.version
   }
-  function cover(p,exec,result,preview=false){
+  function cover(p,exec,result,preview=false,text){
     if(!p.shared||witnessed(p,exec)!==p.stamp.split('\0')[1])return
     const {offset,lines,totalLines}=result.meta||{}
     if(!Number.isSafeInteger(offset)||offset<1||offset!==(exec.arguments.offset??1)||
@@ -247,9 +247,9 @@ export function mergeBridge(ctx,canRead,db){
        offset+lines.length>totalLines+1||lines.length>(exec.arguments.limit??Infinity)||
        !lines.every((row,i)=>row.number===offset+i&&typeof row.text==='string'&&!row.text.includes('\n')))return
     const id=slot(p),old=proofs.get(id)
-    if(!preview)history.observe(p,id)
-    const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader?{...old}:
-      {owner:p.owner,reader:p.reader,stamp:p.stamp,total:totalLines,parts:[],longest:0}
+    if(!preview)history.observe(p,id,text,result.meta)
+    const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader&&old.review===p.review?{...old}:
+      {owner:p.owner,reader:p.reader,review:p.review,stamp:p.stamp,total:totalLines,parts:[],longest:0}
     if(p.main){
       proof.path=key(p)
       proof.targetKey=observed.get(exec).target.targetKey
@@ -327,7 +327,11 @@ export function mergeBridge(ctx,canRead,db){
     if(origin)retain(id,origin)
     retain(id,body)
     mark(path,p.stamp,epoch,body)
-    snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,origin,epoch,stamp:p.stamp})
+    // A rejected draft on an externally replaced scalar can be corrected
+    // after a new native read. Keep only a bounded comparison token. A
+    // partial document or an earlier value is never a correction.
+    const rejected=external&&previous.invalid&&/^[\w.-]{1,256}$/.test(previous.text)?previous.text:undefined
+    snapshots.set(id,{owner:p.owner,version:snap.version,target:snap.target,text:body.text,body,origin,epoch,stamp:p.stamp,rejected})
     trim()
     return body.text
   }
@@ -419,7 +423,9 @@ export function mergeBridge(ctx,canRead,db){
         prior=base.text
         try{local=literal(prior,args)}catch{/* Unknown native edit. */}
       }
-      need(history.prepare(p,id,exec,prior,local),superseded)
+      const corrected=!!base?.rejected&&/^[\w.-]{1,256}$/.test(prior)&&/^[\w.-]{1,256}$/.test(local)&&
+        !local.includes(base.rejected)&&local!==prior
+      need(history.prepare(p,id,exec,prior,local,corrected),superseded)
       return
     }
     need(snapshotFile(p)&&(!p.main||previous===p.stamp),reread)

@@ -6,7 +6,7 @@ const possible=/已|刚|现在|我|派|委|接|正在|在处理|开始|开工|�
 const correction=/更正|说法(?:是)?(?:错误|不准确|不对|不属实)|(?:实际上?|其实|但|却|结果)(?:仍|并|还|尚|根本)?(?:没有|没|未|不曾|无法)(?:成功)?(?:派|提交|委派|交给|接单|完成|交付|修复|通过)|(?:实际上?|其实)(?:(?:仍|还)在(?:等待|执行|处理)|(?:并|还)?(?:没(?:有)?|未)(?:验收|安排|接到|收到派单))/u
 const conditional=/^等|^请(?:帮我|你)?(?:确认|核实)|如果|假如|假设|若|一旦|只要|比如|例如|举例|是否|能否|是不是|有没有|请问|据说|听说|你说|你提到|之前|上次|上轮|此前|上一轮|昨天|曾经|(?:完成|交付|接单|验收).{0,12}(?:后|时|的话)$|\bif\b/iu
 const uncertain=/没|未|无法|无需|不(?:会|再|能|可|是|曾|代表|确定|清楚|建议|允许|派|打算|要|必)|(?<!分)别(?:再|去|改|处理)|并非|失败|尚待|待确认|待审批|我会|我将|准备|考虑|计划(?:让|安排|派)|稍后|可以|建议|将要|预计|可能|打算|^用户(?:已|说|表示|要求)|\b(?:not|never)\b/iu
-const assigned=/(?:(?:已经?|刚刚?|刚才|现在).{0,32}?|我(?:这边)?(?:又|也)?(?:重新)?(?:把.{1,24}?)?)(派发|派单|下发|委派|分派|派给|派出|派下去|分配给|交给|交由|安排给|分给|转给|转交给|让|叫|交代|安排|通知|告诉|发给|转告|联系)/u
+const assigned=/(?:(?:已经?|刚刚?|刚才|现在).{0,32}?|我(?:这边)?(?:又|也)?(?:重新)?(?:把.{1,24}?)?)(派发|派单|下发|委派|委托|分派|派给|派出|派下去|分配给|交给|交由|安排给|分给|转给|转交给|让|叫|交代|安排|通知|告诉|发给|转告|联系)/u
 const delegated=/(?:派发|派单|下发|委派|分派|派给|派出)(?:了|成功|完毕|下去)|(?:分工|任务)已经?(?:成功)?(?:提交|派发)(?:到|至|给)?后台|\b(?:dispatched|delegated|assigned the task)\b/iu
 const workOrder=/(?:补齐|补交|修改|修复|重做|更新|处理|执行|开跑|开始工作|开工|复核|检查|核对|(?:开始|着手|去)改(?:了|动|$))/u
 const limit=65536
@@ -105,14 +105,15 @@ function assignment(text,roster){
       !(/^(?:让|安排|叫)$/u.test(verb)&&members.length&&(/^(?:分别)?负责/u.test(rest)||taskObject.test(rest))))return
   const to=/(?:向|给)(.{1,64})$/u.exec(match[0].slice(0,-verb.length))
   if(!members.length&&to)members=actors(to[1],roster).members
-  if((verb==='转给'||verb==='分给')&&(!members.length||!/(?:分工|任务|工作|订单|需求|问题|修改|处理|执行)/u.test(text)))return
+  if(verb==='委托'&&(!members.length||!taskObject.test(rest)))return
+  if((verb==='转给'||verb==='分给')&&!(verb==='分给'&&members.length>1)&&(!members.length||!/(?:分工|任务|工作|订单|需求|问题|修改|处理|执行)/u.test(text)))return
   if((verb==='交给'||verb==='交由')&&/(?:资料|消息|供参考)/u.test(text)&&!workOrder.test(tail))return
   const prefix=text.slice(0,match.index+match[0].length-verb.length)
   const before=prefix.replace(/^(?:我)?(?:已经?|刚刚?|刚才|现在)?(?:把|将)?/u,'')
   const jobs=jobCount(leading||quantity.exec(rest)||tickets.exec(rest)||quantity.exec(before.trimStart()))
   const size=!members.length&&groupSize(teamPrefix.exec(recipients),'')
   const subject=/(?:把|将)\s*(.{1,160})$/u.exec(prefix)?.[1]||text.slice(0,match.index).replace(/^我(?:这边)?$/u,'')
-  const object=subject.replace(/(?:均|都|全部|分别)$/u,'')||
+  const object=subject.replace(/(?:均|都|全部|分别|也|我(?:这边)?)$/u,'')||
     taskObject.exec(rest)?.[1]||
     /^(.{1,160}?(?:任务|工作|分工))了?$/u.exec(rest)?.[1]
   const listed=!members.length&&object&&/(?:以及|和|与|、)/u.test(object)&&/^(?:派发|派出|下发|分派|委派)$/u.test(verb)
@@ -128,7 +129,7 @@ function continuedAssignment(text,roster){
     const claim=assignment('已'+body,roster)
     if(claim?.members.length)return claim
   }
-  const to=/^(?:把|将)?(.{2,160}?)(?:也)?(交给|交由|派给|分配给)(.+)$/u.exec(body)
+  const to=/^(?:把|将)?(.{2,160}?)(?:也)?(交给|交由|派给|分配给|安排给)了?(.+)$/u.exec(body)
   if(to&&actors(to[3],roster).members.length)return assignment(to[1]+'已'+to[2]+to[3],roster)
   const {members,rest}=actors(body,roster)
   if(members.length&&(/^(?:分别)?(?:负责|两人|二人|两位)/u.test(rest)||taskObject.test(rest)))
@@ -243,6 +244,13 @@ export function dispatchClaims(text,roster){
       const last=clauses.pop().trim()
       if(!clauses.length||!followupQuestion.test(last)&&!opinion.test(last)||verification.test(last))continue
     }
+    // A final affirmative can refer to a list of named assignments.
+    // Expand only a wholly affirmative list, never a proposal or a question.
+    const rosterList=clauses.length>2&&/^(?:都|均|全部)已经?(?:派单|派发|委派)了?$/u.test(clauses.at(-1).trim())
+    if(rosterList&&!conditional.test(sentence)&&!uncertain.test(sentence)){
+      const named=clauses.slice(0,-1).map(c=>continuedAssignment(c.trim(),roster))
+      if(named.every(c=>c?.members.length&&c.topic)){claims.push(...named);continue}
+    }
     let previous
     for(const clause of clauses){
       const statement=clause.trim()
@@ -250,7 +258,21 @@ export function dispatchClaims(text,roster){
       const assertion=statement.replace(objectQualifier,'').replace(/(已经?(?:修复|解决)[^但却仍又]{1,24})失败$/u,'$1')
       if(question.test(statement)||uncertain.test(assertion)){previous=null;continue}
       let claim=progress(statement,roster,previous)||assignment(statement,roster)
-      if(!claim&&previous?.kind==='dispatch')claim=continuedAssignment(statement,roster)
+      if(!claim&&previous?.kind==='dispatch'){
+        const split=previous.members.length>1&&/^分别/u.test(statement)&&topic(taskObject.exec(statement)?.[1])
+        if(split){Object.assign(previous,split,{respective:true});continue}
+        claim=continuedAssignment(statement,roster)
+      }
+      if(claim?.kind==='dispatch'&&statement.includes('分别委托')&&claim.members.length===1){
+        const parts=claim.topic?.split(/和|与|、/u)
+        if(parts?.length===2){
+          const second=continuedAssignment(parts[1],roster)
+          if(second?.members.length&&second.topic){
+            claims.push({...claim,topic:parts[0]})
+            claim=second
+          }
+        }
+      }
       if(!claim){
         // An object on its own may describe the leader's own work. Require
         // an explicit assignment of this topic in the current user message.

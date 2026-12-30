@@ -3,7 +3,7 @@ import {resolve,normalize} from 'node:path'
 import {checkpoint} from './compaction-context.js'
 import {inspection} from './command-writes.js'
 import {need,Notice} from './notice.js'
-import {reserveOperation,confirmOperation} from './poll-version.js'
+import {reserveOperation,confirmOperation,trackOperation} from './poll-version.js'
 
 const command=/^(?:pwsh|bash|powershell|cmd|exec|shell|run_command)$/i
 const changes=new Set(['write','edit','apply_patch','run_code','group_send','group_reply','terminal_send'])
@@ -13,22 +13,40 @@ const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex
 const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?
   Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value
 
-function operation(name,args,cwd){
+// Match the existing serialized key byte-for-byte without allocating a
+// second megabyte-sized UTF-16 draft for every queued writer.
+function writeDigest(args){
+  const digest=createHash('sha256').update('["write",{"content":"')
+  const {content,...rest}=args
+  for(let from=0;from<content.length;){
+    let end=Math.min(content.length,from+32768)
+    if(end<content.length&&/[\uD800-\uDBFF]/u.test(content[end-1]))end--
+    digest.update(JSON.stringify(content.slice(from,end)).slice(1,-1))
+    from=end
+  }
+  return digest.update('",'+JSON.stringify(stable(rest)).slice(1)+']').digest('hex')
+}
+function operation(name,args,cwd,legacy=false){
   if(command.test(name)&&typeof args.command==='string')
     return hash([name,args.command.trim(),args.cwd??args.workdir??cwd])
   if((name==='write'||name==='edit')&&typeof args.file_path==='string'){
     const file=typeof cwd==='string'?resolve(cwd,args.file_path):normalize(args.file_path)
-    args={...args,file_path:file}
+    args={...args,file_path:!legacy&&process.platform==='win32'?file.toLowerCase():file}
+    if(!legacy&&name==='edit'&&args.replace_all===false)delete args.replace_all
+    if(name==='write'&&typeof args.content==='string'&&args.content.length>=65536&&
+      Object.keys(args).sort()[0]==='content')return writeDigest(args)
   }
   return hash([name,stable(args)])
 }
 
 function currentInput(session){
   const events=session?.snapshotEvents?.()||[]
+  let compacted=false
   for(let i=events.length-1;i>=0;i--){
     const e=events[i]
     if(e.type==='turn/start'||e.type==='turn/end'||e.type==='session/end-seed'&&e.data?.inherited)break
-    if(e.type==='user/message'&&e.data?.source?.kind==='user')return {events,i,input:e.data}
+    if(e.type==='user/message'&&e.data?.source?.kind==='user')return {compacted,input:e.data,anchor:e.seq}
+    if(checkpoint(e))compacted=true
   }
 }
 function keyOf(link,exec){
@@ -36,12 +54,12 @@ function keyOf(link,exec){
   if(!session||link?.denied||!(link?.workspace?.kind==='team'&&link.scope==='ws-team'||link?.project?.kind==='team'&&link.run))return
   const current=currentInput(session)
   if(!current)return
-  const {input,events,i}=current
+  const {input,compacted}=current
   const key=link.run?input.source.rpcId:input.id
   if(!key)return
   const scope=hash([session.id,link.workspace?.bindingId||link.project?.bindingId,link.owner,link.agent,link.run,key])
   const op=operation(exec.name,exec.arguments,session.header?.cwd)
-  return {scope,op,compacted:events.findLastIndex(checkpoint)>i}
+  return {scope,op,compacted,sid:session.id,anchor:current.anchor}
 }
 
 // Check again at dispatch, after approvals. Only calls reaching actual tool
@@ -49,20 +67,49 @@ function keyOf(link,exec){
 // A process exit after reservation leaves an unknown outcome, never a grant.
 export function actionGuard(db){
   const admitted=new WeakMap(),executing=new WeakMap()
+  const tracked=new WeakMap()
   const existing=({scope,op})=>db.get('SELECT confirmed FROM compact_actions WHERE scope=? AND operation=?',scope,op)
   const denial=row=>row&&(row.confirmed?done:uncertain)
   return {
+    // Retire only closed turns of this exact branch. Nothing is pruned
+    // during a replacement or restart of an open turn. Never age out a
+    // receipt while a repeated operation could still share its anchor.
+    closed(session,event){
+      if(!session?.id||!Number.isSafeInteger(event.seq))return
+      const sid=hash(session.id)
+      const cleanup=()=>{
+        const scopes=db.all('SELECT scope FROM compact_scopes WHERE session=? AND anchor<?',sid,event.seq)
+        for(const row of scopes)db.sql('DELETE FROM compact_actions WHERE scope=?',row.scope)
+        if(scopes.length)db.sql('DELETE FROM compact_scopes WHERE session=? AND anchor<?',sid,event.seq)
+      }
+      if(db.db.isTransaction)cleanup()
+      else if(db.get('SELECT 1 FROM compact_scopes WHERE session=? LIMIT 1',sid))db.tx(cleanup)
+      tracked.delete(session)
+    },
     check(link,exec){
       if(!exec.callId||!exec.arguments||!changes.has(exec.name)&&
         (!command.test(exec.name)||inspection(exec.arguments.command)))return
       const key=keyOf(link,exec)
       if(!key)return
       admitted.set(exec,key)
-      if(key.compacted)return denial(existing(key))
+      if(!key.compacted)return
+      let row=existing(key)
+      if(!row&&(exec.name==='edit'||exec.name==='write')){
+        // An in-flight pre-upgrade turn may still have its original path
+        // spelling and explicit defaults in the idempotency ledger.
+        const legacy=operation(exec.name,exec.arguments,exec.agent.session.header?.cwd,true)
+        if(legacy!==key.op)row=existing({scope:key.scope,op:legacy})
+      }
+      return denial(row)
     },
     execute(exec,next){
       const key=admitted.get(exec)
       if(!key)return next()
+      const session=exec.agent.session
+      if(Number.isSafeInteger(key.anchor)&&tracked.get(session)!==key.scope){
+        db.sql(trackOperation,hash(key.sid),key.scope,key.anchor)
+        if(!db.db.isTransaction)tracked.set(session,key.scope)
+      }
       const receipt=randomUUID()
       const saved=db.sql(reserveOperation,key.scope,key.op,receipt,Number(key.compacted))
       if(!saved.changes)throw new Notice(denial(existing(key))||uncertain)
@@ -82,10 +129,12 @@ export function actionGuard(db){
 // human anchor, parent, recipient and actual assignment, never the summary.
 // Preserve code, numbers and punctuation inside the task.
 const normalizeTask=value=>String(value).trim().replace(/[\u200B\uFEFF]/gu,'')
-  .replace(/\s+/gu,' ').replace(/^(?:请你|请|麻烦你|麻烦)\s*/u,'').replace(/[。！!]+$/u,'').trim()
+  .replace(/\s+/gu,' ').replace(/^(?:请|麻烦)(?:你)?(?:帮我|帮忙)?\s*/u,'')
+  .replace(/[。！!；]+$/u,'').replace(/^\*\*(.+)\*\*$/u,'$1')
+  .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu,'').trim()
 export function preventRedispatch(group,session,from,tasks){
   const live=currentInput(session)
-  if(!live||live.events.findLastIndex(checkpoint)<=live.i)return
+  if(!live?.compacted)return
   if(!from.parent&&'u:'+live.input.id!==from.anchor)return
   const prior=group.db.all(`SELECT s.member,s.run,s.thread FROM group_jobs g
     JOIN team_session_runs s ON s.run=g.run AND s.session=g.session AND s.team=?

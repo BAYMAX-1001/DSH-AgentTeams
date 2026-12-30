@@ -34,10 +34,14 @@ export class Store {
       CREATE TABLE IF NOT EXISTS compact_actions(
         scope TEXT NOT NULL,operation TEXT NOT NULL,receipt TEXT NOT NULL,confirmed INTEGER NOT NULL,
         PRIMARY KEY(scope,operation)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS compact_scopes(
+        session TEXT NOT NULL,scope TEXT NOT NULL,anchor INTEGER NOT NULL,
+        PRIMARY KEY(session,scope)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS compact_measurements(
         session TEXT NOT NULL,identity TEXT NOT NULL,beforeTokens INTEGER,afterTokens INTEGER,
         request TEXT,success INTEGER NOT NULL,summaryTokens INTEGER,elapsed INTEGER,
         PRIMARY KEY(session,identity));
+      CREATE INDEX IF NOT EXISTS compact_stats_request ON compact_measurements(session,request);
       CREATE TABLE IF NOT EXISTS profiles(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT COLLATE NOCASE NOT NULL,
         revision INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(kind, name)

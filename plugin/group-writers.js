@@ -1259,9 +1259,11 @@ export function writerGuard(room,cwd,ctx,canRead){
           const p=describe(current,exec)
           if(p?.stamp===read.p.stamp&&p.key===read.p.key&&p.reader===read.p.reader&&p.mergeDomain===read.p.mergeDomain){
             remember(p)
-            const proof=bridge?.cover(p,exec,result)
+            if(read.checks.length||read.prior.length)p.review=hash(JSON.stringify([
+              read.checks.map(c=>c.id),read.prior.map(r=>[r.generation,r.updated,r.through])]))
+            const proof=bridge?.cover(p,exec,result,false,read.text)
             if(proof)checkReadback(db,p,read.text,row=>handoffRead(p,proof,read.text,row,()=>canRead(p,exec),read.checked))
-            const wake=(read.checks.length||read.prior.length)&&completeRead(p,result)&&db.tx(()=>registerRead(read,p))
+            const wake=(read.checks.length||read.prior.length)&&completeRead(p,result,proof)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
           }else remember(read.p)
         }else if(write?.token){

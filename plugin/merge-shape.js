@@ -21,6 +21,8 @@ function scan(text,direct){
     if(item.startsWith('//')||item.startsWith('/*')||/^\s/.test(item))continue
     // In a dense file release unrelated top-level statements as we go.
     // Retain the entire segment if a declaration lacks a final semicolon.
+    // Keep a top-level object literal containing method declarations.
+    if(direct&&stack.length===1&&item==='{'&&words.at(-1)===')'&&words[stack[0]]==='{')declaration=true
     if(direct&&!stack.length){
       if(item==='function'||item==='=>')declaration=true
       else if(item===';'){
@@ -91,6 +93,22 @@ function declarations(scan,direct){
   for(let i=0;i<w.length;){
     if(w[i]===';'||w[i]==='export'){i++;continue}
     const start=i,name=w[i+1],arrow=direct&&w[i]==='const'&&w[i+2]==='='
+    if(arrow&&w[i+3]==='{'){
+      // Scope method names to their object. A bare call to another local
+      // function inside a method can depend on another writer's return type.
+      const last=end[i+3]
+      for(let j=i+4;j<last;j=(end[j]??j)+1){
+        if(!ident.test(w[j])||w[j+1]!=='('||w[end[j+1]+1]!=='{')continue
+        const open=end[j+1]+1,close=end[open]
+        const body=w.slice(open+1,close-Number(w[close-1]===';'))
+        const params=new Set(w.slice(j+2,open-1).filter(k=>ident.test(k)))
+        functions.set(name+'.'+w[j],{params,simple:!params.size,body,access:true,
+          from:offset[j],to:offset[close]+1})
+        j=close
+      }
+      i=last+1
+      continue
+    }
     if(arrow&&w[i+3]==='('&&w[end[i+3]+1]==='=>')i+=3
     else if(arrow&&ident.test(w[i+3])&&w[i+4]==='=>')i+=3
     else if(w[i]==='function'&&w[i+2]==='(')i+=2
@@ -236,7 +254,7 @@ export function mergeShape(path,text,affected,direct=true){
   let known=false,uncertain=false
   for(const consumer of functions.values()){
     const {body,params,simple,access}=consumer
-    if(!access)continue
+    if(!access&&!direct)continue
     const refs=new Map()
     function add(start){
       const ref=use(body,params,direct,start)
@@ -252,6 +270,24 @@ export function mergeShape(path,text,affected,direct=true){
       if(body[i+1]!=='('||params.has(body[i])||['.','?.'].includes(body[i-1]))continue
       const provider=functions.get(body[i])
       if(!provider||provider===consumer)continue
+      // Follow a local, single-argument adapter such as countItems(read()).
+      // Only trust a literal property path. Arithmetic and unknown adapters
+      // need review when both sides changed (e.g. a unit conversion).
+      if(direct&&body[i-1]==='('&&body[i+2]===')'&&body[i+3]===')'&&
+        !params.has(body[i-2])&&!['.','?.'].includes(body[i-3])){
+        const via=functions.get(body[i-2])
+        if(via?.access&&via.params.size===1&&provider.object&&
+          (!affected||affected(provider,via)||affected(provider,consumer))){
+          const arg=via.params.values().next().value
+          const check=via.simple&&via.body[0]==='return'&&via.body[1]===arg&&provider.keys?
+            accessPath(provider.keys,{i:2,parens:0},via.body,true):'unknown'
+          if(check==='member')return 'member'
+          if(check==='passed')known=true
+          else uncertain=true
+          continue
+        }
+      }
+      if(!access)continue
       const ref=refs.get(i)
       const result=ref&&provider.keys?accessPath(provider.keys,ref,body,direct):'unknown'
       if(result==='passed')known=true

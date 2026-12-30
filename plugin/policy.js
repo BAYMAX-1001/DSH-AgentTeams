@@ -777,6 +777,7 @@ export function installPolicy(ctx,db,health) {
     }
     writers.event(session,event)
     if(event.type==='turn/end')billing.delete(session)
+    if(event.type==='turn/end'||event.type==='turn/start')replay.closed(session,event)
     if(event.type!=='assistant/message')return
     const link=billing.get(session)||identity(session)
     if(link?.agent)charge(db,session.id,event,link)

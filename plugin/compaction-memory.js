@@ -65,7 +65,15 @@ export function handoff(sources,{limit=3000,lookup=true}={}){
     seen.add(e.row.text)
     chosen.push({...e,line})
   }
-  pick(entries.find(e=>e.i===sources.length-1))
+  // A long input can contain multiple conflicting corrections. Reserve the
+  // latest correction within that input before the earlier high-priority hits.
+  const last=entries.find(e=>e.i===sources.length-1)
+  const correction=entries.find(e=>e.priority===5)
+  if(correction)pick(entries.findLast(e=>e.priority===5&&e.i===correction.i))
+  const newest=entries.findLast(e=>e.i===last?.i&&e.priority===last?.priority)
+  pick(newest)
+  const constraint=entries.findLast(e=>e.i===last?.i&&e.priority===4)
+  pick(constraint)
   pick(entries.find(e=>e.i===0&&e.offset===0))
   for(const e of entries)pick(e)
   if(!chosen.length)return ''

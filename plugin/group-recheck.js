@@ -45,9 +45,13 @@ async function history(ctx,id){
     for(let i=0;i<=cursor;i+=512){
       const rows=await ob.data.readEvents(i,Math.min(i+512,cursor+1))
       if(!rows?.length||rows.length>512||ob.cursor!==cursor)return
-      for(const {type,seq,data,surfaceOp} of rows){
+      for(const {type,seq,data,surfaceOp,sourceEventSeqs} of rows){
         if(seq!==events.length)return
-        if(type==='user/message')events.push({type,seq,surfaceOp,data:{role:data.role,source:data.source,content:data.content?.length?[1]:[]}})
+        if(type==='user/message')events.push({type,seq,surfaceOp,sourceEventSeqs,data:{role:data.role,source:data.source,content:data.content?.length?[1]:[]}})
+        else if(type.startsWith('compaction/')){
+          const {turn,compactionId,shadowedSeqs,shadowedRange,error}=data
+          events.push({type,seq,surfaceOp,data:{turn,compactionId,shadowedSeqs,shadowedRange,error:!!error}})
+        }
         else if(type==='tool/call'){
           const args=['write','edit'].includes(data.name)?data.arguments:null
           if(args&&(typeof args!=='string'||(budget-=args.length)<0))return

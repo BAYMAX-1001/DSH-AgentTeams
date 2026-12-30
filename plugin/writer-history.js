@@ -75,10 +75,49 @@ const reader=(p,id)=>hash(JSON.stringify([p.owner,id]))
 // A dropped range leaves a sequence gap, so even an arbitrarily late reread
 // cannot turn a missing peer change into whole-file permission. Keep one
 // cursor per open reader/target, independent of read count and file size.
+// A change outside this store has no range receipt. Retain only bounded
+// fingerprints of complete rows and offsets, never file contents. A gap,
+// missing baseline or interrupted reservation cannot grant a whole write.
+function fingerprint(p,text,meta){
+  if(typeof p.stamp!=='string')return
+  const size=Number(p.stamp.split('\0')[1]?.split(':')[2])
+  if(!Number.isSafeInteger(size)||size>bytesLimit)return
+  if(typeof text!=='string'){
+    if(!meta)return
+    if(meta.offset!==1||meta.lines.length!==meta.totalLines)
+      return 'window:'+meta.offset+':'+(meta.offset+meta.lines.length-1)+':'+meta.totalLines
+    text=meta.lines.map(row=>row.text).join('\n')
+    const extra=size-Buffer.byteLength(text)
+    if(extra===1)text+='\n'
+    else if(extra!==0)return
+  }
+  if(Buffer.byteLength(text)!==size||text.includes('\0'))return
+  const blocks=[]
+  let from=0
+  for(let i=0;i<text.length;i++){
+    if(text[i]!=='\n'&&i!==text.length-1)continue
+    if(blocks.length>=255)break
+    if(blocks.length<64||i-from>=8192){
+      blocks.push([hash(text.slice(from,i+1)),i+1])
+      from=i+1
+    }
+  }
+  if(from<text.length)blocks.push([hash(text.slice(from)),text.length])
+  return JSON.stringify(blocks)
+}
+function outsideChange(a,b){
+  const old=JSON.parse(a),next=JSON.parse(b)
+  let i=0,x=old.length,y=next.length
+  while(i<x&&i<y&&old[i][0]===next[i][0])i++
+  while(x>i&&y>i&&old[x-1][0]===next[y-1][0]){x--;y--}
+  return {start:old[i-1]?.[1]??0,oldEnd:old[x-1]?.[1]??0,newEnd:next[y-1]?.[1]??0}
+}
 export function writerHistory(store){
   const db=store?.db??new DatabaseSync(':memory:'),pending=new WeakMap()
   db.exec(`CREATE TABLE IF NOT EXISTS group_writer_journal(
       target TEXT PRIMARY KEY,stamp TEXT NOT NULL,seq INTEGER NOT NULL,pending INTEGER);
+    CREATE TABLE IF NOT EXISTS group_writer_baselines(
+      target TEXT PRIMARY KEY,stamp TEXT NOT NULL,blocks TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS group_writer_readers(
       target TEXT NOT NULL,reader TEXT NOT NULL,owner TEXT NOT NULL,seq INTEGER NOT NULL,
       PRIMARY KEY(target,reader));
@@ -92,25 +131,66 @@ export function writerHistory(store){
   const atomic=fn=>store&&!db.isTransaction?store.tx(fn):fn()
   const head=target=>get('SELECT stamp,seq,pending FROM group_writer_journal WHERE target=?',target)
   function reset(target,stamp,clean){
-    // An external save can be acknowledged by a clean reader. An unknown
-    // result of a dispatched team write must fence every older reader.
+    // Missing evidence or an unknown write must fence every older reader.
     run('UPDATE group_writer_readers SET seq=-1 WHERE target=? AND seq!=?',target,clean)
     run('DELETE FROM group_writer_ranges WHERE target=?',target)
     run('UPDATE group_writer_journal SET stamp=?,pending=NULL WHERE target=?',stamp,target)
   }
-  function observe(p,id){
+  function save(target,stamp,blocks){
+    if(!blocks)return run('DELETE FROM group_writer_baselines WHERE target=?',target)
+    // Bounded evidence only. Eviction makes a future outside replacement
+    // require precise edits, never permission to restore an old draft.
+    const result=run('INSERT INTO group_writer_baselines VALUES(?,?,?) ON CONFLICT(target) DO UPDATE SET stamp=excluded.stamp,blocks=excluded.blocks',target,stamp,blocks)
+    if(result.lastInsertRowid>512)run('DELETE FROM group_writer_baselines WHERE rowid <= (SELECT max(rowid)-512 FROM group_writer_baselines)')
+  }
+  function prune(target,seq,last){
+    if(seq>editsLimit)run('DELETE FROM group_writer_ranges WHERE target=? AND seq<=?',target,seq-editsLimit)
+    if(last>globalLimit)run('DELETE FROM group_writer_ranges WHERE id<=?',last-globalLimit)
+  }
+  function observe(p,id,text,meta){
     if(!p.session)return
     const target=hash(p.target),stamp=hash(p.stamp),slot=reader(p,id)
     atomic(()=>{
       const file=head(target)
-      if(!file)run('INSERT INTO group_writer_journal VALUES(?,?,0,NULL)',target,stamp)
-      else if(file.stamp!==stamp)reset(target,stamp,file.pending===null?file.seq:-1)
-      run('INSERT OR IGNORE INTO group_writer_readers VALUES(?,?,?,?)',target,slot,hash(p.owner),file?.seq??0)
+      let seq=file?.seq??0
+      if(!file||file.stamp!==stamp){
+        const fresh=fingerprint(p,text,meta)
+        if(!file)run('INSERT INTO group_writer_journal VALUES(?,?,0,NULL)',target,stamp)
+        else{
+          const old=file.pending===null&&get('SELECT blocks FROM group_writer_baselines WHERE target=? AND stamp=?',target,file.stamp)
+          if(!old||!fresh)reset(target,stamp,-1)
+          else if(old.blocks.startsWith('window:')&&seq===0){
+            // No one had a complete draft. Preserve all previously observed
+            // rows even when the first new read starts in a different window.
+            run('INSERT INTO group_writer_ranges(target,seq,owner) VALUES(?,?,?)',target,++seq,old.blocks)
+            run('UPDATE group_writer_journal SET stamp=?,seq=? WHERE target=?',stamp,seq,target)
+          }else if(fresh.startsWith('window:'))reset(target,stamp,-1)
+          else{
+            if(old.blocks!==fresh){
+              const d=outsideChange(old.blocks,fresh)
+              const last=run('INSERT INTO group_writer_ranges(target,seq,owner,start,oldEnd,newEnd) VALUES(?,?,?,?,?,?)',
+                target,++seq,'external',d.start,d.oldEnd,d.newEnd).lastInsertRowid
+              prune(target,seq,last)
+            }
+            run('UPDATE group_writer_journal SET stamp=?,seq=? WHERE target=?',stamp,seq,target)
+          }
+        }
+        save(target,stamp,fresh)
+      }else if(seq===0&&meta&&!text){
+        const prior=get('SELECT blocks FROM group_writer_baselines WHERE target=? AND stamp=? AND blocks LIKE ?',
+          target,stamp,'window:%')
+        if(prior){
+          const [,first,last,total]=prior.blocks.split(':').map(Number)
+          if(total!==meta.totalLines)save(target,stamp)
+          else save(target,stamp,'window:'+Math.min(first,meta.offset)+':'+Math.max(last,meta.offset+meta.lines.length-1)+':'+total)
+        }
+      }
+      run('INSERT OR IGNORE INTO group_writer_readers VALUES(?,?,?,?)',target,slot,hash(p.owner),seq)
     })
   }
-  function prepare(p,id,exec,before,after){
+  function prepare(p,id,exec,before,after,corrected=false){
     const edits=ranges(before,after)
-    pending.set(exec,edits)
+    pending.set(exec,{edits,after})
     if(exec.name==='edit')return true
     const target=hash(p.target),file=head(target)
     // A new repository root can name the same absolute file. Require this
@@ -126,7 +206,18 @@ export function writerHistory(store){
     if(delta<0||delta>editsLimit)return false
     const log=all(`SELECT seq,owner,start,oldEnd,newEnd FROM group_writer_ranges
       WHERE target=? AND seq>? ORDER BY seq LIMIT ?`,target,cursor.seq,editsLimit)
-    return log.length===delta&&log.every((r,i)=>r.seq===cursor.seq+i+1)&&disjoint(log,owner,edits)
+    if(log.length!==delta||!log.every((r,i)=>r.seq===cursor.seq+i+1))return false
+    if(delta===1&&log[0].owner.startsWith('window:')){
+      if(typeof before!=='string'||typeof after!=='string'||!edits)return false
+      const [,start,end,total]=log[0].owner.split(':').map(Number)
+      const rows=s=>s.replace(/^\uFEFF/,'').replace(/\n$/,'').split('\n')
+      const a=rows(before),b=rows(after)
+      if(!total||a.length!==total||b.length!==total||start<1||end<start||end>total)return false
+      for(let i=start-1;i<end;i++)if(a[i]!==b[i])return false
+      return true
+    }
+    if(corrected&&delta===1&&log[0].owner==='external'&&log[0].start===0&&log[0].newEnd===before.length)return true
+    return disjoint(log,owner,edits)
   }
   // Called in the reservation transaction before native dispatch. If the
   // process stops between mutation and receipt, a stamp change is ambiguous.
@@ -134,7 +225,7 @@ export function writerHistory(store){
     run('UPDATE group_writer_journal SET pending=? WHERE target=?',p.token,hash(p.target))
   }
   function record(p,exec,post){
-    const edits=pending.get(exec)
+    const {edits,after}=pending.get(exec)||{}
     pending.delete(exec)
     const target=hash(p.target),owner=hash(p.owner)
     atomic(()=>{
@@ -149,8 +240,8 @@ export function writerHistory(store){
         last=run('INSERT INTO group_writer_ranges(target,seq,owner,start,oldEnd,newEnd) VALUES(?,?,?,?,?,?)',
           target,++seq,owner,hunk?.start??null,hunk?.oldEnd??null,hunk?.newEnd??null).lastInsertRowid
       }
-      if(seq>editsLimit)run('DELETE FROM group_writer_ranges WHERE target=? AND seq<=?',target,seq-editsLimit)
-      if(last>globalLimit)run('DELETE FROM group_writer_ranges WHERE id<=?',last-globalLimit)
+      prune(target,seq,last)
+      save(target,hash(post.stamp),fingerprint(post,after))
       // Only a cursor already at the head can advance past its own change.
       // A writer that has seen peer edits must still protect those edits.
       run('UPDATE group_writer_readers SET seq=? WHERE target=? AND owner=? AND seq=?',seq,target,owner,file.seq)
@@ -166,6 +257,7 @@ export function writerHistory(store){
       AND NOT EXISTS(SELECT 1 FROM group_writer_readers s WHERE s.target=r.target AND s.owner!=r.owner)`
     atomic(()=>{
       run('DELETE FROM group_writer_ranges WHERE target IN ('+unused+')',owner)
+      run('DELETE FROM group_writer_baselines WHERE target IN ('+unused+')',owner)
       run('DELETE FROM group_writer_journal WHERE target IN ('+unused+')',owner)
       run('DELETE FROM group_writer_readers WHERE owner=?',owner)
     })

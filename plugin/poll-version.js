@@ -79,7 +79,7 @@ export function saveWriterTarget(db,run,sql,...args){
 export function saveJournal(db,sql,...args){
   const current=progress.get(db)?.native
   if(!current||!current.writer&&current.name!=='read'||
-     !/^(?:INSERT(?: OR IGNORE)? INTO|UPDATE|DELETE FROM) group_writer_(?:readers|ranges|journal)\b/.test(sql))
+     !/^(?:INSERT(?: OR IGNORE)? INTO|UPDATE|DELETE FROM) group_writer_(?:readers|ranges|journal|baselines)\b/.test(sql))
     return db.sql(sql,...args)
   const prior=current.journalSQL
   current.journalSQL=sql
@@ -96,7 +96,7 @@ export function recordProgress(db,sql,args,result){
   if(!state||!result.changes)return
   // The private idempotency ledger has no UI projection. Discount exactly
   // the direct mutation, never a trigger's additional total_changes().
-  if(result.changes===1&&(sql===reserveOperation||sql===confirmOperation)){
+  if(result.changes===1&&(sql===reserveOperation||sql===confirmOperation||sql===trackOperation)){
     state.count++
     return
   }
@@ -146,6 +146,7 @@ export function recordProgress(db,sql,args,result){
   state.sessions.set(sid,(state.sessions.get(sid)||0)+result.changes)
 }
 
+export const trackOperation='INSERT OR IGNORE INTO compact_scopes VALUES(?,?,?)'
 export const reserveOperation=`INSERT INTO compact_actions VALUES(?,?,?,0)
   ON CONFLICT(scope,operation) DO UPDATE SET receipt=excluded.receipt,confirmed=0 WHERE ?=0`
 export const confirmOperation='UPDATE compact_actions SET confirmed=1 WHERE scope=? AND operation=? AND receipt=?'

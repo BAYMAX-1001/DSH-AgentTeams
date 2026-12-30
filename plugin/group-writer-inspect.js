@@ -13,15 +13,26 @@ const changed='文件无法安全读取或版本已变化，请重新检查路�
 
 // A DSH success result may be a partial window or contain a truncated line.
 // A full, version-stable observation is required before erasing a write marker.
-export function completeRead(p,result){
+export function completeRead(p,result,proof){
   const meta=result?.meta
-  if(!p.main||!p.root||!meta||meta.offset!==1||!Array.isArray(meta.lines)||!meta.lines.length||meta.totalLines!==meta.lines.length)return false
+  if(!p.main||!p.root||!meta||!Array.isArray(meta.lines))return false
+  const windowed=meta.offset!==1||meta.totalLines!==meta.lines.length
+  if(windowed&&(!proof||proof.stamp!==p.stamp||proof.reader!==p.reader||proof.owner!==p.owner||
+    proof.total!==meta.totalLines||!fullCoverage(proof)))return false
   try{
     const file=attributes(p.root,p.observed)
     if(!file.stamp||file.path!==p.target||p.stamp!==[file.path,file.stamp,''].join('\0'))return false
     // Compare even a very long line incrementally. Only a CR and the
     // decoder's incomplete UTF-8 sequence can span two buffers.
     const decoder=new TextDecoder('utf-8',{fatal:true})
+    if(meta.totalLines===0)return file.size===0&&meta.offset===1&&!meta.lines.length
+    if(windowed){
+      const matcher=rowMatcher(proof)
+      scan(p.root,file,(buf,last)=>{
+        if(!matcher.add(decoder.decode(buf,{stream:!last})))throw Error()
+      })
+      return matcher.complete()
+    }
     let index=0,column=0,cr=''
     scan(p.root,file,(bytes,last)=>{
       let text=cr+decoder.decode(bytes,{stream:!last})
