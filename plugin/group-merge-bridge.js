@@ -405,7 +405,7 @@ export function mergeBridge(ctx,canRead,db){
     try{propose(copy,base.text,write?exec.arguments.content:literal(base.text,exec.arguments))}catch{return}
     return copy.proposal
   }
-  async function prepare(p,exec,previous){
+  async function prepare(p,exec,previous,cacheRecord=false){
     need(sameLocal(p.original,p.target),reread)
     if(p.stamp.split('\0')[1]==='-'){
       need(exec.name==='write',reread)
@@ -414,13 +414,16 @@ export function mergeBridge(ctx,canRead,db){
     }
     need(lstatSync(p.target).nlink===1,reread)
     need(previous!==undefined,'请先用 read 读取要修改的现有文件，避免覆盖其他成员的修改。')
+    // Only a registered, non-deliverable cache can begin a new generation.
+    // Retain the full-read proof and require the exact unrebased base.
+    if(cacheRecord)need(previous===p.stamp,reread)
     const id=slot(p),saved=snapshots.get(id),head=heads.get(key(p))
     const edit=exec.name==='edit',args=exec.arguments
     let local=args.content,prior,base=p.main?undefined:saved
     if(!edit){
       prior=await requireFull(p,exec,previous,base)
       const first=p.main?saved?.stamp:starts.get(p.session)?.get(id)
-      if(first&&first!==previous&&snapshotFile(p)){
+      if(!cacheRecord&&first&&first!==previous&&snapshotFile(p)){
         if(p.main){
           const targetKey=proofs.get(id)?.targetKey
           need(targetKey===saved.body.targetKey&&await matches(saved.proof,[saved.body.text]),superseded)
@@ -441,7 +444,7 @@ export function mergeBridge(ctx,canRead,db){
       }
       const corrected=!!base?.rejected&&/^[\w.-]{1,256}$/.test(prior)&&/^[\w.-]{1,256}$/.test(local)&&
         !local.includes(base.rejected)&&local!==prior
-      need(history.prepare(p,id,exec,prior,local,corrected),superseded)
+      need(history.prepare(p,id,exec,prior,local,corrected,cacheRecord),superseded)
       propose(p,prior,local)
       return
     }

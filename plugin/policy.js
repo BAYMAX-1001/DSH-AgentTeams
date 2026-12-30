@@ -19,9 +19,10 @@ import {codeToolVeto} from './source-policy.js'
 import {commandWrites} from './command-writes.js'
 import {actionGuard} from './compaction-actions.js'
 import {writerGuard,writerRoot} from './group-writers.js'
+import {installSkillCache} from './skill-cache.js'
 import {documentReads} from './document-read.js'
 import {createHash} from 'node:crypto'
-import {lstatSync,realpathSync} from 'node:fs'
+import {existsSync,lstatSync,realpathSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep} from 'node:path'
 import {AGENT_PRESET_PREFIX,TEAM_PRESET_PREFIX} from './state.js'
 // Policy is additive to DSH. A plugin can veto a tool, never grant a DSH permission.
@@ -662,6 +663,12 @@ export function installPolicy(ctx,db,health) {
   const room=health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}}
   const commands=commandWrites(room,identity)
   const replay=actionGuard(db)
+  // No cache directories, databases, timers or skill discovery at startup.
+  const cache=db.base&&existsSync(join(db.base,'skill-cache.json'))&&installSkillCache(ctx,db,(exec,...also)=>{
+    const link=identity(exec.agent?.session)
+    if(link&&[exec,...also].every(call=>!toolDenial(ctx,db,link,call,handoff(exec.agent))&&
+      !workToolDenial(health?.team?.group?.control,link,call)))return link
+  })
   const writers=writerGuard(room,session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
     if(!link||link.denied)return false
@@ -674,8 +681,10 @@ export function installPolicy(ctx,db,health) {
     if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
        !workToolDenial(health?.team?.group?.control,link,exec))return link
   })
-  ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>replay.execute(exec,()=>
-    writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next))),{global:true})
+  ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>replay.execute(exec,()=>{
+    const run=()=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next)
+    return cache&&cache.managed(exec)?cache.execute(exec,run):run()
+  })),{global:true})
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
     if(!['allow','ask'].includes(decision.kind)||exec.host||exec.parent?.host)return decision
@@ -704,6 +713,10 @@ export function installPolicy(ctx,db,health) {
         return {kind:'deny',reason}
       }
     }
+    if(cache&&['read','write','edit'].includes(exec.name)){
+      const reason=await cache.prepare(exec)
+      if(reason)return {kind:'deny',reason}
+    }
     if(!['write','edit'].includes(exec.name))return decision
     if(exec.signal?.aborted)return {kind:'cancel'}
     const authorized=()=>{
@@ -714,7 +727,7 @@ export function installPolicy(ctx,db,health) {
     const link=authorized()
     if(!link)return decision // Existing guard records the policy denial.
     // An already completed operation needs no writer slot or wait queue.
-    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow')
+    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow',cache&&cache.managed(exec))
     if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
     if(!reason)return decision // In particular, preserve every DSH approval.
     audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)
@@ -764,6 +777,7 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     // Record the native proof while its reservation is live. Peer delivery
     // may only advance after this exact tool has a completed receipt.
+    if(cache)cache.end(exec,result,link)
     withToolProgress(db,link,exec,()=>{
       try{trace.end(exec,result.isError,link)}
       finally{writers.end(exec,result,link)}
@@ -776,6 +790,7 @@ export function installPolicy(ctx,db,health) {
       if(agent?.session===session)expireDispatch(agent)
     }
     writers.event(session,event)
+    if(cache&&(event.type==='turn/end'||event.type==='turn/start'))cache.close(session)
     if(event.type==='turn/end')billing.delete(session)
     if(event.type==='turn/end'||event.type==='turn/start')replay.closed(session,event)
     if(event.type!=='assistant/message')return

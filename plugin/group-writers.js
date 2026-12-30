@@ -1298,7 +1298,7 @@ export function writerGuard(room,cwd,ctx,canRead){
       // already owns the file lock until the nested receipt has been verified.
       return p.exec!==exec?apply():commit(p,exec,apply)
     },
-    async prepare(link,exec,recheck,approved){
+    async prepare(link,exec,recheck,approved,wholeRecord=false){
       if(!localTool(link,exec)||!writeTool(exec))return
       let p
       try{
@@ -1336,7 +1336,12 @@ export function writerGuard(room,cwd,ctx,canRead){
         },()=>p)
         if(bridge&&p.shared){
           const previous=seen.get(p.session)?.get(fold(p.observed))
-          try{await bridge.prepare(p,exec,previous)}
+          try{
+            const cacheRecord=wholeRecord&&!db.get('SELECT 1 FROM group_writer_targets WHERE run=? AND path=? AND required',p.owner,p.observed)
+            await bridge.prepare(p,exec,previous,cacheRecord)
+            // A managed cache must never publish a mixture of two refreshes.
+            need(!wholeRecord||!p.merge,changed)
+          }
           catch(error){
             refused(p,error)
             throw error

@@ -12,7 +12,7 @@ export const hostOptions={skip:!process.env.DSH_BIN&&'Set DSH_BIN to the local D
 
 // Real DSH tools, versioned local file operations and execution pipeline.
 // Only host routing, user decisions and the model transport are simulated.
-export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false}={}){
+export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false,beforePolicy}={}){
   const req=createRequire(process.env.DSH_BIN)
   const load=name=>import(pathToFileURL(req.resolve('@deepseek-ai/'+name)))
   const {ToolExecutionPipeline,executeToolBatch}=await load('dsh-tools/pipeline')
@@ -76,6 +76,7 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
     for(const call of input.calls)record('nested',{name:call.name,callId:call.id,agent:input.agent})
     return executeToolBatch(input,pipeline)
   }
+  beforePolicy?.(f)
   installPolicy(ctx,f.db,f.flow.health)
   const route=f.room.group.current('main')
   f.db.tx(()=>saveBinding(f.room,route,{path:repo,confirmed:true,scope:'session',locationVersion:locations(f.room,route).locationVersion}))

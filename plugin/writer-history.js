@@ -188,7 +188,7 @@ export function writerHistory(store){
       run('INSERT OR IGNORE INTO group_writer_readers VALUES(?,?,?,?)',target,slot,hash(p.owner),seq)
     })
   }
-  function prepare(p,id,exec,before,after,corrected=false){
+  function prepare(p,id,exec,before,after,corrected=false,cacheRecord=false){
     const edits=ranges(before,after)
     pending.set(exec,{edits,after})
     if(exec.name==='edit')return true
@@ -199,6 +199,9 @@ export function writerHistory(store){
     const owner=hash(p.owner)
     if(file?.stamp!==hash(p.stamp)||!get('SELECT 1 FROM group_writer_readers WHERE target=? AND reader=? AND owner=?',
       target,reader(p,id),owner))return false
+    // The generation owner read the current whole record. Earlier generations
+    // are not partial drafts to merge. Keep recording every range for peers.
+    if(cacheRecord)return true
     const cursor=get('SELECT min(seq) seq FROM group_writer_readers WHERE owner=? AND target=?',owner,target)
     if(!Number.isSafeInteger(cursor?.seq)||cursor.seq<0)return false
     const delta=file.seq-cursor.seq
