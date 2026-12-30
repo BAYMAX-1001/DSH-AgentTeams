@@ -17,6 +17,7 @@ function publishActivity56(sub,row){
 // A cold sidebar can have dozens of dormant rooms. Between regular polls
 // ask only for rows deferred by the server, in one bounded batch. No
 // second observer or retained list of session IDs survives an unmount.
+const waitingHistory56=row=>row?.historySlow||row?.historyUnavailable
 function activityBatch149(extra){
   const key=document.querySelector?.('[role=treeitem][data-row-key^="session:"][aria-selected=true]')?.dataset?.rowKey
   const selected=key?.slice(8)
@@ -27,7 +28,7 @@ function activityBatch149(extra){
   const batch=[]
   let rooms=0
   for(const id of ids){
-    if(activity56.get(id).value?.historySlow)continue
+    if(waitingHistory56(activity56.get(id).value))continue
     const kind=activity56.get(id).deferred
     if(kind==='tail'||kind==='room'&&rooms++<2)batch.push(id)
     if(batch.length===10)break
@@ -79,7 +80,7 @@ async function pollActivity56(deadline=0){
       const busy=pending||subs.some(({value})=>value&&!['done','stopped','failed','idle'].includes(value.state))
       // Yield to ordinary polling after a failed/stalled page. Enforce
       // a full pass at the usual busy interval so live changes stay fresh.
-      const more=!activityAgain56&&pending&&progress&&subs.some(sub=>sub.deferred&&!sub.value?.historySlow)
+      const more=!activityAgain56&&pending&&progress&&subs.some(sub=>sub.deferred&&!waitingHistory56(sub.value))
       scheduleActivity56(activityAgain56||more?60:busy?1600:5000,more?deadline:0)
       activityAgain56=false
     }
@@ -180,7 +181,7 @@ const tones56={
   attention:['待处理','panel','#935609','#ffcc7a'],checking:['读取历史','clock','#606976','#b4becd'],
   done:['已完成','check','#177865','#78d8c2']
 }
-const activityLabel56=row=>row.historySlow?'读取较慢':tones56[row.state][0]
+const activityLabel56=row=>row.historyUnavailable?'历史暂不可用':row.historySlow?'读取较慢':tones56[row.state][0]
 function tone56(state){
   const [,,light,dark]=tones56[state]
   return 'light-dark('+light+','+dark+')'
@@ -274,7 +275,8 @@ function TeamStatusHover({sessionId}){
   return h('div',{'data-at56-details':row.state,style:{display:'grid',gap:6,marginBlock:6,fontSize:12,minWidth:168}},
     isFollowing143(row)&&h('strong',{className:'at143-followed'},'持续关注'),
     tones56[row.state]&&h('div',{style:line},h('strong',null,'团队进度'),badge56(row)),
-    row.state==='checking'&&h('span',null,row.historySlow?'历史读取较慢，系统会自动重试。':'正在读取会话历史。'),
+    row.state==='checking'&&h('span',null,row.historyUnavailable?'暂时无法核实进度，可打开此会话查看。读取恢复后会自动更新。':
+      row.historySlow?'正在后台重试读取会话历史。':'正在读取会话历史。'),
     row.pending>0&&h('div',{style:line},h('strong',null,'待我处理'),h('span',null,row.pending+' 个问题 · 负责人待办')),
     ...row.items.map(({state,name,detail},key)=>h('div',{key,style:line},
       h('span',{style:{maxWidth:116,whiteSpace:'nowrap',textOverflow:'ellipsis',overflow:'hidden'}},name),

@@ -99,6 +99,44 @@ for(const interrupted of [true,false])test('a cold sidebar cannot acquire or rel
   assert.equal((await f.deliver(job,'已完成')).status,interrupted?'blocked':'done')
 })
 
+for(const interrupted of [false,true])test('a slow background history retry cannot change a competing writer decision, interrupted='+interrupted,hostOptions,async t=>{
+  const f=await cold(t,interrupted),prior=f.claim(f.old)
+  const gate=Promise.withResolvers(),open=f.ctx.sessionQuery.observeSession
+  let calls=0
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    if(!calls++)return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    await gate.promise
+    return open(id)
+  }
+  const row=async()=>(await listActivity(f.room,['main'],true)).entries[0]
+  assert.equal((await row()).historySlow,true)
+  const now=Date.now()
+  const clock=t.mock.method(Date,'now',()=>now+4100)
+  try{assert.equal((await row()).historySlow,true)}finally{clock.mock.restore()}
+  assert.equal(calls,2)
+  try{
+    const job=await f.room.sessionPost('other',{text:'@乙 修改订单导出逻辑'})
+    await f.pending(3)
+    const b=f.peer(job)
+    await f.ok(b,'read',{file_path:f.report})
+    await f.ok(b,'edit',{file_path:f.report,old_string:'note=old',new_string:'note=B'})
+    await f.ok(b,'read')
+    const result=await f.run(b,'edit',{old_string:'last=old',new_string:'last=B'})
+    assert.equal(result.isError,interrupted)
+    if(interrupted)assert.match(result.error.message,/原分工已中断.*具体文件/)
+    assert.equal(readFileSync(f.report,'utf8'),'note=B\n')
+    assert.equal(f.text(),interrupted?'first=A\nlast=old\n':'first=A\nlast=B\n')
+    assert.equal(calls,2)
+    gate.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(await f.badge(),'checking')
+    assert.equal(await f.badge(),interrupted?'attention':'review')
+    assert.deepEqual(f.claim(f.old),prior)
+    assert.equal(f.releases(),0)
+    assert.equal((await f.deliver(job,'已完成')).status,interrupted?'blocked':'done')
+  }finally{gate.resolve()}
+})
+
 test('a pathless assignment interrupted before any write does not leave a repository reservation',hostOptions,async t=>{
   const f=await shared(t)
   const old=await f.room.sessionPost('other',{text:'@乙 修改报表'})

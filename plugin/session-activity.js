@@ -366,10 +366,10 @@ function terminalCache(room){
   if(!terminals.has(room))terminals.set(room,new Map())
   return terminals.get(room)
 }
-function rememberTurn(room,sid,stamp,state,ttl=60000){
+function rememberTurn(room,sid,stamp,state,ttl=60000,tier){
   const cache=terminalCache(room)
   if(cache.size>=512&&!cache.has(sid))cache.delete(cache.keys().next().value)
-  cache.set(sid,{stamp,state,until:Date.now()+ttl})
+  cache.set(sid,{stamp,state,until:Date.now()+ttl,tier})
   return state
 }
 // A plain @mention belongs to the plugin. Only questions/changes rooted
@@ -457,6 +457,9 @@ function projectInbox(room,route,stamp,events){
 function currentRead(room,job){
   const {session,stamp,bindingId,team,signal}=job
   if(signal.aborted||room.closing||liveSession(room,session))return
+  // A panel or live session may have supplied newer evidence while a
+  // background read was in flight, even without changing the SQLite stamp.
+  if((job.roots?activityCache(room):terminalCache(room)).get(session)!==job.previous)return
   const route=room.group.current(session,bindingId)
   if(route.team===team&&revision(room,session,team,bindingId)===stamp)return route
 }
@@ -471,7 +474,7 @@ function hostRead(job,result,opening=false){
     if(!signal.aborted)resolve(value)
     else{
       // The host recovered. Allow a fresh read, never publish this stale one.
-      if(job.retry&&(opening?value?.data?.readEvents:Array.isArray(value)))job.retry.retryAt=0
+      if(job.retry?.tier===1&&(opening?value?.data?.readEvents:Array.isArray(value)))job.retry.retryAt=0
       if(opening)value?.[Symbol.dispose]?.()
     }
   },reject)
@@ -489,6 +492,11 @@ async function readTail(room,job){
     cache.delete(session)
     const scan=prior?.stamp===stamp&&prior.cursor===cursor&&prior.revision===revision&&!!roots===!!prior.remaining?
       prior:{stamp,cursor,revision,after,end:cursor+1,turn:[],keep:true,ranges:[],remaining:roots&&new Set(roots)}
+    const checkpoint=()=>{
+      if(cache.size>=maxScans)cache.delete(cache.keys().next().value)
+      cache.set(session,scan)
+      job.more=true
+    }
     const read=async(start,end)=>{
       const page=await hostRead(job,ob.data.readEvents(start,end))
       signal.throwIfAborted()
@@ -502,7 +510,13 @@ async function readTail(room,job){
     const upper=scan.end
     for(let i=0;scan.end>0&&i<maxPages;i++){
       const start=Math.max(0,scan.end-pageSize)
-      const page=await read(start,scan.end)
+      let page
+      try{page=await read(start,scan.end)}
+      catch(error){
+        // Resume only fully indexed pages from the same immutable cut.
+        if(job.retry&&revision!=null&&scan.end<cursor+1)checkpoint()
+        throw error
+      }
       scan.end=start
       if(roots){
         complete=indexTurns(scan,page,start,recent)
@@ -513,9 +527,7 @@ async function readTail(room,job){
       if(complete)break
     }
     if(!complete&&scan.end){
-      if(cache.size>=maxScans)cache.delete(cache.keys().next().value)
-      cache.set(session,scan)
-      job.more=true
+      checkpoint()
       return
     }
     if(roots){
@@ -528,7 +540,7 @@ async function readTail(room,job){
     const route=currentRead(room,job)
     if(!route)return
     if(roots)projectInbox(room,route,stamp,events.reverse())
-    else rememberTurn(room,session,stamp,state)
+    else rememberTurn(room,session,stamp,state,60000,job.tier)
   }finally{ob?.[Symbol.dispose]?.()}
 }
 // A different conversation using this team cannot make an idle transcript
@@ -624,7 +636,9 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
         if(until>Date.now())state=saved.state
         if(missing&&room.ctx.sessionQuery?.observeSession&&
           (until<=Date.now()||sessions.length>16&&saved?.state&&until-Date.now()<15000)){
-          missing.push({session,stamp,team,bindingId,until,after})
+          // A periodic refresh of a known slow history can go straight
+          // to the background. A different binding or revision starts cold.
+          missing.push({session,stamp,team,bindingId,until,after,tier:until?saved.tier:undefined})
           if(includeIdle&&until<=Date.now()){
             entries.push({...scope,state:'checking',count:0,total:0,done:0,items:[]})
             continue
@@ -656,27 +670,35 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
 // A timed-out call owns no observer or waiting poll. Its late completion
 // only releases the outstanding slot. Never start a duplicate for it.
 const reading=new WeakMap()
-// Rotate incomplete reads behind untouched rows. Keep only the revision and
-// timestamps, never the observer, event pages, owner information or job.
+// Rotate incomplete reads behind untouched rows. Keep only the revision,
+// retry tier and timestamps, never an observer, event page or job.
 const attempts=new WeakMap()
 export function closeActivity(room){
   for(const job of reading.get(room)?.values()||[])job.cancel()
   attempts.delete(room)
 }
-function createRead(request){
+// A cold row gets the original one second. Give a consistently slower
+// host a chance to finish without extending the foreground poll. At most
+// one such retry runs per room, leaving capacity for first-time reads.
+const budgets=[1000,4000,12000,30000]
+function createRead(request,previous){
   const {promise,resolve}=Promise.withResolvers()
   const controller=new AbortController()
-  const done=()=>{clearTimeout(timer);resolve()}
-  const job={...request,signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
+  const tier=request.tier||0
+  const done=()=>{clearTimeout(timer);clearTimeout(yieldTimer);resolve()}
+  const job={...request,previous,signal:controller.signal,ready:promise,done,cancel(){controller.abort()}}
+  const yieldTimer=tier?setTimeout(()=>{job.background=true;resolve()},60):undefined
   const timer=setTimeout(()=>{
-    job.retry={retryAt:Date.now()+4000}
+    const now=Date.now()
+    job.retry={tier:Math.min(tier+1,budgets.length-1),since:request.since??now,
+      retryAt:now+Math.min(30000,4000*2**tier)}
     job.cancel()
-  },1000)
+  },budgets[tier])
   return job
 }
-function startRead(room,loads,request){
+function startRead(room,loads,request,previous){
   const {session,stamp,roots}=request
-  const job=createRead(request)
+  const job=createRead(request,previous)
   loads.set(session,job)
   readTail(room,job).catch(()=>{
     try{if(!currentRead(room,job))return}catch{return}
@@ -690,9 +712,10 @@ function startRead(room,loads,request){
       if(!recent)attempts.set(room,recent=new Map())
       recent.delete(session)
       if(recent.size>=512)recent.delete(recent.keys().next().value)
-      recent.set(session,Object.assign(job.retry||{},{stamp,at:performance.now()}))
+      recent.set(session,Object.assign(job.retry||{tier:request.tier},{stamp,at:performance.now()}))
     }
     if(job.signal.aborted&&job.pending){
+      job.previous=job.roots=undefined
       const forget=loads.delete.bind(loads,session)
       job.pending.then(forget,forget)
     }else loads.delete(session)
@@ -718,7 +741,11 @@ export async function listActivity(room,sessions,includeIdle=false){
   const drain=cursors?.size>=maxScans/2
   if(recent)for(const request of missing){
     const prior=recent.get(request.session)
-    if(prior?.stamp===request.stamp)request.last=prior.at
+    if(prior?.stamp===request.stamp){
+      request.last=prior.at
+      request.tier=prior.tier
+      request.since=prior.since
+    }
     if(drain&&cursors.get(request.session)?.stamp===request.stamp)request.resume=1
   }
   // Expired results need the same turn as never-read rows. Only a
@@ -741,8 +768,14 @@ export async function listActivity(room,sessions,includeIdle=false){
       const last=attempts.get(room)?.get(request.session)
       if(last?.stamp===request.stamp&&(last.retryAt>Date.now()||last.at>(request.last||0)))break
       const busy=[...loads.values()].filter(job=>!job.signal.aborted)
+      const retry=request.tier&&busy.find(job=>job.tier)
+      if(retry){
+        if(retry.background)break
+        await retry.ready
+        continue
+      }
       if(busy.length>=2){
-        await Promise.race(busy.map(job=>job.ready))
+        await Promise.race(busy.filter(job=>!job.background).map(job=>job.ready))
         continue
       }
       if(loads.size>=4)break
@@ -753,7 +786,7 @@ export async function listActivity(room,sessions,includeIdle=false){
       if(saved?.stamp===request.stamp&&(!saved.until||saved.until>Math.max(Date.now(),request.until||0)))break
       attempts.get(room)?.delete(request.session)
       count++
-      waiting.push(startRead(room,loads,request).ready)
+      waiting.push(startRead(room,loads,request,saved).ready)
       break
     }
   }
@@ -763,14 +796,18 @@ export async function listActivity(room,sessions,includeIdle=false){
   const deferred=pending.filter(x=>!(x.until>Date.now())).map(x=>[x.session,'tail'])
   if(includeIdle&&deferred.length){
     result.deferred=deferred
-    const recent=attempts.get(room)
-    if(recent){
-      const blocked=loads.size>=4&&[...loads.values()].every(job=>job.signal.aborted)
-      const slow=new Set(pending.filter(r=>{
-        const prior=recent.get(r.session)
-        return blocked||loads.get(r.session)?.signal.aborted||prior?.stamp===r.stamp&&prior.retryAt>Date.now()
-      }).map(r=>r.session))
-      for(const row of result.entries)if(row.state==='checking'&&slow.has(row.session))row.historySlow=true
+    const outstanding=[...loads.values()]
+    const blocked=loads.size>=4&&outstanding.every(job=>job.retry)
+    const blockedSince=blocked?Math.max(...outstanding.map(job=>job.retry.since)):undefined
+    const byId=new Map(pending.map(r=>[r.session,r.stamp]))
+    for(const row of result.entries){
+      if(row.state!=='checking')continue
+      const id=row.session,active=loads.get(id)
+      const prior=active||attempts.get(room)?.get(id)
+      const since=(prior?.stamp===byId.get(id)?prior?.retry?.since??prior?.since:undefined)??blockedSince
+      if(since==null)continue
+      if(Date.now()-since>=30000)row.historyUnavailable=true
+      else row.historySlow=true
     }
   }
   return result

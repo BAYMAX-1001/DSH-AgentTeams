@@ -276,6 +276,204 @@ test('expired timeouts rotate behind untouched histories even when every poll is
   assert.deepEqual(seen.tails,ids.slice(4))
 })
 
+function historyClock(t){
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()})
+  return async ms=>{
+    await new Promise(resolve=>setImmediate(resolve))
+    t.mock.timers.tick(ms)
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+}
+
+for(const phase of ['open','page'])test('persistent 1250ms '+phase+' completes in background without starving fresh rows',async t=>{
+  const {f,ids,seen}=await cold(t,12,0)
+  const tick=historyClock(t),open=f.ctx.sessionQuery.observeSession
+  const slow=ids[0],poll=(batch=[slow])=>listActivity(f.room,batch,true)
+  let calls=0
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    if(id!==slow)return open(id)
+    calls++
+    const wait=()=>new Promise((resolve,reject)=>{
+      const timer=setTimeout(resolve,1250)
+      signal.addEventListener('abort',()=>{clearTimeout(timer);reject(signal.reason)},{once:true})
+    })
+    if(phase==='open')await wait()
+    const ob=await open(id),page=ob.data.readEvents
+    if(phase==='page')ob.data.readEvents=async(a,b)=>{await wait();return page(a,b)}
+    return ob
+  }
+  const first=poll()
+  await tick(1000)
+  assert.equal((await first).entries[0].historySlow,true)
+  await tick(3999)
+  await poll()
+  assert.equal(calls,1)
+  await tick(1)
+  let replies=0
+  const retry=Array.from({length:12},()=>poll().then(r=>{replies++;return r}))
+  await tick(100)
+  assert.equal(replies,12,'a longer retry must not hold the sidebar request')
+  assert.ok((await Promise.all(retry)).every(r=>r.entries[0].historySlow))
+  assert.equal((await poll(ids.slice(1))).entries.filter(x=>x.state==='done').length,10)
+  await tick(1150)
+  assert.ok((await poll(ids)).entries.every(r=>r.state==='done'&&!r.historySlow))
+  assert.equal(calls,2)
+  await tick(60001)
+  let response
+  const refresh=poll().then(r=>response=r)
+  await tick(100)
+  assert.equal(response?.entries[0].state,'checking')
+  await refresh
+  await tick(1150)
+  assert.equal((await poll()).entries[0].state,'done')
+  assert.equal(calls,3,'a known slow refresh need not time out again')
+  assert.equal(seen.open,0)
+  assert.ok(seen.peak<=2)
+  assert.deepEqual(f.restores,[])
+})
+
+test('four unresponsive host calls for half an hour stay bounded and recover after release',async t=>{
+  const {f,ids,seen}=await cold(t,80,0)
+  const tick=historyClock(t),gate=Promise.withResolvers(),open=f.ctx.sessionQuery.observeSession
+  const poll=()=>listActivity(f.room,ids,true)
+  let calls=0
+  f.ctx.sessionQuery.observeSession=async id=>{calls++;await gate.promise;return open(id)}
+  const pending=Array.from({length:8},poll)
+  await tick(1000)
+  await tick(1000)
+  await Promise.all(pending)
+  for(let i=0;i<30;i++){
+    await tick(60000)
+    const r=await poll()
+    assert.equal(r.entries.length,80)
+    assert.ok(r.entries.every(x=>x.state==='checking'&&x.historyUnavailable))
+    assert.equal(calls,4)
+  }
+  assert.equal(f.db.get('SELECT count(*) n FROM group_writer_claims').n,0)
+  gate.resolve()
+  await tick(0)
+  assert.equal(seen.open,0)
+  assert.equal(seen.tails.length,0)
+  for(let i=0;i<8;i++)await poll()
+  assert.ok((await poll()).entries.every(x=>x.state==='done'&&!x.historySlow&&!x.historyUnavailable))
+  assert.equal(seen.tails.length,80)
+  assert.deepEqual(f.restores,[])
+})
+
+for(const changed of [false,true])test('timeout checkpoints only complete pages at the same revision, changed='+changed,async t=>{
+  const {f,ids,events,headers}=await cold(t,2,0)
+  const tick=historyClock(t),id=ids[0]
+  const deep=[...events.slice(0,2),...Array(1200).fill({type:'step/start'}),...events.slice(2)]
+  const reads=[]
+  let revision=1
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>({
+    header:headers.get(id),cursor:deep.length-1,revision,data:{readEvents(a,b){
+      reads.push(b)
+      if(reads.length===2)return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+      return deep.slice(a,b)
+    }}
+  })
+  const poll=()=>listActivity(f.room,[id],true)
+  const first=poll()
+  await tick(1000)
+  assert.equal((await first).entries[0].historySlow,true)
+  assert.deepEqual(reads,[1204,692])
+  if(changed){
+    revision++
+    deep.at(-1).data.reason.kind='error'
+  }
+  await tick(4000)
+  const result=await poll()
+  assert.equal(result.entries[0].state,changed?'failed':'done')
+  assert.deepEqual(reads.slice(2),changed?[1204]:[692,180])
+})
+
+test('late background data cannot replace a newly observed live answer, even with the same DB stamp',async t=>{
+  const {f,ids,seen,events,headers}=await cold(t,2,0)
+  const tick=historyClock(t),id=ids[0],gate=Promise.withResolvers()
+  const open=f.ctx.sessionQuery.observeSession
+  let n=0
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    if(!n++)return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    const ob=await open(id)
+    ob.data.readEvents=()=>gate.promise
+    return ob
+  }
+  const poll=async()=>(await listActivity(f.room,[id],true)).entries[0]
+  const first=poll()
+  await tick(1000)
+  assert.equal((await first).historySlow,true)
+  await tick(4000)
+  const retry=poll()
+  await tick(100)
+  assert.equal((await retry).historySlow,true)
+  const latest=structuredClone(events)
+  latest.at(-1).data.reason.kind='error'
+  f.ctx.agents.set(id,{...f.main,id,status:'idle',session:{id,header:headers.get(id),snapshotEvents:()=>latest}})
+  assert.equal((await poll()).state,'failed')
+  f.ctx.agents.delete(id)
+  gate.resolve(events)
+  await tick(0)
+  assert.equal((await poll()).state,'failed')
+  assert.equal(seen.open,0)
+  assert.equal(n,2)
+})
+
+test('long retries increase the time budget, back off, and stop on room shutdown',async t=>{
+  const {f,ids,seen}=await cold(t,2,0)
+  const tick=historyClock(t),opened=[]
+  const open=f.ctx.sessionQuery.observeSession
+  const poll=()=>listActivity(f.room,[ids[0]],true)
+  f.ctx.sessionQuery.observeSession=async(id,{signal})=>{
+    opened.push(signal)
+    const ob=await open(id)
+    ob.data.readEvents=()=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+    return ob
+  }
+  for(const [i,[budget,pause]] of [[1000,4000],[4000,8000],[12000,16000],[30000,30000]].entries()){
+    const p=poll()
+    await tick(budget-1)
+    assert.equal(opened.length,i+1)
+    assert.equal(opened[i].aborted,false)
+    await tick(1)
+    await p
+    assert.equal(opened[i].aborted,true)
+    assert.equal(seen.open,0)
+    await tick(pause-1)
+    const row=(await poll()).entries[0]
+    assert.equal(row.state,'checking')
+    assert.equal(!!row.historyUnavailable,i>=2)
+    assert.equal(opened.length,i+1)
+    await tick(1)
+  }
+  const last=poll()
+  await tick(100)
+  await last
+  assert.equal(seen.open,1)
+  await f.room.close()
+  await tick(0)
+  assert.equal(opened.at(-1).aborted,true)
+  assert.equal(seen.open,0)
+})
+
+test('the sidebar skips long-unavailable rows on extra passes and refreshes them on the next regular poll',async t=>{
+  let calls=0
+  const ui=sidebar(t,['a','b','c'],sessions=>{
+    const first=!calls++
+    return {entries:sessions.map(session=>({session,...first&&session!=='c'?
+      {state:'checking',historyUnavailable:session==='a'}:{state:'done'}})),deferred:first?[['a','tail'],['b','tail']]:[]}
+  })
+  await ui.next()
+  assert.equal(ui.delay(),60)
+  await ui.next()
+  assert.deepEqual(ui.pages[1],['b'])
+  assert.equal(ui.delay(),1600)
+  await ui.next()
+  assert.ok(ui.pages[2].includes('a'))
+  assert.equal(ui.states.get('a'),'done')
+  assert.equal(ui.delay(),5000)
+})
+
 test('an incomplete scan yields to later rows and resumes from its own cursor',async t=>{
   const {f,ids,events,headers}=await cold(t,12,0)
   const deep=[...events.slice(0,2),...Array(2500).fill({type:'step/start'}),...events.slice(2)]
