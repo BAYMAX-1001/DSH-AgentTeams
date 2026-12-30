@@ -132,7 +132,7 @@ export class TeamWorkspaces {
   // default, active=2 is an explicit chat, with its own negative revision.
   // DSH creates the agent just before it attaches a new session to the
   // workspace. Every later access still checks the actual membership.
-  usePreset(session,team){
+  usePreset(session,team,fresh=false){
     const {id,header:h}=session
     if(!id||!h||h.id!==id||h.origin||h.parentSession||h.isSeeded&&!teamFork(session,team)||this.room.closing)return
     const old=this.db.get("SELECT r.binding,b.team FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding WHERE r.session=? AND r.kind='team' AND b.active=2",id)
@@ -170,6 +170,7 @@ export class TeamWorkspaces {
       this.db.sql('INSERT INTO workspace_bindings VALUES(?,?,?,?,?,2,?)',binding,w.id,team,root,revision,now)
       this.db.sql("INSERT INTO conversation_routes VALUES(?,?,'team',?,NULL,NULL,?,1,1,'ready',?)",id,binding,snap.leader,'团队会话 · '+snap.name,now)
       bindSession(this.db,id,'ws-team',snap,leader,'',root)
+      if(fresh&&!old&&!legacy&&!h.isSeeded)this.db.initSessionGrant(id,binding,snap,leader)
     })
   }
   async bind(p){
@@ -251,6 +252,7 @@ export class TeamWorkspaces {
     this.db.sql("INSERT INTO conversation_routes VALUES(?,?,?,?,?,?,?,?,1,'reserved',?)",
       session,binding.id,kind,snap.leader,thread,source,title.slice(0,100),generation,Date.now())
     bindSession(this.db,session,'ws-'+kind,snap,actor,thread||'',binding.root)
+    if(kind==='team')this.db.initSessionGrant(session,binding.id,snap,actor)
     return session
   }
   // Called inside Store.begin so the task, request and window share a commit.

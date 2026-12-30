@@ -33,6 +33,24 @@
 .at143-approval:has([data-approval-key]) .at143-body{margin-inline-start:0;min-width:0}
 .at143-approval:has([data-approval-key]) .at143-body :is(.at143-resolve,.at143-confirm-row):has([data-approval-key]){grid-column:1/-1;width:100%}
 .at143-approval:has([data-approval-key]) [data-approval-key]{width:100%;box-sizing:border-box}
+/* The plan still owns the portalled action buttons. Collapse its reading
+   surface only, never a confirmation, an edit in progress or an error. */
+.at143-transcript:has(>[data-archive-folded]):not(:has(.at143-back-note,.at9-error,textarea,input,[role=alert])){display:none}
+.at143-approval[data-step-choice][data-archive]:not(:has([data-approval-key])){
+  gap:3px 8px;padding:4px 8px;margin:2px auto 3px;border-radius:10px;box-shadow:none}
+.at143-approval[data-archive] .at143-head{flex:1 1 282px;min-width:0}
+.at143-approval[data-archive] .at143-head strong{min-width:6em;flex:1 1 6em}
+.at143-approval[data-archive] .at143-options .at143-step-back{border:0;padding-inline:4px;font-size:12px}
+.at143-approval:has(.at143-inbox-confirm):not(:has([data-approval-key])){
+  padding:5px 10px;margin:2px auto 4px;border-radius:10px;box-shadow:none}
+.at143-inbox-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:13px}
+.at143-inbox-confirm>span{flex:1 1 294px;min-width:0}
+.at143-inbox-confirm>.at9-error{flex-basis:100%}
+.at143-inbox-confirm>.at9-links{margin-inline-start:auto}
+.at-native-dock>.at143-permission{min-width:0;max-width:100%;margin-block:0 2px}
+.at-native-dock .at143-granted{align-items:center;gap:4px;font-size:12px;padding:0;margin:0}
+.at-native-dock .at143-granted .at9-subtle{color:var(--dsw-alias-label-secondary,var(--at9-dim))}
+.at-native-dock .at143-granted .at143-revoke{font-size:12px;padding:2px 6px;min-height:24px;height:auto;color:var(--at9-sea)}
 @media(forced-colors:active){
   .at143-approval[data-team-controls=dsh] button[data-team-control]{border:1px solid ButtonText}
 }

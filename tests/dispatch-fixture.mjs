@@ -18,7 +18,7 @@ export const reason={kind:'completed'}
 
 // Real Flow, SQLite and team bindings. Only the DSH driver and provider are
 // simulated, so jobs, approvals, public messages and receipt checks stay real.
-export function fixture(t,{approval=false,extras=[],dispatchMode='direct'}={}){
+export function fixture(t,{approval=false,extras=[],dispatchMode='direct',freshMain=false}={}){
   const models=['负责人','甲','乙',...extras].map(model=>({model,provider:'test',efforts:[],image:true}))
   const path=mkdtempSync(join(tmpdir(),'team-dispatch41-'))
   const agents=new Map(),calls=[],events=[],notices=[],hooks={},tools=new Map(),restores=[]
@@ -77,7 +77,7 @@ export function fixture(t,{approval=false,extras=[],dispatchMode='direct'}={}){
       }}
     originals.set(id,agent)
     agents.set(id,agent)
-    f.room.workspace.usePreset(session,team)
+    f.room.workspace.usePreset(session,team,freshMain&&id==='main')
   }
   const main=agents.get('main')
   const log=(type,data={})=>events.push({type,data,time:Date.now(),seq:events.length})

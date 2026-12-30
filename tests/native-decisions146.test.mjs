@@ -74,8 +74,9 @@ test('read-only recovery uses one approval card, rejection returns to options an
   await approval().onReject()
   assert.equal(approval(),undefined)
   ui.press('不再跟进，归档待办')
-  assert.equal(approval().allowLabel,'确认归档')
-  await approval().onReject()
+  assert.equal(approval(),undefined)
+  assert.equal(ui.find('确认归档').type,Button)
+  ui.press('取消')
   assert.equal(f.calls.length,0)
   ui.press('只读核对交付文件')
   f.publish({...f.data,projects:[{...p,receipt:{...p.receipt,version:'new'}}]})
@@ -87,6 +88,27 @@ test('read-only recovery uses one approval card, rejection returns to options an
   assert.equal(result.filter(r=>r.status==='fulfilled').length,1)
   assert.deepEqual(f.calls,[{action:'groupControl',session:'main',team:'team',bindingId:'bind',
     run:'r',thread:'tr',member:'writer',version:'v',op:'verify',confirmed:true}])
+})
+
+test('inline inbox confirmation rejects changed receipts, stale inbox versions, duplicate clicks and a foreign composer',async()=>{
+  const p={run:'r',thread:'tr',member:'writer',status:'blocked',receipt:{version:'v'}}
+  const f=fixture(p,{inboxArchive:{'r:r':{revision:4,version:'m'}}})
+  const ui=f.mount('BlockedOptions143')
+  ui.press('不再跟进，归档待办')
+  for(const update of [{bindingId:'moved'},{projects:[{...p,receipt:{version:'new'}}]},
+    {inboxArchive:{'r:r':{revision:5,version:'m'}}}]){
+    f.publish({...f.data,...update})
+    await ui.press('确认归档')
+    assert.equal(f.calls.length,0)
+  }
+  f.publish(f.data)
+  const confirm=ui.find('确认归档').props.onClick
+  await Promise.all([confirm(),confirm()])
+  assert.deepEqual(f.calls,[{action:'archiveInbox',session:'main',team:'team',bindingId:'bind',
+    anchor:'r:r',op:'archive',version:'m',revision:4}])
+  f.take()
+  await confirm()
+  assert.equal(f.calls.length,1)
 })
 
 test('native approval note and session permission are independent, only plan delegation may persist',async()=>{

@@ -187,10 +187,16 @@ export async function checkTimeout143({home,api,send,click,read,until,session,ch
       return
     }
     await click(pick('.at143-archive'))
-    const approve=pick('[data-approval-key] button:last-child'),reject=pick('[data-approval-key] button:first-child')
+    const approve=pick('.at143-inbox-confirm button:last-child'),reject=pick('.at143-inbox-confirm button:first-child')
     await until(approve+'?.innerText==="确认归档"')
-    assert.equal(await read(dialog+'.querySelectorAll("[data-approval-key]").length'),1)
+    assert.equal(await read(dialog+'.querySelectorAll("[data-approval-key]").length'),0)
+    assert.equal(await read(reject+'.innerText'),'取消')
+    assert.ok(await read(dialog+'.offsetHeight<=145&&'+dialog+'.scrollWidth<='+dialog+'.clientWidth+1'))
+    assert.ok(await read(pick('.at143-reply')+'?.offsetHeight===0||!'+pick('.at143-reply')))
     assert.ok(await read(dialog+'.innerText.includes("保留失败记录")'))
+    if(process.argv.includes('--screenshots'))writeFileSync('.sandbox/timeout-archive.png',
+      Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    console.log('Archive confirmation height',await read(dialog+'.offsetHeight'))
     await click(reject)
     await until(pick('.at143-archive')+'?.clientWidth>0')
     assert.equal((await data()).inboxArchive[anchor].archived,false)

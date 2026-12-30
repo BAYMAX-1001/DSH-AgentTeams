@@ -331,7 +331,7 @@ dialog.at95-unsaved{position:fixed;inset:0;margin:auto;box-sizing:border-box;wid
 /* A composer overlay can mount before its registry notification. Yield in
    the same paint, scoped to this seat and excluding our own native card. */
 [data-composer-seat]:has(:is([data-question-key],[data-plan-review-key],[data-approval-key]):not(.at-native-dock *,[hidden],[hidden] *))
-  .at-native-dock>:is(.at143-approval,.at143-controls){display:none!important}
+  .at-native-dock>:is(.at143-approval,.at143-controls,.at143-permission){display:none!important}
 /* Only strip the plugin card when the DSH factory actually mounted.
    Older hosts keep the original controls and frame. */
 .at143-approval:has([data-approval-key]){

@@ -11,7 +11,7 @@ const react={forwardRef:fn=>fn,Fragment:Symbol('fragment'),isValidElement:n=>!!n
   cloneElement:(n,_,children)=>h(n.type,n.props,children)}
 function mount(factory,host={Button:Symbol('button')}){
   let taken=false,canPost=true
-  const ctx={React:react,h,teamUi146:host,useRef:current=>({current}),useState:init=>[init()],
+  const ctx={React:react,h,teamUi146:host,useRef:current=>({current}),useState:init=>[typeof init==='function'?init():init],
     useChatSeat143:()=>({}),onLayout:()=>{},document:{createElement:()=>({})},createPortal:x=>x,
     ActionBody143:'content',RecoveryFooter143:'foot',box:(c,...children)=>h('div',{className:c},...children),
     span:()=>null,nativeComposer144:()=>taken,activeFlow75:()=>({canPost})}

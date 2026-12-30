@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import {fixture,item} from './dispatch-fixture.mjs'
 import {installPolicy} from '../plugin/policy.js'
 
-function setup(t,{enabled=false,approval=false}={}){
-  const f=fixture(t,{approval})
+function setup(t,{enabled=false,approval=false,freshMain=false}={}){
+  const f=fixture(t,{approval,freshMain})
   installPolicy(f.ctx,f.db,f.flow.health)
   f.modify=patch=>f.db.save({...f.db.profiles().find(a=>a.id===f.leader),...patch},f.models)
-  f.modify({policy:'read',allowDelegate:enabled})
+  if(!freshMain)f.modify({policy:'read',allowDelegate:enabled})
   f.user('one','安排甲检查订单')
   f.prompts=[]
   f.ctx.get=name=>name==='userQuestions'?{ask:async req=>{
@@ -34,6 +34,19 @@ function setup(t,{enabled=false,approval=false}={}){
   f.proof=async()=>{await f.end('已处理。');return (await f.feed()).group.filter(m=>m.key.startsWith('a:')).at(-1)?.dispatchCheck}
   return f
 }
+
+test('new chat permits a single ordinary dispatch, preserves final approval and never grants tool access',async t=>{
+  const f=setup(t,{approval:true,freshMain:true})
+  assert.equal((await f.feed()).sessionGrant,true)
+  assert.equal((await f.room.sessionInfo('other')).sessionGrant,false)
+  await assert.rejects(f.invoke({tasks:[item('检查订单')]},'group_mention','deny'),/host rejection/)
+  assert.equal(f.calls.length,0)
+  const [job]=await f.invoke()
+  await f.pending(1)
+  assert.equal(f.prompts.length,0)
+  assert.equal((await f.deliver(job,'已核对')).waiting.slot,'final')
+  assert.equal(f.calls.length,1)
+})
 
 for(const choice of ['仅允许本次','本会话默认允许'])test('ask the DSH owner before delegation, '+choice,async t=>{
   const f=setup(t,{approval:true})

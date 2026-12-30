@@ -281,6 +281,15 @@ export class Store {
     return this.get('SELECT enabled,revision FROM group_session_grants WHERE session=? AND binding=? AND team=? AND teamRevision=? AND leader=? AND leaderRevision=?',
       sid,binding,snap.id,snap.revision,leader.id,leader.revision)
   }
+  // Called only inside creation of a new team root. Never overwrite a
+  // revocation or reissue an expired grant on resume or a roster change.
+  initSessionGrant(sid,binding,snap,leader) {
+    if(!leader?.enabled||leader.policy==='none')return
+    need(this.db.isTransaction&&snap.kind==='team'&&leader.id===snap.leader,'请核对新会话的负责人。')
+    const result=this.sql('INSERT INTO group_session_grants VALUES(?,?,?,?,?,?,1,1) ON CONFLICT(session) DO NOTHING',
+      sid,binding,snap.id,snap.revision,leader.id,leader.revision)
+    if(result.changes)audit(this,'','系统','新会话默认允许负责人委派',sid+' · '+snap.name+' · '+leader.name)
+  }
   setSessionGrant(sid,binding,snap,enabled) {
     const leader=snap.agents.find(a=>a.id===snap.leader)
     need(this.db.isTransaction&&leader?.enabled&&(!enabled||leader.policy!=='none'),'负责人设置已变化，请重新核对。')

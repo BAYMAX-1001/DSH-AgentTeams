@@ -603,16 +603,21 @@ function BlockedOptions143({sid,data,p,t,plan,later,answerRef,offer=node=>node})
     finally{lock.current=false;setBusy(false)}
   }
   if(choice){
-    const dismiss=choice.op==='archive'
-    const description=dismiss?'将收起这个问题下的所有待办。保留失败记录，不会标记成功、停止执行或重试。可在「已归档」恢复。':
-      '原成员只读核对本次交付目录的文件快照，可能产生模型费用。不会执行命令或重试写入，外部结果仍需另行核实。'
-    const buttons=box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':dismiss?'确认归档':'确认只读核对',submit,'at9-primary at143-resolve',busy))
+    if(choice.op==='archive'){
+      const inline=confirm=>box('at143-inbox-confirm',
+        h('span',null,'收起此问题的全部待办，保留失败记录。不会标记成功、停止或重试，可从「已归档」恢复。'),
+        error&&h('div',{className:'at9-error',role:'alert'},error),
+        box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':'确认归档',confirm,'at9-primary at143-resolve',busy)))
+      return offer(offer.approval?.({inline,allow:submit,ready:()=>!busy&&!lock.current})??inline(submit))
+    }
+    const description='原成员只读核对本次交付目录的文件快照，可能产生模型费用。不会执行命令或重试写入，外部结果仍需另行核实。'
+    const buttons=box('at9-links',btn('取消',cancel,'at9-link',busy),btn(busy?'提交中…':'确认只读核对',submit,'at9-primary at143-resolve',busy))
     // Rejecting a new model request returns to the recovery choices. It
     // never archives the original failure or replays an interrupted write.
     const decision=!plan&&!p?.workflow&&offer.approval?.({
       key:[choice.op,choice.run,choice.version,choice.stamp,choice.revision],
-      title:dismiss?'不再跟进并归档这个问题下的待办？':'允许原成员只读核对交付文件？',
-      description,allowLabel:dismiss?'确认归档':'确认只读核对',ready:()=>!busy&&!lock.current,allow:submit,reject:cancel
+      title:'允许原成员只读核对交付文件？',
+      description,allowLabel:'确认只读核对',ready:()=>!busy&&!lock.current,allow:submit,reject:cancel
     },buttons)
     return box('at26-fields at143-body-expanded',
       box('',description),

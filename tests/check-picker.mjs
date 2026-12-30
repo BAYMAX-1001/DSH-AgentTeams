@@ -65,6 +65,39 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     const first=await read(ws+".innerText")
     const second=first==='工作组'?'界面测试组':'工作组'
     const edit58="document.querySelector('[data-composer-card] [contenteditable=true]')"
+    if(process.argv.includes('--grant23')){
+      const root="document.querySelector('[data-conversation-session]')?.dataset.conversationSession"
+      const revoke="document.querySelector('.at-native-dock .at143-revoke')"
+      await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
+      const id=await read(root)
+      const current=()=>api('sessionInfo',{session:id})
+      const data=await current()
+      console.log('Fresh chat',data.kind,data.canPost,data.groupDelegate,data.sessionGrant)
+      assert.equal(data.sessionGrant,true)
+      assert.equal(data.groupDelegate,true)
+      await until(revoke+'?.clientWidth>0')
+      await writeFile('.sandbox/grant23-fresh.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+      await click(revoke)
+      await until('!'+revoke)
+      assert.equal((await current()).sessionGrant,false)
+      await send('Page.reload',{ignoreCache:true})
+      await wait(900)
+      await until("document.querySelector('.at-native-dock[data-at37-team]')!=null")
+      assert.equal(await read(root),id)
+      assert.equal((await current()).sessionGrant,false)
+      await click(edit58)
+      await send('Input.insertText',{text:'请确认收到'})
+      for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+      await until("document.querySelector('.at18-native[data-group-message^=\"a:\"]')!=null")
+      await click("[...document.querySelectorAll('button,[role=button],a')].find(e=>e.clientWidth&&e.innerText?.trim().startsWith('新会话'))")
+      await until(root+'!=='+JSON.stringify(id)+'&&'+revoke+'?.clientWidth>0')
+      const fresh=await api('sessionInfo',{session:await read(root)})
+      assert.equal(fresh.sessionGrant,true)
+      assert.notEqual(fresh.bindingId,data.bindingId)
+      assert.equal((await current()).sessionGrant,false)
+      console.log('Revoke, reload, start another chat and confirm independent defaults OK')
+      return
+    }
     if(process.argv.includes('--plan-settings')){
       await until("document.querySelector('.at-native-dock[data-at37-team]')!=null&&"+edit58+"?.clientWidth>0")
       assert.equal((await read(edit58+'.innerText')).trim(),'')

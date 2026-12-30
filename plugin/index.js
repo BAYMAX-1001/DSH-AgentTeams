@@ -385,6 +385,9 @@ export function apply(ctx) {
   // including accounts that used to auto-forward to an individual profile.
   ctx.on('agent-teams/qq',payload=>payload.command?flow.qq.receive({...payload,nativeSession:true}):undefined,{global:true})
   const installed=new WeakMap()
+  // A picker change reuses the startup configuration path even on a
+  // restored blank chat. Only the host's creation event proves freshness.
+  const freshChats=new WeakSet()
   const configure=({agent,source},selected)=>{
     try{
       if(!agent?.session||agent.session.header?.origin==='subagent')return
@@ -394,7 +397,8 @@ export function apply(ctx) {
       installed.delete(agent)
       previous?.release()
       const isTeam=id?.startsWith(TEAM_PRESET_PREFIX)
-      if(isTeam||previous||selected)team.workspace.usePreset(agent.session,isTeam?id.slice(TEAM_PRESET_PREFIX.length):undefined)
+      if(isTeam||previous||selected)team.workspace.usePreset(agent.session,isTeam?id.slice(TEAM_PRESET_PREFIX.length):undefined,
+        isTeam&&freshChats.delete(agent.session))
       if(!id||!isTeam&&!id.startsWith(AGENT_PRESET_PREFIX)){
         if(selected&&previous?.originalModel&&!db.get('SELECT 1 FROM bindings WHERE session=?',agent.session.id))
           agent.model.select(previous.originalModel)
@@ -454,7 +458,12 @@ export function apply(ctx) {
       if(nativeTeam)rememberModel(db,session,model)
     }catch(e){ ctx.logger?.warn?.('智能体与团队：设置预设模型失败：'+(e?.message||e)) }
   }
-  ctx.on('agent/created',configure,{global:true})
+  ctx.on('agent/created',event=>{
+    const session=event.agent?.session
+    if(event.source==='startup'&&session&&!session.header?.origin&&!session.header?.parentSession&&!session.header?.isSeeded)
+      freshChats.add(session)
+    configure(event)
+  },{global:true})
   // DSH recomposes an existing blank agent in place when its picker changes.
   ctx.on('agent-preset/selected',(sid,preset)=>{
     // Selecting a model appends a second session event. The session store

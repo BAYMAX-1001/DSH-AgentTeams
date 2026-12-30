@@ -96,7 +96,10 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
         const live=activeFlow75(sid,data)
         const current=live?.bindingId===data.bindingId&&live.workflows?.find(p=>p.id===body.id)
         const snapshot=current?.snapshot
-        if(snapshot&&typeof right!=='undefined'&&right?.mounted.getSnapshot()===sid){
+        // The composer already shows the current step. A timed toast can
+        // still ask for review after the user has accepted that step.
+        const stepPrompt=dialog&&snapshot?.todos?.length===1&&['review','advance','archive'].includes(snapshot.todos[0].kind)
+        if(snapshot&&!stepPrompt&&typeof right!=='undefined'&&right?.mounted.getSnapshot()===sid){
           const title=current.focus?.stage||snapshot.step||current.goal
           try{deliveryMenus?.notify?.(title+' · '+snapshot.reason,snapshot.state!=='stopped'&&!snapshot.todos?.some(t=>t.kind==='failed'))}catch{}
         }

@@ -359,6 +359,59 @@ test('a replacement leader continues the group, without taking over independent 
   assert.equal((await f.wait(answer.thread)).status,'done')
 })
 
+test('only a fresh team root receives the session default, and revocation survives reopen and restart',async t=>{
+  const f=fixture(t),[main,same]=await Promise.all([f.bind(),f.bind()])
+  const {session,bindingId}=main
+  assert.equal(session,same.session)
+  const state=async id=>(await f.room.sessionInfo(id)).sessionGrant
+  assert.equal(await state(session),true)
+  assert.equal(f.db.snapshot(f.team,session,bindingId).sessionGrantRevision,1)
+  assert.equal(f.db.snapshot(f.team).agents.some(a=>a.sessionGrant),false)
+  assert.equal(f.db.snapshot(f.team,session,'other').agents.some(a=>a.sessionGrant),false)
+  const job=await f.create(session,'新会话委派测试')
+  assert.equal(f.db.get('SELECT count(*) n FROM group_session_grants').n,1)
+  assert.notEqual(job.session,session)
+  const snap=f.db.snapshot(f.team)
+  f.db.tx(()=>{
+    f.db.setSessionGrant(session,bindingId,snap,false)
+    f.db.initSessionGrant(session,bindingId,snap,snap.agents.find(a=>a.id===snap.leader))
+  })
+  assert.equal(await state((await f.open()).session),false)
+  const other=await f.bind('beta')
+  assert.equal(await state(other.session),true)
+  await f.restart()
+  assert.equal(await state((await f.open()).session),false)
+  assert.equal(await state((await f.open('team','beta')).session),true)
+  const leader=f.db.profiles().find(p=>p.id===f.leader)
+  f.db.save({...leader,name:'主管更新'},models)
+  assert.equal(await state(other.session),false)
+  assert.equal(await state((await f.open('team','beta')).session),false)
+})
+
+test('preset grant needs proof of a new chat, respects text-only mode and never migrates between teams',async t=>{
+  const f=fixture(t),w=f.registry.get('alpha'),ws=f.room.workspace
+  const make=async(id,fresh)=>{
+    const session={id,header:{id,cwd:w.path},activePreset:teamPresetId(f.team),snapshotEvents:()=>[]}
+    f.live.set(id,{session,status:'idle'})
+    ws.usePreset(session,f.team,fresh)
+    await w.attachSession(id)
+    return session
+  }
+  const old=await make('restored',false)
+  ws.usePreset(old,f.team,true)
+  assert.equal((await f.room.sessionInfo(old.id)).sessionGrant,false)
+  const chat=await make('fresh',true)
+  assert.equal((await f.room.sessionInfo(chat.id)).sessionGrant,true)
+  chat.activePreset=teamPresetId(f.other)
+  ws.usePreset(chat,f.other,true)
+  assert.equal((await f.room.sessionInfo(chat.id)).sessionGrant,false)
+  const leader=f.db.profiles().find(p=>p.id===f.leader)
+  f.db.save({...leader,policy:'none',allowDelegate:false},models)
+  const restricted=await make('textonly',true)
+  assert.equal((await f.room.sessionInfo(restricted.id)).sessionGrant,false)
+  assert.equal(f.db.get('SELECT count(*) n FROM group_session_grants').n,1)
+})
+
 test('manual team fork gets a new root in its original workspace without inheriting live tasks or accepting side sessions',async t=>{
   const f=fixture(t),base=await f.bind(),w=f.registry.get('alpha'),ws=f.room.workspace
   const create=async(id,patch={},valid=true)=>{
@@ -366,8 +419,9 @@ test('manual team fork gets a new root in its original workspace without inherit
     const session={id,header:{id,agentPreset:teamPresetId(f.team),cwd:w.path,isSeeded:true,...patch},
       inheritedEventCount:2,snapshotEvents:(a,b)=>events.slice(a,b)}
     f.live.set(id,{status:'idle',session})
-    ws.usePreset(session,f.team)
+    ws.usePreset(session,f.team,true)
     await w.attachSession(id)
+    assert.equal(f.db.get('SELECT 1 FROM group_session_grants WHERE session=?',id),undefined)
     return session
   }
   const child=await create('child')

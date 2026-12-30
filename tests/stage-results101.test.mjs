@@ -65,6 +65,24 @@ function fixture(manual=false){
   return {data,w,tasks,finish}
 }
 
+for(const manual of [true,false])test('only an accepted final stage folds its summary without losing prior evidence, standalone='+manual,()=>{
+  const {data,w,finish,tasks}=fixture(manual)
+  finish(tasks[2],3,'回归验证结束')
+  w.state='done'
+  w.focus={phase:'verify',ready:true,accepted:true,following:true,next:[]}
+  const todo={kind:'archive',actions:['finishStep']}
+  w.snapshot={state:'pending',todos:[todo]}
+  const card=()=>by(manual?render(data).dock():render(data).feed(),manual?'at101-standalone':'at101-stages')[0]
+  assert.equal(card().type,'details')
+  assert.equal(card().props.open,false)
+  assert.match(text(card()),/查看阶段小结.*回归验证结束.*已补齐筛选条件/)
+  todo.actions=['followStep']
+  assert.notEqual(card().props.open,false)
+  todo.actions=['finishStep']
+  w.focus.accepted=false
+  assert.notEqual(card().props.open,false)
+})
+
 test('a delivered stage cannot close a plan with outstanding decisions in its snapshot',()=>{
   const {data,w,finish,tasks}=fixture()
   finish(tasks[2],3,'回归验证结束')

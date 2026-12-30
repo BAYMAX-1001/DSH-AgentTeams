@@ -192,6 +192,10 @@ function singleReminder144(sid,data,w){
   const f=w.focus,states=w.tasks.filter(t=>phaseOf(t)===f.phase).map(t=>workflowState(t))
   const state=['error','hold','running','wait'].map(key=>states.find(s=>s[0]===key)).find(Boolean)
   const choice=stepDecision(w)
+  // The composer already names the plan and exposes Finish, or Reopen
+  // after a deferral. Keep the separate reminder for any other gate.
+  if(!choice&&!f.notice&&!w.held&&f.accepted&&w.snapshot?.todos?.length===1&&
+    w.snapshot.todos[0].kind==='archive'&&w.snapshot.todos[0].actions?.includes('finishStep'))return null
   const label=w.held||(choice?'变更待确认':f.accepted?'已验收':f.ready?'待验收':w.draft.length?'草案待确认':state?.[1]||'等待交付')
   const title='正在跟进 · '+f.phase+' · '+f.stage
   return h('div',{className:'at9 at-step-focus notranslate',role:'status','data-step-focus':f.phase},
