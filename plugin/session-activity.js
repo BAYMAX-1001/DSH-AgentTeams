@@ -1,5 +1,6 @@
 import {answeredSQL} from './prompt-replies.js'
 import {createHash} from 'node:crypto'
+import {setImmediate as yieldRead} from 'node:timers/promises'
 import {field,need} from './store.js'
 import {leaderInbox80} from './inbox-model.js'
 import {taskSnapshot} from './task-snapshot.js'
@@ -366,10 +367,10 @@ function terminalCache(room){
   if(!terminals.has(room))terminals.set(room,new Map())
   return terminals.get(room)
 }
-function rememberTurn(room,sid,stamp,state,ttl=60000,tier){
+function rememberTurn(room,sid,stamp,state,ttl=60000,tier,proof){
   const cache=terminalCache(room)
   if(cache.size>=512&&!cache.has(sid))cache.delete(cache.keys().next().value)
-  cache.set(sid,{stamp,state,until:Date.now()+ttl,tier})
+  cache.set(sid,{stamp,state,until:Date.now()+ttl,tier,proof})
   return state
 }
 // A plain @mention belongs to the plugin. Only questions/changes rooted
@@ -397,6 +398,7 @@ const needsInbox=`SELECT 1 FROM team_session_runs s
   UNION ALL SELECT 1 FROM group_addenda WHERE session=?1 LIMIT 1`
 const liveSession=(room,sid)=>room.ctx.agents?.get?.(sid)?.session||room.ctx.sessions?.get?.(sid)
 const pageSize=512,maxPages=4,maxScans=80,readBatch=10
+const preparedPages=64,snapshotPages=256,sliceMs=40
 // For exceptionally long turns, resume on the next poll at the same
 // immutable host cut. Between polls keep only offsets, IDs and turn flags.
 const scans=new WeakMap()
@@ -480,22 +482,72 @@ function hostRead(job,result,opening=false){
   },reject)
   return promise.finally(()=>signal.removeEventListener('abort',cancel))
 }
+function service(ctx,name){
+  try{return ctx.get?ctx.get(name):ctx[name]}catch{}
+}
+// Use the same pair of keys as DSH's prepared observation cache. A service
+// proxy can change on each access, but a provider's identity is stable.
+function persistence(room){
+  const store=service(room.ctx,'sessionPersistence')
+  if(typeof store?.identity==='symbol'&&typeof store.stat==='function')return store
+}
+// SessionData.open(read) is the same validated, handle-free snapshot the
+// query service uses on a miss. A one-shot inbox check needs no preliminary
+// stat or reusable query cache entry. Never carry its offsets to a new cut.
+async function openSnapshot(data,session,signal){
+  const view=await data.open(session,{mode:'read',signal})
+  return {data:view,header:view.header,cursor:view.seq-1}
+}
 async function readTail(room,job){
   const {session,stamp,after,roots,signal}=job
-  const ob=await hostRead(job,room.ctx.sessionQuery.observeSession(session,{signal,projectionMode:roots?'all':'none'}),true)
+  const store=persistence(room),provider=store?.identity
+  const previous=job.previous
+  // A terminal badge is display-only. Never use this shortcut for inbox
+  // decisions, projections, live sessions, or a changed archive boundary.
+  if(!roots&&provider&&previous?.stamp===stamp&&previous.proof?.provider===provider&&
+     previous.proof.after===after){
+    let meta
+    try{meta=await hostRead(job,store.stat(session,{signal}))}
+    catch{signal.throwIfAborted()}
+    if(!currentRead(room,job))return
+    if(meta?.header?.id===session&&!meta.header.origin&&!meta.header.parentSession&&
+       meta.revision===previous.proof.revision&&persistence(room)?.identity===provider){
+      rememberTurn(room,session,stamp,previous.state,60000,job.tier,previous.proof)
+      return
+    }
+  }
+  // Inbox reads need exactly one native projection to check the active
+  // preset. Replaying every registered UI projection can dominate a long
+  // transcript. Older hosts still supply the full snapshot on open.
+  const registry=roots&&service(room.ctx,'sessionProjections')
+  const select=typeof registry?.getProjections==='function'
+  const cache=scanCache(room)
+  const data=select&&provider&&!job.tier&&job.last==null&&!cache.has(session)&&service(room.ctx,'sessionData')
+  const snapshot=typeof data?.open==='function'
+  const ob=await hostRead(job,snapshot?openSnapshot(data,session,signal):
+    room.ctx.sessionQuery.observeSession(session,{signal,projectionMode:roots&&!select?'all':'none'}),true)
   try{
     if(!currentRead(room,job))return
     need(ob?.header?.id===session&&!ob.header.origin&&!ob.header.parentSession&&
       Number.isSafeInteger(ob.cursor)&&ob.cursor>=-1&&ob.data?.readEvents,'历史不可用')
-    if(roots)room.workspace.verify(job.bindingId,{id:session,header:ob.header,observedPreset:ob.projections?.values?.agentPreset})
-    const cache=scanCache(room),prior=cache.get(session),{cursor,revision}=ob
+    if(roots){
+      const projection=select?registry.getProjections(ob.data,['agentPreset']):ob.projections
+      if(select)need(projection?.asOfSeq===ob.cursor&&!('error' in projection)&&
+        typeof projection.values?.agentPreset==='string','无法核对会话预设')
+      room.workspace.verify(job.bindingId,{id:session,header:ob.header,observedPreset:projection?.values?.agentPreset})
+    }
+    const prior=cache.get(session),{cursor,revision}=ob
     cache.delete(session)
-    const scan=prior?.stamp===stamp&&prior.cursor===cursor&&prior.revision===revision&&!!roots===!!prior.remaining?
-      prior:{stamp,cursor,revision,after,end:cursor+1,turn:[],keep:true,ranges:[],remaining:roots&&new Set(roots)}
+    const prepared=ob.source==='prepared'&&typeof revision==='string'&&revision.length>0
+    const scan=prior?.stamp===stamp&&prior.cursor===cursor&&prior.revision===revision&&prior.provider===provider&&
+      prior.after===after&&!!roots===!!prior.remaining?
+      prior:{stamp,cursor,revision,provider,after,end:cursor+1,turn:[],keep:true,ranges:[],remaining:roots&&new Set(roots)}
     const checkpoint=()=>{
+      job.more=true
+      // The next pass uses a revisioned observation and starts afresh.
+      if(snapshot)return
       if(cache.size>=maxScans)cache.delete(cache.keys().next().value)
       cache.set(session,scan)
-      job.more=true
     }
     const read=async(start,end)=>{
       const page=await hostRead(job,ob.data.readEvents(start,end))
@@ -506,9 +558,23 @@ async function readTail(room,job){
     // On a normal one-page hit reuse this page. For older inbox prompts,
     // revisit only their turns and the latest turn, skipping unrelated chat.
     const events=[],recent=new Map()
-    let state,complete=false
-    const upper=scan.end
-    for(let i=0;scan.end>0&&i<maxPages;i++){
+    let state,complete=false,upper=scan.end
+    // A prepared DSH observation already owns the validated, immutable
+    // log. Continue in small slices instead of re-opening (and sometimes
+    // re-decoding) the same log every four pages. Limit time and work;
+    // release on every exit and never retain a lease between polls.
+    const limit=snapshot?snapshotPages:prepared?preparedPages:maxPages
+    const sliceEnd=performance.now()+sliceMs
+    for(let i=0;scan.end>0;i++){
+      if(i&&i%maxPages===0){
+        if(i>=limit||performance.now()>=sliceEnd)break
+        recent.clear()
+        upper=scan.end
+        await yieldRead()
+        if(signal.aborted&&job.retry)checkpoint()
+        signal.throwIfAborted()
+        if(room.closing||liveSession(room,session))return
+      }
       const start=Math.max(0,scan.end-pageSize)
       let page
       try{page=await read(start,scan.end)}
@@ -538,9 +604,10 @@ async function readTail(room,job){
       }
     }
     const route=currentRead(room,job)
-    if(!route)return
+    if(!route||provider&&persistence(room)?.identity!==provider)return
     if(roots)projectInbox(room,route,stamp,events.reverse())
-    else rememberTurn(room,session,stamp,state,60000,job.tier)
+    else rememberTurn(room,session,stamp,state,60000,job.tier,
+      prepared&&provider?{provider,revision,after}:undefined)
   }finally{ob?.[Symbol.dispose]?.()}
 }
 // A different conversation using this team cannot make an idle transcript
@@ -561,11 +628,14 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
   const {db,group}=room
   // Read labels in the batch lookup, outside the expensive inbox cache.
   // A change is visible on the next poll without reloading any transcript.
-  const routes=db.all(`SELECT r.session,r.binding bindingId,w.team,p.progress manualProgress
+  const routes=db.all(`SELECT r.session,r.binding bindingId,w.team,p.progress manualProgress,
+    EXISTS(SELECT 1 FROM team_session_runs s WHERE s.session=r.session AND s.team=w.team) hasRuns,
+    EXISTS(SELECT 1 FROM group_workflows g WHERE g.session=r.session AND g.team=w.team
+      AND g.binding=r.binding AND g.state!='discarded') hasPlans
     FROM conversation_routes r JOIN workspace_bindings w ON w.id=r.binding
     LEFT JOIN team_session_progress p ON p.session=r.session AND p.binding=r.binding AND p.team=w.team
     WHERE r.kind='team' AND r.state='ready' AND r.session IN (${sessions.map(()=>'?').join(',')})`,...sessions)
-  for(const {session,bindingId,team,manualProgress} of routes){
+  for(const {session,bindingId,team,manualProgress,hasRuns,hasPlans} of routes){
     let route
     try{route=group.current(session,bindingId)}catch{continue}
     if(route.team!==team)continue
@@ -579,7 +649,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
       entries.push({...scope,...cached.summary,items:cached.summary.items.map(item=>({...item}))})
       continue
     }
-    const rows=db.all(runs,{'?1':session,'?2':team,'?3':bindingId})
+    const rows=hasRuns?db.all(runs,{'?1':session,'?2':team,'?3':bindingId}):[]
     for(const row of rows){
       if(row.live){
         const flags=group.control.flags(session,row.run)
@@ -589,7 +659,7 @@ export function sessionActivity(room,sessions,missing,includeIdle=false){
       }else if(row.dispatch==='pending')row.held=group.control.isWorkPaused(session,row.anchor)
     }
     const leader=agent?.status==='running'?(group.dispatch.summarizing(agent.session)?'summary':'running'):null
-    const workflows=db.all(plans,session,route.team,route.bindingId)
+    const workflows=hasPlans?db.all(plans,session,route.team,route.bindingId):[]
     const stamp=revision(room,session,route.team,route.bindingId)
     let inbox=stored?.stamp===stamp&&(!stored.until||stored.until>Date.now())?stored:null
     const live=liveSession(room,session)

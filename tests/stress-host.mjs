@@ -42,6 +42,7 @@ const cases={
   advice144:'--progress97 --batch1441 --advice144',batch1441:'--progress97 --batch1441',groups144:'--progress97 --batch1441 --groups144',answers10:'--progress97 --batch1441 --answers10',answers20:'--progress97 --batch1441 --answers20',confirm1441:'--progress97 --confirm1441',step143:'--progress97',timeout143:'--progress97 --timeout143',answer143:'--progress97 --timeout143 --answer143',manual143:'--progress97 --manual143',
   incompatible:'--supplement99 --text-leader',
   cold1000:'--history97 --metrics115 --turns138=1000 --deep142 --cold-samples=30',
+  seedSidebar10000:'--history97 --metrics115 --seed-history --turns138=10000 --sidebar-cold --deep142 --cold-samples=3',
   ...Object.fromEntries([1000,3000,5000,10000].map(n=>['seed'+n,'--history97 --metrics115 --seed-history --turns138='+n+' --deep142 --cold-samples='+(n===10000?30:10)])),
   extend:'host --worker-monitor --extend77',
   search:'--delivery-search',versions:'--delivery99',popups:'--popup97',tabs:'--popup97 --tabs1424=12',tabs20:'--popup97 --tabs1424=20',navigation:'--navigation97',
@@ -66,7 +67,13 @@ if(names.length===1&&names[0]==='all')names.splice(0,1,...Object.keys(cases).fil
 if(names.some(name=>!Object.hasOwn(cases,name)))throw Error('Unknown case. Available: '+Object.keys(cases).join(', '))
 let fail=0
 for (const name of names) {
- for(const src of ['plugin','tests','examples'])cpSync(src,join(dir,src),{recursive:true})
+ for(const src of ['plugin','examples'])cpSync(src,join(dir,src),{recursive:true})
+ // Other test processes create and remove temporary workspaces under
+ // tests/. Copy only the harness files, never those transient directories.
+ mkdirSync(join(dir,'tests'),{recursive:true})
+ for(const file of readdirSync('tests',{withFileTypes:true})){
+  if(file.isFile()&&/\.(mjs|yml)$/.test(file.name))copyFileSync(join('tests',file.name),join(dir,'tests',file.name))
+ }
  for(const file of ['resume-integration.mjs','integration.mjs','mock.mjs','smoke.mjs','fixture.yml']){
   const path=join(dir,'tests',file)
   writeFileSync(path,readFileSync(path,'utf8').replaceAll('39182',String(port)).replaceAll('39183',String(port+1)))

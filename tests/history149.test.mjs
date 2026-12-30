@@ -474,6 +474,135 @@ test('the sidebar skips long-unavailable rows on extra passes and refreshes them
   assert.equal(ui.delay(),5000)
 })
 
+test('prepared terminal refresh checks the host revision without replaying unchanged history',async t=>{
+  const {f,ids,events,seen,headers}=await cold(t,12,0)
+  const open=f.ctx.sessionQuery.observeSession,tick=historyClock(t)
+  let identity=Symbol(),revision='first',mode='match',stats=0,opens=0
+  // The host can supply a different proxy on each service lookup.
+  f.ctx.get=name=>name==='sessionPersistence'?{identity,async stat(id,{signal}){
+    stats++
+    assert.equal(signal.aborted,false)
+    if(mode==='throw')throw Error('unsupported')
+    return {revision,header:headers.get(mode==='wrong'?ids[1]:id)}
+  }}:undefined
+  f.ctx.sessionQuery.observeSession=async id=>{
+    opens++
+    return {...await open(id),source:'prepared',revision}
+  }
+  const id=ids[0],poll=async()=> (await listActivity(f.room,[id],true)).entries[0]
+  assert.equal((await poll()).state,'done')
+  assert.deepEqual([stats,opens],[0,1])
+  await tick(60001)
+  assert.ok((await Promise.all(Array.from({length:6},poll))).every(row=>row.state==='done'))
+  assert.deepEqual([stats,opens],[1,1])
+  events.at(-1).data.reason.kind='error'
+  revision='second'
+  await tick(60001)
+  assert.equal((await poll()).state,'failed')
+  assert.deepEqual([stats,opens],[2,2])
+  identity=Symbol()
+  events.at(-1).data.reason.kind='aborted'
+  await tick(60001)
+  assert.equal((await poll()).state,'stopped')
+  assert.deepEqual([stats,opens],[2,3])
+  for(mode of ['wrong','throw']){
+    await tick(60001)
+    assert.equal((await poll()).state,'stopped')
+  }
+  assert.deepEqual([stats,opens,seen.open],[4,5,0])
+  assert.deepEqual(f.restores,[])
+})
+
+test('80 unchanged prepared histories refresh by revision, only a new turn opens again',async t=>{
+  const {f,ids,headers,seen}=await cold(t,80,0)
+  const tick=historyClock(t),open=f.ctx.sessionQuery.observeSession
+  const changed=new Set(),checks=[]
+  const revision=id=>changed.has(id)?'new':'original'
+  f.ctx.sessionPersistence={identity:Symbol(),async stat(id){
+    checks.push(id)
+    return {header:headers.get(id),revision:revision(id)}
+  }}
+  f.ctx.sessionQuery.observeSession=async id=>{
+    const ob=await open(id),read=ob.data.readEvents
+    if(changed.has(id))ob.data.readEvents=(a,b)=>{
+      const events=read(a,b)
+      events[events.length-1]={type:'turn/end',data:{reason:{kind:'error'}}}
+      return events
+    }
+    return {...ob,source:'prepared',revision:revision(id)}
+  }
+  const drain=async()=>{
+    let r
+    for(let i=0;i<8;i++)r=await listActivity(f.room,ids,true)
+    assert.ok(!r.deferred?.length)
+    assert.equal(r.entries.length,ids.length)
+    for(const row of r.entries)assert.equal(row.state,changed.has(row.session)?'failed':'done')
+  }
+  await drain()
+  assert.equal(seen.tails.length,80)
+  await tick(60001)
+  await drain()
+  assert.equal(new Set(checks).size,80)
+  assert.equal(seen.tails.length,80)
+  changed.add(ids[12])
+  await tick(60001)
+  await drain()
+  assert.equal(checks.length,160)
+  assert.deepEqual(seen.tails.slice(80),[ids[12]])
+  assert.equal(seen.open,0)
+  assert.deepEqual(f.restores,[])
+})
+
+test('a slow metadata refresh cannot revive a revoked route or publish after timeout',async t=>{
+  const {f,ids,headers}=await cold(t,2,0)
+  const [id]=ids,tick=historyClock(t),gate=Promise.withResolvers()
+  const open=f.ctx.sessionQuery.observeSession
+  let checks=0
+  f.ctx.sessionPersistence={identity:Symbol(),stat(){checks++;return gate.promise}}
+  f.ctx.sessionQuery.observeSession=async id=>({...await open(id),source:'prepared',revision:'r'})
+  const poll=()=>listActivity(f.room,[id],true)
+  assert.equal((await poll()).entries[0].state,'done')
+  await tick(60001)
+  const p=poll()
+  await tick(1000)
+  assert.equal((await p).entries[0].historySlow,true)
+  assert.equal(checks,1)
+  f.ctx.workspaceRegistry.archivedSessionIds.push(id)
+  gate.resolve({revision:'r',header:headers.get(id)})
+  await tick(0)
+  assert.deepEqual((await poll()).entries,[])
+  assert.deepEqual(f.restores,[])
+})
+
+test('prepared history is scanned in bounded slices, with no leases left between polls',async t=>{
+  const {f,ids,events,headers}=await cold(t,12,0)
+  const deep=[...events.slice(0,2),...Array(40000).fill({type:'step/start'}),...events.slice(2)]
+  let leases=0,peak=0
+  const top=new Map(),opens=new Map()
+  f.ctx.sessionQuery.observeSession=async id=>{
+    peak=Math.max(peak,++leases)
+    opens.set(id,(opens.get(id)||0)+1)
+    return {header:headers.get(id),source:'prepared',revision:'one',cursor:deep.length-1,
+      data:{readEvents(a,b){
+        assert.ok(b-a<=512)
+        if(b===deep.length)top.set(id,(top.get(id)||0)+1)
+        return deep.slice(a,b)
+      }},[Symbol.dispose](){leases--}}
+  }
+  let r=await listActivity(f.room,ids,true)
+  assert.ok(r.entries.every(row=>row.state==='checking'))
+  for(let i=0;i<30&&r.deferred;i++){
+    assert.equal(leases,0)
+    r=await listActivity(f.room,ids,true)
+  }
+  assert.ok(r.entries.every(row=>row.state==='done'))
+  assert.equal(leases,0)
+  assert.ok(peak<=2)
+  assert.ok(ids.every(id=>top.get(id)===1))
+  assert.ok(ids.every(id=>opens.get(id)>=2))
+  assert.deepEqual(f.restores,[])
+})
+
 test('an incomplete scan yields to later rows and resumes from its own cursor',async t=>{
   const {f,ids,events,headers}=await cold(t,12,0)
   const deep=[...events.slice(0,2),...Array(2500).fill({type:'step/start'}),...events.slice(2)]
@@ -493,16 +622,17 @@ test('an incomplete scan yields to later rows and resumes from its own cursor',a
   assert.equal(pages.filter(([id,b])=>id===ids[0]&&b===deep.length).length,1)
 })
 
-test('full sidebars drain deep histories without repeatedly evicting one another’s cursors',async t=>{
+for(const prepared of [false,true])test('full sidebars drain deep histories without cursor churn, prepared='+prepared,async t=>{
   const count=Number(process.env.ACTIVITY_WINDOWS||2)
   assert.ok(Number.isInteger(count)&&count>=2&&count<=6)
   const {f,ids,events,headers}=await cold(t,count*80,0)
   const deep=[...events.slice(0,2),...Array(4500).fill({type:'step/start'}),...events.slice(2)]
   const reads=new Map()
-  let open=0,peak=0,starts=0
+  let open=0,peak=0,starts=0,opens=0
   f.ctx.sessionQuery.observeSession=async id=>{
+    opens++
     peak=Math.max(peak,++open)
-    return {header:headers.get(id),cursor:deep.length-1,revision:'stable',
+    return {header:headers.get(id),cursor:deep.length-1,revision:'stable',source:prepared?'prepared':undefined,
       data:{readEvents(a,b){
         if(b===deep.length)starts++
         reads.set(id,(reads.get(id)||0)+1)
@@ -519,7 +649,7 @@ test('full sidebars drain deep histories without repeatedly evicting one another
     for(const result of results)for(const row of result.entries)if(row.state==='done')completed.add(row.session)
     assert.equal(open,0)
   }
-  t.diagnostic(JSON.stringify({completed:completed.size,passes,starts,pages:[...reads.values()].reduce((a,b)=>a+b,0),peak}))
+  t.diagnostic(JSON.stringify({prepared,completed:completed.size,passes,starts,opens,pages:[...reads.values()].reduce((a,b)=>a+b,0),peak}))
   assert.equal(completed.size,ids.length)
   assert.equal(reads.size,ids.length)
   assert.ok(starts<=ids.length*1.5,'excessive cold restarts')
@@ -527,7 +657,33 @@ test('full sidebars drain deep histories without repeatedly evicting one another
   assert.deepEqual(f.restores,[])
 })
 
-test('cold pending questions behind long unrelated history resume by offsets and never become completed',async t=>{
+test('a missing, stale, failed or mismatched preset cannot verify a dormant handoff',async t=>{
+  const f=fixture(t)
+  f.user('first','请核对原问题')
+  const [job]=await f.send([item('核对记录')])
+  await f.pending(1)
+  await f.end('已派发')
+  await f.deliver(job,'已交付')
+  await f.end('需要核对')
+  await f.restart({dormant:true})
+  const tick=historyClock(t),header=f.main.session.header
+  let disposed=0,reads=0
+  f.ctx.sessionQuery.observeSession=async()=>({header,cursor:5,source:'prepared',revision:'one',
+    data:{readEvents(){reads++;return []}},[Symbol.dispose](){disposed++}})
+  for(const flags of [{values:{}},{asOfSeq:4},{error:undefined},{values:{agentPreset:'another-preset'}}]){
+    f.ctx.sessionProjections={getProjections:()=>({asOfSeq:5,values:{agentPreset:header.agentPreset},...flags})}
+    const row=(await listActivity(f.room,['main'],true)).entries[0]
+    assert.notEqual(row.state,'done')
+    assert.notEqual(row.state,'review')
+    await tick(4001)
+  }
+  assert.equal(disposed,4)
+  assert.equal(reads,0)
+  assert.deepEqual(f.restores,[])
+})
+
+for(const source of ['legacy','prepared','snapshot','expired'])test('cold pending questions behind long history keep original proof, source='+source,async t=>{
+  const prepared=source!=='legacy',snapshot=source==='snapshot'||source==='expired'
   const f=fixture(t)
   f.user('first','请核对原问题')
   const [job]=await f.send([item('核对记录')])
@@ -543,11 +699,32 @@ test('cold pending questions behind long unrelated history resume by offsets and
   }
   const events=f.events.slice()
   await f.restart({dormant:true})
-  let reads=0,disposed=0,opened=0
-  f.ctx.sessionQuery.observeSession=async()=>{
+  let reads=0,disposed=0,opened=0,selected=0,snapshots=0,now=1
+  t.mock.method(performance,'now',()=>now)
+  if(snapshot){
+    f.ctx.sessionPersistence={identity:Symbol(),stat(){throw Error('unexpected metadata read')}}
+    f.ctx.sessionData={open(id,{mode,signal}){
+      assert.equal(mode,'read')
+      assert.equal(signal.aborted,false)
+      snapshots++
+      return {seq:events.length,header:f.main.session.header,readEvents(a,b){
+        reads++
+        if(source==='expired')now+=20
+        return events.slice(a,b)
+      }}
+    }}
+  }
+  if(prepared)f.ctx.sessionProjections={getProjections(data,keys){
+    selected++
+    assert.deepEqual(keys,['agentPreset'])
+    return {values:{agentPreset:f.main.session.header.agentPreset},asOfSeq:data.seq-1}
+  }}
+  f.ctx.sessionQuery.observeSession=async(id,options)=>{
     opened++
-    return {header:f.main.session.header,cursor:events.length-1,revision:'one',
-      data:{readEvents(a,b){
+    assert.equal(options.projectionMode,prepared?'none':'all')
+    return {header:f.main.session.header,cursor:events.length-1,revision:'one',source:prepared?'prepared':undefined,
+      data:{seq:events.length,readEvents(a,b){
+        if(source==='expired'&&reads===4)assert.equal(b,events.length)
         reads++
         assert.ok(b-a<=512)
         return events.slice(a,b)
@@ -555,7 +732,12 @@ test('cold pending questions behind long unrelated history resume by offsets and
   }
   const full=t.mock.method(f.room,'sessionInfo')
   const poll=()=>listActivity(f.room,['main'],true)
-  for(let i=1;i<=2;i++){
+  if(source==='expired'){
+    assert.equal((await poll()).entries[0].state,'checking')
+    assert.equal(reads,4)
+    assert.equal(opened,0)
+  }
+  for(let i=1;!prepared&&i<=2;i++){
     const r=await poll()
     assert.equal(r.entries[0].state,'checking')
     assert.deepEqual(r.deferred,[['main','tail']])
@@ -567,7 +749,9 @@ test('cold pending questions behind long unrelated history resume by offsets and
   assert.equal(row.pending,1)
   assert.doesNotMatch(JSON.stringify(r),/私人|原问题|核对记录/)
   assert.deepEqual(await poll(),r)
-  assert.equal(opened,3)
+  assert.equal(snapshots,Number(snapshot))
+  assert.equal(opened,source==='snapshot'?0:prepared?1:3)
+  assert.equal(selected,source==='expired'?2:prepared?1:0)
   assert.equal(opened,disposed)
   assert.equal(full.mock.callCount(),0)
   assert.deepEqual(f.restores,[])

@@ -100,7 +100,28 @@ try {
       await stop()
       const {seedHistory97}=await import('./seed-history97.mjs')
       await seedHistory97(home,session,turns)
+      const sidebar=process.argv.includes('--sidebar-cold')
+      if(sidebar)for(let n=0;n<68;n++)mkdirSync(resolve(home,'sessions','workspace-'+n),{recursive:true})
       await boot()
+      if(sidebar){
+        // Before the browser reconnects, exercise the installed plugin's
+        // cold path against the real persisted session and projection service.
+        const start=performance.now()
+        let status,polls=0,backendMs=0
+        do{
+          if(polls)await delay(60)
+          const t=performance.now()
+          const result=await api('sessionActivity',{sessions:[session],includeIdle:true})
+          backendMs+=performance.now()-t
+          polls++
+          const row=result.entries.find(r=>r.session===session)
+          assert.ok(row,'missing seeded session')
+          status=row.state
+          if(!result.deferred?.length)break
+        }while(performance.now()-start<45000)
+        assert.equal(status,'review')
+        console.log('Cold sidebar',JSON.stringify({turns,polls,status,backendMs:Math.round(backendMs)}))
+      }
       return cookie
     }
     await checkPicker({api,save,lead,a,b,c,team,host,cookie,home,seedHistory})

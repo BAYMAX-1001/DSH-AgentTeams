@@ -56,7 +56,7 @@ async function cold(t,interrupt){
     assert.equal(id,'main')
     opened++
     return {header:f.main.session.header,cursor:events.length-1,revision:'stable',
-      data:{readEvents:(a,b)=>events.slice(a,b)},[Symbol.dispose](){closed++}}
+      data:{seq:events.length,header:f.main.session.header,readEvents:(a,b)=>events.slice(a,b)},[Symbol.dispose](){closed++}}
   }
   f.badge=async()=>{
     const status=(await listActivity(f.room,['main'],true)).entries[0].state
@@ -97,6 +97,54 @@ for(const interrupted of [true,false])test('a cold sidebar cannot acquire or rel
   assert.equal(f.releases(),0)
   assert.equal(f.db.get('SELECT count(*) n FROM group_writer_checks').n,0)
   assert.equal((await f.deliver(job,'已完成')).status,interrupted?'blocked':'done')
+})
+
+for(const interrupted of [false,true])test('read-only inbox snapshots cannot change a competing writer decision, interrupted='+interrupted,hostOptions,async t=>{
+  const f=await cold(t,interrupted),prior=f.claim(f.old)
+  const gate=Promise.withResolvers(),started=Promise.withResolvers(),open=f.ctx.sessionQuery.observeSession
+  const get=f.ctx.get.bind(f.ctx)
+  f.ctx.get=name=>['sessionPersistence','sessionProjections','sessionData'].includes(name)?f.ctx[name]:get(name)
+  let snapshots=0
+  f.ctx.sessionPersistence={identity:Symbol(),stat(){throw Error('unexpected stat')}}
+  f.ctx.sessionProjections={getProjections:view=>({asOfSeq:view.seq-1,values:{agentPreset:view.header.agentPreset}})}
+  f.ctx.sessionData={async open(id,{mode,signal}){
+    assert.equal(mode,'read')
+    const ob=await open(id)
+    const {header,cursor,data}=ob
+    ob[Symbol.dispose]()
+    snapshots++
+    return {header,seq:cursor+1,async readEvents(a,b){
+      if(b===cursor+1){started.resolve();await gate.promise}
+      signal.throwIfAborted()
+      return data.readEvents(a,b)
+    }}
+  }}
+  const status=f.badge()
+  try{
+    await Promise.race([started.promise,status])
+    assert.equal(snapshots,1)
+    const job=await f.room.sessionPost('other',{text:'@乙 修改订单导出逻辑'})
+    await f.pending(3)
+    const b=f.peer(job)
+    await f.ok(b,'read',{file_path:f.report})
+    await f.ok(b,'edit',{file_path:f.report,old_string:'note=old',new_string:'note=B'})
+    await f.ok(b,'read')
+    const result=await f.run(b,'edit',{old_string:'last=old',new_string:'last=B'})
+    assert.equal(result.isError,interrupted)
+    if(interrupted)assert.match(result.error.message,/原分工已中断.*具体文件/)
+    assert.equal(readFileSync(f.report,'utf8'),'note=B\n')
+    assert.equal(f.text(),interrupted?'first=A\nlast=old\n':'first=A\nlast=B\n')
+    gate.resolve()
+    // A competing write can exhaust the snapshot slice. Only the normal
+    // revisioned path may continue beyond it.
+    let final=await status
+    for(let n=0;n<3&&final==='checking';n++)final=await f.badge()
+    assert.equal(final,interrupted?'attention':'review')
+    assert.equal(snapshots,1)
+    assert.deepEqual(f.claim(f.old),prior)
+    assert.equal(f.releases(),0)
+    assert.equal((await f.deliver(job,'已完成')).status,interrupted?'blocked':'done')
+  }finally{gate.resolve();await status}
 })
 
 for(const interrupted of [false,true])test('a slow background history retry cannot change a competing writer decision, interrupted='+interrupted,hostOptions,async t=>{
