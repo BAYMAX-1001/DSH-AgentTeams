@@ -1,13 +1,12 @@
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
-import {open} from 'node:fs/promises'
+import {fileStamp as signature,streamVersion,syncProofLimit} from './stream-version.js'
 import {isAbsolute,relative,resolve} from 'node:path'
 import {fileVeto,veto} from './policy.js'
 import {fullCoverage,rowMatcher} from './group-merge-bridge.js'
 import {Notice,need} from './notice.js'
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const signature=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].map(String).join(':')
 const forbidden=/(?:^|[\\/])(?:\.\.|\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.dsh|\.netrc|\.npmrc)(?:[\\/]|$)/iu
 const maxFiles=64,maxBytes=12*1024*1024,legacyFileLimit=2*1024*1024
 const changed='文件无法安全读取或版本已变化，请重新检查路径、权限和文件现状。'
@@ -91,26 +90,12 @@ export class LargeInspection extends Error {
     return hashes
   }
   async scanFile(file,buffer,check){
-    const handle=await open(file.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0))
-    try{
-      const verify=async()=>{
-        const stat=await handle.stat({bigint:true})
-        const actual=attributes(this.root,file.name)
-        if(!stat.isFile()||stat.nlink!==1n||signature(stat)!==file.stamp||
-          actual.path!==file.path||actual.stamp!==file.stamp)throw Error()
-      }
-      await verify()
-      const hash=createHash('sha256')
-      for(let at=0;at<file.size;){
-        check()
-        const {bytesRead:n}=await handle.read(buffer,0,Math.min(buffer.length,file.size-at),at)
-        if(!n)throw Error()
-        hash.update(buffer.subarray(0,n))
-        at+=n
-      }
-      await verify()
-      return hash.digest('hex')
-    }finally{await handle.close()}
+    const hash=createHash('sha256')
+    await streamVersion(file,()=>{
+      const actual=attributes(this.root,file.name)
+      if(actual.path!==file.path||actual.stamp!==file.stamp)throw Error()
+    },bytes=>hash.update(bytes),{buffer,progress:check})
+    return hash.digest('hex')
   }
 }
 
@@ -178,13 +163,40 @@ function scan(root,file,visit){
 // Confirm the actual numbered windows seen by this replacement. Never
 // inspect a large file once per page or confuse a clipped line with a
 // complete read. A changed stamp additionally requires equal bytes.
-export function handoffRead(p,proof,text,row,canRead){
+function handoff(p,proof,row,canRead){
   if(!row.writer||!row.result||proof.owner!==p.owner||proof.reader!==p.reader||
     proof.stamp!==p.stamp||!fullCoverage(proof)||!canRead())return false
   const file=attributes(p.root,p.observed)
   if(file.path!==p.target||!file.stamp||file.stamp!==p.stamp.split('\0')[1])return false
   const key=row.mergeDigest?p.key:row.initialKey??digest([row.writer,p.target])
   const expected=row.mergeDigest??row.finalDigest??row.result
+  return {file,key,expected}
+}
+
+// Preview a complete set of numbered pages during tools/execute, outside
+// SQLite. The final native result must still supply these exact pages, for
+// the same reader, receipt and version, before we record a readback.
+const handoffToken=(p,proof,row,key,expected)=>digest([p.key,p.target,proof,row.writer,row.event,key,expected])
+export async function streamHandoff(p,proof,row,canRead,signal){
+  const check=handoff(p,proof,row,canRead)
+  if(!check)return
+  const {file,key,expected}=check
+  const hash=createHash('sha256').update(key),matcher=rowMatcher(proof)
+  const decoder=new TextDecoder('utf8',{fatal:true,ignoreBOM:true})
+  await streamVersion(file,()=>{
+    if(!canRead()||attributes(p.root,p.observed).path!==file.path)throw Error()
+  },(bytes,last)=>{
+    if(!matcher.add(decoder.decode(bytes,{stream:!last})))throw Error()
+    hash.update(bytes)
+  },{signal})
+  if(matcher.complete()&&hash.digest('hex')===expected)return handoffToken(p,proof,row,key,expected)
+}
+
+export function handoffRead(p,proof,text,row,canRead,checked){
+  const check=handoff(p,proof,row,canRead)
+  if(!check)return false
+  const {file,key,expected}=check
+  if(file.size>syncProofLimit)return !!checked&&checked===handoffToken(p,proof,row,key,expected)
   const hash=file.stamp!==row.stamp&&createHash('sha256').update(key)
   const matcher=rowMatcher(proof)
   if(typeof text==='string'){

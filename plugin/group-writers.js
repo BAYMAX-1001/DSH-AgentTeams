@@ -4,18 +4,20 @@ import {createHash} from 'node:crypto'
 import {bindingInfo} from './browser-locations.js'
 import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
-import {mergeBridge,mergeFile,mergeNotice} from './group-merge-bridge.js'
+import {fullCoverage,mergeBridge,mergeFile,mergeNotice} from './group-merge-bridge.js'
 import {reviewScope,confirmScope} from './group-writer-scope.js'
-import {completeRead,handoffRead,recoverySource,inspectReviews} from './group-writer-inspect.js'
+import {completeRead,handoffRead,streamHandoff,recoverySource,inspectReviews} from './group-writer-inspect.js'
+import {syncProofLimit} from './stream-version.js'
 import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
-import {advanceMerge,checkReadback,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
+import {advanceMerge,checkReadback,readbackTarget,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
 import {requiredWrites} from './required-writes.js'
 
 export const writerWait='同一文件已有并行修改'
 export const missingWrite='写入回执待核对，请在原团队会话中重新读取文件，确认实际修改。禁止自动重放。'
 const changed='文件版本已变化或无法核实。本次未写入，请重新读取最新文件并合并已有修改。'
+const unverified='无法安全核对必改文件的原始版本，本次未写入。请检查路径、读取权限和文件现状。'
 const elapsed='等待文件超时，本次未写入，请先核对当前文件和原分工。'
 const cycle='文件写入相互等待，本次未写入。请先完成已有分工，核对文件后再安排后续修改。'
 // Keep the public queue reason separate from the owner-only recovery details.
@@ -112,11 +114,11 @@ export const writerRoot=(room,sid)=>location(room,sid).root
 // An equal absolute path alone does not establish a shared collaboration
 // domain. Require an active team binding to this exact repository on both
 // sides. No credentials, member snapshots or file contents are shared.
-function mergeDomain(room,sid,root,r=room.workspace.route(sid)){
+function mergeDomain(room,sid,root,r=room.workspace.route(sid),known){
   if(!root)return
   if(r?.kind!=='team'||!r.active||r.archived||r.denied||r.pending||!r.team||
      !r.workspaceId||!r.leader||!r.workspace)return
-  const loc=location(room,sid,r)
+  const loc=known||location(room,sid,r)
   if(loc.bound&&loc.root===root)return JSON.stringify([r.workspaceId,r.workspace,r.team,r.leader])
 }
 
@@ -797,7 +799,27 @@ const writeTool=exec=>exec.name==='write'||exec.name==='edit'
 function readBudget(){
   const limit=4*1024*1024,parallel=16,small=32*1024
   const queue=new Set(),quick=new Set()
-  let used=0,active=0,page
+  let used=0,active=0,page,window
+  // Long lines may be slices that keep a whole backing string per reader
+  // alive until the last branch finishes. Reuse only equal string values
+  // in a native read window. DSH revalidates and projects a fresh value
+  // and metadata for each call. Keep nonstandard tool output untouched.
+  function compact(p,result){
+    const value=result?.value,lines=value?.lines
+    if(!active||!p.shared||p.main||result.isError||!Array.isArray(lines)||lines.length>4096||
+       !Object.isFrozen(value)||value.path!==p.target||!lines.every(row=>typeof row?.text==='string'))return result
+    const length=lines.reduce((n,row)=>n+row.text.length,0)
+    // Reprojection has a transient cost. Reserve it for large pages where
+    // retaining one native backing string per result would dominate.
+    if(length<512*1024||length>1024*1024)return result
+    const domain=p.mergeDomain||p.sid
+    if(window&&window.stamp===p.stamp&&window.domain===domain&&window.lines.length===lines.length&&
+       lines.every((row,i)=>row.text===window.lines[i])){
+      return {...result,value:{...value,lines:lines.map((row,i)=>({...row,text:window.lines[i]}))}}
+    }
+    window={stamp:p.stamp,domain,lines:lines.map(row=>row.text)}
+    return result
+  }
   function drain(){
     while(queue.size&&active<parallel){
       let waiter=queue.values().next().value
@@ -814,9 +836,12 @@ function readBudget(){
       waiter.start()
     }
   }
-  const schedule=(bytes,signal,run)=>{
+  const schedule=(bytes,rows,signal,run)=>{
     if(bytes===undefined)return run(false)
     bytes=Math.min(bytes||0,1024*1024)
+    // Large windows can keep both the decoded source and rendered rows
+    // alive. Leave capacity for both, while short probes remain parallel.
+    if(bytes>=128*1024&&(rows??2000)>32)bytes*=2
     const enter=async delayed=>{
       used+=bytes
       active++
@@ -827,7 +852,7 @@ function readBudget(){
         used-=bytes
         active--
         drain()
-        if(!active)page=undefined
+        if(!active)page=window=undefined
       }
     }
     if(!queue.size&&active<parallel&&used+bytes<=limit)return enter(false)
@@ -866,12 +891,12 @@ function readBudget(){
     page={target:p.target,stamp:p.stamp,text:item.text}
     return decision
   }
-  return {schedule,present}
+  return {schedule,present,compact}
 }
 
 export function writerGuard(room,cwd,ctx,canRead){
   const {db}=room,{preparing,active}=state(db)
-  const bridge=mergeBridge(ctx,canRead)
+  const bridge=mergeBridge(ctx,canRead,db)
   const budget=readBudget()
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
@@ -886,7 +911,10 @@ export function writerGuard(room,cwd,ctx,canRead){
     const target=resolved(original)
     const local=inside(resolved(link.root),target)
     if(!main&&/^(?:deliverables|artifacts)\//i.test(local||''))return
-    const root=writerRoot(room,sid),path=inside(root,target)
+    // The same synchronous description needs only one route and binding.
+    // Never keep this result across a wait, approval or native call.
+    const route=room.workspace.route(sid),loc=location(room,sid,route)
+    const {root}=loc,path=inside(root,target)
     const observed=main?path:local||path
     if(!observed)return
     const key=hash(root?fold(root):'session:'+sid)
@@ -896,7 +924,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     const reader=JSON.stringify([session.id,link.agent,link.workspace?.bindingId??link.project?.bindingId])
     return {session,sid,main,name:link.who?.name,key,root,observed,keys,stamp,original,target,
       shared:!!path,reader,
-      mergeDomain:bridge?mergeDomain(room,sid,root):undefined,owner:main?'main:'+sid:link.run}
+      mergeDomain:bridge?mergeDomain(room,sid,root,route,loc):undefined,owner:main?'main:'+sid:link.run}
   }
   // A refused shared edit must not turn into a successful delivery just
   // because the member sent a text reply. Mark the refusal outside the
@@ -909,7 +937,9 @@ export function writerGuard(room,cwd,ctx,canRead){
   }
   function remember(p){
     const versions=seen.get(p.session)||new Map()
+    versions.delete(fold(p.observed))
     versions.set(fold(p.observed),p.stamp)
+    if(versions.size>512)versions.delete(versions.keys().next().value)
     seen.set(p.session,versions)
   }
   function verify(p,before){
@@ -923,7 +953,32 @@ export function writerGuard(room,cwd,ctx,canRead){
     }
     need(!previous||p.stamp===previous||before?.merge&&before.stamp===p.stamp,changed)
   }
+  // A parent/child repository rebind changes root hashes and relative
+  // paths, not the file. Check unresolved native writes under each other
+  // possible root. Only the original binding may attest or retire them.
+  function otherRoot(p,exec){
+    if(!p.shared)return
+    for(const [call,held] of preparing){
+      if(call!==exec&&held.key!==p.key&&held.target===p.target)
+        throw new WriterBusy(held.owner,'其他成员',held.watch??=Symbol())
+    }
+    if(!db.get('SELECT 1 FROM group_writer_checks WHERE root!=? LIMIT 1',p.key))return
+    const roots=new Map()
+    for(let dir=dirname(p.target);dir!==dirname(dir);dir=dirname(dir)){
+      const key=hash(fold(dir))
+      if(key!==p.key)roots.set(key,dir)
+    }
+    const files=p.keys.filter(k=>k.startsWith(':file/'))
+    for(const row of db.all('SELECT id,root,aliases FROM group_writer_checks WHERE root IN (SELECT value FROM json_each(?))',
+      JSON.stringify([...roots.keys()]))){
+      const path=relative(roots.get(row.root),p.target).replaceAll('\\','/')
+      if(!overlap({writeScopes:[path,...files]},{writeScopes:JSON.parse(row.aliases)}))continue
+      if(active.has(row.id))throw new WriterBusy(active.get(row.id),'其他成员')
+      throw new Notice('同一文件在另一仓库目录下仍有写入回执待核对。请在原会话恢复原仓库目录，完整读取并核对文件后再继续。')
+    }
+  }
   function claim(p,link,exec,preview){
+    otherRoot(p,exec)
     if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec,paths:[p.observed]})
     else{
       const row=currentWriter(room,link,p.session,p.sid)
@@ -1023,7 +1078,8 @@ export function writerGuard(room,cwd,ctx,canRead){
         return post?.key===p.key&&post.target===p.target&&post.session===p.session&&
           currentWriter(room,current,p.session,p.sid).request===p.request&&bridge.evidence(post,exec,false)
       }
-      if(link.run===p.owner)return {root:p.root,file:p.target,valid,parent:p.exec!==exec?p.exec:undefined}
+      if(link.run===p.owner)return {root:p.root,file:p.target,valid,parent:p.exec!==exec?p.exec:undefined,
+        receipt:p.receipt??={}}
     },
     async execute(exec,next){
       // A turn may end between the synchronous guard and dispatch. Losing
@@ -1041,7 +1097,7 @@ export function writerGuard(room,cwd,ctx,canRead){
         const {p}=read
         // The local version tuple contains the source byte size after dev/ino.
         const size=p.shared?Number(p.stamp.split('\0')[1].split(':')[2]):undefined
-        return budget.schedule(size,exec.signal,async delayed=>{
+        return budget.schedule(size,exec.arguments.limit,exec.signal,async delayed=>{
           if(delayed){
             const now=describe(read.link,exec)
             need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
@@ -1050,7 +1106,13 @@ export function writerGuard(room,cwd,ctx,canRead){
           }
           const result=await next()
           try{read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))}catch{}
-          return result
+          if(size>syncProofLimit&&!p.main&&!result.isError&&!exec.signal?.aborted)try{
+            const row=readbackTarget(db,p)
+            const proof=row?.required&&(!row.reviewed||row.stamp!==p.stamp.split('\0')[1])&&bridge.cover(p,exec,result,true)
+            if(proof&&fullCoverage(proof))
+              read.checked=await streamHandoff(p,proof,row,()=>canRead(p,exec),exec.signal)
+          }catch{/* No readback without a stable, authorized scan. */}
+          return budget.compact(p,result)
         })
       }
       const p=bridge.child(exec)||preparing.get(exec)
@@ -1058,7 +1120,23 @@ export function writerGuard(room,cwd,ctx,canRead){
       if(!p?.merge){
         if(!p?.guarded)return next()
         latest(p,exec)
-        return bridge.original(p,exec,next)
+        const receipt=p.receipt
+        if(!receipt?.after&&!p.main&&Number(p.stamp.split('\0')[1].split(':')[2])>syncProofLimit)
+          need(!db.get('SELECT 1 FROM group_writer_targets WHERE run=? AND path=? AND required',p.owner,p.observed),unverified)
+        if(receipt?.before){
+          try{await receipt.before(p.stamp.split('\0')[1],exec.signal,()=>p.authorized()&&canRead(p,exec))}
+          catch{
+            exec.signal?.throwIfAborted()
+            throw new Notice(unverified)
+          }
+          latest(p,exec)
+        }
+        const result=await bridge.original(p,exec,next)
+        if(receipt?.after&&!result.isError&&!exec.signal?.aborted)try{
+          const stamp=version(p.target)
+          if(Number(stamp.split(':')[2])>syncProofLimit)await receipt.after(stamp,exec.signal,p.authorized)
+        }catch{/* A completed native mutation must not be replayed on scan failure. */}
+        return result
       }
       latest(p,exec)
       return bridge.apply(p,exec,next,()=>latest(p,exec))
@@ -1141,6 +1219,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
             p.sid,p.main?null:link.run,p.key,paths).lastInsertRowid
+          if(p.guarded)bridge.reserve(p)
           active.set(p.token,p.owner)
           if(p.shared)guardedCalls.add(exec)
           p.exec=exec
@@ -1181,7 +1260,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           if(p?.stamp===read.p.stamp&&p.key===read.p.key&&p.reader===read.p.reader&&p.mergeDomain===read.p.mergeDomain){
             remember(p)
             const proof=bridge?.cover(p,exec,result)
-            if(proof)checkReadback(db,p,read.text,row=>handoffRead(p,proof,read.text,row,()=>canRead(p,exec)))
+            if(proof)checkReadback(db,p,read.text,row=>handoffRead(p,proof,read.text,row,()=>canRead(p,exec),read.checked))
             const wake=(read.checks.length||read.prior.length)&&completeRead(p,result)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
           }else remember(read.p)

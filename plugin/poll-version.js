@@ -73,6 +73,18 @@ export function saveWriterTarget(db,run,sql,...args){
   current.targetSQL=sql
   try{return db.sql(sql,...args)}finally{current.targetSQL=prior}
 }
+// Private range metadata is not part of a session or sidebar projection.
+// Attribute only the explicit journal statement. Unknown SQL and trigger
+// side effects still count globally.
+export function saveJournal(db,sql,...args){
+  const current=progress.get(db)?.native
+  if(!current||!current.writer&&current.name!=='read'||
+     !/^(?:INSERT(?: OR IGNORE)? INTO|UPDATE|DELETE FROM) group_writer_(?:readers|ranges|journal)\b/.test(sql))
+    return db.sql(sql,...args)
+  const prior=current.journalSQL
+  current.journalSQL=sql
+  try{return db.sql(sql,...args)}finally{current.journalSQL=prior}
+}
 function ownReservation(current,sql,args){
   if(sql==='UPDATE group_writer_claims SET paths=?,aliases=?,localAnchor=NULL WHERE run=?')return args[2]===current.run
   if(sql==='INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)')
@@ -91,7 +103,9 @@ export function recordProgress(db,sql,args,result){
   const current=state.native,writer=current?.writer
   let row,liveOnly=writer
   try{
-    if(sql==='UPDATE jobs SET heartbeat=? WHERE run=?'&&result.changes===1){
+    if(current?.journalSQL===sql){
+      row=current
+    }else if(sql==='UPDATE jobs SET heartbeat=? WHERE run=?'&&result.changes===1){
       // A long editing burst crosses Flow's ten-second heartbeat. Changes
       // to the payload, status or an unknown run must still invalidate all.
       row=db.get(live+'s.run=?',args[1])

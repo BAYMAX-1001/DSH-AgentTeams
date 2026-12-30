@@ -28,6 +28,24 @@ const offsetOf=p=>{
   return n
 }
 
+// DSH's append-only log uses zero-based, half-open ranges. Reading the
+// entire frozen snapshot after each append would copy all prior events.
+// Older adapters without a sequence cursor expose only an array.
+function approvalEvents(session){
+  const length=count(session.seq)
+  if(length===null)return session.snapshotEvents()
+  let start=length,page
+  return {length,at(i){
+    if(i<start){
+      start=Math.max(0,i-31)
+      page=session.snapshotEvents(start,i+1)
+      if(page.length===length)start=0
+      else need(page.length===i+1-start,stale)
+    }
+    return page[i-start]
+  }}
+}
+
 // The host owns its retry policy. Persist only counters and route facts from
 // committed events, never the provider payload, arguments or reasoning.
 function update(sample,event){
@@ -138,6 +156,7 @@ export class GroupMonitor{
           this.group.control?.received(row.run,request,session,event)
           const previous=this.db.get('SELECT seq,data FROM group_samples WHERE run=? AND request=?',row.run,request)
           this.active.set(session,{run:row.run,thread:row.thread,request,seq:previous?.seq??event.seq,
+            approvalRange:count(session.seq)!==null?{input:event.seq,end:event.seq+1}:null,
             sample:previous?JSON.parse(previous.data):{scheduled:0,started:0,pending:null}})
           if(!previous)this.log.event(this.active.get(session),event.type,Date.now())
         }
@@ -146,6 +165,9 @@ export class GroupMonitor{
       const active=this.active.get(session)
       if(!active||event.seq<=active.seq)return
       active.seq=event.seq
+      // Never advance over a publication gap. The next lookup must inspect
+      // that suffix for another request or a turn boundary before skipping it.
+      if(active.approvalRange?.end===event.seq&&count(session.seq)!==null)active.approvalRange.end++
       // A request belongs to its live branch, even if another DSH window is
       // handling the approval. Never restore an old prompt from persisted data.
       if(event.type==='approval/asked'&&event.data?.id)(active.permissions??=new Set()).add(event.data.id)
@@ -454,26 +476,34 @@ export class GroupMonitor{
       WHERE d.run=? AND d.branch=? AND d.accepted IS NOT NULL`,sid,p.team,field(p.member,128),run,field(p.branch,128))
     const session=row&&this.ctx.agents?.get(p.branch)?.session,h=session?.header
     need(h?.origin==='side'&&!h.isSeeded&&h.id===p.branch&&h.parentSession===sid&&session.id===p.branch,stale)
-    const events=session.snapshotEvents()
+    const events=approvalEvents(session),active=this.active.get(session)
+    const current=active?.request===row.request&&active.run===run?active:null
+    const range=current?.approvalRange
     const decided=new Set()
     let ask,call
     for(let i=events.length-1;i>=0;i--){
-      const {type,data}=events[i]
+      // Only the interval known to contain no intervening RPC or turn end
+      // can be skipped. Re-read the input, latest live ask and its actual
+      // tool call every time, including previews and acknowledgements.
+      if(ask&&call&&range?.end<=events.length&&i<range.end&&i>range.input)i=range.input
+      const {type,data}=events.at(i)
       if(type==='turn/end')break
-      if(type==='approval/decided')decided.add(data.id)
+      if(type==='approval/decided'&&!ask)decided.add(data.id)
       if(type==='approval/asked'&&!decided.has(data.id)&&data.toolName===p.tool&&
         (data.callId??null)===(p.callId??null)&&!ask)ask=data
       if(type==='tool/call'&&ask?.callId&&data.callId===ask.callId&&data.name===p.tool&&!call)call=data
       if(type!=='user/message'||!data.source?.rpcId)continue
       need(data.source.rpcId===row.request&&ask&&typeof ask.id==='string',stale)
+      if(current)current.approvalRange={input:i,end:events.length}
       let args=call?.arguments
       if(typeof args==='string')try{args=JSON.parse(args)}catch{args=null}
       const value=p.tool==='terminal_send'?args?.text:args?.command??args?.file_path
       // Never display a truncated command as the basis for a grant.
       const detail=typeof value==='string'&&value.length<=8192?value:''
       const preview={ticket:ask.id,detail,needsOriginal:!detail&&/^(?:bash|pwsh|powershell|shell|exec|terminal_send|write|edit|read)$/i.test(p.tool)}
-      if(internal)return {...preview,reason:ask.reason,mode:detail&&localEscalation(p.tool,args,ask)}
-      return this.toolGrants.offer(p,preview)
+      const mode=detail&&localEscalation(p.tool,args,ask)
+      if(internal)return {...preview,reason:ask.reason,mode}
+      return this.toolGrants.offer(p,preview,mode,ask.reason)
     }
     throw new Notice(stale)
   }

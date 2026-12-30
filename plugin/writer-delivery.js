@@ -6,6 +6,7 @@ import {requiredWrites} from './required-writes.js'
 import {mergeRules,mergeVerdict} from './merge-constraints.js'
 import {mergeShape} from './merge-shape.js'
 import {saveWriterTarget} from './poll-version.js'
+import {fileStamp} from './stream-version.js'
 
 export function initWriterDelivery(db){
   db.db.exec('CREATE TABLE IF NOT EXISTS group_writer_rules('+
@@ -22,7 +23,7 @@ export function initWriterDelivery(db){
 }
 
 const targetName=(root,file)=>relative(root,file).replaceAll('\\','/')
-export const fileStamp=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':')
+export {fileStamp}
 function combineRules(...groups){
   const unique=new Map()
   for(const rules of groups)for(const rule of rules||[])unique.set(JSON.stringify(rule),rule)
@@ -147,7 +148,7 @@ function preservedSpan(span,{from,removed,to}){
 }
 
 // Compare both writers' offsets in the final text, irrespective of order.
-// Only escalate opaque syntax if the two edits touch the linked functions.
+// Only flag a call when the two edits touch the linked functions.
 function shapeProblem(p,text,change){
   if(!/\.[cm]?[jt]s$/i.test(p.observed))return null
   const prior=[]
@@ -155,6 +156,7 @@ function shapeProblem(p,text,change){
     const kept=preservedSpan(span,change)
     if(kept)prior.push(JSON.parse(kept))
   }
+  if(!prior.length)return null
   const here=fn=>change.from<fn.to&&change.to>=fn.from
   const earlier=fn=>prior.some(([a,b])=>a<fn.to&&b>=fn.from)
   const status=mergeShape(p.observed,text,(a,b)=>here(a)&&earlier(b)||here(b)&&earlier(a))
@@ -203,7 +205,7 @@ export function advanceMerge(db,p,post){
 }
 
 function target(db,run,path){
-  return db.get('SELECT t.*,r.rules,e.run AS writer FROM group_writer_targets t '+
+  return db.get('SELECT t.*,r.rules,e.run AS writer,e.state,e.ended FROM group_writer_targets t '+
     'LEFT JOIN group_writer_rules r ON r.run=t.run LEFT JOIN workspace_tool_events e ON e.id=t.event '+
     'WHERE t.run=? AND t.path=?',run,path)
 }
@@ -236,12 +238,18 @@ export function deliveryTarget(db,run,root,file){
 
 // Only a fresh, version-stable observation can reuse a predecessor's
 // confirmed changes. A read never substitutes for a missing write.
-export function checkReadback(db,p,text,confirm){
+export function readbackTarget(db,p){
   if(!p.shared||p.main)return
   const row=target(db,p.owner,p.observed)
+  if(row?.required&&(!row.event||row.state!=='done'||!row.ended))return
+  return row
+}
+
+export function checkReadback(db,p,text,confirm){
+  const row=readbackTarget(db,p)
   if(!row)return
   const stamp=p.stamp.split('\0')[1]
-  if(row.required&&row.event&&(!row.reviewed||row.stamp!==stamp)&&!confirm(row))return
+  if(row.required&&(!row.reviewed||row.stamp!==stamp)&&!confirm(row))return
   if(row.business&&!text)return
   const verdict=businessResult(row,p.observed,text)
   saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET reviewed=1,business=?,stamp=? WHERE run=? AND path=?',
@@ -281,7 +289,7 @@ export function verifyDelivery(db,run,getRoot){
         {interruption:'writer_required'})
     }
     if(business&&business!=='unrelated'&&(!witnessed||!fresh||business!=='passed')){
-      const reason=fresh&&business==='member'?'合并后调用方访问了返回对象缺少的字段。':
+      const reason=fresh&&business==='member'?'合并后调用方访问的字段缺失或类型不匹配。':
         fresh&&business==='conflict'?'合并后的数值关系违反约定的范围。':
         !witnessed||!fresh?'合并后的写入回执或文件版本尚未核实。':'无法从合并结果核实业务约束。'
       throw Object.assign(new Notice('合并业务待核对 · '+path+'。'+reason+'请重新读取文件，按验收条件核对并修正。'),

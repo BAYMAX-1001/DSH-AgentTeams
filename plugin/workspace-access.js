@@ -81,7 +81,10 @@ export function refreshTeamRoots(db,changed=null,priorLeader=null){
 export function workspaceRoot(entry){
   try{
     if(!entry?.path||!isAbsolute(entry.path)||!statSync(entry.path).isDirectory())return
-    const root=realpathSync(entry.path)
+    // Avoid a JS lstat per ancestor on every tool check. Preserve Node's
+    // spelling for short Windows paths (native expands 8.3 names).
+    const root=process.platform==='win32'&&!entry.path.includes('~')?
+      realpathSync.native(entry.path):realpathSync(entry.path)
     if(same(entry.path,root))return root
   }catch{}
 }

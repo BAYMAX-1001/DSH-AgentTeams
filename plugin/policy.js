@@ -565,7 +565,7 @@ function writeTarget(ctx,link,exec,writers){
     if(!exec.host&&!exec.parent?.host&&!exec.signal?.aborted&&!link.denied&&
        !veto(link.who,'read',{})&&!veto(link.a,'read',{})&&!veto(link.who,name,exec.arguments)){
       shared=writers.evidence(link,exec)
-      if(shared)return {root:shared.root,file:shared.file,guard:fileVeto,authorized,shared:true,parent:shared.parent}
+      if(shared)return {root:shared.root,file:shared.file,guard:fileVeto,authorized,shared:true,parent:shared.parent,receipt:shared.receipt}
     }
   }catch{}
 }

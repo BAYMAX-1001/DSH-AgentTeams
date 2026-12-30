@@ -64,20 +64,21 @@ function preference(room,r){
   const locationVersion=local?.version?row.version+'|'+local.version:row.version
   return {row,source,repo,git,sessionRepo:local?.repo||'',workspaceRepo:row.repo||'',locationVersion}
 }
-export function repository(room,r,id){
+function resolveRepository(room,r,id,verify=false){
   if(!id)id=preference(room,r).repo
   need(id!==REMOTE,'当前仅绑定 Git 地址，请先准备本地代码再扫描')
-  if(id===r.workspaceId)return r.workspace
+  if(id===r.workspaceId)return verify?directory(r.workspace):r.workspace
   const item=entries(room,r,saved(room,r).folders).find(w=>w.id===id)
   need(item,'代码仓库不可用，请重新选择目录')
   if(item.local)need(directory(item.path)===item.path,'保存的目录指向已变化，请重新选择')
-  return item.path
+  return verify&&!item.local?directory(item.path):item.path
 }
+export function repository(room,r,id){return resolveRepository(room,r,id)}
 export function bindingInfo(room,r){
   const {source,repo,git}=preference(room,r)
   if(source==='none')return null
   if(repo===REMOTE)return {source,url:git}
-  try{return {source,path:directory(repository(room,r,repo)),url:git||undefined}}
+  try{return {source,path:resolveRepository(room,r,repo,true),url:git||undefined}}
   catch{return {source,unavailable:true,url:git||undefined}}
 }
 export function locations(room,r,project){

@@ -1,11 +1,12 @@
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {isAbsolute,relative,resolve,sep} from 'node:path'
-import {deliveryTarget,fileStamp} from './writer-delivery.js'
+import {deliveryTarget} from './writer-delivery.js'
+import {fileStamp,streamVersion,syncProofLimit as bytes} from './stream-version.js'
 
 // These receipts describe observed bytes, not acceptance or permission to
 // replay an operation. A pending or failed call has no successful receipt.
-const limit=32,bytes=2*1024*1024
+const limit=32
 // Only these diagnostic categories can leave the worker. Paths, payloads
 // and host exceptions must not appear in the room or persisted log.
 const problems={
@@ -31,46 +32,70 @@ const write="name IN ('write','edit') AND state<>'denied'"
 const target=(run,path)=>createHash('sha256').update(JSON.stringify([run,path])).digest('hex')
 const same=(a,b)=>a&&b&&a.isFile()&&b.isFile()&&a.nlink===1n&&b.nlink===1n&&a.dev===b.dev&&
   a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs
+function allowed(root,file){
+  return root&&typeof file==='string'&&file&&file.length<=4096&&!file.split(/[\\/]/).some(s=>
+    /^(?:\.\.|\.git|\.dsh|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc)$/i.test(s))
+}
 function inspect(root,file,guard,key,collect,delivery){
-  if(!root||typeof file!=='string'||!file||file.length>4096||file.split(/[\\/]/).some(s=>
-    /^(?:\.\.|\.git|\.dsh|\.ssh|\.env(?:\..*)?|\.npmrc|\.netrc)$/i.test(s)))return
+  if(!allowed(root,file))return
   let fd
   try{
     if(guard(root,root,{file_path:file}))return
     const path=resolve(root,file)
     const initial=lstatSync(path,{bigint:true,throwIfNoEntry:false})
     if(!initial)return 'missing'
-    if(!initial.isFile()||initial.nlink!==1n||initial.size>BigInt(delivery?.required?12*1024*1024:bytes))return
+    if(!initial.isFile()||initial.nlink!==1n||initial.size>BigInt(bytes))return
     fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
     if(!same(initial,fstatSync(fd,{bigint:true}))||guard(root,root,{file_path:file}))return
     const hash=createHash('sha256').update(key)
     // Handoffs need the first branch's salt to compare against its initial
     // bytes. Hash the same authorized descriptor, never reopen the target.
     const priorHash=delivery?.initialKey&&delivery.initialKey!==key&&createHash('sha256').update(delivery.initialKey)
-    const buffer=Buffer.allocUnsafe(65536)
-    const chunks=(collect||delivery?.business&&initial.size<=1048576n)&&[]
-    let left=Number(initial.size)
-    while(left>0){
-      const n=readSync(fd,buffer,0,Math.min(left,buffer.length),null)
+    // A bounded handoff/shape check needs the actual bytes. Fill its final
+    // buffer directly, without a second collection of chunks plus concat.
+    // Hash-only checks reuse a single small block, even for large files.
+    const size=Number(initial.size),keep=collect||delivery?.business&&size<=1048576
+    const buffer=Buffer.allocUnsafe(keep?size:Math.min(size,65536))
+    for(let pos=0;pos<size;){
+      const offset=keep?pos:0
+      const n=readSync(fd,buffer,offset,Math.min(size-pos,65536),null)
       if(!n)return
-      hash.update(buffer.subarray(0,n))
-      if(priorHash)priorHash.update(buffer.subarray(0,n))
-      if(chunks)chunks.push(Buffer.from(buffer.subarray(0,n)))
-      left-=n
+      const part=buffer.subarray(offset,offset+n)
+      hash.update(part)
+      if(priorHash)priorHash.update(part)
+      pos+=n
     }
     if(same(initial,fstatSync(fd,{bigint:true}))&&same(initial,lstatSync(path,{bigint:true}))&&
        !guard(root,root,{file_path:file})){
-      if(collect)collect(Buffer.concat(chunks))
+      if(collect)collect(buffer)
       if(delivery){
         if(priorHash)delivery.finalDigest=priorHash.digest('hex')
         delivery.stamp=fileStamp(initial)
-        delivery.large||=initial.size>BigInt(bytes)
-        if(chunks)delivery.text=Buffer.concat(chunks).toString('utf8')
+        if(keep)delivery.text=buffer.toString('utf8')
       }
       return hash.digest('hex')
     }
   }catch{/* Missing authority, races and unsupported files stay unconfirmed. */}
   finally{if(fd!=null)closeSync(fd)}
+}
+
+// This path is available only for required local shared targets. Never
+// turn its delivery digest into a private copy or a recovery receipt.
+async function streamProof({root,file,guard},key,observed,stamp,signal,authorized){
+  if(!allowed(root,file))throw Error()
+  const path=resolve(root,file)
+  const hash=createHash('sha256').update(key)
+  const prior=observed.initialKey&&observed.initialKey!==key&&createHash('sha256').update(observed.initialKey)
+  await streamVersion({path,stamp,size:Number(stamp.split(':')[2])},()=>{
+    if(guard(root,root,{file_path:file})||!authorized())throw Error()
+  },chunk=>{
+    hash.update(chunk)
+    if(prior)prior.update(chunk)
+  },{signal})
+  if(prior)observed.finalDigest=prior.digest('hex')
+  observed.stamp=stamp
+  observed.large=true
+  return hash.digest('hex')
 }
 
 // For a user-approved continuation, retain exactly the bytes we hashed
@@ -141,22 +166,38 @@ export function beginWrite(db,run,source){
     const {root,file,guard}=source
     const key=target(run,resolve(root,file))
     const tracked=source.shared&&deliveryTarget(db,run,root,file)
-    const observed=tracked&&{required:tracked.required}
-    const before=inspect(root,file,guard,key,undefined,observed)
+    const observed=tracked&&{}
+    let before=inspect(root,file,guard,key,undefined,observed),streamed
     const large=()=>source.shared&&!guard(root,root,{file_path:file})&&lstatSync(file).size>bytes
-    if(!before&&large())
+    const receipt=tracked?.required&&source.receipt
+    const prepareAfter=()=>{
+      observed.priorStamp=observed.stamp
+      observed.business=tracked.business
+      observed.initialKey=tracked.initialKey??(tracked.writer?target(tracked.writer,resolve(root,file)):key)
+    }
+    // Guard and result hooks are synchronous. Stage only a digest during
+    // execution. Its event is assigned by the successful result hook below.
+    if(receipt){
+      if(!before)receipt.before=async(stamp,signal,canRead)=>{
+        before=await streamProof(source,key,observed,stamp,signal,canRead)
+      }
+      receipt.after=async(stamp,signal,current)=>{
+        prepareAfter()
+        streamed=await streamProof(source,key,observed,stamp,signal,()=>source.authorized(current()))
+      }
+    }
+    if(!before&&!receipt&&large())
       return (id,current)=>{
         try{if(source.authorized(current))rememberLarge(db,run,id,file)}catch{}
       }
-    if(before)return (id,current)=>{
+    if(before||receipt)return (id,current)=>{
       try{
-        if(!source.authorized(current))return
-        if(tracked){
-          observed.priorStamp=observed.stamp
-          observed.business=tracked.business
-          observed.initialKey=tracked.initialKey??(tracked.writer?target(tracked.writer,resolve(root,file)):key)
-        }
-        const after=inspect(root,file,guard,key,undefined,observed)
+        if(!before||!source.authorized(current))return
+        if(streamed){
+          const stat=lstatSync(file,{bigint:true})
+          if(!stat.isFile()||stat.nlink!==1n||fileStamp(stat)!==observed.stamp||guard(root,root,{file_path:file}))return
+        }else if(tracked)prepareAfter()
+        const after=streamed||inspect(root,file,guard,key,undefined,observed)
         if(after&&after!=='missing'&&(!source.shared||source.authorized(current))){
           // A bounded delivery check on an explicit target does not enlarge
           // the recovery or cross-session proof budget.

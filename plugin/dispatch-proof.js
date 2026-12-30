@@ -1,6 +1,6 @@
 import {isBackground} from './compaction-context.js'
 import {dispatchReason,dispatchReasons} from './dispatch-reason.js'
-import {dispatchClaims,requestedActors} from './dispatch-claims.js'
+import {dispatchClaims,requestedWork} from './dispatch-claims.js'
 import {userInstruction} from './delegation-scope.js'
 
 const messages={
@@ -86,19 +86,44 @@ function* namedClaims(claims){
   for(const c of claims){
     const labels=c.topic?.split(/以及|和|与|、/u).map(s=>s.trim())
     if(labels?.length>1&&labels.every(s=>s.length>=2)&&
-       (c.members.length===1||c.respective&&c.members.length===labels.length)){
+       (c.members.length<=1||c.respective&&c.members.length===labels.length)){
       for(const [i,topic] of labels.entries())
-        yield {...c,topic,members:[c.members.length===1?c.members[0]:c.members[i]]}
+        yield {...c,topic,members:c.members.length<=1?c.members:[c.members[i]]}
     }else yield c
   }
 }
-function discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs){
+// Resolve an omitted recipient only from an explicit request in this turn.
+// A task list describes coverage, not a minimum number of runs: a single
+// job covering both objects can satisfy both for the same assignee.
+function scopedClaims(raw,user,roster,hasWork){
+  const claims=[...namedClaims(raw)]
+  if(!claims.some(c=>!c.members.length&&(c.topic||c.unnamed||c.all||c.people)))return claims
+  const requests=user?requestedWork(userInstruction(user),roster):[]
+  const requested=[...new Set(requests.flatMap(r=>r.members))]
+  const owners=new Map()
+  for(const {members,topic} of namedClaims(requests)){
+    if(!topic)continue
+    const key=normalized(topic)
+    if(!owners.has(key))owners.set(key,new Set())
+    for(const id of members)owners.get(key).add(id)
+  }
+  const scoped=[]
+  for(const claim of claims){
+    if(claim.members.length){scoped.push(claim);continue}
+    const ids=owners.get(normalized(claim.topic))
+    if(claim.implicit&&!ids||claim.unnamed&&!requested.length&&!hasWork)continue
+    if(ids)scoped.push({...claim,members:[...ids]})
+    else if(claim.unnamed||claim.all||claim.people===requested.length)scoped.push({...claim,members:requested})
+    else scoped.push(claim)
+  }
+  return scoped
+}
+function discrepancy(claims,answer,work,all,sources,replies,inputs){
   const listed=sources&&new Set(answer.replySources)
   const assigned=currentRuns(work)
   const reports=sources?currentRuns([...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]):assigned
-  let requested
   const names=new Map()
-  for(const {kind,members,people,jobs,ordinal,each,all:collective,topic} of namedClaims(claims)){
+  for(const {kind,members,people,jobs,ordinal,each,all:collective,topic} of claims){
     // A review may report an original delivery, but only a new branch can
     // substantiate an assignment made during that review.
     const scope=kind==='dispatch'?assigned:reports
@@ -113,22 +138,17 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs){
     // cannot borrow the sole successful receipt. Explicit counts and
     // ordinal lists continue to use their own thresholds.
     const ambiguous=!jobs&&!ordinal&&members.length>0&&candidates.length>new Set(candidates.map(p=>p.member)).size
-    let expected=members
-    if(user&&!members.length&&(people||collective)){
-      requested??=requestedActors(userInstruction(user),roster)
-      if(collective||requested.length===people)expected=requested
-    }
     // "two members" requires two identities. "two assignments" may be
     // handled by one member. "all" requires every current branch.
     const enough=rows=>{
       if(!rows.length||jobs&&rows.length<jobs||(collective||ambiguous)&&rows.length<candidates.length)return false
-      if(!people&&!expected.length)return true
-      if(each&&expected.some(id=>rows.filter(p=>p.member===id).length<jobs))return false
+      if(!people&&!members.length)return true
+      if(each&&members.some(id=>rows.filter(p=>p.member===id).length<jobs))return false
       const ids=new Set(rows.map(p=>p.member))
-      return (!people||ids.size>=people)&&expected.every(id=>ids.has(id))
+      return (!people||ids.size>=people)&&members.every(id=>ids.has(id))
     }
     const warning=state=>{
-      const received=candidates.filter(p=>p.receipt?.accepted)
+      const received=candidates.filter(hasReceipt)
       const delivered=received.filter(p=>deliveredBy(p,answer,replies))
       const accepted=delivered.filter(p=>p.workStatus.evidence.kind==='accepted')
       // The existing notice displays only the counts for this claim. Never
@@ -136,14 +156,14 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs){
       const note=ambiguous||subject&&!candidates.length?'任务对应关系未核实。':''
       const other=related.length-candidates.length
       const counts=note+'相关分工登记 '+candidates.length+' 项，已接单 '+received.length+' 项，已交付 '+delivered.length+' 项，已验收 '+accepted.length+' 项。'+
-        (other?'同一成员本轮另有 '+other+' 项分工。':'')
+        (other?(members.length===1?'同一成员':'')+'本轮另有 '+other+' 项分工。':'')
       return {state,counts}
     }
     if(kind==='dispatch'||candidates.length&&(people||collective)){
       if(!enough(candidates))return warning(sources?'followup':work.length?'partial':'missing')
     }
     if(kind==='execution'){
-      if(!enough(candidates.filter(p=>p.receipt?.accepted)))return warning(sources?'followup':work.length?'execution':'missing')
+      if(!enough(candidates.filter(hasReceipt)))return warning(sources?'followup':work.length?'execution':'missing')
     }else if(kind==='delivery'||kind==='acceptance'){
       const delivered=candidates.filter(p=>deliveredBy(p,answer,replies))
       if(!enough(delivered))return warning('delivery')
@@ -151,10 +171,16 @@ function discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs){
     }
   }
 }
+// Waiting jobs can be acknowledged later. Only a delivery needs an
+// actual reply dated no later than the leader's answer.
+function hasReceipt(p){
+  const r=p.receipt
+  return r?.accepted&&(!r.run||r.run===p.run)&&(!r.member||r.member===p.member)
+}
 function deliveredBy(p,answer,replies){
   const e=p.workStatus?.evidence
   const reply=replies.get(e?.source)
-  return p.receipt?.accepted&&p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
+  return hasReceipt(p)&&p.workStatus?.run===p.run&&['delivery','accepted'].includes(e?.kind)&&
     reply?.time<=answer.time&&!reply.deleted&&!reply.edited&&(!reply.run||reply.run===p.run)&&
     (!reply.agent||reply.agent===p.member)&&(!reply.thread||reply.thread===p.thread)
 }
@@ -218,20 +244,12 @@ export function attachDispatchChecks(data,events){
     else if(failed==='group_mention'||failed==='group_plan')state='rejected'
     else if(failed==='misrouted')state='misrouted'
     if(!state){
-      let claims=dispatchClaims(answer.text,roster)
-      // “两个任务都已完成” alone can describe the leader's own work.
-      // Only attribute it to members named in a delegation request or
-      // corroborated by assignments in this turn.
-      if(claims.some(c=>c.unnamed)){
-        const requested=user?requestedActors(userInstruction(user),roster,true):[]
-        if(requested.length)claims=claims.map(c=>c.unnamed?{...c,members:requested}:c)
-        else if(!work.length&&!sources)claims=claims.filter(c=>!c.unnamed)
-      }
+      const claims=scopedClaims(dispatchClaims(answer.text,roster),user,roster,work.length||sources)
       if(!claims.length)continue
       if(!work.length&&plan?.draft?.length)state='draft'
       else if(!work.length&&plan?.state==='active')state='planned'
       else if(!work.length&&!sources&&notes.has(key))state='message'
-      else ({state,counts}=discrepancy(claims,answer,work,all,sources,replies,user,roster,inputs)||{})
+      else ({state,counts}=discrepancy(claims,answer,work,all,sources,replies,inputs)||{})
     }
     if(!state)continue
     const [title,detail]=messages[state]

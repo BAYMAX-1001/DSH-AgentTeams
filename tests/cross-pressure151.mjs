@@ -57,10 +57,31 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
   }
   assert.equal(new Set(actors.map(a=>a.session.id)).size,actors.length)
   t.diagnostic('All '+actors.length+' branches started in '+Math.round(performance.now()-start)+' ms')
+  // Opt in to exercise DSH's compaction engine with a deliberately wrong
+  // synthetic summary between reading a shared base and submitting each draft.
+  const checkpoints=[]
+  if(process.env.ROOM_COMPACT==='1'){
+    const {host}=await import('./compaction-host.mjs')
+    const {createUserMessage}=await import('@deepseek-ai/dsh-llm')
+    for(const a of actors){
+      const call=f.calls.find(c=>c.branch===a.session.id)
+      const initial=createUserMessage({source:{kind:'user',rpcId:call.request},content:[{type:'text',text:call.prompt}]})
+      const h=await host(t,{sessionId:call.branch,initial})
+      a.session.snapshotEvents=()=>h.session.snapshotEvents()
+      checkpoints.push(h)
+    }
+  }
   const completed=[]
   for(let n=0;n<rounds;n++){
     const then=performance.now()
     await Promise.all(actors.map(a=>f.ok(a,'read',{},AbortSignal.timeout(90000))))
+    for(let i=0;i<checkpoints.length;i+=6){
+      await Promise.all(checkpoints.slice(i,i+6).map(async h=>{
+        if(n)h.chunks()
+        assert.ok(await h.compact())
+      }))
+    }
+    const original=lines.slice()
     const previous=format()
     const next=lines.map((_,i)=>'order['+i+']='+n+'-'+i+'-完成')
     // Keep the pre-refresh text deliberately. Every other writer has seen
@@ -80,6 +101,18 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
     assert.ok(f.text()===format(),'all changes after round '+n)
     for(const name of ['group_writer_queue','group_writer_checks','group_main_writes','group_merge_conflicts'])
       assert.equal(f.db.get('SELECT count(*) n FROM '+name).n,0,name)
+    if(checkpoints.length){
+      const repeated=await Promise.all(actors.map((a,i)=>{
+        if(refresh?i===0:(i+n)%3!==0)
+          return f.run(a,'edit',{old_string:original[i],new_string:next[i]})
+        return f.run(a,'write',{content:previous.replace(original[i],next[i])})
+      }))
+      for(const result of repeated){
+        assert.equal(result.isError,true)
+        assert.match(JSON.stringify(result),/重复执行/)
+      }
+      assert.equal(f.text(),format())
+    }
     completed.push(Math.round(performance.now()-then))
   }
   t.diagnostic(JSON.stringify({sessions,paddingKiB,branches:actors.length,writes:rounds*actors.length,ms:completed}))

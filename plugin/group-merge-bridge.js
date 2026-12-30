@@ -137,11 +137,11 @@ function literal(text,args){
   return text.includes('\r\n')?result.replaceAll('\n','\r\n'):result
 }
 
-export function mergeBridge(ctx,canRead){
+export function mergeBridge(ctx,canRead,db){
   const fs=service(ctx)
   if(!fs?.readBytes||!fs?.resolve||!fs?.stat||!ctx.emit||!ctx.waterfall||!ctx.tools?.execute)return
   const observed=new WeakMap(),snapshots=new Map(),heads=new Map(),children=new Map(),proofs=new Map()
-  const history=writerHistory()
+  const history=writerHistory(db)
   let bytes=0
   ctx.on('fs/observed',(target,observation,exec)=>{
     if(exec?.name==='read')observeDocument(exec,target,observation)
@@ -212,7 +212,7 @@ export function mergeBridge(ctx,canRead){
   // Do not publish a synthetic observation. Read the real local target via
   // the same DSH provider, check it both sides of the read, and use only its
   // version as the subsequent native compare-and-swap basis.
-  async function read(p,exec){
+  async function read(p,exec,compare){
     const signal=exec.signal
     signal.throwIfAborted()
     // Cordis returns a fresh proxy for the same provider on each get.
@@ -225,15 +225,21 @@ export function mergeBridge(ctx,canRead){
     const raw=await fs.readBytes(target,signal,limit)
     const after=await fs.stat(target,signal)
     need(info.version===after?.version&&raw.length===info.size,reread)
-    const text=new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw)
+    // A fan-out still performs each real read. Avoid allocating another
+    // decoded UTF-16 copy of a large shared snapshot when every byte agrees.
+    // Retain only a digest on the existing, byte-budgeted immutable body.
+    const body=compare||heads.get(key(p))?.body
+    const digest=raw.length>=32768?createHash('sha256').update(raw).digest('hex'):undefined
+    const text=digest&&body?.digest===digest&&(body.targetKey??body.target?.targetKey)===target.targetKey?
+      body.text:new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw)
     need(!text.includes('\0')&&canRead(p,exec),reread)
-    return {text,target,version:info.version}
+    return {text,target,version:info.version,digest}
   }
   function witnessed(p,exec){
     const event=observed.get(exec)
     return event&&sameLocal(fs.processPath(event.target),p.target)&&event.version
   }
-  function cover(p,exec,result){
+  function cover(p,exec,result,preview=false){
     if(!p.shared||witnessed(p,exec)!==p.stamp.split('\0')[1])return
     const {offset,lines,totalLines}=result.meta||{}
     if(!Number.isSafeInteger(offset)||offset<1||offset!==(exec.arguments.offset??1)||
@@ -241,7 +247,7 @@ export function mergeBridge(ctx,canRead){
        offset+lines.length>totalLines+1||lines.length>(exec.arguments.limit??Infinity)||
        !lines.every((row,i)=>row.number===offset+i&&typeof row.text==='string'&&!row.text.includes('\n')))return
     const id=slot(p),old=proofs.get(id)
-    history.observe(p,id)
+    if(!preview)history.observe(p,id)
     const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader?{...old}:
       {owner:p.owner,reader:p.reader,stamp:p.stamp,total:totalLines,parts:[],longest:0}
     if(p.main){
@@ -249,6 +255,7 @@ export function mergeBridge(ctx,canRead){
       proof.targetKey=observed.get(exec).target.targetKey
     }
     addWindow(proof,{offset,lines})
+    if(preview)return proof
     proofs.delete(id)
     proofs.set(id,proof)
     if(proofs.size>256)proofs.delete(proofs.keys().next().value)
@@ -291,14 +298,17 @@ export function mergeBridge(ctx,canRead){
     const same=head?.stamp===p.stamp&&(!head.body||
       head.body.targetKey===snap.target.targetKey&&head.body.text===snap.text)
     const epoch=same?head.epoch:Symbol()
-    const body=same&&head.body||{path,targetKey:snap.target.targetKey,text:snap.text,slots:new Set()}
+    const body=same&&head.body||{path,targetKey:snap.target.targetKey,text:snap.text,digest:snap.digest,slots:new Set()}
     const previous=snapshots.get(id),versions=starts.get(p.session)||new Map()
     // An external replacement can be corrected after a fresh authorized
     // read if the old head never advanced through a witnessed team write.
     const external=!same&&previous&&previous.stamp===versions.get(id)&&
       head?.stamp===previous.stamp&&head.epoch===previous.epoch&&previous.stamp!==p.stamp
-    if(p.session&&(!versions.has(id)&&versions.size<512||external)){
-      versions.set(id,p.stamp)
+    if(p.session){
+      const first=external?p.stamp:versions.get(id)??p.stamp
+      versions.delete(id)
+      versions.set(id,first)
+      if(versions.size>512)versions.delete(versions.keys().next().value)
       starts.set(p.session,versions)
     }
     // Capturing newer bytes must not erase the earlier draft's baseline.
@@ -470,7 +480,7 @@ export function mergeBridge(ctx,canRead){
       }finally{children.delete(id)}
     }
     const {current,version}=p.merge
-    const snap=await read(p,exec)
+    const snap=await read(p,exec,current)
     need(snap.version===current.version&&snap.text===current.text&&latest()?.stamp===p.stamp,reread)
     const prior=await ctx.waterfall('fs/write-intent',snap.target,exec,()=>undefined)
     if(prior!==undefined){
@@ -485,6 +495,7 @@ export function mergeBridge(ctx,canRead){
     return result
   }
   function forget(run){
+    history.forget(run)
     for(const [id,item] of snapshots)if(item.owner===run)drop(id)
     for(const [id,item] of proofs)if(item.owner===run)proofs.delete(id)
   }
@@ -503,7 +514,7 @@ export function mergeBridge(ctx,canRead){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,cover,record,prepare,apply,child,eligible,forget,original,evidence,invalidate(p){
+  return {capture,cover,record,prepare,apply,child,eligible,forget,original,evidence,reserve:history.reserve,invalidate(p){
     proofs.delete(slot(p))
     // A refusal revokes the read. Retain its bytes solely as a comparison
     // point if the same reader later supplies a new authorized observation.

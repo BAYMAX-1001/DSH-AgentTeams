@@ -6,6 +6,24 @@ import {veto} from './policy.js'
 const stale='工具授权或会话已变化，请刷新后核对。'
 const modes=new Set(['danger-full-access','workspace-write'])
 const tools=new Set(['pwsh','bash','write','edit','read','read_image','glob','grep'])
+const pendingId=(branch,ticket)=>JSON.stringify([branch,ticket])
+const sameRequest=(a,b)=>['session','team','bindingId','run','member','branch','tool','callId'].every(k=>a[k]===b[k])
+
+// Older rows have one opaque epoch. Each tool/mode now keeps the last
+// revocation covering all-member choices, plus exceptions for the current
+// roster. Replacing that roster on each revoke bounds storage even with churn.
+const epochs=s=>s.epoch.startsWith('{')?JSON.parse(s.epoch):{base:s.epoch}
+const memberEpoch=(cap,id)=>cap.members?.[id]??cap.all
+function revokeEpoch(s,{tool,mode,member}){
+  const versions=epochs(s),name=tool+'/'+mode
+  const prior=versions[name]||{all:versions.base}
+  const members={}
+  if(member!==null)for(const {id} of s.snap.agents){
+    if(id!==member)members[id]=memberEpoch(prior,id)
+  }
+  versions[name]={all:randomUUID(),members}
+  return JSON.stringify(versions)
+}
 
 // A DSH sandbox escalation has a specific target and a host-generated
 // reason. Never remember other pre-tool prompts, remote hosts, or plugin asks.
@@ -49,7 +67,7 @@ export class MemberToolGrants{
   }
   // Resolve the *live* route again rather than deriving ownership from
   // workspace, branch name, an earlier job or a browser-supplied profile.
-  authority(item){
+  authority(item,scope=item.choice?.scope){
     const {p,req,mode,session,request}=item,m=this.monitor
     const r=m.group.current(p.session,p.bindingId)
     need(!m.stop.signal.aborted&&!req.signal?.aborted&&m.ctx.agents.get(p.branch)===req.agent&&
@@ -57,8 +75,11 @@ export class MemberToolGrants{
       m.active.get(session)?.request===request&&m.active.get(session)?.run===p.run,stale)
     const s=this.state(r),agent=s.snap.agents.find(a=>a.id===p.member)
     need(r.leader===s.snap.leader&&p.member!==r.leader&&agent&&!veto(agent,p.tool,{}),stale)
-    const key=fingerprint([s.identity,s.epoch,p.run,request,p.member,agent.revision,p.tool,mode,item.ticket])
-    return {s,agent,key}
+    const versions=epochs(s),cap=versions[p.tool+'/'+mode]||{all:versions.base}
+    if(scope==='all')need(item.all===cap.all,stale)
+    const key=fingerprint([s.identity,memberEpoch(cap,p.member),p.branch,p.run,request,p.member,agent.revision,
+      p.tool,p.callId,mode,item.ticket])
+    return {s,agent,key,all:cap.all}
   }
   // Called by DSH only after its own session policy and the tool guards.
   async answer(req,next){
@@ -74,16 +95,18 @@ export class MemberToolGrants{
         run:active.run,callId:req.callId,tool:req.toolName}
       const proof=m.toolApproval(p,true)
       if(!proof.mode||proof.reason!==req.reason||!active.permissions?.has(proof.ticket))return next()
-      const candidate={p,req,session,ticket:proof.ticket,mode:proof.mode,request:active.request,detail:proof.detail}
-      const {s,agent,key}=this.authority(candidate)
+      const id=pendingId(p.branch,proof.ticket)
+      if(this.pending.has(id))return next()
+      const candidate={p,req,session,id,ticket:proof.ticket,mode:proof.mode,request:active.request,detail:proof.detail}
+      const {s,agent,key,all}=this.authority(candidate)
       if(s.entries.some(g=>g.mode===proof.mode&&g.tool===p.tool&&
         (g.member===null||g.member===p.member&&g.revision===agent.revision)))return 'allowed-once'
-      item={...candidate,key}
-      this.pending.set(item.ticket,item)
+      item={...candidate,key,all}
+      this.pending.set(id,item)
     }catch{return next()}
     const withdrawn=()=>{
       item.choice?.ack.resolve(false)
-      this.pending.delete(item.ticket)
+      if(this.pending.get(item.id)===item)this.pending.delete(item.id)
     }
     req.signal?.addEventListener('abort',withdrawn,{once:true})
     try{
@@ -97,7 +120,7 @@ export class MemberToolGrants{
         const timeout=setTimeout(()=>choice.ack.resolve(false),2500)
         try{
           const accepted=await choice.ack.promise
-          item.accepted=accepted&&item.choice===choice&&!req.signal?.aborted&&this.pending.get(item.ticket)===item
+          item.accepted=accepted&&item.choice===choice&&!req.signal?.aborted&&this.pending.get(item.id)===item
         }finally{clearTimeout(timeout)}
       }
       return outcome
@@ -106,11 +129,13 @@ export class MemberToolGrants{
       if(!item.accepted)withdrawn()
     }
   }
-  offer(p,preview){
-    const x=this.pending.get(preview.ticket)
-    if(x&&!x.accepted&&x.detail===preview.detail&&x.p.run===p.run&&x.p.branch===p.branch&&
-       x.p.session===p.session&&x.p.member===p.member&&x.p.tool===p.tool&&x.p.callId===p.callId)
-      return {...preview,grantKey:x.key,mode:x.mode}
+  offer(p,preview,mode,reason){
+    const x=this.pending.get(pendingId(p.branch,preview.ticket))
+    if(x&&!x.accepted&&sameRequest(x.p,p)&&x.detail===preview.detail&&x.mode===mode&&x.req.reason===reason){
+      try{
+        if(this.authority(x,p.scope).key===x.key)return {...preview,grantKey:x.key,mode}
+      }catch{} // The host may still handle this request as a one-shot.
+    }
     return preview
   }
   change(p){
@@ -118,14 +143,15 @@ export class MemberToolGrants{
     need(p.team===r.team&&!this.monitor.stop.signal.aborted,stale)
     if(p.op==='revoke')return this.db.tx(()=>{
       const s=this.state(r)
-      need(p.confirmed===true&&s.version===p.version&&s.entries.some(e=>e.id===p.id),stale)
+      const entry=s.entries.find(e=>e.id===p.id)
+      need(p.confirmed===true&&s.version===p.version&&entry,stale)
       s.entries=s.entries.filter(e=>e.id!==p.id)
-      s.epoch=randomUUID()
+      s.epoch=revokeEpoch(s,entry)
       this.store(s)
       return this.list(r,s.snap)
     })
-    const x=this.pending.get(p.ticket)
-    need(x&&x.key===p.grantKey&&x.p.session===sid&&x.p.bindingId===p.bindingId&&!x.accepted,stale)
+    const x=this.pending.get(pendingId(p.branch,p.ticket))
+    need(x&&x.key===p.grantKey&&sameRequest(x.p,p)&&!x.accepted,stale)
     if(p.op==='cancel'){
       if(x.choice&&x.choice.id===p.id){
         x.choice.ack.resolve(false)
@@ -133,21 +159,21 @@ export class MemberToolGrants{
       }
       return {}
     }
+    const proof=this.monitor.toolApproval(p)
+    need(proof.ticket===p.ticket&&proof.grantKey===x.key&&p.confirmed===true,stale)
     if(p.op==='ack'){
-      need(x.choice&&x.choice.id===p.id&&x.choice.scope===p.scope&&p.confirmed===true&&this.authority(x).key===x.key,stale)
+      need(x.choice&&x.choice.id===p.id&&x.choice.scope===p.scope,stale)
       x.choice.ack.resolve(true)
       return {id:x.choice.id}
     }
-    need(p.op==='remember'&&p.confirmed===true&&['member','all'].includes(p.scope)&&!x.choice,stale)
-    const proof=this.monitor.toolApproval(p)
-    need(proof.ticket===p.ticket&&proof.grantKey===x.key&&this.authority(x).key===x.key,stale)
+    need(p.op==='remember'&&['member','all'].includes(p.scope)&&!x.choice,stale)
     x.choice={scope:p.scope,id:randomUUID(),ack:Promise.withResolvers()}
     return {id:x.choice.id}
   }
   decided(session,data){
-    const x=this.pending.get(data.id)
+    const id=pendingId(session.id,data.id),x=this.pending.get(id)
     if(!x||x.session!==session)return
-    this.pending.delete(data.id)
+    this.pending.delete(id)
     if(data.outcome!=='allowed-once'||!x.accepted||!x.choice)return
     try{
       this.db.tx(()=>{

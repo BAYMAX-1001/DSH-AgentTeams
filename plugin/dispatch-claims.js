@@ -2,7 +2,7 @@ import {instruction} from './delegation-scope.js'
 
 // Extract assertions only. Never use a sentence to create work, approve it
 // or set a delivery status. A bare "已完成分析" can be the leader's own reply.
-const possible=/已|刚|现在|我|派|委|接|正在|在处理|开始|开工|执行|完成|交付|完毕|提交|改完|修复|验收|\b(?:dispatched|delegated|assigned)\b/iu
+const possible=/已|刚|现在|我|派|委|接|正在|在处理|开始|开工|执行|完成|交付|完毕|提交|改完|做完|修复|验收|\b(?:dispatched|delegated|assigned)\b/iu
 const correction=/更正|说法(?:是)?(?:错误|不准确|不对|不属实)|(?:实际上?|其实|但|却|结果)(?:仍|并|还|尚|根本)?(?:没有|没|未|不曾|无法)(?:成功)?(?:派|提交|委派|交给|接单|完成|交付|修复|通过)|(?:实际上?|其实)(?:(?:仍|还)在(?:等待|执行|处理)|(?:并|还)?(?:没(?:有)?|未)(?:验收|安排|接到|收到派单))/u
 const conditional=/^等|^请(?:帮我|你)?(?:确认|核实)|如果|假如|假设|若|一旦|只要|比如|例如|举例|是否|能否|是不是|有没有|请问|据说|听说|你说|你提到|之前|上次|上轮|此前|上一轮|昨天|曾经|(?:完成|交付|接单|验收).{0,12}(?:后|时|的话)$|\bif\b/iu
 const uncertain=/没|未|无法|无需|不(?:会|再|能|可|是|曾|代表|确定|清楚|建议|允许|派|打算|要|必)|(?<!分)别(?:再|去|改|处理)|并非|失败|尚待|待确认|待审批|我会|我将|准备|考虑|计划(?:让|安排|派)|稍后|可以|建议|将要|预计|可能|打算|^用户(?:已|说|表示|要求)|\b(?:not|never)\b/iu
@@ -75,6 +75,9 @@ function topic(value){
     /^(?:订单|文件|结果|成果|交付|报告|问题|最终成果|最终结果|负责|复核|验收|提交|分析|操作|完成|执行|工作|任务|分工|安排|处理|修改|修复)$/u.test(label))return
   return {topic:label}
 }
+// Use the same work verbs for "让甲做导出" in the request and the reply.
+// Only the object is compared with a recorded task.
+const taskObject=/^(?:分别|各自|并行|一起|共同|同时)?(?:去|来)?(?:负责|处理|修复|修改|核对|复核|检查|跟进|完成|做)(.{1,160})$/u
 function assignment(text,roster){
   const recipient=/^(?:我(?:这边)?)?(?:已经?|刚刚?|刚才|现已)(?:分别)?(?:给|向)\s*/u.exec(text)
   if(recipient){
@@ -90,7 +93,7 @@ function assignment(text,roster){
   const match=assigned.exec(text)
   if(!match)return delegated.test(text)?{kind:'dispatch',members:[]}:null
   const verb=match[1],tail=text.slice(match.index+match[0].length).trimStart()
-  if(/授权|允许|同意|有权|检查派单|查看派单/u.test(match[0])||
+  if(/授权|允许|同意|有权|检查派单|查看派单|已经?(?:决定|计划|想要?|拟定|准备)/u.test(match[0])||
     /^(?:记录|请求|功能|流程|权限|操作|按钮|接口|日志|机制|规则|状态|说明|给?你)/u.test(tail))return
   let recipients=tail.replace(/^(?:了)?(?:给|至|到)?\s*/u,'')
   if(verb==='安排')recipients=recipients.replace(/^好了?\s*/u,'')
@@ -99,7 +102,7 @@ function assignment(text,roster){
   let {members,rest}=actors(recipients,roster)
   if(/^(?:让|叫|交代|安排|通知|告诉|发给|转告|联系)$/u.test(verb)&&!workOrder.test(tail.slice(0,36))&&
       !(verb==='安排'&&members.length&&/^的(?:任务|分工|工作)了?$/u.test(rest))&&
-      !(/^(?:让|安排)$/u.test(verb)&&members.length&&/^(?:分别)?负责/u.test(rest)))return
+      !(/^(?:让|安排|叫)$/u.test(verb)&&members.length&&(/^(?:分别)?负责/u.test(rest)||taskObject.test(rest))))return
   const to=/(?:向|给)(.{1,64})$/u.exec(match[0].slice(0,-verb.length))
   if(!members.length&&to)members=actors(to[1],roster).members
   if((verb==='转给'||verb==='分给')&&(!members.length||!/(?:分工|任务|工作|订单|需求|问题|修改|处理|执行)/u.test(text)))return
@@ -108,11 +111,28 @@ function assignment(text,roster){
   const before=prefix.replace(/^(?:我)?(?:已经?|刚刚?|刚才|现在)?(?:把|将)?/u,'')
   const jobs=jobCount(leading||quantity.exec(rest)||tickets.exec(rest)||quantity.exec(before.trimStart()))
   const size=!members.length&&groupSize(teamPrefix.exec(recipients),'')
-  const object=/(?:把|将)\s*(.{1,160})$/u.exec(prefix)?.[1]||
-    (match.index>0&&text.slice(0,match.index).replace(/^我(?:这边)?$/u,''))||
-    /^(?:负责|去?处理|去?修复|去?修改|去?核对)(.{2,160})$/u.exec(rest)?.[1]||
+  const subject=/(?:把|将)\s*(.{1,160})$/u.exec(prefix)?.[1]||text.slice(0,match.index).replace(/^我(?:这边)?$/u,'')
+  const object=subject.replace(/(?:均|都|全部|分别)$/u,'')||
+    taskObject.exec(rest)?.[1]||
     /^(.{1,160}?(?:任务|工作|分工))了?$/u.exec(rest)?.[1]
-  return {kind:'dispatch',members,...size,...jobs,...members.length&&!jobs&&topic(object)}
+  const listed=!members.length&&object&&/(?:以及|和|与|、)/u.test(object)&&/^(?:派发|派出|下发|分派|委派)$/u.test(verb)
+  return {kind:'dispatch',members,...size,...jobs,...(members.length||listed)&&!jobs&&topic(object)}
+}
+
+// Only a preceding dispatch in this sentence can supply the missing 已.
+// A future step or a request to assign something is not a second dispatch.
+function continuedAssignment(text,roster){
+  const body=text.replace(/^(?:也|并且?|还|同时|另(?:外)?|又)\s*/u,'')
+  if(/^(?:请|等|待|要|想|希望|先|再|拟|需|应|将会|后续|接下来|之后|考虑)|(?:以后|之后|再|准备|想|请|待|要|拟|将|应|需)(?:交给|交由|派给|分配给)/u.test(body))return
+  if(/^(?:让|叫|安排|给|向|派给|交给|交由|分配给)/u.test(body)){
+    const claim=assignment('已'+body,roster)
+    if(claim?.members.length)return claim
+  }
+  const to=/^(?:把|将)?(.{2,160}?)(?:也)?(交给|交由|派给|分配给)(.+)$/u.exec(body)
+  if(to&&actors(to[3],roster).members.length)return assignment(to[1]+'已'+to[2]+to[3],roster)
+  const {members,rest}=actors(body,roster)
+  if(members.length&&(/^(?:分别)?(?:负责|两人|二人|两位)/u.test(rest)||taskObject.test(rest)))
+    return {kind:'dispatch',members,...topic(taskObject.exec(rest)?.[1])}
 }
 
 const finished=/^(?:已经?|现已|刚刚?|刚才)(?:完成|交付|修复|修好|改好|解决|提交(?:最终)?(?:成果|结果|交付))|^(?:完成了|交付了|提交了(?:最终)?(?:成果|结果|交付))|^(?:已经?|刚刚?)?(?:(?:把|将).{1,40}?)?(?:做|改|修改|处理|修复|执行|写)(?:完|完成|好了)|^(?:已经?)?接单(?:并|且)(?:已)?(?:完成|交付|修复)/u
@@ -141,9 +161,10 @@ function progress(text,roster,previous){
   let tail=members.length?rest:team?body.slice(team[0].length):body
   let object=passive&&topic(passive[0].replace(/已经?由$/u,''))
   if(members.length){
+    if(/^那边已经?跑起来了?$/u.test(tail))return {kind:'execution',members}
     if(tail.startsWith('的')&&quantity.test(tail.slice(1)))tail=tail.slice(1)
     else{
-      const label=/^的(.{0,80}?)(任务|分工|部分|修改|交付|成果)(?=(?:也|都|均)?(?:我?已|正在|还在))/u.exec(tail)
+      const label=/^的(.{0,80}?)(任务|分工|部分|修改|交付|成果)?(?=(?:也|都|均)?(?:我?已|正在|还在))/u.exec(tail)
       if(label){
         object=topic(label[1])
         tail=tail.slice(label[0].length)
@@ -189,14 +210,16 @@ function progress(text,roster,previous){
 
 // A collective claim can refer to named assignees who never got a run.
 // Read only an explicit acting list, not every name or the full roster.
-export function requestedActors(text,roster,single=false){
+export function requestedWork(text,roster){
+  const requests=[]
   for(const clause of text.slice(0,limit).split(/[，,。；;！!\n]/u)){
     const request=/^\s*(?:请|麻烦)?(?:你)?(?:让|安排|委派给?|派给|交给|由)\s*(.+)$/u.exec(clause)
-    if(!request||question.test(clause))continue
+    if(!request||question.test(clause)||uncertain.test(clause))continue
     const {members,rest}=actors(request[1],roster)
-    if(members.length>=(single?1:2)&&/^(?:分别|一起|各自|共同|同时|都|负责|修改|处理|核对|检查|复核|修复|完成|分析|执行|$)/u.test(rest))return members
+    if(members.length&&/^(?:分别|一起|各自|共同|同时|都|负责|修改|处理|核对|检查|复核|修复|完成|分析|执行|做|跟进|$)/u.test(rest))
+      requests.push({members,...topic(taskObject.exec(rest)?.[1]),respective:rest.startsWith('分别')})
   }
-  return []
+  return requests
 }
 
 export function dispatchClaims(text,roster){
@@ -227,9 +250,12 @@ export function dispatchClaims(text,roster){
       const assertion=statement.replace(objectQualifier,'').replace(/(已经?(?:修复|解决)[^但却仍又]{1,24})失败$/u,'$1')
       if(question.test(statement)||uncertain.test(assertion)){previous=null;continue}
       let claim=progress(statement,roster,previous)||assignment(statement,roster)
-      if(!claim&&previous?.kind==='dispatch'){
-        const {members,rest}=actors(statement,roster)
-        if(members.length&&/^(?:分别)?(?:负责|两人|二人|两位)/u.test(rest))claim={kind:'dispatch',members}
+      if(!claim&&previous?.kind==='dispatch')claim=continuedAssignment(statement,roster)
+      if(!claim){
+        // An object on its own may describe the leader's own work. Require
+        // an explicit assignment of this topic in the current user message.
+        const label=topic(/^(.{2,160}?)(?:也|都|均)(?:已经?)?(?:做完|完成|交付)了?$/u.exec(statement)?.[1])
+        if(label)claim={kind:'delivery',members:[],...label,implicit:true}
       }
       if(claim){
         if(claim.topic&&statement.includes('分别'))claim.respective=true

@@ -1,22 +1,50 @@
-// Bounded, static checks only. Comments, strings and templates stay opaque.
-// Match delimiters once so unrelated declarations and nested literals can
-// be skipped without recursively parsing or evaluating application code.
-const tokens=/\s+|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\x60(?:[^\x60\\]|\\[\s\S])*\x60|[a-zA-Z_$][\w$]*|\d+(?:\.\d+)?|\.\.\.|\?\.|=>|[^"'\x60]/y
+// Use the same size budget as the merge bridge. A separate token limit
+// would make the result depend on whitespace and unrelated declarations.
+const limit=1024*1024
+const tokens=/\s+|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\[\s\S])*"|'(?:[^'\\\r\n]|\\[\s\S])*'|[a-zA-Z_$][\w$]*|\d+(?:\.\d+)?|\.\.\.|\?\.|=>|[^"']/y
+const templatePart=/\\[\s\S]|\x60|\$\{/g
 const ident=/^[a-zA-Z_$][\w$]*$/
-const inherited=new Set(Object.getOwnPropertyNames(Object.prototype))
 const scalar=s=>/^(?:["'\d]|true$|false$|null$)/.test(s)
 const local=s=>['const','let','var'].includes(s)
-function scan(text){
+// Skip template text (including escaped interpolation markers). The normal
+// delimiter stack pairs each interpolation and any nested templates.
+function scan(text,direct){
   const words=[],offset=[],end=[],stack=[]
+  let raw=false,start=0,declaration=false
   tokens.lastIndex=0
   while(tokens.lastIndex<text.length){
-    const item=tokens.exec(text)?.[0]
-    if(!item||words.length>=16384)return
+    const pattern=raw?templatePart:tokens
+    pattern.lastIndex=tokens.lastIndex
+    const item=pattern.exec(text)?.[0]
+    if(!item)return
+    tokens.lastIndex=pattern.lastIndex
     if(item.startsWith('//')||item.startsWith('/*')||/^\s/.test(item))continue
-    if('([{'.includes(item))stack.push(words.length)
-    else if(')]}'.includes(item)){
+    // In a dense file release unrelated top-level statements as we go.
+    // Retain the entire segment if a declaration lacks a final semicolon.
+    if(direct&&!stack.length){
+      if(item==='function'||item==='=>')declaration=true
+      else if(item===';'){
+        if(!declaration){
+          words.length=offset.length=start
+          if(end.length>start)end.length=start
+          continue
+        }
+        declaration=false
+        start=words.length+1
+      }
+    }
+    if(raw){
+      if(item[0]==='\\')continue
+      if(item==='\x60')end[stack.pop()]=words.length
+      else stack.push(words.length)
+      raw=false
+    }else if(item==='\x60'||'([{'.includes(item)){
+      stack.push(words.length)
+      raw=item==='\x60'
+    }else if(')]}'.includes(item)){
       const start=stack.pop()
-      if(start===undefined||'([{'.indexOf(words[start])!==')]}'.indexOf(item))return
+      if(item==='}'&&words[start]==='${')raw=true
+      else if(start===undefined||'([{'.indexOf(words[start])!==')]}'.indexOf(item))return
       end[start]=words.length
     }
     offset.push(tokens.lastIndex-item.length)
@@ -31,16 +59,27 @@ function property(word){
   if(ident.test(word))return word
   if(/^(['"])[a-zA-Z_$][\w$]*\1$/.test(word))return word.slice(1,-1)
 }
-function fields({words:w,end},i,stop){
+// Preserve the types of literal leaves and the keys of nested objects.
+// An opaque inner object doesn't prevent checking its siblings.
+function fields(scan,i,stop,depth=0){
+  if(depth>=32)return
+  const {words:w,end}=scan
   while(w[i]==='('&&end[i]===stop-1){i++;stop--}
   if(w[i]!=='{'||end[i]!==stop-1)return
   const keys=new Map()
   for(i++;i<stop-1;){
     const key=property(w[i++])
     if(!key||key==='__proto__'||keys.has(key)||w[i++]!==':')return
-    keys.set(key,w[i]==='null')
-    if(w[i]==='['||w[i]==='{')i=end[i]+1
-    else if(!scalar(w[i++]))return
+    const value=w[i]
+    if(value==='['||value==='{'||value==='\x60'){
+      const next=end[i]+1
+      keys.set(key,value==='['?'array':value==='{'?fields(scan,i,next,depth+1)??'opaque':'string')
+      i=next
+    }else{
+      if(!scalar(value))return
+      keys.set(key,value==='null'?'null':/^\d/.test(value)?'number':/^['"]/.test(value)?'string':'boolean')
+      i++
+    }
     if(i!==stop-1&&w[i++]!==',')return
   }
   return keys
@@ -97,11 +136,11 @@ function declarations(scan,direct){
   return functions
 }
 
-function use(body,params,direct){
+function use(body,params,direct,start=1){
   // A single assignment immediately followed by a return rules out
   // rebinding, mutation and shadowing between definition and access.
   const alias=direct&&local(body[0])
-  let i=1,key,binding
+  let i=start,key,binding
   if(alias){
     if(body[i]==='{'){
       key=property(body[++i])
@@ -128,51 +167,97 @@ function use(body,params,direct){
     if(parens)return
     if(body[i]===';')i++
     if(body[i++]!=='return')return
+    while(body[i]==='\x60'&&body[i+1]==='${')i+=2
     while(body[i]==='('){i++;parens++}
     if(body[i++]!==binding)return
     while(parens&&body[i]===')'){i++;parens--}
   }
-  if(!key){
-    if((body[i]==='.'||direct&&body[i]==='?.')&&ident.test(body[i+1])){
-      key=body[i+1]
-      i+=2
-    }else if(direct&&body[i]==='['&&body[i+2]===']'&&/^['"]/.test(body[i+1])){
-      key=property(body[i+1])
-      i+=3
-    }
+  return {call,key,i,parens}
+}
+
+// Only consult built-in names. A property lookup on the application
+// object (including a getter) would execute untrusted code.
+const names=type=>new Set(Object.getOwnPropertyNames(type.prototype))
+const inherited=names(Object)
+const members={array:names(Array),string:names(String),number:names(Number),boolean:names(Boolean)}
+function member(value,key){
+  if(value instanceof Map&&value.has(key))return value.get(key)
+  if(key==='__proto__')return 'opaque'
+  if(inherited.has(key))return 'method'
+  if(value instanceof Map)return
+  if(value==='array'||value==='string'){
+    if(key==='length')return 'number'
+    if(/^\d+$/.test(key))return 'opaque'
   }
-  while(parens&&body[i]===')'){i++;parens--}
-  if(direct&&key&&body[i]==='?.')return {call,optional:true}
-  const dereference=['.','(','['].includes(body[i])
-  if(key&&(dereference||direct&&i===body.length))return {call,key,dereference}
+  if(members[value]?.has(key))return 'method'
+}
+
+function accessPath(value,ref,body,direct){
+  let {key,i,parens}=ref
+  let first=true
+  while(i<=body.length){
+    if(!key){
+      if((body[i]==='.'||direct&&body[i]==='?.')&&ident.test(body[i+1])){
+        key=body[i+1]
+        i+=2
+      }else if(direct&&body[i]==='['&&body[i+2]===']'){
+        const index=body[i+1]
+        if(/^['"]/.test(index))key=property(index)
+        else if(/^\d+$/.test(index))key=index
+        i+=3
+      }
+      if(!key)return 'unknown'
+    }
+    while(parens&&body[i]===')'){i++;parens--}
+    const next=body[i]
+    if(direct&&next==='?.')return 'unrelated'
+    const dereference=['.','(','['].includes(next)
+    if(first&&!dereference&&!(direct&&(i===body.length||next==='}')))return 'unknown'
+    if(value==='opaque'||value==='method')return 'unknown'
+    value=member(value,key)
+    if(value===undefined||dereference&&value==='null')return 'member'
+    if(!dereference)return 'passed'
+    if(next==='(')return value==='method'?'passed':value==='opaque'?'unknown':'member'
+    first=false
+    key=undefined
+  }
+  return 'unknown'
 }
 
 // An unrecognized expression is actionable only when two contributors
 // changed the linked object producer and consumer. Never treat a different
 // verified call in the same file as proof that this one is sound.
 export function mergeShape(path,text,affected,direct=true){
-  if(!/\.[cm]?[jt]s$/i.test(path)||!text||text.length>131072||
+  if(!/\.[cm]?[jt]s$/i.test(path)||!text||
     (!text.includes('function')&&!text.includes('=>')))return 'unrelated'
-  const parsed=scan(text),functions=parsed&&declarations(parsed,direct)
+  if(text.length>limit)return 'unknown'
+  const parsed=scan(text,direct),functions=parsed&&declarations(parsed,direct)
   if(!functions)return 'unrelated'
   let known=false,uncertain=false
   for(const consumer of functions.values()){
     const {body,params,simple,access}=consumer
     if(!access)continue
-    const ref=simple&&use(body,params,direct)
+    const refs=new Map()
+    function add(start){
+      const ref=use(body,params,direct,start)
+      if(ref)refs.set(ref.call,ref)
+    }
+    if(simple){
+      add(1)
+      if(direct&&body[0]==='return'&&body[1]==='\x60'){
+        for(let i=2;i<body.length;i++)if(body[i]==='${')add(i+1)
+      }
+    }
     for(let i=0;i<body.length-1;i++){
       if(body[i+1]!=='('||params.has(body[i])||['.','?.'].includes(body[i-1]))continue
       const provider=functions.get(body[i])
       if(!provider||provider===consumer)continue
-      const {keys}=provider
-      if(ref?.call===i&&ref.optional)continue
-      if(!keys||ref?.call!==i){
-        if(!uncertain&&direct&&provider.object&&(!affected||affected(provider,consumer)))uncertain=true
-        continue
-      }
-      const {key,dereference}=ref
-      if(!keys.has(key)&&!inherited.has(key)||dereference&&keys.get(key)===true)return 'member'
-      known=true
+      const ref=refs.get(i)
+      const result=ref&&provider.keys?accessPath(provider.keys,ref,body,direct):'unknown'
+      if(result==='passed')known=true
+      else if(result==='member'){
+        if(!affected||affected(provider,consumer))return 'member'
+      }else if(result==='unknown'&&!uncertain&&direct&&provider.object&&(!affected||affected(provider,consumer)))uncertain=true
     }
   }
   return uncertain?'unknown':known?'passed':'unrelated'
