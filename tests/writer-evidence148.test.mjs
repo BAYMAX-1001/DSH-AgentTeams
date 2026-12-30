@@ -63,8 +63,14 @@ for(const kind of ['failed','unobserved','drift','sensitive'])test('no shared re
       }
       return observed(...args)
     }
-    await f.ok(agent,'write',{content:'after\n'})
-    if(kind==='drift')assert.equal(f.text(),'external\n')
+    const outcome=await f.run(agent,'write',{content:'after\n'})
+    if(kind==='drift'){
+      // Even a native success cannot publish a body changed during commit.
+      assert.equal(outcome.isError,true)
+      assert.match(outcome.error.message,/落盘内容与校验结果不一致/)
+      assert.equal(f.text(),'external\n')
+      assert.ok(f.db.get('SELECT 1 FROM group_merge_conflicts WHERE path=?',f.file))
+    }else assert.equal(outcome.isError,false)
   }
   assert.equal(records(f).length,1)
   assert.equal(records(f)[0].result,null)

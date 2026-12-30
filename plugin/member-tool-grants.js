@@ -4,6 +4,7 @@ import {fingerprint,homeKey} from './workspace-knowledge.js'
 import {veto} from './policy.js'
 
 const stale='工具授权或会话已变化，请刷新后核对。'
+const ackWaitMs=5000
 const modes=new Set(['danger-full-access','workspace-write'])
 const tools=new Set(['pwsh','bash','write','edit','read','read_image','glob','grep'])
 const pendingId=(branch,ticket)=>JSON.stringify([branch,ticket])
@@ -40,6 +41,9 @@ export class MemberToolGrants{
     this.monitor=monitor
     this.db=monitor.db
     this.pending=new Map()
+    monitor.stop.signal.addEventListener('abort',()=>{
+      for(const item of this.pending.values())this.discard(item)
+    },{once:true})
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_tool_defaults('+
       'session TEXT PRIMARY KEY REFERENCES conversation_routes(session) ON DELETE CASCADE,'+
       'identity TEXT NOT NULL,epoch TEXT NOT NULL,entries TEXT NOT NULL)')
@@ -81,6 +85,11 @@ export class MemberToolGrants{
       p.tool,p.callId,mode,item.ticket])
     return {s,agent,key,all:cap.all}
   }
+  discard(item){
+    if(this.pending.get(item.id)!==item)return
+    this.pending.delete(item.id)
+    if(!item.accepted)item.choice?.ack.resolve(false)
+  }
   // Called by DSH only after its own session policy and the tool guards.
   async answer(req,next){
     let item
@@ -104,20 +113,18 @@ export class MemberToolGrants{
       item={...candidate,key,all}
       this.pending.set(id,item)
     }catch{return next()}
-    const withdrawn=()=>{
-      item.choice?.ack.resolve(false)
-      if(this.pending.get(item.id)===item)this.pending.delete(item.id)
-    }
+    const withdrawn=()=>this.discard(item)
     req.signal?.addEventListener('abort',withdrawn,{once:true})
     try{
       const outcome=await next()
       const choice=item.choice
-      if(outcome==='allowed-once'&&choice&&!req.signal?.aborted){
+      if(outcome==='allowed-once'&&choice&&!req.signal?.aborted&&this.pending.get(item.id)===item){
         // A scope selection alone is not authority. A lost HTTP reply or a
         // second window answering once must never commit the staged choice.
         // The DSH response and the owner's acknowledgement can arrive in
         // either order. Bound the wait and otherwise keep this call one-shot.
-        const timeout=setTimeout(()=>choice.ack.resolve(false),2500)
+        choice.until=performance.now()+ackWaitMs
+        const timeout=setTimeout(withdrawn,ackWaitMs)
         try{
           const accepted=await choice.ack.promise
           item.accepted=accepted&&item.choice===choice&&!req.signal?.aborted&&this.pending.get(item.id)===item
@@ -141,15 +148,23 @@ export class MemberToolGrants{
   change(p){
     const sid=field(p.session,128),r=this.monitor.group.current(sid,field(p.bindingId,128))
     need(p.team===r.team&&!this.monitor.stop.signal.aborted,stale)
-    if(p.op==='revoke')return this.db.tx(()=>{
-      const s=this.state(r)
-      const entry=s.entries.find(e=>e.id===p.id)
-      need(p.confirmed===true&&s.version===p.version&&entry,stale)
-      s.entries=s.entries.filter(e=>e.id!==p.id)
-      s.epoch=revokeEpoch(s,entry)
-      this.store(s)
-      return this.list(r,s.snap)
-    })
+    if(p.op==='revoke'){
+      const {entry,list}=this.db.tx(()=>{
+        const s=this.state(r)
+        const entry=s.entries.find(e=>e.id===p.id)
+        need(p.confirmed===true&&s.version===p.version&&entry,stale)
+        s.entries=s.entries.filter(e=>e.id!==p.id)
+        s.epoch=revokeEpoch(s,entry)
+        this.store(s)
+        return {entry,list:this.list(r,s.snap)}
+      })
+      // Release overlapping waits only after the revocation commits.
+      for(const x of this.pending.values()){
+        if(x.choice&&x.p.session===sid&&x.p.tool===entry.tool&&x.mode===entry.mode&&
+          (entry.member===null||x.choice.scope==='all'||x.p.member===entry.member))this.discard(x)
+      }
+      return list
+    }
     const x=this.pending.get(pendingId(p.branch,p.ticket))
     need(x&&x.key===p.grantKey&&sameRequest(x.p,p)&&!x.accepted,stale)
     if(p.op==='cancel'){
@@ -163,6 +178,8 @@ export class MemberToolGrants{
     need(proof.ticket===p.ticket&&proof.grantKey===x.key&&p.confirmed===true,stale)
     if(p.op==='ack'){
       need(x.choice&&x.choice.id===p.id&&x.choice.scope===p.scope,stale)
+      // A busy event loop can deliver the HTTP request before an overdue timer.
+      need(x.choice.until===undefined||performance.now()<x.choice.until,stale)
       x.choice.ack.resolve(true)
       return {id:x.choice.id}
     }
@@ -173,7 +190,7 @@ export class MemberToolGrants{
   decided(session,data){
     const id=pendingId(session.id,data.id),x=this.pending.get(id)
     if(!x||x.session!==session)return
-    this.pending.delete(id)
+    this.discard(x)
     if(data.outcome!=='allowed-once'||!x.accepted||!x.choice)return
     try{
       this.db.tx(()=>{
@@ -193,6 +210,6 @@ export class MemberToolGrants{
     }catch{this.monitor.ctx.logger?.warn?.('本次已处理，成员工具默认授权未保存，请在本会话设置中核对。')}
   }
   withdraw(session){
-    for(const [id,x] of this.pending)if(x.session===session)this.pending.delete(id)
+    for(const x of this.pending.values())if(x.session===session)this.discard(x)
   }
 }

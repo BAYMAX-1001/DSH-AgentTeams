@@ -3,6 +3,7 @@ import {dirname,relative,resolve} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {need} from './notice.js'
 import {mergeRefreshed,mergeText} from './group-text-merge.js'
+import {propose} from './isolated-tools.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
 import {observeDocument} from './document-read.js'
 import {writerHistory} from './writer-history.js'
@@ -390,10 +391,25 @@ export function mergeBridge(ctx,canRead,db){
     // A successful, witnessed rebase on that exact read is a correction too.
     return p.merge?continuous&&before.version===p.merge.version:before?.stamp===p.stamp
   }
+  // Materialize independent changes before competing for the project file.
+  // This is a scratch copy only. The complete read proof, domain, permissions
+  // and native version are always checked again by prepare() and apply().
+  function draft(p,exec,previous){
+    if(!eligible(p)||!canRead(p,exec))return
+    const id=slot(p),base=snapshots.get(id)
+    if(!base||base.invalid||base.stamp!==previous)return
+    const write=exec.name==='write'
+    const proof=proofs.get(id)
+    if(write&&(starts.get(p.session)?.get(id)!==previous||proof?.stamp!==previous||!fullCoverage(proof)))return
+    const copy={shared:true}
+    try{propose(copy,base.text,write?exec.arguments.content:literal(base.text,exec.arguments))}catch{return}
+    return copy.proposal
+  }
   async function prepare(p,exec,previous){
     need(sameLocal(p.original,p.target),reread)
     if(p.stamp.split('\0')[1]==='-'){
       need(exec.name==='write',reread)
+      propose(p,null,exec.arguments.content)
       return
     }
     need(lstatSync(p.target).nlink===1,reread)
@@ -426,6 +442,7 @@ export function mergeBridge(ctx,canRead,db){
       const corrected=!!base?.rejected&&/^[\w.-]{1,256}$/.test(prior)&&/^[\w.-]{1,256}$/.test(local)&&
         !local.includes(base.rejected)&&local!==prior
       need(history.prepare(p,id,exec,prior,local,corrected),superseded)
+      propose(p,prior,local)
       return
     }
     need(snapshotFile(p)&&(!p.main||previous===p.stamp),reread)
@@ -438,8 +455,11 @@ export function mergeBridge(ctx,canRead,db){
     need(result.ok,conflict+' '+(result.reason||''))
     if(edit)need(result.text===literal(current.text,args),conflict)
     need(history.prepare(p,id,exec,current.text,result.text),superseded)
-    const check=await validateMergedTextAsync(p.target,result.text,base.text)
-    need(check.ok,check.reason+' 本次未写入，请核对后交给负责人。')
+    propose(p,base.text,local,result.text)
+    if(p.main){
+      const check=await validateMergedTextAsync(p.target,result.text,base.text)
+      need(check.ok,check.reason+' 本次未写入，请核对后交给负责人。')
+    }else need(p.proposal,'合并后的文本超过校验限制，请先核对文件。')
     p.merge={current,text:result.text,version:base.version}
   }
   // Recheck even after approval. Never mutate readonly DSH arguments.
@@ -520,7 +540,7 @@ export function mergeBridge(ctx,canRead,db){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,cover,record,prepare,apply,child,eligible,forget,original,evidence,reserve:history.reserve,invalidate(p){
+  return {capture,cover,record,draft,prepare,apply,child,eligible,forget,original,evidence,reserve:history.reserve,invalidate(p){
     proofs.delete(slot(p))
     // A refusal revokes the read. Retain its bytes solely as a comparison
     // point if the same reader later supplies a new authorized observation.

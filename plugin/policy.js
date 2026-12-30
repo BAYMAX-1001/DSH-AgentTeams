@@ -714,7 +714,7 @@ export function installPolicy(ctx,db,health) {
     const link=authorized()
     if(!link)return decision // Existing guard records the policy denial.
     // An already completed operation needs no writer slot or wait queue.
-    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized)
+    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow')
     if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
     if(!reason)return decision // In particular, preserve every DSH approval.
     audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)

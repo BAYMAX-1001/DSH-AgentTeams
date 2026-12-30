@@ -1,3 +1,4 @@
+import {workspaceTools} from './isolated-tools.js'
 import {realpathSync,statSync} from 'node:fs'
 import {isAbsolute,relative,resolve,posix,dirname,basename} from 'node:path'
 import {createHash} from 'node:crypto'
@@ -243,10 +244,16 @@ function circular(db,run,owner){
 async function waitUntilFree(room,run,signal,until,claim,waitingFor){
   const {db}=room,{waiters,preparing}=state(db)
   let waiting=false
+  // The leader may itself have to approve the member holding this file.
+  // Do not pin the main turn until a member's (possibly 15-minute) deadline.
+  const main=run.startsWith('main:')&&waitingFor
+  const cutoff=main?Date.now()+3000:Infinity
+  const remainingMs=()=>Math.min(until(),cutoff)-Date.now()
+  const expired=main?'文件仍由其他操作占用，负责人本次未写入。请先处理成员待办或等待交付，再重新读取文件核对。':elapsed
   for(;;){
     signal?.throwIfAborted()
     need(!room.closing&&!room.flow?.closing&&db.db.isOpen!==false,'服务正在停止，本次未写入。')
-    if(waiting)need(until()>Date.now(),elapsed)
+    if(waiting)need(remainingMs()>0,expired)
     try{
       // A release wakes competing requests together. Another request may
       // already hold this exact file by the time this callback runs. This
@@ -263,8 +270,8 @@ async function waitUntilFree(room,run,signal,until,claim,waitingFor){
       if(!(error instanceof WriterBusy))throw error
       need(!circular(db,run,error.owner),cycle)
       waiting=true
-      const remaining=until()-Date.now()
-      need(remaining>0,elapsed)
+      const remaining=remainingMs()
+      need(remaining>0,expired)
       await new Promise(resolve=>{
         const entry={run,owner:error.owner,reason:error.message,wake(){
           waiters.delete(entry)
@@ -728,7 +735,7 @@ export function writerPrompt(db,run){
   const claim=db.get("SELECT paths FROM group_writer_claims WHERE run=?",run)
   if(claim)return (claim.paths==='[]'?'':'协调中的预计写入范围：'+claim.paths+'。')+
     deliveryPrompt(db,run)+
-    '修改前用本地 read 读取最新文件，优先用 edit 精确修改自己的部分。团队内同一文件可并行分工，互不重叠的改动会尝试自动合并。交付前核对合并后的调用和业务结果，说明未验证的部分。冲突时保留文件，向负责人报告位置及双方意图，勿强行覆盖。版本不明须重读，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
+    '修改前用本地 read 读取最新文件，优先用 edit 精确修改自己的部分。同一文件可并行分工。受支持的文本修改先在独立工作区暂存，每次写入由系统合并、校验并通过原生工具提交。交付前核对合并后的调用和业务结果，说明未验证的部分。冲突时保留文件，向负责人报告位置及双方意图，勿强行覆盖。版本不明须重读，缺回执先核对，不重复执行。不授予额外权限。命令、补丁等未核实目标的操作不保证隔离，变更范围前先报告。'
 }
 
 const failedWrite='共享文件写入失败，请核对已写入的部分，再补齐当前文件。'
@@ -897,6 +904,14 @@ function readBudget(){
 export function writerGuard(room,cwd,ctx,canRead){
   const {db}=room,{preparing,active}=state(db)
   const bridge=mergeBridge(ctx,canRead,db)
+  const {stage,release:discard,publish}=workspaceTools(db,canRead)
+  async function commit(p,exec,native){
+    try{return await publish(p,exec,()=>latest(p,exec),native)}
+    catch(error){
+      if(!p.main&&error instanceof Notice)p.rejection=error.message
+      throw error
+    }
+  }
   const budget=readBudget()
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
@@ -990,6 +1005,7 @@ export function writerGuard(room,cwd,ctx,canRead){
   function release(session,key,confirmed){
     const calls=pending.get(session),p=calls?.get(key)
     if(!p)return
+    discard(p.exec)
     calls.delete(key)
     if(!calls.size)pending.delete(session)
     preparing.delete(p.exec)
@@ -1131,7 +1147,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           }
           latest(p,exec)
         }
-        const result=await bridge.original(p,exec,next)
+        const result=await commit(p,exec,()=>bridge.original(p,exec,next))
         if(receipt?.after&&!result.isError&&!exec.signal?.aborted)try{
           const stamp=version(p.target)
           if(Number(stamp.split(':')[2])>syncProofLimit)await receipt.after(stamp,exec.signal,p.authorized)
@@ -1139,9 +1155,12 @@ export function writerGuard(room,cwd,ctx,canRead){
         return result
       }
       latest(p,exec)
-      return bridge.apply(p,exec,next,()=>latest(p,exec))
+      const apply=()=>bridge.apply(p,exec,next,()=>latest(p,exec))
+      // A rebased native write runs a nested DSH guard. The outer operation
+      // already owns the file lock until the nested receipt has been verified.
+      return p.exec!==exec?apply():commit(p,exec,apply)
     },
-    async prepare(link,exec,recheck){
+    async prepare(link,exec,recheck,approved){
       if(!localTool(link,exec)||!writeTool(exec))return
       let p
       try{
@@ -1149,6 +1168,10 @@ export function writerGuard(room,cwd,ctx,canRead){
         if(inner){latest(inner,exec);return}
         p=describe(link,exec)
         if(!p)return
+        if(approved&&p.shared&&!p.main&&bridge){
+          const seenAt=seen.get(p.session)?.get(fold(p.observed))
+          stage(p,exec,bridge.draft(p,exec,seenAt),true)
+        }
         const limit=Date.now()+1000*Math.min(link.who?.timeout||900,link.snap?.timeout||900)
         const until=()=>p.request?(currentDeadline(p.owner,p.request)?.deadline-1000||limit):limit
         let first=true
@@ -1182,6 +1205,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           }
         }
       }catch(e){
+        discard(exec)
         if(e.message===changed)refused(p,e)
         if(preparing.has(exec))release(exec.agent.session,exec.callId||exec,false)
         return failure(e)
@@ -1207,7 +1231,7 @@ export function writerGuard(room,cwd,ctx,canRead){
           const calls=pending.get(p.session)||new Map(),id=exec.callId||exec
           need(calls.get(id)===before,invalid)
           p.request=before?.request
-          p.merge=before?.merge;p.authorized=before?.authorized
+          p.merge=before?.merge;p.authorized=before?.authorized;p.proposal=before?.proposal
           p.guarded=!!bridge&&p.shared
           if(p.guarded)need(before?.authorized,invalid)
           claim(p,link,exec,false)
@@ -1252,7 +1276,7 @@ export function writerGuard(room,cwd,ctx,canRead){
       // multi-file assignment. Only a witnessed correction of this path can
       // clear its marker. Leave the first conflict's explanation intact.
       if(write?.dispatched&&result?.isError===true)
-        db.sql('INSERT OR IGNORE INTO group_merge_conflicts VALUES(?,?,?)',write.owner,write.observed,failedWrite)
+        db.sql('INSERT OR IGNORE INTO group_merge_conflicts VALUES(?,?,?)',write.owner,write.observed,write.rejection||failedWrite)
       if(result?.isError===false&&!exec.signal?.aborted)try{
         if(read&&current&&!current.denied&&current.owner===read.link.owner&&current.agent===read.link.agent&&
           current.workspace?.bindingId===read.link.workspace?.bindingId&&current.run===read.link.run){

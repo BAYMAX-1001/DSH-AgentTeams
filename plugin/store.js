@@ -1,3 +1,4 @@
+import {cleanupWorkspaces} from './isolated-cleanup.js'
 import {settings,schema,audit,memo,note} from './policy.js'
 import {refreshTeamRoots} from './workspace-access.js'
 import {recordProgress} from './poll-version.js'
@@ -24,6 +25,7 @@ export class Store {
   constructor(base,database=base) {
     this.base = base
     mkdirSync(base, { recursive: true })
+    cleanupWorkspaces(base)
     this.db = new DatabaseSync(join(database, 'teams.sqlite'))
     this.db.exec(`
       PRAGMA foreign_keys = ON;

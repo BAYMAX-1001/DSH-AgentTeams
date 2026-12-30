@@ -1,5 +1,6 @@
 import {WorkflowStage,affectedPhases,changeLimit,changeTextLimit} from './workflow-stage.js'
 import {bindStepText,stepSource,stepClauses,excerpts} from './workflow-text.js'
+import {startsPlan} from './workflow-policy.js'
 import {addressedPlan,fieldEdit,stepSubject,constrainsOutput,explanatoryQuestion,progressQuestion} from './workflow-subject.js'
 import {taskSnapshot} from './task-snapshot.js'
 import {instruction} from './delegation-scope.js'
@@ -88,7 +89,7 @@ function turnIntent(text,w,focus,media,evidence,items){
   const plain=clauses.map(c=>c.plain).join('，')
   if(split===0||excluded.test(plain))return {kind:'independent'}
   if(!plain)return {kind:media?'discussion':'independent'}
-  if(independent.test(plain))return {kind:'independent'}
+  if(independent.test(plain)||startsPlan(plain))return {kind:'independent'}
   const current=stepRef.test(plain)||/(?:本次|这次|上面|刚才|这份|刚刚|这里|上述|上一步|上一轮|本轮|第.{1,4}步)/u.test(plain)
   if(progressQuestion(plain))return {kind:'discussion'}
   if(!current&&!media&&explanatoryQuestion(plain))return {kind:'independent'}

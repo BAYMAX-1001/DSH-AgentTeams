@@ -194,7 +194,8 @@ test('the bounded recall window retrieves authorized older evidence without copy
 })
 
 test('native DSH file execution only writes once across eight compactions and 24 attempts',hostOptions,async t=>{
-  const f=await mergeHost(t)
+  // This payload is plain text. The JS validation path rejects bare words.
+  const f=await mergeHost(t,{file:'src/orders.txt'})
   const [job]=await f.send([{...item('修改 '+f.file),writeScopes:[f.file]}])
   await f.pending(1)
   const actor=f.agent(job)
