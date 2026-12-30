@@ -1,3 +1,4 @@
+import {isBackground} from './compaction-context.js'
 import {dispatchReason,dispatchReasons} from './dispatch-reason.js'
 import {dispatchClaims,requestedActors} from './dispatch-claims.js'
 import {userInstruction} from './delegation-scope.js'
@@ -19,7 +20,6 @@ const messages={
   draft:['草案待确认','计划尚未启动，请先确认草案。'],
   planned:['计划等待调度','本轮已保存计划，尚无成员接单。请查看当前步骤。']
 }
-const context=new Set(['runtime-context','time-context','skill-catalog'])
 function parameters(call){
   try{return typeof call.arguments==='string'?JSON.parse(call.arguments):call.arguments}
   catch{return null}
@@ -179,7 +179,7 @@ export function attachDispatchChecks(data,events){
   let anchor,answer,turn,sources,user
   for(const e of events){
     const d=e.data
-    if(e.type==='turn/start'||e.type==='user/message'&&!context.has(d?.source?.kind)){
+    if(e.type==='turn/start'||e.type==='user/message'&&!isBackground(e)){
       const source=e.type==='user/message'&&d?.source
       sources=source?.kind==='agentteams-group-result'&&Array.isArray(source.runs)?new Set(source.runs):null
       anchor=sources?source.anchor:source?.kind==='user'&&d.id?'u:'+d.id:null

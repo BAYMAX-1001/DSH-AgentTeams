@@ -153,6 +153,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'groupModelCheck': return groupModelCheck(env.team,p,signal)
     case 'groupSummaryWake': return env.team.group.dispatch.alerts.act(p)
     case 'groupCompactMain': return env.team.group.answer.compact(p)
+    case 'groupCompactPolicy': return env.team.group.answer.setPolicy(p)
     case 'groupOverview': return env.team.group.monitor.overview(p)
     case 'groupLocate': return env.team.group.monitor.locate(p)
     case 'groupControl': return env.team.group.control.act(p)

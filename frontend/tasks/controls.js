@@ -304,13 +304,15 @@ function ExecutionDetails({sid,data,p,offer=node=>node}){
     lock.current=true;wait(true);report('')
     try{
       const result=await api('groupCompact',{...ask,confirmed:true})
-      report(result.count?'已压缩 '+result.count+' 项分支历史。群消息保持完整。':'当前没有可压缩的历史。')
+      report(result.count?'已压缩 '+result.count+' 项分支历史。群消息保持完整。'+
+        (result.compression?compressionText17(result.compression):''):'当前没有可压缩的历史。')
     }catch(e){report(e.message||'请核对原始会话。')}
     finally{lock.current=false;wait(false);confirm(null);refresh(sid,true)}
   }
   const begin=()=>confirm({session:sid,bindingId:data.bindingId,team:data.team,run:p.run,thread:p.thread,
     branch:p.sessionId,version:p.receipt.version,seq:p.compact.seq})
   return h('section',{'aria-label':'上下文管理',className:'at26-fields at35-execution'},
+    p.execution?.context?.compression&&box('at9-subtle',compressionText17(p.execution.context.compression)),
     data.canPost&&p.compact&&!currentRun(p.status)&&p.status!=='queued'&&
       (ask?offer(box('at26-fields',
         box('at9-subtle','仅汇总该分支的旧上下文，保留群消息和原始记录。DSH 可能发起计费的摘要请求。'),

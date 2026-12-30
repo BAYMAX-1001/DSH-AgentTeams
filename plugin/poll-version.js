@@ -82,6 +82,12 @@ function ownReservation(current,sql,args){
 export function recordProgress(db,sql,args,result){
   const state=progress.get(db)
   if(!state||!result.changes)return
+  // The private idempotency ledger has no UI projection. Discount exactly
+  // the direct mutation, never a trigger's additional total_changes().
+  if(result.changes===1&&(sql===reserveOperation||sql===confirmOperation)){
+    state.count++
+    return
+  }
   const current=state.native,writer=current?.writer
   let row,liveOnly=writer
   try{
@@ -125,3 +131,7 @@ export function recordProgress(db,sql,args,result){
   else state.count+=result.changes
   state.sessions.set(sid,(state.sessions.get(sid)||0)+result.changes)
 }
+
+export const reserveOperation=`INSERT INTO compact_actions VALUES(?,?,?,0)
+  ON CONFLICT(scope,operation) DO UPDATE SET receipt=excluded.receipt,confirmed=0 WHERE ?=0`
+export const confirmOperation='UPDATE compact_actions SET confirmed=1 WHERE scope=? AND operation=? AND receipt=?'

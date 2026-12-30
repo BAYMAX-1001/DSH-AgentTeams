@@ -17,6 +17,7 @@ import {nativeAccess} from './native-access.js'
 import {workspaceRoute} from './workspace-access.js'
 import {codeToolVeto} from './source-policy.js'
 import {commandWrites} from './command-writes.js'
+import {actionGuard} from './compaction-actions.js'
 import {writerGuard,writerRoot} from './group-writers.js'
 import {documentReads} from './document-read.js'
 import {createHash} from 'node:crypto'
@@ -660,6 +661,7 @@ export function installPolicy(ctx,db,health) {
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
   const room=health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}}
   const commands=commandWrites(room,identity)
+  const replay=actionGuard(db)
   const writers=writerGuard(room,session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
     if(!link||link.denied)return false
@@ -672,7 +674,8 @@ export function installPolicy(ctx,db,health) {
     if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
        !workToolDenial(health?.team?.group?.control,link,exec))return link
   })
-  ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next)),{global:true})
+  ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>replay.execute(exec,()=>
+    writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next))),{global:true})
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
     if(!['allow','ask'].includes(decision.kind)||exec.host||exec.parent?.host)return decision
@@ -710,7 +713,8 @@ export function installPolicy(ctx,db,health) {
     }
     const link=authorized()
     if(!link)return decision // Existing guard records the policy denial.
-    const reason=await writers.prepare(link,exec,authorized)
+    // An already completed operation needs no writer slot or wait queue.
+    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized)
     if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
     if(!reason)return decision // In particular, preserve every DSH approval.
     audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)
@@ -728,7 +732,7 @@ export function installPolicy(ctx,db,health) {
       }catch{return '本次授权确认已失效，请在主会话核对。'}
     }
     const reason=toolDenial(ctx,db,checked,exec,handoff(exec.agent))||
-      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||commands.check(link,exec)||
+      workToolDenial(health?.team?.group?.control,link,exec,record=>{issue=record})||replay.check(link,exec)||commands.check(link,exec)||
       (['write','edit'].includes(exec.name)?withToolProgress(db,link,exec,()=>writers.begin(link,exec)):writers.begin(link,exec))||issue?.()
     let local=''
     if(!reason&&link.project?.kind==='task'&&localFiles.has(exec.name)){
@@ -755,6 +759,7 @@ export function installPolicy(ctx,db,health) {
   })
   ctx.on('tools/post-execute',async(exec,result,next)=>writers.present(exec,result,await next()),{global:true})
   ctx.on('tools/result',(exec,result)=>{
+    try{replay.finish(exec,result)}catch{ctx.logger?.warn?.('工具确认记录未更新，请核对原回执')}
     forgetChoice(exec)
     const link=identity(exec.agent?.session)
     // Record the native proof while its reservation is live. Peer delivery

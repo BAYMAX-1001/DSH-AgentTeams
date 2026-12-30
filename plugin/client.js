@@ -10056,10 +10056,32 @@ window.__ModuleLoader__.load({
           }
         }
       }
+      function compressionText17(m){
+        const text=['历史整理成功 '+m.completed+'/'+m.attempts+' 次']
+        if(!m.success)text.push('最近一次失败，请核对历史与模型设置')
+        else if(m.beforeTokens!=null&&m.afterTokens!=null)
+          text.push('最近一次估算 '+m.beforeTokens.toLocaleString()+' → '+m.afterTokens.toLocaleString()+' Token')
+        if(m.summaryTokens!=null)text.push('摘要调用 '+m.summaryTokens.toLocaleString()+' Token')
+        if(m.elapsed!=null)text.push((m.elapsed/1000).toFixed(1)+' 秒')
+        return text.join(' · ')
+      }
       function AnswerMode55({sid,data}){
         const [pending,setPending]=useState(false),[issue,report]=useState('')
         const [ask,confirm]=useState(null),[notice,tell]=useState('')
         const metrics=data.mainContext
+        const policy=metrics?.policy
+        const [saving,save]=useState(false)
+        async function setThreshold(percent){
+          if(pending||saving||!policy)return
+          save(true);report('');tell('')
+          try{
+            await api('groupCompactPolicy',{...policy,session:sid,team:data.team,bindingId:data.bindingId,
+              leader:data.leader,percent,confirmed:true})
+            tell('已保存 '+percent+'%。重启 DSH 后生效。')
+            await refresh(sid,true)
+          }catch(e){report(e.message||'压缩设置未保存。')}
+          finally{save(false)}
+        }
         async function compact(){
           if(pending||ask==null||ask!==metrics?.seq)return
           setPending(true);report('');tell('')
@@ -10095,6 +10117,10 @@ window.__ModuleLoader__.load({
           metrics?.tokens>0&&box('at9-subtle','上次输入 '+metrics.tokens.toLocaleString()+' Token'+
             (metrics.capacity?' · 占窗口 '+Math.round(metrics.tokens/metrics.capacity*100)+'%':'')+
             (metrics.cache!=null?' · 缓存读取 '+Math.round(metrics.cache/metrics.tokens*100)+'%':'')),
+          metrics?.compression&&box(metrics.compression.success?'at9-subtle':'at9-error',compressionText17(metrics.compression)),
+          policy&&h('details',null,h('summary',{className:'at9-subtle'},'自动整理 · 已设 '+policy.percent+'%'),
+            box('at9-subtle',policy.provider+' / '+policy.model+' · 对使用此模型的团队和智能体预设生效。点击保存，重启 DSH 后应用。预留输出空间可能使整理提前。'),
+            box('at9-links',...[60,70,80,85].map(n=>btn(n+'%'+(n===80?' 默认':''),()=>setThreshold(n),'at9-link',pending||saving||n===policy.percent)))),
           ask==null&&metrics?.seq!=null&&btn('整理主会话历史',()=>{confirm(metrics.seq);tell('');report('')},'at9-link',pending),
           ask!=null&&box('at9-subtle',ask!==metrics?.seq&&!pending?'会话已更新，请取消后重新确认。':
             '由 DSH 把部分旧消息整理为摘要，可能消耗模型用量并丢失细节。仅建议在长会话空闲时使用。',
@@ -11200,7 +11226,7 @@ window.__ModuleLoader__.load({
               return
             }
             case 'compaction/start':return stage('正在整理长对话',time)
-            case 'compaction/end':return stage('已结束历史整理',time)
+            case 'compaction/end':return stage(d.error?'历史整理失败，请核对上下文用量':'已结束历史整理',time)
             case 'step/start':return stage('等待模型响应',time)
             case 'llm/retry':return stage('等待重试模型请求',time)
             case 'llm/retry-started':return stage('正在重试模型请求',time)
@@ -13539,13 +13565,15 @@ window.__ModuleLoader__.load({
           lock.current=true;wait(true);report('')
           try{
             const result=await api('groupCompact',{...ask,confirmed:true})
-            report(result.count?'已压缩 '+result.count+' 项分支历史。群消息保持完整。':'当前没有可压缩的历史。')
+            report(result.count?'已压缩 '+result.count+' 项分支历史。群消息保持完整。'+
+              (result.compression?compressionText17(result.compression):''):'当前没有可压缩的历史。')
           }catch(e){report(e.message||'请核对原始会话。')}
           finally{lock.current=false;wait(false);confirm(null);refresh(sid,true)}
         }
         const begin=()=>confirm({session:sid,bindingId:data.bindingId,team:data.team,run:p.run,thread:p.thread,
           branch:p.sessionId,version:p.receipt.version,seq:p.compact.seq})
         return h('section',{'aria-label':'上下文管理',className:'at26-fields at35-execution'},
+          p.execution?.context?.compression&&box('at9-subtle',compressionText17(p.execution.context.compression)),
           data.canPost&&p.compact&&!currentRun(p.status)&&p.status!=='queued'&&
             (ask?offer(box('at26-fields',
               box('at9-subtle','仅汇总该分支的旧上下文，保留群消息和原始记录。DSH 可能发起计费的摘要请求。'),
@@ -18614,7 +18642,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.16',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.17',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

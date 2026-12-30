@@ -60,7 +60,7 @@ function leaderTimeline55(){
         return
       }
       case 'compaction/start':return stage('正在整理长对话',time)
-      case 'compaction/end':return stage('已结束历史整理',time)
+      case 'compaction/end':return stage(d.error?'历史整理失败，请核对上下文用量':'已结束历史整理',time)
       case 'step/start':return stage('等待模型响应',time)
       case 'llm/retry':return stage('等待重试模型请求',time)
       case 'llm/retry-started':return stage('正在重试模型请求',time)

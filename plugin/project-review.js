@@ -1,3 +1,4 @@
+import {isBackground} from './compaction-context.js'
 import {markHold} from './review-routing.js'
 import {randomUUID} from 'node:crypto'
 import {field,need} from './store.js'
@@ -14,7 +15,6 @@ import manifest from './package.json' with {type:'json'}
 const count=n=>Number.isSafeInteger(n)&&n>=0
 const duration=(start,end)=>count(start)&&count(end)&&end>=start?end-start:null
 const active=new Set(['running','queued','recovering','approval'])
-const context=new Set(['runtime-context','time-context','skill-catalog'])
 const sum=items=>items.reduce((a,b)=>a+b,0)
 const states=['approval','paused','attention','stopped','running','summary','summaryFailed','done','unknown']
 const kinds=['leader','dispatch','mention','plan']
@@ -63,7 +63,7 @@ function mainSpans(events,rows,receipts,meter){
     if(e.type==='turn/start'||e.type==='turn/end'){row=null;last=null;continue}
     if(e.type==='user/message'){
       const kind=d.source?.kind
-      if(context.has(kind))continue
+      if(isBackground(e))continue
       last=null
       summary=kind==='agentteams-group-result'
       const key=summary?receipts.get(d.id):kind==='user'?'u:'+d.id:null

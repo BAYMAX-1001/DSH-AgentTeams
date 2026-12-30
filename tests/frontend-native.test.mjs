@@ -1189,7 +1189,9 @@ test('call tree is a compact summary and opens only the actual member session on
     execution:{run:'r',task:'校对一份材料。第二句话不展示。',elapsedMs:1490,tokens:1234,actualModel:'真实模型',branchAttempts:1,upstream:[],waitingFor:[],label:'已交付',
       llmRetry:{scheduled:2,started:2},tools:[{name:'read',state:'done'}],toolCount:1,context:{pressureTokens:90,contextWindow:100}}}]
   feed.callChains=[{key:'r:r',source:'m:1',created:100,nodes:[{run:'r',via:'mention'}]}]
-  replies.groupCompact=()=>({count:3})
+  const compression={attempts:8,completed:8,success:1,beforeTokens:981,afterTokens:320,summaryTokens:48,elapsed:1370}
+  feed.projects[0].execution.context.compression=compression
+  replies.groupCompact=()=>({count:3,compression})
   const row={session:'other',bindingId:'b2',team:'b',run:'z',thread:'p2',title:'另一群的历史记录'}
   replies.groupOverview=p=>({items:p.history?[row]:[]})
   replies.groupLocate=p=>({sessionId:p.session,thread:p.thread,run:p.run})
@@ -1227,6 +1229,7 @@ test('call tree is a compact summary and opens only the actual member session on
   assert.ok(!tree.scope.nodes.some(n=>n.type?.name==='ExecutionDetails'))
   await press(tree,'at143-manage')
   const detail=childView(f,await mainAction143(f),'ExecutionDetails')
+  assert.match(detail.scope.text,/历史整理成功 8\/8 次.*981 → 320 Token.*48 Token.*1.4 秒/)
   assert.ok(!pane.find('at35-open')&&!pane.scope.nodes.some(n=>n.type?.name==='GroupOverview'))
   assert.ok(!calls.some(c=>c.action==='groupOverview'))
   await press(detail,'at35-compact')
@@ -1667,6 +1670,24 @@ test('stopped and unsuccessful legacy plans fold even if still marked active, li
   assert.match(tree.scope.text,/已停止/)
   assert.match(tree.scope.text,/验收未通过/)
   assert.equal(tree.scope.nodes.filter(n=>n.props.className==='at19-root'&&!n.props['aria-expanded']).length,2)
+})
+
+test('17 model settings show the latest failed reduction and save only the current provider and model',async t=>{
+  const f=workspaceFixture(t),policy={provider:'local',model:'test',percent:80,revision:3}
+  Object.assign(f.feed,{group:[],groupDelegate:true,answerMode:{mode:'auto'},mainContext:{policy,compression:{success:0,completed:2,attempts:3}}})
+  f.replies.groupCompactPolicy=()=>({percent:70,revision:4})
+  const pane=await f.side()
+  await press(pane,'at97-open-tools')
+  const view=childView(f,pane,'AnswerMode55')
+  assert.match(view.scope.text,/历史整理成功 2\/3 次.*最近一次失败/)
+  const buttons=view.scope.nodes.filter(n=>n.type==='button')
+  assert.ok(buttons.find(n=>n.children.includes('80% 默认')).props.disabled)
+  await buttons.find(n=>n.children.includes('70%')).props.onClick()
+  await flush()
+  view.render()
+  assert.match(view.scope.text,/已保存 70%/)
+  assert.deepEqual(f.calls.find(c=>c.action==='groupCompactPolicy'),{action:'groupCompactPolicy',...policy,
+    percent:70,session:f.sid,bindingId:'bind1',leader:'lead',team:'a',confirmed:true})
 })
 
 test('only compact chat remains, with a clear composer and a question filter in the session header',async t=>{

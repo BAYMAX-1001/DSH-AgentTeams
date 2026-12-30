@@ -479,7 +479,9 @@ export const mock=http.createServer(async(req,res)=>{
       return res.end('data: [DONE]\n\n')
     }
   }
-  for(const [delta,finish_reason] of [[{role:'assistant',content:text},null],[{},cut?'length':'stop']]) res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+  const bulky=process.argv.includes('--compact17')&&names?.length&&recent.includes('WINDOW-17')
+  const result17=bulky?'库存已核对。\n'+'Fixture material for test use. '.repeat(3700):text
+  for(const [delta,finish_reason] of [[{role:'assistant',content:result17},null],[{},cut?'length':'stop']]) res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta,finish_reason}]})+'\n\n')
   res.write('data: '+JSON.stringify({...base,choices:[],usage:{prompt_tokens:16,completion_tokens:6,total_tokens:22}})+'\n\n')
   res.end('data: [DONE]\n\n')
 }).listen(39183,'127.0.0.1',()=>console.log('Mock ready'))

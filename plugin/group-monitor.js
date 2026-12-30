@@ -8,6 +8,7 @@ import {field,need,Notice,route,routeKey} from './store.js'
 import {agentPresetId} from './presets.js'
 import {mainModel} from './group-model.js'
 import {workSummary} from './group-work-summary.js'
+import {CompressionStats} from './compaction-policy.js'
 
 const stale='原群、分支或成员已变化，请回到原群刷新后核对'
 const unsupported='当前 DSH 未提供手动压缩服务，群历史保持不变'
@@ -83,6 +84,7 @@ export class GroupMonitor{
     this.active=new WeakMap()
     this.stop=new AbortController()
     this.compacting=new Map()
+    this.compression=new CompressionStats(this.ctx,this.db)
     this.toolGrants=new MemberToolGrants(this)
     installEvidence(this.db)
     this.log=new ExecutionLog(this.db,markDeadlineProgress)
@@ -101,6 +103,11 @@ export class GroupMonitor{
     try{this.log.stream(this.active.get(agent?.session),frame)}catch{}
   }
   observe(session,event){
+    if(!this.stop.signal.aborted&&(event.type.startsWith('compaction/')||
+      event.type==='user/message'&&event.data?.source?.kind==='compact-checkpoint')){
+      try{this.compression.observe(session,event,this.active.get(session)?.request)}
+      catch{this.ctx.logger?.warn?.('未记录本次上下文用量')}
+    }
     if(this.stop.signal.aborted||session?.header?.origin!=='side'||count(event?.seq)===null||
       session.header.id&&session.header.id!==session.id)return
     try{
@@ -144,8 +151,10 @@ export class GroupMonitor{
       if(event.type==='approval/asked'&&event.data?.id)(active.permissions??=new Set()).add(event.data.id)
       if(event.type==='approval/decided')active.permissions?.delete(event.data?.id)
       if(event.type==='turn/end')this.active.delete(session)
-      if(event.type!=='user/message')this.log.event(active,event.type,Date.now())
-      if(!update(active.sample,event))return
+      const finished=event.type==='compaction/end'
+      if(event.type!=='user/message')this.log.event(active,finished&&event.data?.error?'compaction/failed':event.type,Date.now())
+      if(finished)active.sample.compression=this.compression.view(id,active.request)
+      if(!update(active.sample,event)&&!finished)return
       // A disconnected driver may still emit a late retry or model response.
       // Only the live request may change the persisted sample for this run.
       this.db.sql(`INSERT INTO group_samples SELECT ?,?,?,? WHERE EXISTS(
@@ -252,7 +261,8 @@ export class GroupMonitor{
         llmRetry:record?.complete?{scheduled:record.scheduled,started:record.started,current:pending??null}:null,
         elapsedMs:r.started!=null?r.elapsedMs:null,tokens:r.tokens??null,
         toolCount:r.toolCount,tools:tools.get(p.run)||[],
-        context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null},
+        context:{pressureTokens:s?.pressureTokens??null,contextWindow:s?.contextWindow??null,
+          ...s?.compression&&{compression:s.compression}},
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
       attachLog(p.execution,p.progress?.at(-1))
@@ -333,7 +343,11 @@ export class GroupMonitor{
         nextOffset:entries.length>offset+pageSize?offset+pageSize:null}
     })
   }
-  service(){return this.ctx.get?this.ctx.get('compaction'):this.ctx.compaction}
+  service(agent){
+    // An isolated preset may not export its service to the root. Cordis
+    // rejects reading an undeclared property even when get() returned nothing.
+    return agent?.ctx?.get?.('compaction')??(this.ctx.get?this.ctx.get('compaction'):this.ctx.compaction)
+  }
   // Owner Web endpoints only. They are never injected into a prompt, the
   // per-session cache, an export or the model's group_status tool.
   async extend(p){
@@ -416,8 +430,8 @@ export class GroupMonitor{
     return {sessionId:session,thread:row.thread,run}
   }
   capability(p,locked=false){
-    if(typeof this.service()?.compactNow!=='function')return {reason:unsupported}
     const pool=this.room.runtime.branches,id=p.sessionId
+    if(typeof this.service(this.ctx.agents?.get?.(id))?.compactNow!=='function')return {reason:unsupported}
     if(!id||live.has(p.status)||this.room.flow.active.has(p.thread)||p.receipt?.nextRun)return {reason:busy}
     const agent=this.ctx.agents?.get?.(id)
     if(!pool||pool.closed||!agent||pool.owned.get(id)?.agent!==agent)
@@ -500,11 +514,12 @@ export class GroupMonitor{
       const {row,agent}=verify(true)
       this.compacting.set(agent.session,{thread:row.thread,agent:row.member,owner:row.team})
       try{
-        const result=await this.service().compactNow(agent,this.stop.signal)
+        const result=await this.service(agent).compactNow(agent,this.stop.signal)
         const n=result?.shadowedSeqs?.length
         need(result===null||count(n)!==null,'未能确认压缩结果，请核对原始会话')
         audit(this.db,row.thread,'用户','压缩成员上下文',result===null?'没有可压缩的历史':n+' 项')
-        return {count:n??0,tokens:count(result?.shadowedTokenCount)}
+        const compression=this.compression.view(agent.session.id)
+        return {count:n??0,tokens:count(result?.shadowedTokenCount),...result&&compression&&{compression}}
       }catch(e){
         if(e instanceof Notice)throw e
         throw new Notice(Object.hasOwn(compactErrors,e?.code)?compactErrors[e.code]:'压缩未完成，请核对原始会话')

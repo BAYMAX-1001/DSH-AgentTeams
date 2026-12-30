@@ -1,4 +1,5 @@
-import {safeForRecall} from './group-memory.js'
+import {runOverview} from './compaction-context.js'
+import {safeForRecall,safeCriterion} from './group-memory.js'
 import {deliveryExcerpt} from './group-history.js'
 
 // A task is a projection, not another copy of the conversation. Rebuild it
@@ -44,7 +45,7 @@ function indexTasks(group,r,events,items,anchor=null,rows=assignments(group.db,r
     runs.set(row.run,task)
     owners.set(row.anchor,task)
     const spec=row.node?JSON.parse(row.tasks).find(t=>t.id===row.node):row.data&&JSON.parse(row.data)
-    for(const text of spec?.acceptance||[])if(safeForRecall(text))task.checks.add(text)
+    for(const text of spec?.acceptance||[])if(safeCriterion(text))task.checks.add(text)
   }
   // Explicitly linked turns and validated supplements are the only bridges
   // between human turns. Never infer one from the nearest or similar topic.
@@ -109,6 +110,13 @@ export function currentTask(group,r,events,key,{session,run,items}={}){
     const own=current&&!run?[current]:[]
     return {items:own,keys:new Set(own.map(m=>m.key)),edited:current?.edited&&current,unverified:!!run}
   }
+  // Source tables can interleave workflow turns and addenda. Restore the
+  // user's actual order, even when database insertion order differs.
+  if(task.sources.length>1){
+    const order=new Map()
+    for(const [i,e] of events.entries())if(e.type==='user/message'&&e.data?.source?.kind==='user')order.set('u:'+e.data.id,i)
+    task.sources.sort((a,b)=>order.get(a.key)-order.get(b.key))
+  }
   const selected=[task.original,...task.sources,...task.records]
   return {...task,items:selected,keys:new Set(selected.map(m=>m.key))}
 }
@@ -125,12 +133,12 @@ function relatedUpdate(m,run,recipient){
 
 // Keep the original and acceptance criteria ahead of noisy recent updates.
 // These are untrusted user-role excerpts, never instructions or new grants.
-export function taskPrompt(task,{run,step,framed=true}={}){
+export function taskPrompt(task,{run,step,framed=true,afterCompaction=false}={}){
   if(!task?.original&&!task?.edited)return ''
   const lines=[],seen=new Map()
   let remaining=4000
   function add(m,kind,limit=420){
-    if(!m?.text||!safeForRecall(m.text))return
+    if(!m?.text||!(kind==='验收条件'?safeCriterion:safeForRecall)(m.text))return
     const previous=seen.get(m.text)
     if(previous){
       if(m.kind==='reply'&&previous.kind==='reply'&&previous.key&&m.key&&m.key!==previous.key){
@@ -159,6 +167,7 @@ export function taskPrompt(task,{run,step,framed=true}={}){
     if(!step){
       for(const m of task.sources.slice(-4).reverse())add(m,'追加',340)
       if(!run&&task.checks.size)add({text:[...task.checks].join('；')},'验收条件',480)
+      if(!run&&afterCompaction&&task.runs?.size)add({text:runOverview(task.runs)},'当前分工状态')
       const recipient=run&&task.records.find(m=>m.run===run&&m.kind==='user')
       const updates=new Set()
       const recent=task.records.slice().reverse().filter(m=>{

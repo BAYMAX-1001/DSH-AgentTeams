@@ -57,6 +57,16 @@ export function safeForRecall(text){
   const value=normalize(text.replaceAll('\r\n','\n'))
   return !sensitive.test(value)&&!privateData.test(value)&&!directive.test(value)
 }
+export const safeCriterion=text=>safeForRecall(text.replace(/(^|；)必须/gu,'$1'))
+
+// Only text from the current, authenticated user's own instructions may use
+// this projection. Preserve ordinary restrictions such as "必须" and "禁止外发".
+// Project excerpts, quoted documents and model output use safeForRecall.
+export function safeRequirement(text){
+  const value=normalize(text.replaceAll('\r\n','\n'))
+  if(sensitive.test(value)||privateData.test(value))return false
+  return !directive.test(value.replace(/必须|请你|(?:禁止|不要|不得|不允许|不可|严禁|不能)(?:外发|删除文件|执行命令|上传文件|调用工具|发送给|发送到)/gu,''))
+}
 
 // Prefer an explicit conclusion. Never turn a quote, a fenced example, a
 // request, an acceptance checklist or an arbitrary log into a suggestion.

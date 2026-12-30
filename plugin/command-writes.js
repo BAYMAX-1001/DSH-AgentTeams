@@ -8,7 +8,7 @@ const stale='执行命令前团队或仓库已变化，请在当前会话重新�
 // This recognizes a few standalone inspections, not arbitrary shell syntax.
 // Paths, interpreter snippets, patches, pipelines and redirects stay opaque.
 // This filter never grants a command that the host or another policy denied.
-function inspection(cmd){
+export function inspection(cmd){
   return typeof cmd==='string'&&cmd.length<=2048&&
     /^(?:pwd|Get-Location|git (?:status(?: --short)?|diff(?: --stat)?)|(?:Get-Content|Get-ChildItem|Get-Item|cat|ls|dir)(?: (?:-LiteralPath )?[\p{L}\p{N}_./:\\-]+)?)$/iu.test(cmd.trim())
 }

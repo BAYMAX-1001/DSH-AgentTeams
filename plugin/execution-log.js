@@ -495,7 +495,7 @@ export class ExecutionLog{
     const labels={
       'user/message':'成员已接单','step/start':'准备下一步','request/header':'等待模型响应',
       'request/context':'等待模型响应','stream/start':'等待模型响应','assistant/message':'模型已响应','compaction/start':'正在整理历史',
-      'compaction/end':'历史整理完成','llm/retry':'等待模型重试','llm/retry-started':'正在重试模型请求',
+      'compaction/end':'历史整理完成','compaction/failed':'历史整理失败','llm/retry':'等待模型重试','llm/retry-started':'正在重试模型请求',
       'stream':'模型正在生成','turn/end':'当前回合结束'}
     if(!Object.hasOwn(labels,type))return
     const label=labels[type],progress=['assistant/message','compaction/end','stream'].includes(type)

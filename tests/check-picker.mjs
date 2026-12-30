@@ -122,6 +122,10 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
     await wait(800)
     assert.ok(await read(paired(first)))
     console.log('Workspace → preset OK',first)
+    if(process.argv.includes('--compact17')){
+      const {checkCompaction17}=await import('./check-compaction17.mjs')
+      return checkCompaction17({api,click,until,send,read,button})
+    }
     if(process.argv.includes('--conversation58')){
       await until("document.querySelectorAll('.ati-draft img').length===1")
       await click("document.querySelector('.ati-draft .ati-remove')")

@@ -26,6 +26,9 @@ import {bindStepText,separateStepRequest} from './workflow-text.js'
 import {GroupInstructions} from './group-instructions.js'
 import {GroupMemory} from './group-memory.js'
 import {currentTask,taskPrompt,taskSummaries} from './task-context.js'
+import {isBackground,compactedTask} from './compaction-context.js'
+import {leaderMemory,workerMemory,receiptMemory} from './compaction-memory.js'
+import {preventRedispatch} from './compaction-actions.js'
 import {GroupQuality} from './group-quality.js'
 import {GroupMail,mailGuide,dispatchGuide} from './group-mail.js'
 import {attachDispatchChecks} from './dispatch-proof.js'
@@ -57,7 +60,6 @@ const readText=m=>(m?.content||[]).filter(b=>['text','image','file'].includes(b.
   .map(b=>b.type==='text'?b.text:'['+(b.type==='image'?'图片':'文件')+' '+(b.attachment?.name||'')+']').join('\n').trim()
 const nativeKey=(event)=>event.type==='user/message'&&event.data?.source?.kind==='user'&&event.data.id?'u:'+event.data.id:
   event.type==='assistant/message'&&event.data?.message?.id?'a:'+event.data.message.id:null
-const injectedContext=new Set(['runtime-context','time-context','skill-catalog'])
 // The feed only needs tool error/identity and the explicit group_send
 // warning used by attachDispatchChecks. Release each page's output bodies.
 function feedEvent(e){
@@ -183,7 +185,7 @@ export class GroupChat{
       if(e.type==='turn/start'){turnStart=e.time;turnSeq=e.seq}
       if(e.type==='turn/end'){turnStart=undefined;turnSeq=undefined}
       const key=nativeKey(e)
-      if(e.type==='turn/start'||e.type==='turn/end'||e.type==='user/message'&&!injectedContext.has(e.data?.source?.kind))humanKey=undefined
+      if(e.type==='turn/start'||e.type==='turn/end'||e.type==='user/message'&&!isBackground(e))humanKey=undefined
       if(!key)continue
       const mine=key.startsWith('u:')
       const msg=mine?e.data:e.data.message
@@ -423,8 +425,9 @@ export class GroupChat{
     const r=this.current(session.id)
     // A return turn carries its own verified material. Do not append unrelated
     // jobs or unapproved output from the most recent conversation to it.
-    if(this.dispatch.summarizing(session))return '当前仅处理本次团队任务回执。'+reviewGuide
     const snap=this.db.snapshot(r.team,session.id,r.bindingId),leader=snap.agents.find(a=>a.id===snap.leader)
+    if(this.dispatch.summarizing(session))return ['当前仅处理本次团队任务回执。'+reviewGuide,
+      receiptMemory(this,session,r,leader,resultTurn(session))].filter(Boolean).join('\n')
     const answer=this.answer.prompt(session.id,r,leader)
     if(veto(leader,'group_history',{}))return answer||''
     const hint=this.followups.hint(session,claimed?.key)||
@@ -460,7 +463,10 @@ export class GroupChat{
       names:snap.agents.filter(a=>a.enabled&&a.id!==leader.id).map(a=>a.name)})
     if(routeHint&&!task?.edited)try{sampleRoute(this.db,r,key,routeHint.mode)}
     catch{this.ctx.logger?.warn?.('未记录本次分工建议')}
-    return [style,routeHint?.hint,taskPrompt(task),!task?.runs?.size&&this.workflow.focus.hint(session.id,text,key),notes].filter(Boolean).join('\n')
+    const afterCompaction=compactedTask(task,events)&&!veto(leader,'group_status',{})
+    const memory=leaderMemory(task,events,key,routingText,incoming)
+    return [style,routeHint?.hint,taskPrompt(task,{afterCompaction}),memory,
+      !task?.runs?.size&&this.workflow.focus.hint(session.id,text,key),notes].filter(Boolean).join('\n')
   }
   async workerPrompt(task,a,onRequirements){
     const job=this.db.get("SELECT kind,session,request FROM team_session_runs WHERE run=? AND thread=? AND kind IN ('group','mention')",task.run,task.id)
@@ -691,6 +697,7 @@ export class GroupChat{
     need(!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     const limits=this.instructions.list(sid,anchor,binding)
     const tasks=this.prepareAssignments(scope,exec.arguments,exec,await this.room.runtime.catalog())
+    preventRedispatch(this,exec.agent.session,scope,tasks)
     const batch=new Set()
     for(const t of tasks){
       this.instructions.assert(limits,t.member.id,t)
@@ -766,6 +773,7 @@ export class GroupChat{
       t.old=this.db.get('SELECT thread,run,member,fingerprint FROM team_session_runs WHERE session=? AND request=?',sid,t.request)
       need(!t.old||t.old.member===t.member.id&&t.old.fingerprint===t.hash,'重复请求内容不一致')
     }
+    if(!checking)preventRedispatch(this,agent.session,now,tasks)
     this.control.assertDispatch(sid,anchor,parent)
     const n=this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',sid,anchor).n+this.plan.count(sid,anchor)
     // A single read-only self check can cover all 19 workers in a full team.
@@ -864,6 +872,14 @@ export class GroupChat{
     }))
     const dispose=()=>{open=false;for(const off of disposers.splice(0))off()}
     try{
+      if(ctx&&!automated&&!followup&&!run?.request.startsWith('["remaining-only",')&&agent.ctx.systemPrompt?.context){
+        const off=agent.ctx.systemPrompt.context({name:'agentteams:worker-checkpoint',order:66,
+          interpolate:false,required:true,text:()=>{
+            if(!open)return ''
+            try{return workerMemory(this,agent,ctx)}catch{return ''}
+          }})
+        if(typeof off==='function')disposers.push(off)
+      }
       add('group_permissions','只查询自己本轮实际权限和 DSH 工具登记情况。省略 tool 查看常用工具。不会执行工具或授予权限。',{
         tool:{type:'string',maxLength:200,description:'工具名，例如 write、skill、web_search'},
         file:{type:'string',maxLength:1024,description:'要检查的具体文件路径'},

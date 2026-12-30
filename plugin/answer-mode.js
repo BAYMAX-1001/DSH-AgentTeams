@@ -1,6 +1,7 @@
 import {need,field,routeKey,Notice} from './store.js'
 import {gate,audit} from './policy.js'
 import {currentModelReason,mainModel} from './group-model.js'
+import {percentages} from './compaction-policy.js'
 
 const stale='当前团队或负责人已变化，请刷新后再设置回答模式'
 const instructions={
@@ -42,10 +43,35 @@ export class AnswerMode{
     const usage=last?.data.usage
     const tokens=usage?.inputTokens+(usage?.cacheReadTokens||0)+(usage?.cacheWriteTokens||0)
     const seq=agent?.session?.seq
+    const model=agent?.model?.current?.()
+    const policy=model&&this.db.get('SELECT percent,revision FROM compact_policies WHERE route=?',routeKey(model))
+    const compression=this.group.monitor.compression.view(data.sessionId)
     return {tokens:Number.isSafeInteger(tokens)&&tokens>=0?tokens:null,
+      ...compression&&{compression},
+      ...model&&{policy:{provider:model.provider,model:model.model,percent:policy?.percent??80,revision:policy?.revision??0}},
       capacity:Number.isSafeInteger(context)&&context>0?context:null,
       cache:Number.isSafeInteger(usage?.cacheReadTokens)?usage.cacheReadTokens:null,
-      seq:Number.isSafeInteger(seq)&&agent.status==='idle'&&this.group.monitor.service()?.compactNow?seq:null}
+      seq:Number.isSafeInteger(seq)&&agent.status==='idle'&&this.group.monitor.service(agent)?.compactNow?seq:null}
+  }
+  async setPolicy(p){
+    const {room,ctx}=this.group,sid=field(p.session,128)
+    need(p.confirmed===true&&percentages.includes(p.percent)&&Number.isSafeInteger(p.revision),'请确认模型压缩阈值')
+    const source=await room.workspace.checkSource(sid)
+    need(source.kind==='team'&&source.bindingId===p.bindingId&&source.team===p.team,stale)
+    const {session}=await room.sessions.check(sid,p.team)
+    const agent=ctx.agents?.get?.(sid),route=this.group.current(sid,p.bindingId)
+    const target=agent?.model?.current?.()
+    need(target&&agent.session===session&&!session.header?.origin&&route.team===p.team&&
+      this.db.snapshot(p.team).leader===p.leader&&room.sessions.current(room.sessions.binding(sid),session)&&
+      routeKey(target)===routeKey(p),stale)
+    return this.db.tx(()=>{
+      const key=routeKey(target)
+      const old=this.db.get('SELECT revision FROM compact_policies WHERE route=?',key)
+      need((old?.revision??0)===p.revision,'压缩配置已更新，请刷新后再试')
+      this.db.sql('INSERT OR REPLACE INTO compact_policies VALUES(?,?,?)',key,p.percent,p.revision+1)
+      audit(this.db,'','用户','调整团队模型压缩阈值',p.percent+'%')
+      return {revision:p.revision+1,percent:p.percent}
+    })
   }
   async compact(p){
     const {room,ctx,monitor}=this.group,sid=field(p.session,128)
@@ -53,7 +79,7 @@ export class AnswerMode{
     const source=await room.workspace.checkSource(sid)
     need(source.kind==='team'&&source.team===p.team&&source.bindingId===p.bindingId,stale)
     const {session}=await room.sessions.check(sid,p.team)
-    const agent=ctx.agents?.get?.(sid),service=monitor.service()
+    const agent=ctx.agents?.get?.(sid),service=monitor.service(agent)
     need(agent?.session===session&&session.seq===p.seq,stale)
     const reason=await currentModelReason(room,agent,monitor.stop.signal)
     need(!reason,reason)

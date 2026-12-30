@@ -1,5 +1,6 @@
 import { AGENT_PRESET_PREFIX, TEAM_PRESET_PREFIX } from './state.js'
 import { replyGuidance } from './reply-guidance.js'
+import { compactionConfig } from './compaction-policy.js'
 
 export function agentPresetId(agentId) { return AGENT_PRESET_PREFIX + agentId }
 export function teamPresetId(teamId) { return TEAM_PRESET_PREFIX + teamId }
@@ -14,7 +15,7 @@ export function personaPrefix(profile, team) {
   return lines.join('\n')
 }
 
-function basePlugins(profile, team) {
+function basePlugins(profile, team, compact) {
   return [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: personaPrefix(profile, team) } },
     { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
@@ -32,7 +33,7 @@ function basePlugins(profile, team) {
       id: 'compaction', name: 'cordis:group', group: true,
       isolate: { compaction: true, toolResultPruner: true },
       config: [
-        { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' },
+        { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic', config: compact },
         { id: 'command-compact', name: '@deepseek-ai/dsh-command-compact' },
         { id: 'tool-result-pruner', name: '@deepseek-ai/dsh-compaction-tool-result-pruner', config: { thresholdChars: 8192, headChars: 4096, tailChars: 1024 } },
       ],
@@ -72,6 +73,8 @@ export class Presets {
     this.chain = Promise.resolve()
     this.ready = Promise.resolve()
     this.disposed = false
+    this.budgets = new Map()
+    ctx.on?.('llm/adapters-updated',()=>this.budgets.clear())
   }
 
   // This DSH version has one display list shared by the picker and Settings.
@@ -113,6 +116,7 @@ export class Presets {
 
   async syncAll() {
     const profiles = this.db.profiles()
+    this.compact = await compactionConfig(this.ctx,this.db,profiles,this.budgets)
     const keep = new Set()
     for (const profile of profiles) {
       if (profile.kind === 'agent') {
@@ -131,12 +135,13 @@ export class Presets {
   async syncAgent(profile) {
     const id = agentPresetId(profile.id)
     if (profile.enabled === false) return this.removeRecord(id)
-    return this.register(id, agentSignature(profile), {
+    const compact=this.compact??await compactionConfig(this.ctx,this.db,[profile],this.budgets)
+    return this.register(id, agentSignature(profile)+JSON.stringify(compact), {
       id,
       name: profile.name,
       description: `${profile.role ? String(profile.role).slice(0, 80) + ' · ' : ''}智能体与团队 · ${profile.provider} / ${profile.model}`,
       order: 100,
-      plugins: basePlugins(profile, null),
+      plugins: basePlugins(profile, null, compact),
     })
   }
 
@@ -149,12 +154,13 @@ export class Presets {
       ...m,
       duty: team.members.find(x => x.id === m.id)?.duty || '',
     }))
-    return this.register(id, teamSignature(team, leader, roster), {
+    const compact=this.compact??await compactionConfig(this.ctx,this.db,profiles,this.budgets)
+    return this.register(id, teamSignature(team, leader, roster)+JSON.stringify(compact), {
       id,
       name: `团队 · ${team.name}`,
       description: `${team.role ? String(team.role).slice(0, 80) + ' · ' : ''}AgentTeams · 负责人 ${leader.name} · ${roster.length} 位成员`,
       order: 100,
-      plugins: basePlugins(leader, {...team,roster}),
+      plugins: basePlugins(leader, {...team,roster}, compact),
     })
   }
 

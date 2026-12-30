@@ -29,6 +29,15 @@ export class Store {
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 3000;
       PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS compact_policies(
+        route TEXT PRIMARY KEY,percent INTEGER NOT NULL,revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS compact_actions(
+        scope TEXT NOT NULL,operation TEXT NOT NULL,receipt TEXT NOT NULL,confirmed INTEGER NOT NULL,
+        PRIMARY KEY(scope,operation)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS compact_measurements(
+        session TEXT NOT NULL,identity TEXT NOT NULL,beforeTokens INTEGER,afterTokens INTEGER,
+        request TEXT,success INTEGER NOT NULL,summaryTokens INTEGER,elapsed INTEGER,
+        PRIMARY KEY(session,identity));
       CREATE TABLE IF NOT EXISTS profiles(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT COLLATE NOCASE NOT NULL,
         revision INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(kind, name)
