@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {journalChanges} from './group-text-merge.js'
+import {network} from './network-publish.js'
 import {saveJournal} from './poll-version.js'
 
 // The last DSH observation proves which version can be replaced. It does not
@@ -112,6 +113,30 @@ function outsideChange(a,b){
   while(x>i&&y>i&&old[x-1][0]===next[y-1][0]){x--;y--}
   return {start:old[i-1]?.[1]??0,oldEnd:old[x-1]?.[1]??0,newEnd:next[y-1]?.[1]??0}
 }
+// Another reader on this backend can observe several SMB commits at
+// once. Preserve independently proven gaps even without the old source.
+// Only use stable, ordered block identities. If an old block could have
+// moved, protect the entire envelope as before.
+function outsideRanges(p,a,b){
+  if(network(p.target)){
+    const old=JSON.parse(a),next=JSON.parse(b)
+    if(old.length===next.length){
+      const left=new Set(old.map(r=>r[0])),right=new Set(next.map(r=>r[0]))
+      const changed=[]
+      let start=0
+      for(let i=0;i<old.length;i++){
+        const [before,oldEnd]=old[i],[after,newEnd]=next[i]
+        if(before!==after){
+          if(right.has(before)||left.has(after))return [outsideChange(a,b)]
+          changed.push({start,oldEnd,newEnd:start+newEnd-(next[i-1]?.[1]??0)})
+        }
+        start=oldEnd
+      }
+      if(changed.length)return changed.reverse()
+    }
+  }
+  return [outsideChange(a,b)]
+}
 export function writerHistory(store){
   const db=store?.db??new DatabaseSync(':memory:'),pending=new WeakMap()
   db.exec(`CREATE TABLE IF NOT EXISTS group_writer_journal(
@@ -147,11 +172,12 @@ export function writerHistory(store){
     if(seq>editsLimit)run('DELETE FROM group_writer_ranges WHERE target=? AND seq<=?',target,seq-editsLimit)
     if(last>globalLimit)run('DELETE FROM group_writer_ranges WHERE id<=?',last-globalLimit)
   }
-  function observe(p,id,text,meta){
+  function observe(p,id,text,meta,base,historical=false){
     if(!p.session)return
     const target=hash(p.target),stamp=hash(p.stamp),slot=reader(p,id)
     atomic(()=>{
       const file=head(target)
+      if(historical&&file&&file.stamp!==stamp)return
       let seq=file?.seq??0
       if(!file||file.stamp!==stamp){
         const fresh=fingerprint(p,text,meta)
@@ -167,10 +193,16 @@ export function writerHistory(store){
           }else if(fresh.startsWith('window:'))reset(target,stamp,-1)
           else{
             if(old.blocks!==fresh){
-              const d=outsideChange(old.blocks,fresh)
-              const last=run('INSERT INTO group_writer_ranges(target,seq,owner,start,oldEnd,newEnd) VALUES(?,?,?,?,?,?)',
-                target,++seq,'external',d.start,d.oldEnd,d.newEnd).lastInsertRowid
-              prune(target,seq,last)
+              // Split distant changes only when the writer has proven the
+              // very bytes recorded at the previous journal position.
+              const exact=base&&hash(base.stamp)===file.stamp&&
+                fingerprint(base,base.text)===old.blocks&&ranges(base.text,text)
+              const changes=exact?.length?exact:outsideRanges(p,old.blocks,fresh)
+              for(const d of changes){
+                const last=run('INSERT INTO group_writer_ranges(target,seq,owner,start,oldEnd,newEnd) VALUES(?,?,?,?,?,?)',
+                  target,++seq,'external',d.start,d.oldEnd,d.newEnd).lastInsertRowid
+                prune(target,seq,last)
+              }
             }
             run('UPDATE group_writer_journal SET stamp=?,seq=? WHERE target=?',stamp,seq,target)
           }

@@ -1,3 +1,4 @@
+import {network,sharePath,lockPath,reserveNetwork} from './network-publish.js'
 import {AsyncLocalStorage} from 'node:async_hooks'
 import {createHash,randomUUID} from 'node:crypto'
 import {constants,copyFileSync,linkSync,lstatSync,mkdirSync,realpathSync,renameSync,rmdirSync,unlinkSync} from 'node:fs'
@@ -26,7 +27,7 @@ const key=path=>process.platform==='linux'?path:path.normalize('NFC').toUpperCas
 function canonical(path){
   need(typeof path==='string'&&isAbsolute(path)&&!path.includes('\0'),unsafe)
   const full=resolve(path),top=parse(full).root
-  need(full!==top&&(process.platform!=='win32'||/^[a-z]:\\[^:]*$/i.test(full)),unsafe)
+  need(full!==top&&(process.platform!=='win32'||/^[a-z]:\\[^:]*$/i.test(full)&&!lockPath(full)||sharePath(full)),unsafe)
   const chain=[]
   for(let p=full;p!==top;p=dirname(p))chain.push(p)
   let parent=top
@@ -65,9 +66,9 @@ async function tryLock(key){
 
 const active=new AsyncLocalStorage()
 const local=new Set()
-export async function withPublishLock(paths,signal,fn){
+export async function withPublishLock(paths,signal,fn,lease){
   need(Array.isArray(paths)&&paths.length&&typeof fn==='function',unsafe)
-  const keys=paths.map(path=>key(canonical(path)))
+  const resolved=paths.map(canonical),keys=resolved.map(key)
   const sorted=[...new Set(keys)].sort()
   const prior=active.getStore(),scope={last:sorted.at(-1)}
   need(!prior?.last||prior.last<sorted[0],'不能重复或逆序申请发布锁。')
@@ -75,6 +76,11 @@ export async function withPublishLock(paths,signal,fn){
   const wait=signal?AbortSignal.any([signal,timeout]):timeout
   try{
     for(const item of sorted){
+      const path=resolved[keys.indexOf(item)]
+      if(network(path)){
+        release.push(lease?lease.pin(path):(await reserveNetwork(path,wait)).release)
+        continue
+      }
       for(;;){
         wait.throwIfAborted()
         if(!local.has(item)){
@@ -283,7 +289,7 @@ async function save(files,check,signal){
 
 // A native commit owns its version-guarded writes and any native rollback.
 // Never bypass a host denial or undo its writes via the default filesystem.
-export async function publishBatch(root,entries,{signal,validate,commit}={}){
+export async function publishBatch(root,entries,{signal,validate,commit,lease}={}){
   try{
     signal?.throwIfAborted()
     root=canonical(root)
@@ -305,7 +311,7 @@ export async function publishBatch(root,entries,{signal,validate,commit}={}){
         await confirm(files,check,signal)
       }else await save(files,check,signal)
       return merged
-    })
+    },lease)
   }catch(error){
     if(error instanceof Notice)throw error
     if(signal?.aborted)throw new Notice('发布已取消。')

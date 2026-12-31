@@ -12,7 +12,7 @@ export const hostOptions={skip:!process.env.DSH_BIN&&'Set DSH_BIN to the local D
 
 // Real DSH tools, versioned local file operations and execution pipeline.
 // Only host routing, user decisions and the model transport are simulated.
-export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false,beforePolicy,separateWorkspace=false}={}){
+export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false,beforePolicy,separateWorkspace=false,sharedRepo,unbound=false}={}){
   const req=createRequire(process.env.DSH_BIN)
   const load=name=>import(pathToFileURL(req.resolve('@deepseek-ai/'+name)))
   const {ToolExecutionPipeline,executeToolBatch}=await load('dsh-tools/pipeline')
@@ -20,13 +20,14 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
   const {LocalFileSystem}=await load('dsh-fs-local')
   const toolFs=await load('dsh-tool-fs')
   const observations=nativePolicy&&await load('dsh-fs-observation-policy')
-  const f=fixture(t,{extras,separateWorkspace})
+  const f=fixture(t,{extras,separateWorkspace,workspacePath:unbound?sharedRepo:undefined})
   const {ctx,hooks}=f
-  const repo=f.repo=join(f.path,'repo')
+  // Shared fixtures pre-seed once before launching independent DSH workers.
+  const repo=f.repo=sharedRepo??join(f.path,'repo')
   f.file=file
   f.pathname=join(repo,file)
   mkdirSync(dirname(f.pathname),{recursive:true})
-  writeFileSync(f.pathname,base)
+  if(!sharedRepo)writeFileSync(f.pathname,base)
   f.text=()=>readFileSync(f.pathname,'utf8')
   const fs=f.fs=new LocalFileSystem(new Context(),{cwd:repo,diffBasisMaxBytes:1048576})
   const audit=f.audit=[],native={},tools=new Map()
@@ -79,7 +80,7 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
   beforePolicy?.(f)
   installPolicy(ctx,f.db,f.flow.health)
   const route=f.room.group.current('main')
-  f.db.tx(()=>saveBinding(f.room,route,{path:repo,confirmed:true,scope:'session',locationVersion:locations(f.room,route).locationVersion}))
+  if(!unbound)f.db.tx(()=>saveBinding(f.room,route,{path:repo,confirmed:true,scope:'session',locationVersion:locations(f.room,route).locationVersion}))
   f.user('q','核对订单导出')
   const actors=new Map()
   f.agent=job=>{

@@ -1,3 +1,4 @@
+import {network,sharePath,lockPath,reserveNetwork} from './network-publish.js'
 import {workspaceTools} from './isolated-tools.js'
 import {realpathSync,statSync} from 'node:fs'
 import {isAbsolute,relative,resolve,posix,dirname,basename} from 'node:path'
@@ -891,13 +892,15 @@ export function reserveWriter(room,sid,run,write={}){
   if(write.preview)return
   if(write.supplement&&before){
     db.sql('UPDATE group_writer_claims SET paths=?,aliases=?,localAnchor=NULL WHERE run=?',JSON.stringify(paths),JSON.stringify(keys),run)
-    if(bound&&!write.observed)declareDelivery(db,run,root,resolved,{...write,text})
+    if((bound||network(root))&&!write.observed)declareDelivery(db,run,root,resolved,{...write,text})
     return
   }
   db.sql('INSERT INTO group_writer_claims(run,root,paths,aliases,localAnchor,onDemand,memberWrite) VALUES(?,?,?,?,?,?,?)',
     run,key,JSON.stringify(paths),JSON.stringify(keys),local,onDemand?1:null,inferred.writes?1:null)
   const inspecting=!inferred.writes&&(inspection.test(text)||readOnly.test(text)||inferred.advisory||['review','verify'].includes(write.kind))
-  if(bound&&!write.legacy&&!write.readOnly&&!inspecting)declareDelivery(db,run,root,resolved,{...write,text})
+  // A UNC workspace is itself shared even without a separate checkout.
+  // Track mandatory receipts without expanding child or cross-team access.
+  if((bound||network(root))&&!write.legacy&&!write.readOnly&&!inspecting)declareDelivery(db,run,root,resolved,{...write,text})
   const member=write.schedule&&binding&&!waiting&&(memberOwner(db,sid,run)||earlierPlan(db,run))
   if(waiting||member)db.sql('INSERT INTO group_writer_queue VALUES(?)',run)
   if(binding)db.sql('INSERT INTO group_dispatch_pending VALUES(?,?,?)',run,binding,member?'member':waiting?'file':'ready')
@@ -1201,7 +1204,8 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     const {root,bound}=location(room,sid)
     const raw=exec.arguments?.file_path??exec.arguments?.path??'.'
     need(bound&&root&&hash(fold(root))===scope.root&&typeof raw==='string'&&
-      !/^~|^[/\\]{2}|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(raw),childRead)
+      !/^~|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(raw)&&
+      (!/^[/\\]{2}/.test(raw)||sharePath(raw)&&sharePath(root)&&inside(root,resolve(raw))),childRead)
     const original=resolve(working,raw.replaceAll('\\','/')),path=resolved(original)
     need(sameLocal(original,path)&&!fileVeto(root,root,{file_path:path}),childRead)
     if(writeTool(exec)){
@@ -1218,6 +1222,13 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
     const working=cwd(session)
     const original=resolve(working||link.root,file.replaceAll('\\','/'))
+    if(writeTool(exec)){
+      need(!lockPath(original),invalid)
+      if(network(original)){
+        const {root}=location(room,sid)
+        need(sharePath(original)&&((root&&inside(root,original))||(!main&&inside(link.root,original))),invalid)
+      }
+    }
     const target=resolved(original)
     const branch=resolved(link.root),local=inside(branch,target)
     // The same synchronous description needs only one route and binding.
@@ -1226,7 +1237,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     const {root}=loc,path=inside(root,target)
     if(!main&&!path&&/^(?:deliverables|artifacts)\//i.test(local||''))return
     const observed=path||(!main&&local)
-    if(!observed)return
+    if(!observed){
+      need(!writeTool(exec)||!network(target),invalid)
+      return
+    }
     const reader=JSON.stringify([session.id,link.agent,link.workspace?.bindingId??link.project?.bindingId])
     // A native tool targeting this task's own directory does not also write
     // the same relative name in the checkout. Keep its actual file checks,
@@ -1320,6 +1334,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   function release(session,key,confirmed){
     const calls=pending.get(session),p=calls?.get(key)
     if(!p)return
+    p.lease?.release()
     discard(p.exec)
     calls.delete(key)
     if(!calls.size)pending.delete(session)
@@ -1392,6 +1407,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     if(removed)return {root:p.key,paths:[...wake]}
   }
   function latest(p,exec){
+    p.lease?.check()
     const live=p.authorized()
     need(live&&(p.main?mainTeam(live):live.run===p.owner)&&preparing.get(p.exec)===p&&p.token&&active.has(p.token),invalid)
     const next=describe(live,exec)
@@ -1433,11 +1449,25 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
         now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
     }
+    // Only use an existing network marker. Readers never need write access.
+    // Wait before joining the local reader set: a writer may already hold
+    // the server lock and be draining that set before the native replace.
+    const shared=network(p.target)&&canRead(p,exec)?
+      await reserveNetwork(p.target,exec.signal,undefined,true):undefined
     const window=readers.get(p.target)||{...Promise.withResolvers(),count:0}
     readers.set(p.target,window)
     window.count++
-    try{return await run(read.p)}
-    finally{
+    try{
+      if(shared){
+        exec.signal?.throwIfAborted()
+        const now=describe(read.link,exec)
+        need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
+          now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
+        if(now.stamp!==p.stamp){read.p=now;read.checks=[];read.prior=[]}
+      }
+      return await run(read.p)
+    }finally{
+      shared?.release()
       if(!--window.count){
         readers.delete(p.target)
         window.resolve()
@@ -1541,6 +1571,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
               now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
             need(now.stamp===p.stamp,changed)
           }
+          const preview=await bridge.beforeRead(p,exec)
           const result=await next()
           try{
             // The guard can precede actual I/O by an entire peer commit.
@@ -1556,7 +1587,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
               read.checks=[]
               read.prior=[]
             }
-            read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))
+            read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec),preview)
           }catch{}
           if(size>syncProofLimit&&!p.main&&!result.isError&&!exec.signal?.aborted)try{
             const row=readbackTarget(db,p)
@@ -1663,6 +1694,21 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           preparing.set(exec,p)
         },()=>p)
         if(bridge&&p.shared){
+          if(approved&&network(p.target)){
+            // Do not wait on a network lock inside a local DB transaction
+            // or while waiting for user approval. A wake-up grants no rights.
+            const lock=await reserveNetwork(p.target,exec.signal,until)
+            if(preparing.get(exec)!==p){lock.release();throw new Notice(invalid)}
+            p.lease=lock
+            exec.signal?.throwIfAborted()
+            need(turns.get(p.session)===turn&&seen.get(p.session)?.get(seenPath(p))===observed,invalid)
+            link=recheck()
+            need(link&&Date.now()<until(),invalid)
+            const now=describe(link,exec)
+            verify(now,p,!wholeRecord&&observed&&bridge.eligible(p)&&bridge.eligible(now))
+            p.stamp=now.stamp
+            p.keys=now.keys
+          }
           const previous=seen.get(p.session)?.get(fold(p.observed))
           try{
             const cacheRecord=wholeRecord&&!db.get('SELECT 1 FROM group_writer_targets WHERE run=? AND path=? AND required',p.owner,p.observed)
@@ -1706,6 +1752,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           const calls=pending.get(p.session)||new Map(),id=exec.callId||exec
           need(calls.get(id)===before,invalid)
           p.request=before?.request
+          p.lease=before?.lease
           p.leaderBase=before?.leaderBase
           p.merge=before?.merge;p.authorized=before?.authorized;p.proposal=before?.proposal
           p.guarded=!!bridge&&p.shared
@@ -1766,7 +1813,14 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
             if(proof)checkReadback(db,p,read.text,row=>handoffRead(p,proof,read.text,row,()=>canRead(p,exec),read.checked))
             const wake=(read.checks.length||read.prior.length)&&completeRead(p,result,proof)&&db.tx(()=>registerRead(read,p))
             if(wake)room.group?.workflow?.settle(null,wake)
-          }else remember(read.p)
+          }else{
+            remember(read.p)
+            // This is only a possible three-way base. It cannot settle
+            // a delivery or clear an interrupted writer's review.
+            if(read.text&&p?.shared&&network(p.target)&&p.key===read.p.key&&p.reader===read.p.reader&&
+              p.target===read.p.target&&p.mergeDomain===read.p.mergeDomain&&canRead(p,exec))
+              bridge?.cover(read.p,exec,result,false,read.text,true)
+          }
         }else if(write?.token){
           const post=bridge&&describe(current,exec)
           if(bridge&&bridge.record(write,exec,post)){

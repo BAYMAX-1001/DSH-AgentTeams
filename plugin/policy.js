@@ -1,4 +1,5 @@
 import {need,Notice} from './notice.js'
+import {sharePath,lockPath} from './network-publish.js'
 import {isTeamWorkflow,teamWorkflow} from './team-workflow-tool.js'
 import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
 import {isBackground} from './compaction-context.js'
@@ -163,7 +164,8 @@ export function fileVeto(root,cwd,args={}){
   const denied='仅可访问当前任务工作目录中的本地文件'
   try{
     const path=args.file_path??args.path??'.'
-    if(typeof path!=='string'||/^~|^[/\\]{2}|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(path)||path.replace(/^[A-Za-z]:/,'').includes(':'))return denied
+    if(typeof path!=='string'||lockPath(path)||/^[/\\]{2}/.test(path)&&!(sharePath(root)&&sharePath(path))||
+      /^~|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(path)||path.replace(/^[A-Za-z]:/,'').includes(':'))return denied
     if(!cwd||relative(realpathSync(root),realpathSync(cwd))!==''||lstatSync(root).isSymbolicLink())return denied
     const rel=relative(root,resolve(cwd,path))
     if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep))return denied

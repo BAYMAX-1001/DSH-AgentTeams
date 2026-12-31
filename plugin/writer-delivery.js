@@ -1,6 +1,7 @@
 import {lstatSync,realpathSync} from 'node:fs'
 import {resolve,relative,isAbsolute} from 'node:path'
 import {createHash} from 'node:crypto'
+import {network,changedRows} from './network-publish.js'
 import {Notice} from './notice.js'
 import {requiredWrites} from './required-writes.js'
 import {mergeRules,mergeVerdict} from './merge-constraints.js'
@@ -79,6 +80,7 @@ export function deliveryPrompt(db,run){
 // binding to the same team domain. Never pass task text to another member.
 export function startMergeCheck(db,p,shared){
   const {owner,observed,merge,stamp,key}=p
+  if(network(p.target))p.previousReceipt=target(db,owner,observed)
   const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,t.span,s.session,coalesce(w.binding,d.binding) binding,a.workflow=b.workflow AS same,'+
     'a.node,b.node AS next,b.workflow '+
     'FROM group_writer_targets t INDEXED BY group_writer_target_stamp '+
@@ -152,7 +154,12 @@ function preservedSpan(span,{from,removed,to}){
   if(!span)return
   const [a,b]=JSON.parse(span)
   if(b<from)return span
-  if(a>removed)return JSON.stringify([a+to-removed,b+to-removed])
+  if(a>removed){
+    const retained=JSON.parse(span)
+    retained[0]+=to-removed
+    retained[1]+=to-removed
+    return JSON.stringify(retained)
+  }
 }
 
 // Compare both writers' offsets in the final text, irrespective of order.
@@ -183,7 +190,7 @@ export function advanceMerge(db,p,post,shared){
     if(!p.livePeers?.size||p.confirmedLeader?.version!==after||p.confirmedLeader.text!==text)return
     return advancePredecessors(db,p,after,changedSpan(prior,text),null,shared)
   }
-  const proof=db.get('SELECT t.event,z.target,z.prior,z.result FROM group_writer_targets t '+
+  const proof=db.get('SELECT t.event,t.initial,z.target,z.prior,z.result FROM group_writer_targets t '+
     "JOIN workspace_tool_events e ON e.id=t.event AND e.run=t.run AND e.state='done' AND e.ended IS NOT NULL "+
     'JOIN workspace_local_file_actions l ON l.event=e.id JOIN workspace_write_proofs z ON z.event=e.id AND z.result=t.result '+
     'WHERE t.run=? AND t.path=? AND t.stamp=? AND t.reviewed=1',p.owner,p.observed,after)
@@ -191,7 +198,7 @@ export function advanceMerge(db,p,post,shared){
     proof.result!==digest(proof.target,text))return
   const change=changedSpan(prior,text)
   saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET span=? WHERE run=? AND path=?',
-    JSON.stringify([change.from,change.to]),p.owner,p.observed)
+    JSON.stringify([change.from,change.to,...network(p.target)?[changedRows(p,proof,prior,text)]:[]]),p.owner,p.observed)
   if(!p.predecessors.size)return
   const problem=p.merge?p.shapeProblem:shapeProblem(p,text,change)
   if(problem)

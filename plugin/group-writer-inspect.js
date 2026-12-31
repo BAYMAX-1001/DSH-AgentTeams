@@ -1,3 +1,4 @@
+import {retainsRows} from './network-publish.js'
 import {createHash} from 'node:crypto'
 import {closeSync,constants,fstatSync,lstatSync,openSync,readSync,realpathSync} from 'node:fs'
 import {fileStamp as signature,streamVersion,syncProofLimit} from './stream-version.js'
@@ -221,7 +222,7 @@ export function handoffRead(p,proof,text,row,canRead,checked){
       if(hash)hash.update(buffer)
     })
   }
-  return matcher.complete()&&(!hash||hash.digest('hex')===expected)&&canRead()
+  return matcher.complete()&&(!hash||hash.digest('hex')===expected||retainsRows(p,row,text))&&canRead()
 }
 
 // Only an explicit main-session request may resolve a source. A team name,

@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import {sharePath} from './network-publish.js'
 import {accessSync,constants,realpathSync,statSync} from 'node:fs'
 import {basename,isAbsolute,parse,relative} from 'node:path'
 import {field,need,Notice} from './store.js'
@@ -25,15 +26,15 @@ export function homepage(value,optional=false){
 }
 export function directory(input){
   const value=field(input,4096).replace(/^"([^"]+)"$/,'$1')
-  const local=path=>isAbsolute(path)&&(process.platform!=='win32'||/^[a-z]:[\\/]/i.test(path))
-  need(local(value)&&!/[^\S ]|[\x00-\x1f]/.test(value),'请填写本机文件夹的完整绝对路径')
+  const local=path=>isAbsolute(path)&&(process.platform!=='win32'||/^[a-z]:[\\/]/i.test(path)||sharePath(path))
+  need(local(value)&&!/[^\S ]|[\x00-\x1f]/.test(value),'请填写项目目录的完整绝对路径，Windows 也可用 SMB 共享子目录')
   let root
   try{
     root=realpathSync.native(value)
     if(!statSync(root).isDirectory())throw Error()
     accessSync(root,constants.R_OK)
-  }catch{throw new Notice('目录不存在或无法读取，请选择可访问的本机文件夹')}
-  need(local(root)&&root!==parse(root).root,'请指定本机项目目录，不能选择整个磁盘')
+  }catch{throw new Notice('目录不存在或无法读取，请选择 DSH 后端可访问的文件夹')}
+  need(local(root)&&root!==parse(root).root,'请指定项目子目录，不能选择整个磁盘或共享根目录')
   return root
 }
 function saved(room,r){

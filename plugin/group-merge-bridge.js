@@ -6,6 +6,7 @@ import {mergeRefreshed,mergeText} from './group-text-merge.js'
 import {propose} from './isolated-tools.js'
 import {validateMergedTextAsync} from './group-merge-check.js'
 import {observeDocument} from './document-read.js'
+import {network} from './network-publish.js'
 import {writerHistory} from './writer-history.js'
 
 const limit=1024*1024
@@ -20,7 +21,7 @@ const service=ctx=>ctx?.get?ctx.get('fs'):ctx?.fs
 // Accept that spelling only when no part of it is a link or junction.
 export function sameLocal(path,target){
   if(!relative(path,target))return true
-  if(process.platform!=='win32'||!path.includes('~'))return false
+  if(process.platform!=='win32'||!path.includes('~')&&!network(target))return false
   // A new file has no directory entry yet. Expand the longest existing
   // parent and keep the missing suffix, still rejecting every junction.
   let parent
@@ -244,7 +245,7 @@ export function mergeBridge(ctx,canRead,db){
     const event=observed.get(exec)
     return event&&sameLocal(fs.processPath(event.target),p.target)&&event.version
   }
-  function cover(p,exec,result,preview=false,text){
+  function cover(p,exec,result,preview=false,text,historical=false){
     if(!p.shared||witnessed(p,exec)!==p.stamp.split('\0')[1])return
     const {offset,lines,totalLines}=result.meta||{}
     if(!Number.isSafeInteger(offset)||offset<1||offset!==(exec.arguments.offset??1)||
@@ -252,7 +253,7 @@ export function mergeBridge(ctx,canRead,db){
        offset+lines.length>totalLines+1||lines.length>(exec.arguments.limit??Infinity)||
        !lines.every((row,i)=>row.number===offset+i&&typeof row.text==='string'&&!row.text.includes('\n')))return
     const id=slot(p),old=proofs.get(id)
-    if(!preview)history.observe(p,id,text,result.meta)
+    if(!preview)history.observe(p,id,text,result.meta,undefined,historical)
     const proof=old?.stamp===p.stamp&&old.total===totalLines&&old.reader===p.reader&&old.review===p.review?{...old}:
       {owner:p.owner,reader:p.reader,review:p.review,stamp:p.stamp,total:totalLines,parts:[],longest:0}
     if(p.main){
@@ -292,12 +293,22 @@ export function mergeBridge(ctx,canRead,db){
     need((await fs.stat(target,signal))?.version===version&&canRead(p,exec),reread)
     return text
   }
-  async function capture(p,exec,result,latest){
-    if(p.main||!eligible(p)||result.isError||!witnessed(p,exec))return
-    const snap=await read(p,exec)
+  async function beforeRead(p,exec){
+    // A slow native reader may return after another host has replaced
+    // the file. Pin its bytes in the existing read budget. Do not take a
+    // write lock, create files, or grant permission from this preview.
+    if(p.shared&&network(p.target)&&eligible(p)&&canRead(p,exec)){
+      try{return await read(p,exec)}catch{/* A preview is never mandatory. */}
+    }
+  }
+  async function capture(p,exec,result,latest,preview){
+    if(p.main&&!network(p.target)||!eligible(p)||result.isError||!witnessed(p,exec))return
+    const snap=preview?.version===witnessed(p,exec)?preview:await read(p,exec)
     const id=slot(p),now=latest()
     if(snap.version!==p.stamp.split('\0')[1]||snap.version!==witnessed(p,exec)||
-      now?.stamp!==p.stamp||slot(now)!==id||exec.signal.aborted)return
+      !now||slot(now)!==id||exec.signal.aborted||!canRead(p,exec))return
+    const stale=now.stamp!==p.stamp
+    if(stale&&(!network(p.target)||!now.shared||now.reader!==p.reader))return
     const path=key(p),head=heads.get(path)
     // Each reader still proves its own successful native observation and
     // access. Never reuse bytes across a gap, provider change or disagreement.
@@ -332,7 +343,7 @@ export function mergeBridge(ctx,canRead,db){
     drop(id)
     if(origin)retain(id,origin)
     retain(id,body)
-    mark(path,p.stamp,epoch,body)
+    if(!stale)mark(path,p.stamp,epoch,body)
     // A rejected draft on an externally replaced scalar can be corrected
     // after a new native read. Keep only a bounded comparison token. A
     // partial document or an earlier value is never a correction.
@@ -469,7 +480,7 @@ export function mergeBridge(ctx,canRead,db){
     let local=args.content,prior,base=p.main?p.leaderBase:saved
     if(!edit){
       prior=p.main&&base?base.text:await requireFull(p,exec,previous,base)
-      const first=p.main?saved?.firstProof.stamp:starts.get(p.session)?.get(id)
+      const first=p.main?saved?.firstProof?.stamp:starts.get(p.session)?.get(id)
       if(!cacheRecord&&first&&first!==previous&&snapshotFile(p)){
         if(p.main){
           const targetKey=proofs.get(id)?.targetKey
@@ -497,7 +508,16 @@ export function mergeBridge(ctx,canRead,db){
       return
     }
     need(snapshotFile(p),reread)
-    need(base&&!base.invalid&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
+    need(base&&!base.invalid&&base.stamp===previous,reread)
+    const remote=p.lease&&previous!==p.stamp
+    if(remote){
+      // A different machine has no entry in our local journal. Prove
+      // this reader's exact base before comparing a fresh authorized copy.
+      p.lease.check()
+      const proof=proofs.get(id)
+      need(proof?.reader===p.reader&&proof.stamp===previous&&fullCoverage(proof)&&
+        await matches(proof,[base.text]),reread)
+    }else need(head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
     const current=await read(p,exec)
     need(current.version===p.stamp.split('\0')[1]&&base.target.targetKey===current.target.targetKey&&
       (previous===p.stamp?base.text===current.text:base.version!==current.version),reread)
@@ -513,6 +533,11 @@ export function mergeBridge(ctx,canRead,db){
       return
     }
     if(edit)need(result.text===literal(current.text,args),conflict)
+    if(remote){
+      p.lease.check()
+      history.observe(p,id,current.text,undefined,base)
+      mark(key(p),p.stamp,base.epoch)
+    }
     need(history.prepare(p,id,exec,current.text,result.text),superseded)
     propose(p,base.text,local,result.text)
     if(p.main){
@@ -610,7 +635,7 @@ export function mergeBridge(ctx,canRead,db){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,cover,witnessed,record,draft,prepare,apply,child,eligible,verifyLeader,forget,original,evidence,reserve:history.reserve,invalidate(p){
+  return {beforeRead,capture,cover,witnessed,record,draft,prepare,apply,child,eligible,verifyLeader,forget,original,evidence,reserve:history.reserve,invalidate(p){
     proofs.delete(slot(p))
     // A refusal revokes the read. Retain its bytes solely as a comparison
     // point if the same reader later supplies a new authorized observation.

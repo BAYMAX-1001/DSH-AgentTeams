@@ -76,7 +76,7 @@ export function workspaceTools(db,canRead){
     const exclusive=()=>withPublishLock([p.target],signal,async()=>{
       authorized()
       return native()
-    })
+    },p.lease)
     // Leaders, opaque edits, large files and write-only grants cannot use a
     // new content read as a side effect of acquiring the publication lock.
     if(!proposal||!canRead(p,exec))return exclusive()
@@ -89,7 +89,7 @@ export function workspaceTools(db,canRead){
     try{
       const staged=ws.read(path)
       need(staged?.base===proposal.base&&staged.text===proposal.text,stale)
-      await publishBatch(p.root,[{path,...staged}],{signal,
+      await publishBatch(p.root,[{path,...staged}],{signal,lease:p.lease,
         validate([change]){
           authorized()
           need(canRead(p,exec)&&change.text===proposal.expected&&
