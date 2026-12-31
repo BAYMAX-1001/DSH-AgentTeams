@@ -1,3 +1,4 @@
+import {nativePlanRunner} from './native-workflow.js'
 import {observeTeamInput} from './group-input.js'
 import {storageRoots} from './storage.js'
 import { homedir } from 'node:os'
@@ -332,6 +333,7 @@ export function apply(ctx) {
   flow.attention=new Attention(flow.windows)
   flow.automation=new GroupAutomation(team)
   runtime.team=team
+  runtime.nativeWorkflow=nativePlanRunner(ctx,db)
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
   ctx.effect(() => async () => {
@@ -343,6 +345,7 @@ export function apply(ctx) {
       await flow.health.close()
       team.group.monitor.close()
       await flow.close()
+      await runtime.nativeWorkflow.close()
       await flow.windows.source.close()
       await runtime.branches.close()
       try{ await team.close() }catch{}

@@ -1082,6 +1082,12 @@ export class GroupWorkflow{
     const input=JSON.parse(this.db.get('SELECT payload FROM jobs WHERE run=? AND thread=?',task.run,task.id).payload)
     need(this.db.sql("UPDATE threads SET status='running',updated=?,pid=? WHERE id=? AND run=? AND status='queued'",
       Date.now(),process.pid,task.id,task.run).changes,stale)
+    if(this.room.runtime.nativeWorkflow){
+      // Persist intent inside the same claim transaction. A restart can
+      // distinguish an unissued member from an uncertain write receipt.
+      task.planId=id
+      this.db.sql("UPDATE jobs SET payload=json_set(payload,'$.nativePending',?) WHERE run=?",id,task.run)
+    }
     this.db.sql('DELETE FROM group_workflow_wait WHERE workflow=? AND node=?',id,nodeId)
     this.revisions.rounds(w,this.runs(id),true)
     audit(this.db,task.id,'调度器',node.member?'按计划派发':'领取待办',node.id+' · '+actor.name)

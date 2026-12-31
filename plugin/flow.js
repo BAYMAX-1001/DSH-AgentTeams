@@ -5,7 +5,7 @@ import {LiveWork} from './live.js'
 import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
-import {waitForDeclaration,wakeWriters,checkWriterDelivery,restoreDeclaration} from './group-writers.js'
+import {waitForDeclaration,wakeWriters,checkWriterDelivery,restoreDeclaration,validateWriter} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {fingerprint} from './workspace-knowledge.js'
@@ -14,6 +14,18 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {upload} from './files.js'
 import {audit,gate,note,veto} from './policy.js'
 import { need, field, route, Notice } from './store.js'
+
+// Only a reservation which has never reached the member may start after
+// restart. Any execution evidence hands recovery back to the normal inspector.
+const unissuedPlan=`SELECT 1 FROM jobs j
+  JOIN group_workflow_runs r ON r.run=j.run AND r.current=1
+  WHERE j.run=? AND j.thread=? AND json_extract(j.payload,'$.nativePending')=r.workflow
+  AND j.waiting IS NULL AND NOT EXISTS(SELECT 1 FROM stages WHERE run=j.run)
+  AND NOT EXISTS(SELECT 1 FROM group_deliveries WHERE run=j.run)
+  AND NOT EXISTS(SELECT 1 FROM work_times WHERE run=j.run)
+  AND NOT EXISTS(SELECT 1 FROM workspace_tool_events WHERE run=j.run)
+  AND NOT EXISTS(SELECT 1 FROM links WHERE thread=j.thread)
+  AND NOT EXISTS(SELECT 1 FROM group_writer_checks WHERE run=j.run)`
 
 function json(text) {
   try { return JSON.parse(text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')) }
@@ -196,7 +208,15 @@ export class Flow {
       signal.throwIfAborted()
       return execute()
     }
-    const job=(task.ticket?scoped():execute())
+    // Let the existing checkpoint ask for permission before opening any
+    // workflow child. A confirmed checkpoint will come back through resume.
+    const confirm=task.planId&&input.target!==snap.leader&&(input.approval||input.confirmPlan)&&
+      !this.db.get("SELECT 1 FROM decisions WHERE run=? AND slot='plan' AND answer='approve'",run)
+    const native=task.planId&&!confirm&&this.runtime.nativeWorkflow
+    const job=(native?native.submit(task,controller,()=>{
+      this.admitPlan(task,input)
+      return execute()
+    }):task.ticket?scoped():execute())
       .then(()=>{signal.throwIfAborted();this.db.finish(id,run,'done')})
       .catch(e=>{
         if(e instanceof Pause)return
@@ -219,6 +239,22 @@ export class Flow {
     // standalone job has no parent, even if it uses the same team.
     this.active.set(id,{controller,job,parentSession:task.parentSession??null})
   }
+  admitPlan(task,input){
+    const {run,id,planId,parentSession:sid,snap}=task
+    const row=this.db.get(`SELECT w.binding,json_extract(j.payload,'$.nativePending') pending
+      FROM group_workflow_runs r JOIN group_workflows w ON w.id=r.workflow
+      JOIN team_session_runs s ON s.run=r.run AND s.session=w.session AND s.team=w.team
+      JOIN threads t ON t.id=s.thread AND t.run=r.run AND t.owner=w.team
+      JOIN jobs j ON j.run=r.run AND j.thread=t.id
+      WHERE r.run=? AND r.current=1 AND w.id=? AND w.state='active' AND w.session=? AND w.team=?
+      AND s.thread=? AND s.member=? AND t.status='running' AND t.pid=? AND j.waiting IS NULL`,
+      run,planId,sid,snap.id,id,input.target,process.pid)
+    const group=this.team.group
+    need(row&&group.current(sid,row.binding).team===snap.id&&!group.control.isStopped(sid,run),
+      '计划或成员状态已变化，请重新检查后继续。')
+    need(row.pending===planId&&!input.workspaceBinding&&this.db.get(unissuedPlan,run,id),
+      '无法确认分工是否已送达，请核对成员记录。')
+  }
   settled(id,run){
     this.team?.settle(id,run)
     try{this.windows?.onSettled(id,run)}
@@ -230,6 +266,9 @@ export class Flow {
       if(this.closing)return
       const control=this.team?.group?.control
       if(control?.owns(run)){
+        if(this.runtime.nativeWorkflow&&this.db.get(unissuedPlan,run,id)){
+          try{this.resume(id,true,run,false,true);continue}catch{} // inspect instead of replaying
+        }
         if(this.db.get('SELECT 1 FROM group_dispatch_pending WHERE run=?',run)){
           try{this.resume(id,true,run,true);continue}catch{} // fall back to inspection
         }
@@ -248,14 +287,19 @@ export class Flow {
       }
     }
   }
-  resume(id,automatic=false,approvedRun=null,unsent=false) {
+  resume(id,automatic=false,approvedRun=null,unsent=false,unissued=false) {
     const d=this.db.detail(id)
     if(this.team?.group?.control?.owns(d.run))need(d.run===approvedRun,'请在本群核对后单独重试此成员')
     const task={id,run:d.run,snap:d.snapshot,title:d.title}
-    if(automatic&&approvedRun===d.run&&!unsent)task.inspectOnly=true
+    if(automatic&&approvedRun===d.run&&!unsent&&!unissued)task.inspectOnly=true
     const j=this.db.get('SELECT * FROM jobs WHERE run=?',d.run)
     need(!this.closing&&!this.active.has(id)&&j&&!j.waiting&&['interrupted','blocked','recovering'].includes(d.status),'任务当前无法恢复')
     const input=JSON.parse(j.payload)
+    if(this.runtime.nativeWorkflow&&input.parentSession&&input.target&&!task.inspectOnly&&!unsent){
+      const ref=this.db.get('SELECT workflow FROM group_workflow_runs WHERE run=? AND current=1',d.run)
+      if(ref&&!d.stages.length&&input.nativePending===ref.workflow)task.planId=ref.workflow
+    }
+    if(unissued)need(task.planId&&input.nativePending===task.planId,'计划派单状态已变化')
     const binding=this.windows?.bindingForThread(id)
     if(binding)input.workspaceBinding=binding
     need(input.text,'缺少可恢复的任务')
@@ -276,6 +320,10 @@ export class Flow {
     }
 
     this.db.tx(()=>{
+      if(unissued){
+        need(this.db.get(unissuedPlan,d.run,id)&&!input.workspaceBinding,'原分工已有执行记录')
+        validateWriter(this.team,input.parentSession,d.run)
+      }
       if(unsent)restoreDeclaration(this.team,task,input)
       need(this.db.sql("UPDATE threads SET status='running',pid=?,updated=? WHERE id=? AND status=? AND run=?",process.pid,Date.now(),id,d.status,d.run).changes,'任务已被恢复')
       if(!automatic){
@@ -465,7 +513,18 @@ export class Flow {
             audit(db,id,'调度器','自动续跑',a.name+' · '+resumeReason(resume.reason)+' · 第 '+(attempt-1)+' 次')
           })
         }else if(!inspect){
-          db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
+          const begin=()=>db.sql("INSERT OR REPLACE INTO stages VALUES(?,?,?,?,'running',?,?,?,?,NULL)",run,slot,a.id,currentSeq,request,attempt,start,info)
+          if(task.planId&&!previous&&seq===1&&retry===0){
+            // The first durable request and consumption of the one-shot
+            // intent must survive a crash together, including approval waits.
+            db.tx(()=>{
+              need(db.sql(`UPDATE jobs SET payload=json_remove(payload,'$.nativePending')
+                WHERE run=? AND thread=? AND json_extract(payload,'$.nativePending')=?
+                AND NOT EXISTS(SELECT 1 FROM stages WHERE run=?)`,run,id,task.planId,run).changes,
+                '分工已启动或已变化，请检查原记录。')
+              begin()
+            })
+          }else begin()
           if(groupControl)db.sql('DELETE FROM group_dispatch_pending WHERE run=?',run)
           if(!out)bindRequirements?.(run,request)
           this.live.start(run,slot,a.id,request)
