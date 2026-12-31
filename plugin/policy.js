@@ -19,7 +19,7 @@ import {codeToolVeto} from './source-policy.js'
 import {commandWrites} from './command-writes.js'
 import {actionGuard} from './compaction-actions.js'
 import {writerGuard,writerRoot} from './group-writers.js'
-import {installSkillCache} from './skill-cache.js'
+import {installSkillCache,skillReadQueue} from './skill-cache.js'
 import {documentReads} from './document-read.js'
 import {createHash} from 'node:crypto'
 import {existsSync,lstatSync,realpathSync} from 'node:fs'
@@ -664,11 +664,13 @@ export function installPolicy(ctx,db,health) {
   const commands=commandWrites(room,identity)
   const replay=actionGuard(db)
   // No cache directories, databases, timers or skill discovery at startup.
-  const cache=db.base&&existsSync(join(db.base,'skill-cache.json'))&&installSkillCache(ctx,db,(exec,...also)=>{
+  const cacheAccess=(exec,...also)=>{
     const link=identity(exec.agent?.session)
     if(link&&[exec,...also].every(call=>!toolDenial(ctx,db,link,call,handoff(exec.agent))&&
       !workToolDenial(health?.team?.group?.control,link,call)))return link
-  },(...args)=>writers.checkCache(...args))
+  }
+  const cache=db.base&&existsSync(join(db.base,'skill-cache.json'))&&installSkillCache(ctx,db,cacheAccess,(...args)=>writers.checkCache(...args))
+  let legacy
   const writers=writerGuard(room,session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
     if(!link||link.denied)return false
@@ -713,9 +715,16 @@ export function installPolicy(ctx,db,health) {
         return {kind:'deny',reason}
       }
     }
-    if(cache&&['read','write','edit'].includes(exec.name)){
-      const reason=await cache.prepare(exec)
-      if(reason)return {kind:'deny',reason}
+    if((cache||legacy)&&['read','write','edit'].includes(exec.name)){
+      if(cache){
+        const reason=await cache.prepare(exec)
+        if(reason)return {kind:'deny',reason}
+      }
+      if(legacy&&!(cache&&cache.managed(exec))){
+        const reason=await legacy.prepare(exec)
+        if(reason)return {kind:'deny',reason}
+        if(exec.signal?.aborted)return {kind:'cancel'}
+      }
     }
     if(!['write','edit'].includes(exec.name))return decision
     if(exec.signal?.aborted)return {kind:'cancel'}
@@ -727,7 +736,7 @@ export function installPolicy(ctx,db,health) {
     const link=authorized()
     if(!link)return decision // Existing guard records the policy denial.
     // An already completed operation needs no writer slot or wait queue.
-    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow',cache&&cache.managed(exec))
+    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow',cache&&cache.ticket(exec))
     if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
     if(!reason)return decision // In particular, preserve every DSH approval.
     audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)
@@ -778,6 +787,8 @@ export function installPolicy(ctx,db,health) {
     // Record the native proof while its reservation is live. Peer delivery
     // may only advance after this exact tool has a completed receipt.
     if(cache)cache.end(exec,result,link)
+    if(!legacy&&exec.name==='skill'&&link?.run&&!result.isError)legacy=skillReadQueue(ctx,db,cacheAccess)
+    legacy?.end(exec,result,link)
     withToolProgress(db,link,exec,()=>{
       try{trace.end(exec,result.isError,link)}
       finally{writers.end(exec,result,link)}
@@ -790,7 +801,10 @@ export function installPolicy(ctx,db,health) {
       if(agent?.session===session)expireDispatch(agent)
     }
     writers.event(session,event)
-    if(cache&&(event.type==='turn/end'||event.type==='turn/start'))cache.close(session)
+    if(event.type==='turn/end'||event.type==='turn/start'){
+      if(cache)cache.close(session)
+      legacy?.close(session)
+    }
     if(event.type==='turn/end')billing.delete(session)
     if(event.type==='turn/end'||event.type==='turn/start')replay.closed(session,event)
     if(event.type!=='assistant/message')return
@@ -800,6 +814,7 @@ export function installPolicy(ctx,db,health) {
   ctx.on('agent/pre-step', async (step,next)=>{
     const {agent,modelSelection}=step
     const link=identity(agent.session)
+    legacy?.progress(agent.session,link)
     if(link){
       const a=link.a
       const reject=reason=>{

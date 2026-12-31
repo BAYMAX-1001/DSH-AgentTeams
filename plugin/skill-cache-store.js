@@ -92,7 +92,7 @@ export function cacheSlot(base,rule){
   }
   const valid=(s,ticket,stamp)=>s&&s.owner===ticket.owner&&s.generation===ticket.generation&&
     s.operation===ticket.operation&&s.version===stamp&&s.until>Date.now()
-  async function acquire(owner,signal,check,{wait=30000,readOnly=false,canRefresh,onWait}={}){
+  async function acquire(owner,signal,check,{wait=Math.max(30000,2*rule.lease+1000),readOnly=false,canRefresh,onWait}={}){
     const until=performance.now()+wait
     for(let attempt=0;;attempt++){
       if(local&&local.owner!==owner&&local.until>Date.now()){
@@ -125,23 +125,27 @@ export function cacheSlot(base,rule){
           }
         }
         need(!readOnly,'缓存需要刷新。请先用 skill_cache acquire 取得更新资格，再按技能说明操作。')
-        need(!canRefresh||canRefresh(),'该成员不能更新此缓存。请由有写入权限的成员刷新后再读取。')
+        const allowed=canRefresh?.()
+        if(allowed==='wait')return 'wait'
+        need(!canRefresh||allowed,'该成员不能更新此缓存。请由有写入权限的成员刷新后再读取。')
         const ticket={phase:'reserved',owner,version,generation:randomUUID(),until:now+rule.lease,
           operation:s&&s.phase!=='ready'&&s.version===version?s.operation:randomUUID()}
         save(ticket)
         return ticket
       })
-      if(result)return result
-      onWait?.()
+      if(result==='wait'){
+        need(performance.now()<until,'缓存文件仍由原分工占用，尚未发起刷新。请核对原分工。')
+      }else if(result)return result
+      else onWait?.()
       need(performance.now()<until,'其他成员正在刷新缓存。请稍后重新读取，不要自行获取或写入。')
       await delay(Math.min(250,15+attempt*12),undefined,{signal})
     }
   }
   function begin(ticket,signal,check){
     return transaction(signal,1500,({state:s,save})=>{
-      check()
       need(valid(s,ticket,observe(path).version)&&s.phase==='reserved',stale)
       const started={...s,phase:'refreshing',until:Date.now()+rule.lease}
+      check(started)
       save(started)
       return started
     })

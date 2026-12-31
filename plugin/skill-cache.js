@@ -3,6 +3,7 @@ import {lstatSync,readFileSync,realpathSync} from 'node:fs'
 import {basename,dirname,isAbsolute,join,resolve,sep} from 'node:path'
 import {need,Notice} from './notice.js'
 import {cacheSlot,foldPath,observe} from './skill-cache-store.js'
+import {currentDeadline} from './deadline.js'
 
 const invalid='请核对本机 skill-cache.json 的版本、授权范围及独立文件路径。'
 const denied='当前成员没有该技能缓存的有效授权，请先在本轮加载已登记的技能。'
@@ -16,6 +17,118 @@ const local=path=>isAbsolute(path)&&!/^[/\\]{2}/.test(path)&&!/[. ](?:[/\\]|$)|:
 function canonical(path){
   try{return realpathSync.native(path)}catch{
     try{return join(realpathSync.native(dirname(path)),basename(path))}catch{return path}
+  }
+}
+
+// Legacy skills have no registered lifetime or authoritative result. Only
+// stagger overlapping reads of explicitly cache-shaped data files. Never
+// return another agent's data, infer a hit, or skip an ordinary write guard.
+export function skillReadQueue(ctx,db,authorize){
+  const loaded=new WeakMap(),leaders=new Map(),reads=new WeakMap()
+  function pathOf(exec){
+    const file=exec.arguments?.file_path
+    if(typeof file!=='string'||!file||file.includes('\0'))return
+    const dir=isAbsolute(file)?'':ctx.workingDirectory?.get?.(exec.agent.session)
+    if(!isAbsolute(file)&&!dir)return
+    const path=resolve(dir,file)
+    if(local(path)&&/(?:^|[\\/.@_-])cache(?:[._-][^\\/]+)?\.(?:json|txt|dat)$|[\\/]\.?cache[\\/][^\\/]+\.(?:json|txt|dat)$/iu.test(path))
+      return foldPath(path)
+  }
+  function finish(entry){
+    if(!entry||leaders.get(entry.key)!==entry)return
+    leaders.delete(entry.key)
+    clearTimeout(entry.timer)
+    entry.owner.entry=null
+    for(const wake of entry.waiters)wake()
+  }
+  function close(session){
+    finish(loaded.get(session)?.entry)
+    loaded.delete(session)
+  }
+  // A second step following an observed read is evidence the skill is still
+  // doing work. Extend once, not on every token, retry or background poll.
+  function extend(entry){
+    if(entry.extended)return
+    entry.extended=true
+    clearTimeout(entry.timer)
+    entry.timer=setTimeout(finish,45000,entry).unref()
+  }
+  return {
+    progress(session,link){
+      const who=loaded.get(session)
+      if(!who?.entry?.observed)return
+      if(link?.denied||who.run!==link?.run||who.agent!==link.agent)return close(session)
+      extend(who.entry)
+    },
+    async prepare(exec){
+      const session=exec.agent?.session,who=loaded.get(session)
+      if(!who||exec.host||exec.parent?.host||exec.signal?.aborted)return
+      const file=pathOf(exec)
+      if(!file)return
+      if(exec.name!=='read'){
+        // Approval may be slow. A concurrent reader should normally see the
+        // outcome, without granting a legacy writer a durable reservation.
+        const entry=who.entry
+        if(entry?.file===file)extend(entry)
+        return
+      }
+      if(who.entry||who.paths.has(file))return
+      const link=authorize(exec,{...exec,name:'skill',arguments:{name:who.skill}})
+      if(!link||who.run!==link.run||who.agent!==link.agent||!link.owner)return
+      who.paths.add(file)
+      const key=JSON.stringify([link.owner,who.skill,who.provider,file])
+      const other=leaders.get(key)
+      if(other){
+        const rpc=db.get("SELECT request FROM stages WHERE run=? AND agent=? AND state='running'",link.run,link.agent)
+        const deadline=rpc&&currentDeadline(link.run,rpc.request)
+        // Leave time for the follower's own native read. An expiring caller
+        // cannot infer cache validity or take over somebody else's request.
+        const budget=deadline?Math.max(0,deadline.deadline-Date.now()-1500):45000
+        await new Promise(resolve=>{
+          const timer=setTimeout(wake,Math.min(45000,budget))
+          function wake(){
+            clearTimeout(timer)
+            other.waiters.delete(wake)
+            exec.signal?.removeEventListener('abort',wake)
+            resolve()
+          }
+          other.waiters.add(wake)
+          exec.signal?.addEventListener('abort',wake,{once:true})
+        })
+        const current=authorize(exec,{...exec,name:'skill',arguments:{name:who.skill}})
+        if(loaded.get(session)!==who||current?.owner!==link.owner||current.run!==who.run||current.agent!==who.agent)
+          return '本次技能读取已失效，请在当前分工重新加载。'
+        return
+      }
+      const entry={key,file,owner:who,waiters:new Set()}
+      // No write is required on a hit. Even a stalled skill cannot hold
+      // other readers for the duration of a long task.
+      entry.timer=setTimeout(finish,4000,entry).unref()
+      who.entry=entry
+      leaders.set(key,entry)
+      reads.set(exec,entry)
+    },
+    end(exec,result,link){
+      const session=exec.agent?.session
+      if(!session||exec.host||exec.parent?.host)return
+      if(exec.name==='skill'){
+        close(session)
+        const skill=exec.arguments?.name,provider=result.value?.provider
+        if(!result.isError&&skill&&provider&&result.value.name===skill&&link?.run&&!link.denied&&
+            (link.project?.kind==='team'||link.scope==='ws-team'))
+          loaded.set(session,{run:link.run,agent:link.agent,skill,provider,paths:new Set()})
+      }else if(exec.name==='read'){
+        const entry=reads.get(exec)
+        if(entry){
+          if(result.isError&&!/ENOENT|not found|does not exist|不存在/i.test(result.error?.message))finish(entry)
+          else entry.observed=true
+        }
+      }else if(exec.name==='write'||exec.name==='edit'){
+        const entry=loaded.get(session)?.entry
+        if(entry&&pathOf(exec)===entry.file)finish(entry)
+      }
+    },
+    close
   }
 }
 
@@ -59,7 +172,7 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
   const sessions=new WeakMap(),calls=new WeakMap()
   function state(session){
     let value=sessions.get(session)
-    if(!value)sessions.set(session,value={id:randomUUID(),skills:new Map(),tickets:new Map(),reads:new Map()})
+    if(!value)sessions.set(session,value={id:randomUUID(),skills:new Map(),tickets:new Map(),reads:new Map(),holds:new Map()})
     return value
   }
   function pathOf(exec){
@@ -98,16 +211,33 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
     check()
     return {rule,who,check}
   }
-  function canRefresh(exec,{rule,check}){
+  function canRefresh(exec,{rule,check},ticket){
     const link=check()
     if(!['write','edit'].some(name=>authorize({...exec,name,arguments:{file_path:rule.path}})))return false
-    checkWriter?.(link,exec,rule.path,false)
-    return true
+    return checkWriter?.(link,exec,rule.path,false,ticket)??true
+  }
+  function release(who,ticket){
+    const drop=who.holds.get(ticket.generation)
+    if(!drop)return
+    who.holds.delete(ticket.generation)
+    drop()
   }
   async function begin(exec,c,ticket){
+    let drop
     try{
-      return await c.rule.slot.begin(ticket,exec.signal,()=>need(canRefresh(exec,c),denied))
+      const started=await c.rule.slot.begin(ticket,exec.signal,next=>{
+        const allowed=canRefresh(exec,c,next)
+        need(allowed,denied)
+        if(typeof allowed==='function')drop=allowed
+      })
+      if(drop)c.who.holds.set(started.generation,drop)
+      c.check()
+      return started
     }catch(error){
+      if(drop){
+        c.who.holds.delete(ticket.generation)
+        drop()
+      }
       // A second begin may already have started this generation.
       if(ticket.phase==='reserved'&&c.who.tickets.get(c.rule)===ticket){
         c.who.tickets.delete(c.rule)
@@ -121,6 +251,8 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
     const ticket=await rule.slot.acquire(who.id,exec.signal,check,{readOnly,canRefresh:()=>canRefresh(exec,c),
       onWait:()=>checkWriter?.(check(),exec,rule.path,true)})
     check()
+    const previous=who.tickets.get(rule)
+    if(previous&&previous.generation!==ticket.generation)release(who,previous)
     if(ticket.phase!=='ready')who.tickets.set(rule,ticket)
     else who.tickets.delete(rule)
     return ticket
@@ -146,6 +278,7 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
       }
       need(args.op==='abort',stale)
       await rule.slot.abandon(ticket)
+      release(who,ticket)
       who.tickets.delete(rule)
       return ticket.phase==='reserved'?'已取消预留。':'已停止等待，请核对已发出的刷新，勿重复执行。'
     }catch(e){throw new Notice(message(e))}
@@ -176,6 +309,7 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
       }catch(e){return message(e)}
     },
     managed:exec=>calls.has(exec),
+    ticket:exec=>calls.get(exec)?.ticket,
     async execute(exec,next){
       const c=calls.get(exec)
       if(!c)return next()
@@ -185,7 +319,10 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
         need(observe(rule.path).version===ticket.version,stale)
         if(exec.name!=='read'){
           const result=await rule.slot.publish(ticket,exec.signal,check,next)
-          if(!result.isError)who.tickets.delete(rule)
+          if(!result.isError){
+            if(who.tickets.get(rule)?.generation===ticket.generation)who.tickets.delete(rule)
+            release(who,ticket)
+          }
           return result
         }
         const result=await next()
@@ -223,6 +360,7 @@ export function installSkillCache(ctx,db,authorize,checkWriter){
     close(session){
       const who=sessions.get(session)
       sessions.delete(session)
+      for(const drop of who?.holds.values()||[])drop()
       for(const [rule,ticket] of who?.tickets||[])rule.slot.abandon(ticket).catch(()=>{})
     }
   }

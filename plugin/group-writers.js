@@ -173,6 +173,8 @@ export function initWriters(db){
     generation INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT UNIQUE NOT NULL REFERENCES team_session_runs(run) ON DELETE CASCADE,
     root TEXT NOT NULL,paths TEXT NOT NULL,aliases TEXT NOT NULL,localAnchor TEXT,onDemand INTEGER,memberWrite INTEGER);
     CREATE INDEX IF NOT EXISTS group_writer_root ON group_writer_claims(root) WHERE paths!='[]';
+    CREATE TABLE IF NOT EXISTS group_cache_holds(
+      generation TEXT PRIMARY KEY,owner TEXT NOT NULL,root TEXT NOT NULL,aliases TEXT NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS group_writer_queue(
       run TEXT PRIMARY KEY REFERENCES team_session_runs(run) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS group_dispatch_pending(
@@ -213,6 +215,8 @@ export function initWriters(db){
 // Only pre-dispatch reservations can be recovered. A live tool wait never
 // creates a dispatch ticket and cannot be replayed after a restart.
 const states=new WeakMap()
+const cacheWrites=new WeakMap()
+const refreshSessions=new WeakMap()
 function state(db){
   if(!states.has(db))states.set(db,{waiters:new Set(),preparing:new Map(),active:new Map()})
   return states.get(db)
@@ -251,6 +255,7 @@ function earlierPlan(db,run){
 // A fallback for a lost settlement signal. Never use this hint to grant a
 // write. Each newly eligible step must still claim the file in a transaction.
 export function writerHolding(db,watch){
+  if(watch.refresh)return !!db.get('SELECT 1 FROM group_cache_holds WHERE generation=? AND expires>?',watch.refresh,Date.now())
   // One session can have several independent writes. Track the specific
   // reservation without retaining a tool call, its arguments or its path.
   if(watch.mainWrite)return !!db.get('SELECT 1 FROM group_main_writes WHERE id=?',watch.mainWrite)
@@ -572,7 +577,7 @@ export function claimCommand(room,sid,run,exec,preview){
   }
   const {db}=room,key=hash(fold(root)),paths=['.']
   const id=db.tx(()=>{
-    checkOwners(room,sid,root,key,paths,{run,replace:run,paths,exec})
+    checkOwners(room,sid,root,key,paths,{run,replace:run,paths,exec,commandOwner:run||'main:'+sid})
     // An opaque command has no reliable per-file receipt. Persist the
     // conservative scope *before* dispatch so process loss cannot erase it.
     // Do not promote a capability probe, failed admission or explicit scope.
@@ -593,9 +598,19 @@ export function claimCommand(room,sid,run,exec,preview){
   }
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile}={}){
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile,commandOwner}={}){
   const {db}=room
   const {preparing,active}=state(db)
+  // A refresh has no native write yet. Protect its exact file from later
+  // assignments, commands and directory claims, including on another connection.
+  // Its own skill helper still needs the normal whole-repository command
+  // reservation and cannot inherit a different turn's refresh permission.
+  for(const h of db.all('SELECT * FROM group_cache_holds WHERE root=? AND expires>?',key,Date.now())){
+    if(!overlap({writeScopes:keys},{writeScopes:JSON.parse(h.aliases)}))continue
+    if(cacheWrites.get(exec)?.generation===h.generation&&h.owner===(main?'main:'+sid:run))continue
+    if(commandOwner===h.owner&&refreshSessions.get(exec?.agent?.session)?.has(h.generation))continue
+    throw new WriterBusy(h.owner,'缓存更新者',{refresh:h.generation})
+  }
   for(const [other,p] of preparing){
     if(other===exec||key!==p.key)continue
     if(overlap({writeScopes:keys},{writeScopes:p.keys}))
@@ -691,12 +706,19 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
         if(!domains.has(row.session))domains.set(row.session,mergeDomain(room,row.session,root))
         // Admission checks a peer's evidence once. Existing participants
         // still revalidate file versions, permissions and active locks.
-        if(domain&&row.team===team&&domain===domains.get(row.session)&&
-           (retained||!peerConflict(db,row.run,root,keys)&&
-             !missingPeerWrite(db,row.run,root,paths)))continue
+        if(domain&&row.team===team&&domain===domains.get(row.session)){
+          if(retained)continue
+          if(peerConflict(db,row.run,root,keys)){
+            if(exec)throw new Notice('其他会话的原分工仍有未解决的文件冲突，本次未写入。请先在原分工核对冲突，再重新读取文件。')
+          }else if(!missingPeerWrite(db,row.run,root,paths))continue
+        }
       }
     }
-    throw new WriterBusy(row.run,row.name||'其他成员')
+    const busy=new WriterBusy(row.run,row.name||'其他成员')
+    // A cold/empty cache cannot be merged. Its designated writer may be
+    // about to initialise it. Followers can retry acquisition without a lock.
+    busy.exact=paths?.length===1&&JSON.parse(row.paths).some(p=>fold(p)===fold(paths[0]))
+    throw busy
   }
   for(const row of db.all('SELECT id,session,aliases FROM group_main_writes WHERE root=?',key)){
     if(main&&row.session===sid)continue
@@ -1168,6 +1190,8 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     }
   }
   function claim(p,link,exec,preview){
+    const refresh=cacheWrites.get(exec)
+    need(!refresh||refresh.until>Date.now(),'缓存更新资格已到期，请核对原操作，勿重复刷新。')
     otherRoot(p,exec)
     if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec,paths:[p.observed]})
     else{
@@ -1261,9 +1285,9 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     return next
   }
   return {
-    // Never wait for a writer while reserving a refresh. The actual native
-    // write must still pass the full guard after the external work finishes.
-    checkCache(link,exec,path,waiting){
+    // No waiting inside either SQLite transaction. The actual native write
+    // must still pass the full guard after the external work finishes.
+    checkCache(link,exec,path,waiting,ticket){
       const probe={...exec,name:'write',arguments:{file_path:path}}
       const p=describe(link,probe)
       if(!p?.shared)return
@@ -1276,11 +1300,41 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           throw new Notice('当前分工占用缓存所在的文件或目录，其他成员无法完成刷新。请先完成当前分工，不要重复刷新。')
         return
       }
-      try{db.tx(()=>claim(p,link,probe,true))}
+      try{db.tx(()=>{
+        claim(p,link,probe,true)
+        if(ticket){
+          db.sql('DELETE FROM group_cache_holds WHERE expires<=?',Date.now())
+          db.sql('INSERT INTO group_cache_holds VALUES(?,?,?,?,?)',ticket.generation,p.owner,p.key,JSON.stringify(p.keys),ticket.until)
+        }
+      })}
       catch(error){
+        if(error instanceof WriterBusy&&error.exact&&!ticket&&!circular(db,p.owner,error.owner))return 'wait'
         if(error instanceof WriterBusy)throw new Notice('缓存写入范围已被占用，尚未发起刷新。请等待文件释放后重新读取。')
         throw error
       }
+      if(!ticket)return
+      const {generation,until}=ticket
+      const {owner,key,keys}=p
+      const grants=refreshSessions.get(p.session)??new Set()
+      grants.add(generation)
+      refreshSessions.set(p.session,grants)
+      const release=()=>{
+        clearTimeout(timer)
+        grants.delete(generation)
+        if(db.db.isOpen===false)return
+        // A failed wake-up must not turn a committed publication into a retry.
+        // Other connections also check expiry when taking a new reservation.
+        try{
+          if(db.sql('DELETE FROM group_cache_holds WHERE generation=?',generation).changes){
+            wakeWriters(db,owner)
+            room.group?.workflow?.settle(null,{root:key,paths:keys})
+          }
+        }catch{
+          ctx.logger?.warn?.('缓存占用释放通知未完成，请核对更新记录，勿重复请求。')
+        }
+      }
+      const timer=setTimeout(release,Math.max(1,until-Date.now())).unref()
+      return release
     },
     evidence(link,exec){
       const p=preparing.get(exec)||bridge?.child(exec)
@@ -1361,8 +1415,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       // already owns the file lock until the nested receipt has been verified.
       return p.exec!==exec?apply():commit(p,exec,apply)
     },
-    async prepare(link,exec,recheck,approved,wholeRecord=false){
+    async prepare(link,exec,recheck,approved,cacheTicket){
       if(!localTool(link,exec)||!writeTool(exec))return
+      const wholeRecord=!!cacheTicket
+      if(cacheTicket)cacheWrites.set(exec,cacheTicket)
       let p
       try{
         const inner=bridge?.child(exec)
@@ -1374,9 +1430,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           stage(p,exec,bridge.draft(p,exec,seenAt),true)
         }
         const limit=Date.now()+1000*Math.min(link.who?.timeout||900,link.snap?.timeout||900)
-        const until=()=>p.request?(currentDeadline(p.owner,p.request)?.deadline-1000||limit):limit
+        const until=()=>Math.min(cacheTicket?.until??Infinity,p.request?(currentDeadline(p.owner,p.request)?.deadline-1000||limit):limit)
         let first=true
         await waitUntilFree(room,p.owner,exec.signal,until,()=>{
+          need(!cacheTicket||cacheTicket.until>Date.now(),'缓存更新资格已到期，请核对原操作，勿重复刷新。')
           if(!first){
             link=recheck()
             need(link,invalid)
