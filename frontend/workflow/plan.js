@@ -1025,6 +1025,7 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   }
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+    w.tasks.some(t=>t.approvalError)&&box('at9-error',w.tasks.find(t=>t.approvalError).approvalError),
     !deciding&&!w.held&&w.state==='active'&&!w.draft.length&&data.canPost&&w.tasks.some(t=>t.operationApproval)&&
       offer(btn('确认操作授权',async()=>{
         if(lock.current)return

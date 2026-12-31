@@ -621,7 +621,7 @@ function operationDenial(instructions,rules,exec,node,onPublish,onAsk){
     // not guess an opaque command's effects from keywords in its payload.
     if(action&&scope.actions[action]==='allow'&&(!node||taskOperations(node).includes(action))){
       if(action!=='publish'){
-        if(scope.native)onPublish?.(()=>instructions.approvals.issue(scope,action))
+        if(scope.native)onPublish?.(()=>instructions.approvals.issue(scope,action,exec))
         return
       }
       const targets=node&&publicationTargets(node)
@@ -636,7 +636,8 @@ function operationDenial(instructions,rules,exec,node,onPublish,onAsk){
         const result=instructions.publications.check(context,rule)
         if(result.reason)return result.reason
       }
-      onPublish?.(()=>instructions.publications.issue(context,rule))
+      const publish=()=>instructions.publications.issue(context,rule)
+      onPublish?.(scope.native?()=>instructions.approvals.issue(scope,action,exec,publish):publish)
       return
     }
   }
@@ -653,7 +654,7 @@ export function workToolDenial(control,link,exec,onPublish,onAsk){
     if(sid&&instructions){
       const rules=instructions.forRun(sid,link.run)
       const node=rules.length&&control.work.task(link.run)
-      const block=instructions.block(rules,node)
+      const block=instructions.block(rules,node,externalAction(exec)?.action)
       if(block)return block.message
       const restricted=operationDenial(instructions,rules,exec,node,onPublish)
       if(restricted)return restricted

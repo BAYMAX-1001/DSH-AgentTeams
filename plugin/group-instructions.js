@@ -153,13 +153,14 @@ export class GroupInstructions{
   allowed(rules,id){
     return rules.every(rule=>rule.scope==='approval'||rule.members.some(a=>a.id===id))
   }
-  block(rules,node){
+  block(rules,node,action){
     const context=this.context.get(rules)
     const approved=this.approvals.effective(rules,node)
     if(approved?.native?.reject)return {denied:true,message:approved.message}
     for(const scope of [rules.some(r=>r.noPublish)&&operationScope([{publish:'deny',push:'deny',share:'deny'}]),approved]){
       if(!scope)continue
-      const block=operationBlock(scope,node,(grant,step)=>context&&this.publications.check(context,grant,step).reason)
+      const other=!!(context?.run&&action&&action!=='publish'&&scope.actions[action]==='allow')
+      const block=operationBlock(scope,node,(grant,step)=>context&&this.publications.check(context,grant,step,other).reason)
       if(block)return block
     }
     if(context&&node&&!approved&&taskOperations(node).includes('publish'))

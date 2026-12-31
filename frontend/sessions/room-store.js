@@ -143,6 +143,20 @@ const refresh=async(sid,force=false)=>{
     const data=unpack49(st.view,packet)
     if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
     if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
+    // Resume only the visible root after reconnect. Never ask from sidebar
+    // projections, and never re-open a card the user explicitly skipped.
+    if(data.kind==='team'&&data.canPost&&!document.hidden&&data.workflows?.some(w=>w.tasks?.some(t=>t.restoreApproval))&&
+      document.querySelector('[data-conversation-session]')?.dataset.conversationSession===sid){
+      for(const w of data.workflows){
+        if(w.state!=='active'||w.held||w.draft?.length||!w.tasks.some(t=>t.restoreApproval))continue
+        const key=JSON.stringify([data.bindingId,w.id,w.version])
+        st.resumingApprovals??=new Set()
+        if(st.resumingApprovals.has(key))continue
+        st.resumingApprovals.add(key)
+        void api('operationApproval',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,resume:true})
+          .catch(()=>{}).finally(()=>{if(streams.get(sid)===st)refresh(sid,true)})
+      }
+    }
     if(isWorkspace(data)&&data.kind==='task'){
       const t=data.currentTask
       if(!t?.thread||data.thread!==t.thread||t.session&&t.session!==sid)throw Error('找不到与当前窗口匹配的任务。')

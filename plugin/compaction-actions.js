@@ -10,7 +10,7 @@ const changes=new Set(['write','edit','apply_patch','run_code','group_send','gro
 const done='该操作已有成功回执，压缩后已拦截重复执行。请核对已有结果。'
 const uncertain='该操作已发起但结果未确认，禁止自动重放。请核对原始回执及当前状态。'
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?
+export const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?
   Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value
 
 // Match the existing serialized key byte-for-byte without allocating a
@@ -128,13 +128,13 @@ export function actionGuard(db){
 // Tool ids change when a model regenerates a call. Compare the current
 // human anchor, parent, recipient and actual assignment, never the summary.
 // Preserve code, numbers and punctuation inside the task.
-const normalizeTask=value=>String(value).trim().replace(/[\u200B\uFEFF]/gu,'')
+export const normalizeTask=value=>String(value).trim().replace(/[\u200B\uFEFF]/gu,'')
   .replace(/\s+/gu,' ').replace(/^(?:请|麻烦)(?:你)?(?:帮我|帮忙)?\s*/u,'')
   .replace(/[。！!；]+$/u,'').replace(/^\*\*(.+)\*\*$/u,'$1')
   .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu,'').trim()
-export function preventRedispatch(group,session,from,tasks){
+export function preventRedispatch(group,session,from,tasks,sensitive=false){
   const live=currentInput(session)
-  if(!live?.compacted)return
+  if(!live||!live.compacted&&!sensitive)return
   if(!from.parent&&'u:'+live.input.id!==from.anchor)return
   const prior=group.db.all(`SELECT s.member,s.run,s.thread FROM group_jobs g
     JOIN team_session_runs s ON s.run=g.run AND s.session=g.session AND s.team=?
@@ -150,7 +150,7 @@ export function preventRedispatch(group,session,from,tasks){
   for(const t of tasks){
     if(t.old)continue
     const key=JSON.stringify([t.member.id,normalizeTask(t.text)])
-    need(!seen.has(key),'本次请求已提交相同分工。压缩后请核对现有进度，如需返工请从原任务处理。')
+    need(!seen.has(key),'本次请求已提交相同分工。'+(live.compacted?'压缩后':'')+'请核对现有进度，如需返工请从原任务处理。')
     seen.add(key)
   }
 }

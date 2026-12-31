@@ -29,7 +29,7 @@ import {GroupMemory} from './group-memory.js'
 import {currentTask,taskPrompt,taskSummaries} from './task-context.js'
 import {isBackground,compactedTask} from './compaction-context.js'
 import {leaderMemory,workerMemory,receiptMemory} from './compaction-memory.js'
-import {preventRedispatch} from './compaction-actions.js'
+import {preventRedispatch,normalizeTask} from './compaction-actions.js'
 import {GroupQuality} from './group-quality.js'
 import {GroupMail,mailGuide,dispatchGuide} from './group-mail.js'
 import {attachDispatchChecks} from './dispatch-proof.js'
@@ -751,8 +751,15 @@ export class GroupChat{
       t.parts=t.source?await this.media.parts(sid,t.source,t.member,{sender:actor,mainSender:!ctx,signal,catalog,
         indices:t.indices,images:t.images}):t.image?{image}:{}
     }
-    if(background&&!resume&&from.direct&&tasks.some(t=>taskOperations(t).length)){
-      for(const task of tasks)task.hash=assignmentFingerprint(task)
+    const external=background&&!resume&&from.direct&&tasks.filter(t=>taskOperations(t).length)
+    if(external?.length){
+      for(const task of tasks){
+        task.hash=assignmentFingerprint(task)
+        task.old=this.db.get('SELECT member,fingerprint FROM team_session_runs WHERE session=? AND request=?',sid,task.request)
+        need(!task.old||task.old.member===task.member.id&&task.old.fingerprint===task.hash,'重复请求内容不一致')
+      }
+      preventRedispatch(this,agent.session,from,tasks)
+      preventRedispatch(this,agent.session,from,external,true)
       const validate=()=>{
         const live=this.scope(agent)
         need(live.direct&&!live.notice&&live.anchor===anchor&&live.binding===from.binding&&live.actor.id===actor.id,stale)
@@ -760,7 +767,7 @@ export class GroupChat{
         need(!this.workflow.count(sid,anchor),stale)
         return live.userText
       }
-      await this.instructions.approvals.request({sid,binding:from.binding,anchor,nodes:tasks,signal,validate})
+      await this.instructions.approvals.request({sid,binding:from.binding,anchor,nodes:external.filter(t=>!t.old),signal,validate})
     }
     signal.throwIfAborted()
     const now=this.scope(agent,ctx)
@@ -792,6 +799,7 @@ export class GroupChat{
       need(!t.old||t.old.member===t.member.id&&t.old.fingerprint===t.hash,'重复请求内容不一致')
     }
     if(!checking)preventRedispatch(this,agent.session,now,tasks)
+    if(external?.length)preventRedispatch(this,agent.session,now,external,true)
     this.control.assertDispatch(sid,anchor,parent)
     const n=this.db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND anchor=?',sid,anchor).n+this.plan.count(sid,anchor)
     // A single read-only self check can cover all 19 workers in a full team.
@@ -1016,6 +1024,7 @@ export class GroupChat{
 }
 
 function assignmentFingerprint(t){
-  return createHash('sha256').update(JSON.stringify([t.text,t.image,...(t.source?[t.source,t.indices,t.images]:[]),
+  const text=taskOperations(t).length?normalizeTask(t.text):t.text
+  return createHash('sha256').update(JSON.stringify([text,t.image,...(t.source?[t.source,t.indices,t.images]:[]),
     ...(t.spec?.acceptance.length?[t.spec.acceptance]:[]),...t.writeScopes.length?[{writeScopes:t.writeScopes}]:[]])).digest('hex')
 }

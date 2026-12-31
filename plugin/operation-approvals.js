@@ -3,12 +3,14 @@ import {need,Notice} from './notice.js'
 import {taskOperations,publicationTargets,operationOrder} from './operation-scope.js'
 import {environmentName,publicationRule} from './publication.js'
 import {audit} from './policy.js'
+import {stable,normalizeTask} from './compaction-actions.js'
 
 const names={commit:'提交',push:'推送',publish:'发布',share:'外发'}
 const targets=['test','development','staging','production']
 const labels=['本次允许','本会话默认允许，之后不再提醒','本团队默认允许，之后不再提醒','拒绝']
 const stale='操作、原请求或授权范围已变化，请核对后重新申请。'
 const refused='已拒绝本次操作。'
+const repeated='本次操作已发出，请先核对执行结果，不要重复执行。'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const plain=v=>String(v??'').replace(/[\r\n\t\u202a-\u202e\u2066-\u2069]/g,' ').replace(/[\\\x60*_[\]{}<>#!|~]/g,'\\$&')
 const title=({action,target})=>names[action]+(action==='publish'?'（'+environmentName(target)+'）':'')
@@ -31,14 +33,15 @@ export class OperationApprovals{
     this.db=instructions.db
     this.active=new Map()
     this.tools=new Map()
-    this.offered=new Map()
     this.db.db.exec(
       'CREATE TABLE IF NOT EXISTS group_operation_defaults('+
       'id TEXT PRIMARY KEY,owner TEXT,scope TEXT,identity TEXT,action TEXT,target TEXT,UNIQUE(owner,scope,identity,action,target));'+
       'CREATE TABLE IF NOT EXISTS group_operation_answers('+
       'id TEXT PRIMARY KEY,session TEXT,binding TEXT,team TEXT,anchor TEXT,subject TEXT,identity TEXT,limits TEXT,decision TEXT);'+
       'CREATE INDEX IF NOT EXISTS operation_answers_by_task ON group_operation_answers(session,binding,team,anchor,subject);'+
-      'CREATE TABLE IF NOT EXISTS group_operation_uses(answer TEXT,action TEXT,PRIMARY KEY(answer,action))')
+      'CREATE TABLE IF NOT EXISTS group_operation_uses(answer TEXT,action TEXT,PRIMARY KEY(answer,action));'+
+      'CREATE TABLE IF NOT EXISTS group_operation_receipts(id TEXT PRIMARY KEY);'+
+      'CREATE TABLE IF NOT EXISTS group_operation_pending(id TEXT PRIMARY KEY,ticket TEXT,requested TEXT,status TEXT)')
   }
   identity(snap){
     return digest([snap.id,snap.revision,snap.leader,snap.agents.map(a=>[a.id,a.revision,a.enabled])])
@@ -63,21 +66,37 @@ export class OperationApprovals{
       return this.defaults(r,snap)
     })
   }
-  subject(node){
-    if(node.operationCall)return digest(['tool',node.operationCall])
+  subject(node,legacy=false){
+    if(node.operationCall)return digest(['tool',legacy?node.operationCall:stable(node.operationCall)])
     if(node.id)return digest(['plan',node.id,node.task,node.duty,node.acceptance,node.member,node.replay?.revision,node.after,
       node.phase,node.stageId,node.writeScopes,node.tools])
-    return digest(['assignment',node.member?.id||node.member,node.task||node.text,node.hash])
+    const text=node.task||node.text
+    return digest(['assignment',node.member?.id||node.member,legacy?text:normalizeTask(text),node.hash])
   }
   lookup(context,node){
     const {sid,binding,team,anchor,limits}=context
-    const row=this.db.get('SELECT * FROM group_operation_answers WHERE session=? AND binding=? AND team=? AND anchor=? AND subject=? AND limits=? ORDER BY rowid DESC LIMIT 1',
-      sid,binding,team,anchor,this.subject(node),limits)
+    const subject=this.subject(node)
+    const find=key=>this.db.get('SELECT * FROM group_operation_answers WHERE session=? AND binding=? AND team=? AND anchor=? AND subject=? AND limits=? ORDER BY rowid DESC LIMIT 1',
+      sid,binding,team,anchor,key,limits)
+    let row=find(subject)
+    if(!row){
+      const old=this.subject(node,true)
+      if(old!==subject)row=find(old)
+    }
     if(!row||!this.group.workflow.replay.unchanged(sid,anchor))return
     if(this.identity(this.db.snapshot(team))!==row.identity)return
     const decision=JSON.parse(row.decision)
-    if(decision.defaults?.some(id=>!this.db.get('SELECT 1 FROM group_operation_defaults WHERE id=?',id)))return
-    return {...decision,id:row.id}
+    if(decision.defaults?.some(id=>!this.db.get('SELECT 1 FROM group_operation_defaults WHERE id=?',id))){
+      // Revocation removes authority, never an already spent operation.
+      if(!node.operationCall||!this.db.get('SELECT 1 FROM group_operation_uses WHERE answer=?',row.id)&&
+        !this.db.get('SELECT 1 FROM group_publication_calls WHERE session=? AND binding=? AND team=? AND anchor=? AND source=?',
+          sid,binding,team,anchor,'native:'+row.id))return
+      return {...decision,id:row.id,reject:true,spent:true}
+    }
+    // Two independent members can receive the same direct task. Keep their
+    // permissions separate, but suppress identical effects for this request.
+    const work=node.operationCall||node.id?subject:['direct',normalizeTask(node.task||node.text),node.hash]
+    return {...decision,id:row.id,work:digest([sid,binding,team,anchor,work])}
   }
   // Apply a ticket only to this specific proposed assignment or tool. A
   // different user message, edited scope, team change or new task cannot use it.
@@ -101,13 +120,21 @@ export class OperationApprovals{
         chosenTarget=target
       }
     }
-    return {actions,publication,chosenTarget,native:permit,message:permit.reject?refused:'本次已获准'+permit.items.map(title).join('、')}
+    return {actions,publication,chosenTarget,native:permit,message:permit.spent?repeated:permit.reject?refused:'本次已获准'+permit.items.map(title).join('、')}
   }
-  issue(scope,action){
+  issue(scope,action,exec,publish){
     const permit=scope?.native
-    if(!permit?.items.some(item=>item.action===action))return
-    if(!this.db.sql('INSERT OR IGNORE INTO group_operation_uses VALUES(?,?)',permit.id,action).changes)
-      return '本次操作已发出，请先核对执行结果，不要重复执行。'
+    if(!permit?.items.some(item=>item.action===action))return publish?.()
+    const receipt=digest([permit.work,action,exec.name,stable(exec.arguments)])
+    const record=()=>{
+      if(this.db.get('SELECT 1 FROM group_operation_receipts WHERE id=?',receipt))return repeated
+      if(publish){
+        const reason=publish()
+        if(reason)return reason
+      }else if(!this.db.sql('INSERT OR IGNORE INTO group_operation_uses VALUES(?,?)',permit.id,action).changes)return repeated
+      this.db.sql('INSERT INTO group_operation_receipts VALUES(?)',receipt)
+    }
+    return this.db.db.isTransaction?record():this.db.tx(record)
   }
   // Only collect missing approvals. Explicit vetoes, narrowed targets,
   // unresolved changes and evidence requirements never become defaults.
@@ -152,7 +179,13 @@ export class OperationApprovals{
       const job=new Promise(resolve=>setImmediate(resolve)).then(()=>{
         this.tools.delete(key)
         const signal=AbortSignal.any(parts.map(p=>p.signal))
-        const validate=()=>parts.map(p=>p.validate())
+        // Every call must still match its live tool. Multiplicity and arrival
+        // order are not part of the user's decision.
+        const validate=batch=>{
+          const remaining=new Set(batch.map(x=>this.subject(x.node)))
+          for(const p of parts)if(p.nodes.some(n=>remaining.has(this.subject(n))))p.validate()
+          return anchor
+        }
         return this.request({sid,binding,anchor,signal,validate,nodes:parts.flatMap(p=>p.nodes)})
       })
       this.tools.set(key,batch={parts,job})
@@ -160,7 +193,13 @@ export class OperationApprovals{
     batch.parts.push(part)
     return batch.job
   }
-  async request({sid,binding,anchor,nodes,signal,validate,manual=false,plan=false}){
+  pendingId(ctx,node){
+    return digest([ctx.sid,ctx.binding,ctx.team,ctx.anchor,this.subject(node)])
+  }
+  pending(id){
+    return this.db.get('SELECT * FROM group_operation_pending WHERE id=?',id)
+  }
+  async request({sid,binding,anchor,nodes,signal,validate,manual=false,plan=false,previous}){
     const {group,db}=this
     if(!nodes.length||group.room.closing)return false
     const agent=group.ctx.agents?.get(sid)
@@ -175,29 +214,48 @@ export class OperationApprovals{
       if(!batch.length)return
       const snap=db.snapshot(r.team,sid,binding),identity=this.identity(snap)
       const defaults=this.defaults(r,snap)
-      const state=validate?.()
-      const stamp=digest([sid,binding,anchor,identity,ctx.limits,defaults.version,state,batch.map(x=>[this.subject(x.node),x.items])])
+      const state=validate?.(batch)
+      const parts=batch.map(x=>[this.pendingId(ctx,x.node),x.items]).sort(([a],[b])=>a.localeCompare(b))
+      const stamp=digest([sid,binding,anchor,identity,ctx.limits,state,parts])
       return {stamp,batch,defaults,identity,ctx,r,snap}
     }
     const first=read()
     if(!first)return false
     const {stamp,batch,defaults,identity,ctx,r,snap}=first
-    if(this.active.has(stamp))return this.active.get(stamp)
-    if(!manual&&this.offered.get(sid)===stamp){
-      if(!plan)throw new Notice('本次操作尚未获准。')
-      return false
+    const keys=batch.map(x=>this.pendingId(ctx,x.node))
+    const running=keys.map(k=>this.active.get(k)).find(Boolean)
+    if(running){
+      if(running.stamp===stamp)return running.job
+      // An overlapping batch must never spend another card's defaults.
+      // Re-evaluate remaining work after the first decision.
+      await running.job
+      return this.request({sid,binding,anchor,nodes,signal,validate,manual,plan,previous})
     }
+    const pending=keys.map(k=>this.pending(k))
+    if(plan&&!manual&&pending.some(p=>p?.status==='skipped'))return false
     const present=async()=>{
       const ask=new Map(),used=new Map()
+      const required=new Set(pending.flatMap(p=>p?JSON.parse(p.requested):[]))
+      // A v0.144.30 queue can have a waiting reason but no stored card.
+      // Never infer consent to this old task from a later grant.
+      for(const [i,{node,items}] of batch.entries())
+        if(!pending[i]&&previous?.has(node.id))for(const item of items)required.add(keyOf(item))
       for(const {items} of batch)for(const item of items){
         const key=keyOf(item)
-        const prior=!item.confirm&&defaults.entries.find(e=>keyOf(e)===key)
+        const prior=!item.confirm&&!required.has(key)&&defaults.entries.find(e=>keyOf(e)===key)
         if(prior)used.set(key,prior.id)
         else ask.set(key,item)
       }
-      let mode=0,target
+      let mode=0,target,ticket
       if(ask.size){
         const host=getHost(group.ctx)
+        // Pin the exact unanswered operations before handing the card to DSH.
+        // A restart, another plan, or a new team default cannot answer it.
+        ticket=randomUUID()
+        db.tx(()=>{
+          const requested=JSON.stringify([...ask.keys()])
+          for(const key of keys)db.sql('INSERT OR REPLACE INTO group_operation_pending VALUES(?,?,?,?)',key,ticket,requested,'open')
+        })
         if(!host?.ask)return false
         const list=[...ask.values()],missing=list.some(a=>a.action==='publish'&&!a.target)
         const id=randomUUID(),envId=randomUUID()
@@ -208,14 +266,18 @@ export class OperationApprovals{
           return plain(member||node.operationCall&&'当前工具'||'计划分工')+' · '+plain(node.task||node.text)+
             (destination&&!(node.task||node.text).includes(environmentName(pub.target))?destination:'')
         })].join('  \n')
-        need(detail.length<=30000,'涉及操作的分工内容过长，请拆成较小的批次。')
+        // The native question supports a scrollable detail. Keep every task
+        // visible and one batch choice even when the plan exceeds 30k.
         const question='该操作涉及“'+[...new Set(list.map(a=>names[a.action]))].join('、')+'”，是否允许？'
         const questions=[{id,header:'操作授权',question,detail,options:labels.map(label=>({label}))}]
         const environments=[...targets.map(environmentName),'不发布，拒绝本批操作']
         if(missing)questions.push({id:envId,header:'发布目标',question:'本批未注明环境的发布发往哪里？',options:environments.map(label=>({label}))})
         const stop=AbortSignal.any([signal,group.monitor?.stop?.signal,group.room.flow?.health?.shutdown?.signal].filter(Boolean))
+        const mark=status=>{
+          if(plan&&!stop.aborted&&!group.room.closing)
+            for(const key of keys)db.sql('UPDATE group_operation_pending SET status=? WHERE id=? AND ticket=?',status,key,ticket)
+        }
         let reply
-        this.offered.set(sid,stamp)
         let abort
         try{
           stop.throwIfAborted()
@@ -225,7 +287,11 @@ export class OperationApprovals{
           })
           reply=await Promise.race([host.ask({agent,questions,signal:stop}),cancelled])
         }
-        catch{if(!plan)throw new Notice('操作未获授权，已取消或原生问答不可用。');return false}
+        catch(e){
+          mark(e?.code==='ASK_CANCELLED'||/^(?:skip|ask skipped)$/i.test(e?.message)?'skipped':'failed')
+          if(!plan)throw new Notice('操作未获授权，已取消或原生问答不可用。')
+          return false
+        }
         finally{if(abort)stop.removeEventListener('abort',abort)}
         need(!stop.aborted&&Array.isArray(reply?.answers)&&reply.answers.length===questions.length,stale)
         mode=answer(reply,id,labels)
@@ -234,11 +300,23 @@ export class OperationApprovals{
           if(selected===targets.length)mode=3
           else target=targets[selected]
         }
+        // Web sends a successful answer with an empty selection for Skip.
+        // A rejection is final even if the environment page was skipped.
+        if(mode!==3&&reply.answers.some(a=>questions.some(q=>q.id===a?.id)&&!a.custom&&Array.isArray(a.selected)&&!a.selected.length)){
+          mark('skipped')
+          if(!plan)throw new Notice('已跳过操作授权。')
+          return false
+        }
         need(mode>=0&&(!missing||mode===3||target),'请通过原生选项确认操作与目标，自由输入不会授予权限。')
       }
       const reject=mode===3
       db.tx(()=>{
-        need(read()?.stamp===stamp,stale)
+        const live=read()
+        need(live?.stamp===stamp,stale)
+        for(const key of keys)need(this.pending(key)?.ticket===ticket,stale)
+        // Unrelated additions do not invalidate a refusal or an explicit
+        // grant. A revoked prerequisite can never be silently reinstated.
+        if(!reject)for(const id of used.values())need(live.defaults.entries.some(e=>e.id===id),stale)
         const ids=new Map(used)
         if(mode===1||mode===2)for(const item of ask.values()){
           const id=randomUUID(),scope=mode===1?'session':'team'
@@ -256,14 +334,15 @@ export class OperationApprovals{
             items:items.map(a=>({action:a.action,target:a.action==='publish'?a.target||target||'':''})),stamp:approval?.stamp}
           db.sql('INSERT INTO group_operation_answers VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),sid,binding,r.team,anchor,this.subject(node),identity,ctx.limits,JSON.stringify(decision))
         }
+        if(ticket)for(const key of keys)db.sql('DELETE FROM group_operation_pending WHERE id=? AND ticket=?',key,ticket)
         audit(db,'','用户',reject?'拒绝操作':'批准操作',r.team+' · '+(ask.size?labels[mode]:'沿用默认')+' · '+batch.flatMap(x=>x.items.map(title)).join('、'))
       })
       if(reject&&!plan)throw new Notice(refused)
       return true
     }
     const job=Promise.resolve().then(present)
-    this.active.set(stamp,job)
-    try{return await job}finally{this.active.delete(stamp)}
+    for(const key of keys)this.active.set(key,{stamp,job})
+    try{return await job}finally{for(const key of keys)this.active.delete(key)}
   }
   delivery(w,node){
     const rows=this.group.workflow.runs(w.id).filter(r=>r.current)
@@ -312,15 +391,23 @@ export class OperationApprovals{
   async retry(p,signal){
     const r=this.group.current(p.session,p.bindingId),w=this.group.workflow.read(p.id)
     need(r.team===p.team&&r.bindingId===p.bindingId&&w?.session===p.session&&w.binding===r.bindingId&&w.version===p.version,stale)
-    need(this.db.all('SELECT reason FROM group_workflow_wait WHERE workflow=?',w.id).some(row=>this.waiting(row.reason)),stale)
-    return {answered:await this.plan(w,true,signal)}
+    const previous=new Set(this.db.all('SELECT node,reason FROM group_workflow_wait WHERE workflow=?',w.id).filter(row=>this.waiting(row.reason)).map(row=>row.node))
+    need(previous.size,stale)
+    return {answered:await this.plan(w,p.resume!==true,signal,previous)}
   }
-  async plan(w,manual=false,signal){
+  view(w,node){
+    const id=this.pendingId({sid:w.session,binding:w.binding,team:w.team,anchor:w.anchor},node)
+    const status=this.pending(id)?.status
+    return {operationApproval:true,...!this.active.has(id)&&status!=='skipped'&&{restoreApproval:true},
+      ...status==='failed'&&{approvalError:'原生问答暂不可用，请点击“确认操作授权”重试。'}}
+  }
+  async plan(w,manual=false,signal,previous){
     const flow=this.group.workflow
     const current=flow.runs(w.id).filter(r=>r.current),excluded=flow.excluded(w,current)
     // Include later steps of this confirmed plan in the same question.
     // Evidence-dependent releases still wait for their real test results.
     const nodes=w.tasks.filter(n=>!n.supersededBy&&!current.some(r=>r.node===n.id)&&!excluded.has(n.id)&&taskOperations(n).length)
+    const proof=nodes.map(n=>this.delivery(w,n)?.stamp)
     const validate=()=>{
       const live=flow.read(w.id)
       need(live&&live.version===w.version&&live.session===w.session&&live.binding===w.binding&&live.state==='active'&&
@@ -328,9 +415,12 @@ export class OperationApprovals{
       flow.verify(live)
       const rows=flow.runs(w.id).filter(r=>r.current)
       need(!nodes.some(n=>rows.some(r=>r.node===n.id)),stale)
-      return [live.version,flow.focus.get(live)?.revision,nodes.map(n=>this.delivery(live,n)?.stamp)]
+      // A prerequisite becoming ready adds evidence. Evidence already shown
+      // at the time of the request must still match at commit.
+      need(proof.every((stamp,i)=>!stamp||this.delivery(live,nodes[i])?.stamp===stamp),stale)
+      return [live.version,flow.focus.get(live)?.revision]
     }
-    if(await this.request({sid:w.session,binding:w.binding,anchor:w.anchor,nodes,signal,validate,manual,plan:w.id})){
+    if(await this.request({sid:w.session,binding:w.binding,anchor:w.anchor,nodes,signal,validate,manual,plan:w.id,previous})){
       await flow.wake(w.session)
       return true
     }

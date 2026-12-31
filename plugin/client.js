@@ -5299,6 +5299,20 @@ window.__ModuleLoader__.load({
           const data=unpack49(st.view,packet)
           if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
           if(data.sessionId!==sid||!Array.isArray(data.members)||!Array.isArray(data.projects))throw Error('团队会话绑定已变更。')
+          // Resume only the visible root after reconnect. Never ask from sidebar
+          // projections, and never re-open a card the user explicitly skipped.
+          if(data.kind==='team'&&data.canPost&&!document.hidden&&data.workflows?.some(w=>w.tasks?.some(t=>t.restoreApproval))&&
+            document.querySelector('[data-conversation-session]')?.dataset.conversationSession===sid){
+            for(const w of data.workflows){
+              if(w.state!=='active'||w.held||w.draft?.length||!w.tasks.some(t=>t.restoreApproval))continue
+              const key=JSON.stringify([data.bindingId,w.id,w.version])
+              st.resumingApprovals??=new Set()
+              if(st.resumingApprovals.has(key))continue
+              st.resumingApprovals.add(key)
+              void api('operationApproval',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version,resume:true})
+                .catch(()=>{}).finally(()=>{if(streams.get(sid)===st)refresh(sid,true)})
+            }
+          }
           if(isWorkspace(data)&&data.kind==='task'){
             const t=data.currentTask
             if(!t?.thread||data.thread!==t.thread||t.session&&t.session!==sid)throw Error('找不到与当前窗口匹配的任务。')
@@ -16620,6 +16634,7 @@ window.__ModuleLoader__.load({
         }
         const selectedPlan=w&&box('at26-fields at42-flow',
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+          w.tasks.some(t=>t.approvalError)&&box('at9-error',w.tasks.find(t=>t.approvalError).approvalError),
           !deciding&&!w.held&&w.state==='active'&&!w.draft.length&&data.canPost&&w.tasks.some(t=>t.operationApproval)&&
             offer(btn('确认操作授权',async()=>{
               if(lock.current)return
@@ -18950,7 +18965,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.30',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.31',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

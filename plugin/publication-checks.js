@@ -71,7 +71,7 @@ export class PublicationChecks{
   key({sid,binding,team,anchor},rule){
     return [sid,binding,team,anchor,rule.source,rule.target]
   }
-  check(context,rule,node){
+  check(context,rule,node,otherAction=false){
     const w=this.workflow(context)
     let stamp=''
     if(w){
@@ -95,7 +95,10 @@ export class PublicationChecks{
     if(prior&&prior.run!==run)return {reason:issued}
     if(prior&&prior.stamp!==stamp)return {reason:stale}
     if(run&&!prior&&this.db.get('SELECT 1 FROM group_publication_claims WHERE run=?',run))return {reason:stale}
-    if(this.db.get('SELECT 1 FROM group_publication_calls WHERE session=? AND binding=? AND team=? AND anchor=? AND source=? AND target=?',...key))
+    // A completed publication in this exact run must not consume another
+    // separately approved action. All evidence and run checks still apply.
+    if(!(otherAction&&run&&prior?.run===run)&&
+      this.db.get('SELECT 1 FROM group_publication_calls WHERE session=? AND binding=? AND team=? AND anchor=? AND source=? AND target=?',...key))
       return {reason:issued}
     return {stamp}
   }

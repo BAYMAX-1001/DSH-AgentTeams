@@ -1349,7 +1349,8 @@ export class GroupWorkflow{
       }
       // Never hold the scheduling pass or a SQLite transaction open while
       // the user decides. A fresh pass still has to claim every step.
-      if(needsApproval)this.group.instructions.approvals.plan(w)
+      if(needsApproval)this.group.instructions.approvals.plan(w,false,undefined,
+        new Set([...prior.values()].filter(row=>this.group.instructions.approvals.waiting(row.reason)).map(row=>row.node)))
         .catch(()=>room.ctx?.logger?.warn?.('计划操作授权未生效，请在当前计划中重新核对。'))
     }
     return review??blocked
@@ -1448,7 +1449,7 @@ export class GroupWorkflow{
           status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason,...fileTicket&&{fileTicket},
           ...!row&&this.group.instructions.approvals.waiting(reason)&&
             this.group.instructions.approvals.collect(permissionRules??=this.group.instructions.list(w.session,w.anchor,w.binding),[node]).length>0&&
-            {operationApproval:true}}
+            this.group.instructions.approvals.view(w,node)}
       })
       const progress=this.progress.inspect(w,rows)
       const stale=w.state==='done'&&(progress.blocked||tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')))
