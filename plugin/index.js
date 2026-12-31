@@ -389,8 +389,8 @@ export function apply(ctx) {
   // including accounts that used to auto-forward to an individual profile.
   ctx.on('agent-teams/qq',payload=>payload.command?flow.qq.receive({...payload,nativeSession:true}):undefined,{global:true})
   const installed=new WeakMap()
-  // A picker change reuses the startup configuration path even on a
-  // restored blank chat. Only the host's creation event proves freshness.
+  // A picker change reuses the startup path. Keep creation proof separate
+  // from the workspace's stricter checks for a reused blank composer.
   const freshChats=new WeakSet()
   const configure=({agent,source},selected)=>{
     try{

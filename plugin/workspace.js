@@ -12,6 +12,22 @@ const missing='原工作区目录不可用，请先在 DSH 恢复该目录'
 const changed='原会话身份无法核实，已保留历史，请检查 DSH 会话和工作区'
 const key=value=>typeof value==='string'?value:value?.id
 
+// DSH may reuse a persisted, never-started composer. Only its live turn
+// projection and setup-only events can stand in for a creation event.
+const setupEvents=new Set(['permission/preset','sandbox/mode','approval/policy','team/mode',
+  'model/selection','agent-preset/selected'])
+function unusedComposer(ctx,session,w,team){
+  try{
+    if(session.header.isSeeded!==false||session.inheritedEventCount||!w?.sessionIds?.includes(session.id)||
+      ctx.workspaceRegistry.archivedSessionIds?.includes(session.id)||
+      ctx.agentPresets?.presetForSession(session)!==teamPresetId(team))return false
+    const boundary=ctx.agents?.turnBoundaryOf?.(session)
+    if(boundary?.lastTurn!==0||boundary.openTurnStartSeq!==null)return false
+    const events=session.snapshotEvents(0,513)
+    return events.length<=512&&events.every((e,i)=>e.seq===i&&setupEvents.has(e.type))
+  }catch{return false}
+}
+
 // The registry owns paths and DSH owns ordinary sessions. Persist a reservation
 // before calling DSH so retries can reconcile the exact same session identity.
 export class TeamWorkspaces {
@@ -38,6 +54,10 @@ export class TeamWorkspaces {
       "progress TEXT NOT NULL CHECK(progress IN ('ongoing','paused','done')),PRIMARY KEY(session,binding,team));"+
       "CREATE UNIQUE INDEX IF NOT EXISTS current_team_entry ON conversation_routes(binding,kind) WHERE current=1 AND kind<>'task';"+
       "CREATE UNIQUE INDEX IF NOT EXISTS task_window ON conversation_routes(thread) WHERE kind='task';")
+    // A detached blank has no active route. Keep just the origin of its
+    // choice so a new binding cannot import a different workspace's grant.
+    this.db.db.exec('CREATE TABLE IF NOT EXISTS group_blank_grants('+
+      'session TEXT PRIMARY KEY,binding TEXT NOT NULL,workspaceId TEXT NOT NULL,root TEXT NOT NULL)')
     this.db.tx(()=>refreshTeamRoots(this.db))
     this.db.onLeaderChange=sessions=>{
       for(const sid of sessions){
@@ -128,6 +148,35 @@ export class TeamWorkspaces {
     need(snap.kind==='team'&&leader?.enabled,'团队或负责人不可用，请先检查成员设置')
     return {snap,leader}
   }
+  restoreBlankChoice(session,w,root,binding,snap,leader,switched=false){
+    const {db}=this,id=session.id
+    if(leader.policy==='none'||
+       db.get('SELECT 1 FROM team_session_runs WHERE session=? UNION SELECT 1 FROM workspace_tasks WHERE binding=?',id,binding))return
+    const prior=db.get('SELECT binding,enabled FROM group_session_grants WHERE session=?',id)
+    const isDefault=()=>{
+      const home=db.get('SELECT team,root FROM workspace_bindings WHERE workspaceId=? AND active=1',w.id)??
+        (!db.get('SELECT 1 FROM workspace_bindings WHERE workspaceId=? AND active=0 AND revision>0',w.id)&&
+         db.get('SELECT team,workspace AS root FROM team_rooms WHERE workspaceId=? AND team=?',w.id,snap.id))
+      return home?.team===snap.id&&home.root&&relative(home.root,root)===''
+    }
+    if(prior){
+      if(prior.binding===binding||!db.sessionGrant(id,prior.binding,snap,leader))return
+      const origin=db.get('SELECT * FROM group_blank_grants WHERE session=?',id)
+      if(origin){
+        if(origin.binding!==prior.binding||origin.workspaceId!==w.id||relative(origin.root,root)!=='')return
+      }else{
+        // A pre-fix blank may still reference a removed binding. Require
+        // the same enabled choice, intact revisions and current default.
+        if(switched||!prior.enabled||!isDefault()||db.get('SELECT 1 FROM workspace_bindings WHERE id=?',prior.binding))return
+      }
+      db.sql('UPDATE group_session_grants SET binding=?,revision=revision+1 WHERE session=? AND binding=?',binding,id,prior.binding)
+      db.sql('DELETE FROM group_blank_grants WHERE session=?',id)
+      return
+    }
+    // Creation can be skipped for a blank reused after restart. Only the
+    // workspace's actual default qualifies, never a foreign preset or fork.
+    if(!switched&&isDefault())db.initSessionGrant(id,binding,snap,leader)
+  }
   // A preset is local to a single DSH chat. active=1 remains the workspace
   // default, active=2 is an explicit chat, with its own negative revision.
   // DSH creates the agent just before it attaches a new session to the
@@ -135,14 +184,25 @@ export class TeamWorkspaces {
   usePreset(session,team,fresh=false){
     const {id,header:h}=session
     if(!id||!h||h.id!==id||h.origin||h.parentSession||h.isSeeded&&!teamFork(session,team)||this.room.closing)return
-    const old=this.db.get("SELECT r.binding,b.team FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding WHERE r.session=? AND r.kind='team' AND b.active=2",id)
-    if(old?.team===team)return
+    const old=this.db.get("SELECT r.binding,b.team,b.workspaceId,b.root FROM conversation_routes r JOIN workspace_bindings b ON b.id=r.binding WHERE r.session=? AND r.kind='team' AND b.active=2",id)
+    if(old&&old.team===team){
+      if(!h.isSeeded&&!this.db.get('SELECT 1 FROM group_session_grants WHERE session=? AND binding=?',id,old.binding)){
+        const w=this.ctx.workspaceRegistry?.get?.(old.workspaceId)
+        if(w&&unusedComposer(this.ctx,session,w,team)&&workspaceRoot(w)===old.root&&workspaceRoot({path:h.cwd})===old.root){
+          const {snap,leader}=this.roster(team)
+          this.db.tx(()=>this.restoreBlankChoice(session,w,old.root,old.binding,snap,leader))
+        }
+      }
+      return
+    }
     if(old){
       // DSH only permits changing the composition before the first turn.
       // A command or another window can already have used a blank chat.
       if(session.snapshotEvents?.().some(e=>['turn/start','user/message','command/run'].includes(e.type))||
         this.db.get('SELECT 1 FROM team_session_runs WHERE session=? UNION SELECT 1 FROM conversation_routes WHERE binding=? AND session<>? UNION SELECT 1 FROM workspace_tasks WHERE binding=?',id,old.binding,id,old.binding))return
       this.db.tx(()=>{
+        this.db.sql('INSERT OR REPLACE INTO group_blank_grants SELECT session,binding,?,? FROM group_session_grants WHERE session=? AND binding=?',
+          old.workspaceId,old.root,id,old.binding)
         this.db.sql('DELETE FROM conversation_routes WHERE session=? AND binding=?',id,old.binding)
         this.db.sql("DELETE FROM bindings WHERE session=? AND scope='ws-team'",id)
         this.db.sql('DELETE FROM workspace_bindings WHERE id=? AND active=2',old.binding)
@@ -171,6 +231,7 @@ export class TeamWorkspaces {
       this.db.sql("INSERT INTO conversation_routes VALUES(?,?,'team',?,NULL,NULL,?,1,1,'ready',?)",id,binding,snap.leader,'团队会话 · '+snap.name,now)
       bindSession(this.db,id,'ws-team',snap,leader,'',root)
       if(fresh&&!old&&!legacy&&!h.isSeeded)this.db.initSessionGrant(id,binding,snap,leader)
+      else if(!legacy&&unusedComposer(this.ctx,session,w,team))this.restoreBlankChoice(session,w,root,binding,snap,leader,!!old)
     })
   }
   async bind(p){

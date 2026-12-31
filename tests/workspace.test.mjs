@@ -412,6 +412,106 @@ test('preset grant needs proof of a new chat, respects text-only mode and never 
   assert.equal(f.db.get('SELECT count(*) n FROM group_session_grants').n,1)
 })
 
+async function blank29(t){
+  const f=fixture(t),w=f.registry.get('alpha')
+  const lead=f.db.profiles().find(a=>a.id===f.leader)
+  f.db.save({...lead,allowDelegate:false},models)
+  await f.bind()
+  const id='blank-'+randomUUID(),events=[{seq:0,type:'permission/preset'}]
+  const session={id,header:{id,cwd:w.path,isSeeded:false,agentPreset:'standard'},inheritedEventCount:0,
+    snapshotEvents:(a,b)=>events.slice(a,b)}
+  const boundary={openTurnStartSeq:null,lastTurn:0}
+  f.ctx.agents.turnBoundaryOf=()=>boundary
+  await w.attachSession(id)
+  const select=(team,fresh=false)=>{
+    session.activePreset=team?teamPresetId(team):'standard'
+    f.live.set(id,{session,status:'idle'})
+    f.room.workspace.usePreset(session,team,fresh)
+  }
+  const state=async expected=>{
+    const data=await f.room.sessionInfo(id)
+    assert.equal(data.sessionGrant,expected)
+    assert.equal(data.groupDelegate,expected)
+    return data.bindingId
+  }
+  return {f,session,events,boundary,id,select,state}
+}
+
+for(const enabled of [true,false])test('29 blank same-team reselect keeps the session choice across restarts '+enabled,async t=>{
+  const {f,id,select,state}=await blank29(t)
+  select(f.team,true)
+  const first=await state(true)
+  f.db.tx(()=>f.db.setSessionGrant(id,first,f.db.snapshot(f.team),enabled))
+  for(let i=0;i<4;i++){
+    select()
+    assert.equal(f.room.workspace.route(id),null)
+    if(i%2===0)await f.restart()
+    select(f.team)
+    const current=await state(enabled)
+    assert.notEqual(current,first)
+    assert.equal(f.db.snapshot(f.team,id,first).sessionGrantRevision,undefined)
+    assert.ok(f.db.snapshot(f.team,id,current).sessionGrantRevision>1)
+    select(f.team)
+    assert.equal(await state(enabled),current)
+  }
+})
+
+for(const enabled of [true,false])test('29 pre-upgrade blank with a removed binding respects prior choice '+enabled,async t=>{
+  const {f,id,select,state}=await blank29(t)
+  select(f.team,true)
+  const first=await state(true)
+  if(!enabled)f.db.tx(()=>f.db.setSessionGrant(id,first,f.db.snapshot(f.team),false))
+  select()
+  f.db.sql('DELETE FROM group_blank_grants WHERE session=?',id)
+  await f.restart()
+  select(f.team)
+  await state(enabled)
+})
+
+test('29 selecting another team never transfers the choice, returning restores only the original team',async t=>{
+  const {f,select,state}=await blank29(t)
+  select(f.team,true)
+  await state(true)
+  select(f.other)
+  await state(false)
+  select(f.team)
+  await state(true)
+})
+
+test('29 host reuses a verified blank after restart without a creation event',async t=>{
+  const {f,select,state,id}=await blank29(t)
+  select(f.team)
+  const b=await state(true)
+  await f.restart()
+  select(f.team)
+  assert.equal(await state(true),b)
+  assert.equal(f.db.snapshot(f.team,id,b).sessionGrantRevision,1)
+})
+
+for(const reason of ['history','command','user','running','other team','revision','workspace','missing boundary','unknown event'])
+test('29 blank recovery excludes '+reason,async t=>{
+  const {f,select,state,events,boundary,session,id}=await blank29(t)
+  select(f.team,true)
+  await state(true)
+  select()
+  if(reason==='history')boundary.lastTurn=1
+  if(reason==='running')boundary.openTurnStartSeq=0
+  if(reason==='command'||reason==='user'||reason==='unknown event')
+    events.push({seq:1,type:reason==='user'?'user/message':reason==='command'?'command/run':'unknown/event'})
+  if(reason==='revision'){
+    const team=f.db.profiles().find(a=>a.id===f.team)
+    f.db.save({...team,role:'changed'},models)
+  }
+  if(reason==='missing boundary')delete f.ctx.agents.turnBoundaryOf
+  if(reason==='workspace'){
+    const w=f.registry.get('beta')
+    session.header.cwd=w.path
+    await w.attachSession(id)
+  }
+  select(reason==='other team'?f.other:f.team)
+  await state(false)
+})
+
 test('manual team fork gets a new root in its original workspace without inheriting live tasks or accepting side sessions',async t=>{
   const f=fixture(t),base=await f.bind(),w=f.registry.get('alpha'),ws=f.room.workspace
   const create=async(id,patch={},valid=true)=>{

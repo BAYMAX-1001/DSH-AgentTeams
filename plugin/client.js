@@ -4650,7 +4650,7 @@ window.__ModuleLoader__.load({
       const sessions=ctx.sessions.list,spaces=ctx.workspaces.list
       const drafts=blankDrafts58(ctx)
       const last=new Map()
-      let prev,lookup,closed=false,queued=false
+      let prev,lookup,closed=false,queued=false,reopening
       const read=()=>{
         const main=Object.values(sessions.getSnapshot().byId).filter(s=>s.retainedBy?.mainView>0)
         if(main.length!==1)return
@@ -4691,7 +4691,23 @@ window.__ModuleLoader__.load({
           }
         }catch(e){if(!controller.signal.aborted)console.warn('[AgentTeams] 工作区联动失败',e)}
       }
-      const sync=()=>{if(!queued){queued=true;queueMicrotask(()=>{queued=false;void update()})}}
+      const sync=()=>{
+        // New Session can reuse this very blank and switch it to standard.
+        // The host retains the new main view before releasing the previous
+        // one. An ordinary manual preset change has no such handoff.
+        const current=prev&&sessions.getSnapshot().byId[prev.sid]
+        if(current?.blank&&current.retainedBy?.mainView>1&&current.projectionValues?.agentPreset==='standard')
+          reopening={sid:prev.sid,id:prev.id,preset:'standard'}
+        if(!queued){
+          queued=true
+          queueMicrotask(()=>{
+            queued=false
+            const target=reopening
+            reopening=undefined
+            void update(!!target&&same(target,read()))
+          })
+        }
+      }
       const reload=()=>void update(true)
       const off=sessions.subscribe(sync),stop=spaces.subscribe(sync)
       changes.addEventListener('profiles',reload)

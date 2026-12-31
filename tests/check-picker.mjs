@@ -81,7 +81,29 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       assert.equal(data.groupDelegate,true)
       await quiet()
       await writeFile('.sandbox/grant23-fresh.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
-      const scope={session:id,bindingId:data.bindingId,team:data.team,workspaceId:data.workspaceId,scope:'session'}
+      // The host can reuse the same empty composer and set it back to
+      // standard. A manual picker change must still leave standard usable.
+      const newChat="[...document.querySelectorAll('button,[role=button],a')].find(e=>e.clientWidth&&e.innerText?.trim().startsWith('新会话'))"
+      const choice=text=>"[...document.querySelectorAll('[role=menuitem],[role=option],[role=menuitemradio],button')].find(e=>e.clientWidth&&e.closest('[role=menu],[role=listbox],[role=dialog]')&&e.innerText.split('\\n')[0]==="+JSON.stringify(text)+")"
+      const original='团队 · '+first
+      await click(button(original))
+      await click(choice('标准模式'))
+      await until(button('标准模式')+'!=null')
+      await wait(550)
+      assert.ok(await read(button('标准模式')+'!=null'))
+      await click(button('标准模式'))
+      await click(choice(original))
+      await quiet()
+      assert.equal((await current()).sessionGrant,true)
+      await click(newChat)
+      await wait(1100)
+      await quiet()
+      assert.equal(await read(root),id)
+      const reused=await current()
+      assert.equal(reused.sessionGrant,true)
+      assert.equal(reused.groupDelegate,true)
+      assert.notEqual(reused.bindingId,data.bindingId)
+      const scope={session:id,bindingId:reused.bindingId,team:reused.team,workspaceId:reused.workspaceId,scope:'session'}
       const {version}=await api('teamSettings',{...scope,op:'status'})
       const input={...scope,version,patch:{sessionGrant:false}}
       await api('teamSettings',{...input,op:'preview'})
@@ -102,7 +124,7 @@ export async function checkPicker({api,save,lead,a,b,c,team,host,cookie,home,see
       await quiet()
       const fresh=await api('sessionInfo',{session:await read(root)})
       assert.equal(fresh.sessionGrant,true)
-      assert.notEqual(fresh.bindingId,data.bindingId)
+      assert.notEqual(fresh.bindingId,reused.bindingId)
       assert.equal((await current()).sessionGrant,false)
       console.log('Revoke, reload, start another chat and confirm independent defaults OK')
       return
