@@ -79,20 +79,28 @@ export function deliveryPrompt(db,run){
 // binding to the same team domain. Never pass task text to another member.
 export function startMergeCheck(db,p,shared){
   const {owner,observed,merge,stamp,key}=p
-  const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,t.span,w.session,w.binding,a.workflow=b.workflow AS same,'+
+  const peers=db.all('SELECT r.rules,t.inherited,t.run,t.business,t.event,t.span,s.session,coalesce(w.binding,d.binding) binding,a.workflow=b.workflow AS same,'+
     'a.node,b.node AS next,b.workflow '+
     'FROM group_writer_targets t INDEXED BY group_writer_target_stamp '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? '+
-    'JOIN group_workflow_runs a ON a.run=t.run AND a.current=1 '+
-    'JOIN group_workflow_runs b ON b.run=? AND b.current=1 '+
-    'JOIN group_workflows w ON w.id=a.workflow '+
-    'JOIN group_workflows v ON v.id=b.workflow AND v.team=w.team AND v.leader=w.leader '+
+    'JOIN team_session_runs s ON s.run=t.run JOIN team_session_runs u ON u.run=? AND u.team=s.team '+
+    'LEFT JOIN group_dispatches d ON d.run=t.run '+
+    'LEFT JOIN group_workflow_runs a ON a.run=t.run '+
+    'LEFT JOIN group_workflow_runs b ON b.run=u.run '+
+    'LEFT JOIN group_workflows w ON w.id=a.workflow '+
+    'LEFT JOIN group_workflows v ON v.id=b.workflow '+
     "JOIN workspace_tool_events e ON e.id=t.event AND e.run=t.run AND e.state='done' AND e.ended IS NOT NULL "+
     'JOIN workspace_local_file_actions l ON l.event=e.id '+
     'JOIN workspace_write_proofs z ON z.event=e.id AND z.result=t.result '+
     'LEFT JOIN group_writer_rules r ON r.run=t.run '+
-    "WHERE t.path=? AND t.stamp=? AND t.reviewed=1 AND t.run<>? AND w.state='active' AND v.state='active'",
-    key,owner,observed,stamp.split('\0')[1],owner).filter(row=>row.same||shared?.(row.session,row.binding))
+    "WHERE t.path=? AND t.stamp=? AND t.reviewed=1 AND t.run<>? "+
+    "AND (a.run IS NULL OR (a.current=1 AND w.state='active' AND w.team=s.team AND w.session=s.session)) "+
+    "AND (b.run IS NULL OR (b.current=1 AND v.state='active' AND v.team=u.team AND v.session=u.session)) "+
+    "AND (a.run IS NULL OR b.run IS NULL OR w.leader=v.leader)",
+    key,owner,observed,stamp.split('\0')[1],owner).filter(row=>row.same||
+      // Direct/mentioned jobs do not have a workflow. Require the exact
+      // live reservation as well as the current authorized team binding.
+      (row.same!==null||p.livePeers?.get(row.run)===row.session)&&shared?.(row.session,row.binding))
   p.predecessors=new Map(peers.map(r=>[r.run,{event:r.event,span:r.span}]))
   const inherited=combineRules(...peers.filter(r=>r.business!=='unrelated').flatMap(r=>[JSON.parse(r.rules),JSON.parse(r.inherited)]))
   if(merge)p.shapeProblem=shapeProblem(p,merge.text,changedSpan(merge.current.text,merge.text))
@@ -165,9 +173,16 @@ function shapeProblem(p,text,change){
 
 // The original writer still owns their receipt. Bind a retained edit to
 // the peer's actual before/after hashes and to this exact authorized chain.
-export function advanceMerge(db,p,post){
-  const before=p.stamp.split('\0')[1],after=post.stamp.split('\0')[1]
-  const {prior,text,preserved}=p.continuity
+export function advanceMerge(db,p,post,shared){
+  const after=post.stamp.split('\0')[1]
+  const {prior,text}=p.continuity
+  if(p.main){
+    // A leader has no member task or workspace event. Only a native receipt
+    // AND the stable, exact bytes read under the publish lock may advance an
+    // existing member proof. Never create a contributor or transfer a rule.
+    if(!p.livePeers?.size||p.confirmedLeader?.version!==after||p.confirmedLeader.text!==text)return
+    return advancePredecessors(db,p,after,changedSpan(prior,text),null,shared)
+  }
   const proof=db.get('SELECT t.event,z.target,z.prior,z.result FROM group_writer_targets t '+
     "JOIN workspace_tool_events e ON e.id=t.event AND e.run=t.run AND e.state='done' AND e.ended IS NOT NULL "+
     'JOIN workspace_local_file_actions l ON l.event=e.id JOIN workspace_write_proofs z ON z.event=e.id AND z.result=t.result '+
@@ -181,12 +196,27 @@ export function advanceMerge(db,p,post){
   const problem=p.merge?p.shapeProblem:shapeProblem(p,text,change)
   if(problem)
     saveWriterTarget(db,p.owner,'UPDATE group_writer_targets SET shape=1,business=? WHERE run=? AND path=?',problem,p.owner,p.observed)
+  advancePredecessors(db,p,after,change,proof.event)
+}
+function advancePredecessors(db,p,after,change,event,shared){
+  const before=p.stamp.split('\0')[1]
+  const {prior,text,preserved}=p.continuity
   const rows=db.all('SELECT t.run,t.event,t.business,t.shape,t.inherited,t.span,t.mergeDigest,t.result,z.target,r.rules FROM group_writer_targets t '+
     'JOIN group_writer_claims c ON c.run=t.run AND c.root=? JOIN threads j ON j.run=t.run '+
+    "JOIN workspace_tool_events e ON e.id=t.event AND e.run=t.run AND e.state='done' AND e.ended IS NOT NULL "+
+    'JOIN workspace_local_file_actions l ON l.event=e.id '+
     'JOIN workspace_write_proofs z ON z.event=t.event AND z.result=t.result '+
     'LEFT JOIN group_writer_rules r ON r.run=t.run '+
     "WHERE t.stamp=? AND t.path=? AND t.run<>? AND j.status='running' AND t.reviewed=1",
     p.key,before,p.observed,p.owner)
+  if(p.main){
+    p.predecessors=new Map()
+    for(const row of rows){
+      const sid=p.livePeers.get(row.run)
+      if(sid&&shared(sid))p.predecessors.set(row.run,{event:row.event,span:row.span})
+    }
+    if(!p.predecessors.size||shapeProblem(p,text,change))return
+  }
   const previous=rows.length&&digest(p.key,prior),merged=rows.length&&digest(p.key,text)
   for(const row of rows){
     if(p.predecessors.get(row.run)?.event!==row.event||row.target!==receiptKey(row.run,p.target)||
@@ -199,8 +229,8 @@ export function advanceMerge(db,p,post){
     const verdict=row.business==='passed'&&!row.shape&&p.transferred?.has(row.run)?
       row.business:businessResult(row,p.observed,text)
     db.sql("UPDATE group_writer_targets SET stamp=?,business=?,mergeDigest=?,span=?,"+
-      "followups=json_insert(coalesce(followups,'[]'),'$[#]',?) WHERE run=? AND path=? AND stamp=?",
-      after,verdict,merged,span??null,proof.event,row.run,p.observed,before)
+      "followups=CASE WHEN ? IS NULL THEN followups ELSE json_insert(coalesce(followups,'[]'),'$[#]',?) END WHERE run=? AND path=? AND stamp=?",
+      after,verdict,merged,span??null,event,event,row.run,p.observed,before)
   }
 }
 

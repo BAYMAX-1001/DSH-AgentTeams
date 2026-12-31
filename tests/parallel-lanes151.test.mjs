@@ -136,10 +136,18 @@ test('a main session writing over an active member cannot apply its stale copy a
   const f=await lanes(t)
   const {actor,job}=await f.start(0)
   await Promise.all([f.ok(f.main,'read'),f.ok(actor,'read')])
+  // A plan declaration alone does not block the leader. Hold the actual
+  // native writer so the waiting draft is checked after a real handoff.
+  const native=f.fs.writeText.bind(f.fs),held=Promise.withResolvers(),release=Promise.withResolvers()
+  f.fs.writeText=async(...args)=>{held.resolve();await release.promise;return native(...args)}
+  const member=f.ok(actor,'write',{content:'member'})
+  await Promise.race([held.promise,member])
   const main=f.run(f.main,'write',{content:'stale'})
-  for(let i=0;i<100&&!writerWaiting(f.db,'main:main');i++)await tick()
-  assert.ok(writerWaiting(f.db,'main:main'))
-  await f.ok(actor,'write',{content:'member'})
+  try{
+    for(let i=0;i<100&&!writerWaiting(f.db,'main:main');i++)await tick()
+    assert.ok(writerWaiting(f.db,'main:main'))
+  }finally{release.resolve()}
+  await member
   await f.deliver(job,'已处理')
   const result=await main
   assert.equal(result.isError,true)

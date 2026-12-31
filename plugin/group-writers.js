@@ -297,17 +297,15 @@ function circular(db,run,owner){
 }
 async function waitUntilFree(room,run,signal,until,claim,waitingFor,postpone){
   const {db}=room,{waiters,preparing}=state(db)
-  let waiting=false
-  // The leader may itself have to approve the member holding this file.
-  // Do not pin the main turn until a member's (possibly 15-minute) deadline.
-  const main=run.startsWith('main:')&&waitingFor
-  const cutoff=main?Date.now()+3000:Infinity
-  const remainingMs=()=>Math.min(until(),cutoff)-Date.now()
-  const expired=main?'文件仍由其他操作占用，负责人本次未写入。请先处理成员待办或等待交付，再重新读取文件核对。':elapsed
+  // Never hold a SQLite transaction or a file while asleep. A live tool
+  // follows the request's deadline. Only unstarted jobs can outlive a turn.
+  let waiting=false,cancelled=false
+  const remainingMs=()=>until()-Date.now()
   for(;;){
     signal?.throwIfAborted()
+    need(!cancelled,invalid)
     need(!room.closing&&!room.flow?.closing&&db.db.isOpen!==false,'服务正在停止，本次未写入。')
-    if(waiting)need(remainingMs()>0,expired)
+    if(waiting)need(remainingMs()>0,elapsed)
     try{
       // A release wakes competing requests together. Another request may
       // already hold this exact file by the time this callback runs. This
@@ -326,9 +324,10 @@ async function waitUntilFree(room,run,signal,until,claim,waitingFor,postpone){
       postpone?.(error)
       waiting=true
       const remaining=remainingMs()
-      need(remaining>0,expired)
+      need(remaining>0,elapsed)
       await new Promise(resolve=>{
-        const entry={run,owner:error.owner,reason:error.message,wake(){
+        const entry={run,owner:error.owner,reason:error.message,session:waitingFor?.().session,
+          cancel(){cancelled=true;entry.wake()},wake(){
           waiters.delete(entry)
           clearTimeout(timer)
           signal?.removeEventListener('abort',entry.wake)
@@ -598,7 +597,7 @@ export function claimCommand(room,sid,run,exec,preview){
   }
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile,commandOwner}={}){
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile,commandOwner,livePeers}={}){
   const {db}=room
   const {preparing,active}=state(db)
   // A refresh has no native write yet. Protect its exact file from later
@@ -697,7 +696,10 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
     if(share&&row.status!=='recovering'){
       if(!shared.has(row.paths))shared.set(row.paths,sharedPaths(root,paths,JSON.parse(row.paths)))
       if(shared.get(row.paths)){
-        if(row.session===sid)continue
+        if(row.session===sid&&!main){
+          livePeers?.set(row.run,row.session)
+          continue
+        }
         if(!domain){
           const route=room.workspace.route(sid)
           team=route?.team
@@ -706,11 +708,17 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
         if(!domains.has(row.session))domains.set(row.session,mergeDomain(room,row.session,root))
         // Admission checks a peer's evidence once. Existing participants
         // still revalidate file versions, permissions and active locks.
-        if(domain&&row.team===team&&domain===domains.get(row.session)){
-          if(retained)continue
+        if(row.team===team&&(row.session===sid||domain&&domain===domains.get(row.session))){
+          if(retained){
+            livePeers?.set(row.run,row.session)
+            continue
+          }
           if(peerConflict(db,row.run,root,keys)){
-            if(exec)throw new Notice('其他会话的原分工仍有未解决的文件冲突，本次未写入。请先在原分工核对冲突，再重新读取文件。')
-          }else if(!missingPeerWrite(db,row.run,root,paths))continue
+            if(exec)throw new Notice((row.session===sid?'本':'其他')+'会话的原分工仍有未解决的文件冲突，本次未写入。请先在原分工核对冲突，再重新读取文件。')
+          }else if(!missingPeerWrite(db,row.run,root,paths)){
+            livePeers?.set(row.run,row.session)
+            continue
+          }else if(main)throw new Notice(missingWrite)
         }
       }
     }
@@ -1093,7 +1101,13 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   const bridge=mergeBridge(ctx,canRead,db)
   const {stage,release:discard,publish}=workspaceTools(db,canRead)
   async function commit(p,exec,native){
-    try{return await publish(p,exec,()=>latest(p,exec),native)}
+    try{return await publish(p,exec,()=>latest(p,exec),async()=>{
+      const result=await native()
+      // No new mutation or retry on a failed readback. A missing witness
+      // leaves the member's original delivery pending review.
+      if(p.main&&p.livePeers&&!p.merge?.unchanged&&!result.isError)try{await bridge.verifyLeader(p,exec)}catch{}
+      return result
+    })}
     catch(error){
       if(!p.main&&error instanceof Notice)p.rejection=error.message
       throw error
@@ -1102,7 +1116,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   const budget=readBudget()
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
-  const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap()
+  const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap(),turns=new WeakMap()
   const guardedCalls=new WeakSet()
   function describe(link,exec){
     const main=mainTeam(link),session=exec.agent.session
@@ -1154,10 +1168,12 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     if(versions.size>512)versions.delete(versions.keys().next().value)
     seen.set(p.session,versions)
   }
-  function verify(p,before){
+  function verify(p,before,allowMerge=false){
     if(before)need(p&&before.owner===p.owner&&before.key===p.key&&before.observed===p.observed&&
+      before.target===p.target&&before.session===p.session&&before.sid===p.sid&&
       before.reader===p.reader&&before.mergeDomain===p.mergeDomain&&before.shared===p.shared,invalid)
     if(!p)return
+    if(allowMerge)return
     const previous=seen.get(p.session)?.get(seenPath(p))
     if(before&&before.stamp!==p.stamp){
       remember(before)
@@ -1193,14 +1209,19 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     const refresh=cacheWrites.get(exec)
     need(!refresh||refresh.until>Date.now(),'缓存更新资格已到期，请核对原操作，勿重复刷新。')
     otherRoot(p,exec)
-    if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec,paths:[p.observed]})
+    // Only exact claims accepted in the final transaction can contribute
+    // an earlier receipt. Keep no peer data past this native operation.
+    const share=p.shared&&bridge?.eligible(p)&&(!p.main||!refresh)
+    const livePeers=share&&!preview?new Map():undefined
+    if(p.main)checkOwners(room,p.sid,p.root,p.key,p.keys,{main:true,exec,paths:[p.observed],share,livePeers})
     else{
       const row=currentWriter(room,link,p.session,p.sid)
       if(p.request)need(p.request===row.request,invalid)
       p.request=row.request
       if(p.branch)return checkOwners(room,p.sid,p.branch,p.key,p.keys,{run:link.run,exec,paths:[p.observed]})
-      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,sharedTool:bridge?.eligible(p)})
+      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,sharedTool:share,livePeers})
     }
+    if(livePeers?.size)p.livePeers=livePeers
   }
   function release(session,key,confirmed){
     const calls=pending.get(session),p=calls?.get(key)
@@ -1343,7 +1364,8 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         if(current?.run!==p.owner||current.denied||!canRead(p,exec))return false
         const post=describe(current,exec)
         return post?.key===p.key&&post.target===p.target&&post.session===p.session&&
-          currentWriter(room,current,p.session,p.sid).request===p.request&&bridge.evidence(post,exec,false)
+          currentWriter(room,current,p.session,p.sid).request===p.request&&
+          (p.verifiedEqual?p.verifiedEqual===post.stamp:bridge.evidence(post,exec,false))
       }
       if(link.run===p.owner)return {root:p.root,file:p.target,valid,parent:p.exec!==exec?p.exec:undefined,
         receipt:p.receipt??={}}
@@ -1425,6 +1447,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         if(inner){latest(inner,exec);return}
         p=describe(link,exec)
         if(!p)return
+        const turn=turns.get(p.session),observed=seen.get(p.session)?.get(seenPath(p))
         if(approved&&p.shared&&!p.main&&bridge){
           const seenAt=seen.get(p.session)?.get(fold(p.observed))
           stage(p,exec,bridge.draft(p,exec,seenAt),true)
@@ -1435,11 +1458,16 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         await waitUntilFree(room,p.owner,exec.signal,until,()=>{
           need(!cacheTicket||cacheTicket.until>Date.now(),'缓存更新资格已到期，请核对原操作，勿重复刷新。')
           if(!first){
+            // A wake-up is not an authorization. Never let a new turn,
+            // branch request or intervening read adopt a waiting draft.
+            need(turns.get(p.session)===turn,invalid)
             link=recheck()
             need(link,invalid)
             const now=describe(link,exec)
-            if(!bridge?.eligible(p)||!bridge.eligible(now)||p.target!==now.target||p.owner!==now.owner||
-              !seen.get(p.session)?.has(fold(p.observed)))verify(now,p)
+            const fresh=seen.get(p.session)?.get(seenPath(p))
+            need(fresh===observed||!observed&&fresh===p.stamp,changed)
+            verify(now,p,!wholeRecord&&observed&&bridge?.eligible(p)&&bridge.eligible(now))
+            now.request=p.request
             p=now
           }
           first=false
@@ -1494,19 +1522,20 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           const calls=pending.get(p.session)||new Map(),id=exec.callId||exec
           need(calls.get(id)===before,invalid)
           p.request=before?.request
+          p.leaderBase=before?.leaderBase
           p.merge=before?.merge;p.authorized=before?.authorized;p.proposal=before?.proposal
           p.guarded=!!bridge&&p.shared
           if(p.guarded||p.branch)need(before?.authorized,invalid)
           claim(p,link,exec,false)
           if(p.guarded&&!p.main)startMergeCheck(db,p,(sid,binding)=>{
             const route=room.workspace.route(sid)
-            return !!p.mergeDomain&&route?.bindingId===binding&&mergeDomain(room,sid,p.root,route)===p.mergeDomain
+            return !!p.mergeDomain&&(!binding||route?.bindingId===binding)&&mergeDomain(room,sid,p.root,route)===p.mergeDomain
           })
           const paths=JSON.stringify(p.branch?[...p.keys,':branch/'+p.key]:p.keys)
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
             p.sid,p.main?null:link.run,p.key,paths).lastInsertRowid
-          if(p.guarded)bridge.reserve(p)
+          if(p.guarded&&!p.merge?.unchanged)bridge.reserve(p)
           active.set(p.token,p.owner)
           if(p.shared||p.branch)guardedCalls.add(exec)
           p.exec=exec
@@ -1528,6 +1557,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       if(!writeTool(exec)||result.isError||decision.kind!=='accept'||Object.hasOwn(decision,'value'))return decision
       const p=pending.get(exec.agent?.session)?.get(exec.callId||exec)
       if(!p?.merge||p.exec.token!==exec.token)return decision
+      if(p.merge.unchanged)return {...decision,content:[{type:'text',text:'已核对，其他写入已完成相同修改，本次未重复写入。请按现有结果继续核对。'}]}
       return {...decision,content:[...(decision.content??result.content),{type:'text',text:mergeNotice}]}
     },
     end(exec,result,current){
@@ -1555,9 +1585,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           }else remember(read.p)
         }else if(write?.token){
           const post=bridge&&describe(current,exec)
-          if(bridge&&bridge.record(write,exec,post)&&!write.main){
-            if(write.continuity)db.tx(()=>advanceMerge(db,write,post))
-            db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
+          if(bridge&&bridge.record(write,exec,post)){
+            if(write.continuity&&(!write.main||write.confirmedLeader))db.tx(()=>advanceMerge(db,write,post,sid=>
+              sid===write.sid||!!write.mergeDomain&&mergeDomain(room,sid,write.root)===write.mergeDomain))
+            if(!write.main)db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
           }
           if(!write.merge)seen.get(session)?.delete(seenPath(write))
         }
@@ -1565,6 +1596,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       release(session,id,typeof result?.isError==='boolean')
     },
     event(session,event){
+      if(event.type==='turn/end'&&session){
+        turns.set(session,Symbol())
+        for(const w of state(db).waiters)if(w.session===session)w.cancel()
+      }
       if(!pending.has(session))return
       if(event.type==='tool/result')release(session,event.data?.message?.toolCallId,typeof event.data?.message?.isError==='boolean')
       // Turn end proves quiescence only. A missing result leaves a durable

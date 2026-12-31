@@ -179,9 +179,9 @@ export function mergeBridge(ctx,canRead,db){
   // cache later drops its text. A stamp alone can deny, never authorize.
   const starts=new WeakMap()
   const snapshotFile=p=>p&&p.root&&p.target===resolve(p.root,p.observed)&&sameLocal(p.original,p.target)&&mergeFile(p.root,p.observed)
-  // A leader can compare a refreshed draft with its own first read. It
-  // still needs an exclusive reservation and a read of the current version.
-  const eligible=p=>p&&!p.main&&snapshotFile(p)
+  // A declaration may overlap. A native mutation still needs the exact
+  // reader's proof, the same authority and an exclusive versioned commit.
+  const eligible=snapshotFile
   function retain(id,body){
     if(!body.slots.size)bytes+=body.text.length*2
     body.slots.add(id)
@@ -280,6 +280,7 @@ export function mergeBridge(ctx,canRead,db){
     const fs=service(ctx),signal=exec.signal,version=p.stamp.split('\0')[1]
     need(previous===p.stamp&&fs?.streamText,reread)
     const target=await fs.resolve(p.original,{signal})
+    if(p.main)need(target.targetKey===proof.targetKey,reread)
     need(sameLocal(fs.processPath(target),p.target)&&(await fs.stat(target,signal))?.version===version,reread)
     const matcher=rowMatcher(proof)
     let text=''
@@ -292,7 +293,7 @@ export function mergeBridge(ctx,canRead,db){
     return text
   }
   async function capture(p,exec,result,latest){
-    if(!eligible(p)||result.isError||!witnessed(p,exec))return
+    if(p.main||!eligible(p)||result.isError||!witnessed(p,exec))return
     const snap=await read(p,exec)
     const id=slot(p),now=latest()
     if(snap.version!==p.stamp.split('\0')[1]||snap.version!==witnessed(p,exec)||
@@ -341,7 +342,7 @@ export function mergeBridge(ctx,canRead,db){
     return body.text
   }
   // Ordinary leader reads keep just their own row digests. Only a witnessed
-  // member commit can supply the old bytes, under the existing cache limits.
+  // peer commit can supply the old bytes, under the existing cache limits.
   // Verify those digests at write time before using the body for comparison.
   function retainLeaderBases(p,before){
     if(before.stamp!==p.stamp&&!p.merge)return
@@ -360,8 +361,41 @@ export function mergeBridge(ctx,canRead,db){
     }
     if(body)trim()
   }
+  // A plain leader read stays cheap. Materialize its base only at write
+  // time, while holding the file reservation. A changed version can use
+  // only bytes retained at a witnessed commit and matching its own rows.
+  async function leaderBase(p,exec,id,previous,saved){
+    const proof=proofs.get(id)
+    if(!eligible(p)||!proof||proof.stamp!==previous||!canRead(p,exec))return
+    if(previous!==p.stamp){
+      need(saved?.stamp===previous&&proof.targetKey===saved.body.targetKey&&fullCoverage(proof)&&
+        await matches(proof,[saved.body.text]),reread)
+      return {...saved,text:saved.body.text,version:previous.split('\0')[1],target:{targetKey:proof.targetKey}}
+    }
+    // Keep the streaming whole-file proof. An edit needs bytes only when
+    // the read grant still holds and the file can participate in a merge.
+    const snap=exec.name==='write'?
+      {text:await requireFull(p,exec,previous),version:previous.split('\0')[1],target:{targetKey:proof.targetKey}}:
+      await read(p,exec)
+    need(snap.version===previous.split('\0')[1]&&snap.target.targetKey===proof.targetKey,reread)
+    const path=key(p),head=heads.get(path)
+    const same=head?.stamp===previous&&(!head.body||
+      head.body.text===snap.text&&head.body.targetKey===proof.targetKey)
+    const epoch=same?head.epoch:Symbol()
+    const body=same&&head.body||{path,targetKey:proof.targetKey,text:snap.text,digest:snap.digest,slots:new Set()}
+    mark(path,previous,epoch,same?head.body:undefined)
+    return {...snap,body,epoch,stamp:previous}
+  }
+  async function verifyLeader(p,exec){
+    if(!p.livePeers||!p.leaderBase||!p.authorized()||!canRead(p,exec))return
+    const snap=await read(p,exec)
+    if(snap.version===witnessed(p,exec)&&snap.target.targetKey===p.leaderBase.target.targetKey)
+      p.confirmedLeader=snap
+  }
   function record(p,exec,post){
-    const id=slot(p),before=snapshots.get(id)
+    // An equal peer result is a verified no-op, never a new file version.
+    if(p.merge?.unchanged)return false
+    const id=slot(p),before=p.main?p.leaderBase:snapshots.get(id)
     proofs.delete(id)
     drop(id)
     if(!post||!p.guarded||p.owner!==post.owner||p.reader!==post.reader||
@@ -372,7 +406,6 @@ export function mergeBridge(ctx,canRead,db){
     }
     history.record(p,exec,post)
     starts.get(p.session)?.delete(id)
-    if(p.main)return
     // A native, version-guarded correction can resolve a rejected write even
     // for a new, empty or large file. Never use it as a merge base.
     if(!eligible(post)||!before)return !p.merge
@@ -421,11 +454,13 @@ export function mergeBridge(ctx,canRead,db){
     // Only a registered, non-deliverable cache can begin a new generation.
     // Retain the full-read proof and require the exact unrebased base.
     if(cacheRecord)need(previous===p.stamp,reread)
-    const id=slot(p),saved=snapshots.get(id),head=heads.get(key(p))
+    const id=slot(p),saved=snapshots.get(id)
     const edit=exec.name==='edit',args=exec.arguments
-    let local=args.content,prior,base=p.main?undefined:saved
+    if(p.main&&!cacheRecord)p.leaderBase=await leaderBase(p,exec,id,previous,saved)
+    const head=heads.get(key(p))
+    let local=args.content,prior,base=p.main?p.leaderBase:saved
     if(!edit){
-      prior=await requireFull(p,exec,previous,base)
+      prior=p.main&&base?base.text:await requireFull(p,exec,previous,base)
       const first=p.main?saved?.stamp:starts.get(p.session)?.get(id)
       if(!cacheRecord&&first&&first!==previous&&snapshotFile(p)){
         if(p.main){
@@ -452,7 +487,7 @@ export function mergeBridge(ctx,canRead,db){
       propose(p,prior,local)
       return
     }
-    need(snapshotFile(p)&&(!p.main||previous===p.stamp),reread)
+    need(snapshotFile(p),reread)
     need(base&&!base.invalid&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,reread)
     const current=await read(p,exec)
     need(current.version===p.stamp.split('\0')[1]&&base.target.targetKey===current.target.targetKey&&
@@ -460,6 +495,14 @@ export function mergeBridge(ctx,canRead,db){
     if(edit)local=literal(base.text,args)
     const result=mergeText(base.text,local,current.text)
     need(result.ok,conflict+' '+(result.reason||''))
+    // Two independent readers may request the exact same transition. A
+    // matching substring is insufficient: require the full resulting file
+    // and the original witnessed version, with no synthesized extra edits.
+    if(base.version!==current.version&&base.text!==local&&local===current.text&&
+      (edit||args.content===local)){
+      p.merge={current,text:local,version:base.version,unchanged:true}
+      return
+    }
     if(edit)need(result.text===literal(current.text,args),conflict)
     need(history.prepare(p,id,exec,current.text,result.text),superseded)
     propose(p,base.text,local,result.text)
@@ -499,6 +542,17 @@ export function mergeBridge(ctx,canRead,db){
     return guarded(exec,{version,target},next)
   }
   async function apply(p,exec,next,latest){
+    if(p.merge.unchanged){
+      const {current,version}=p.merge
+      const edit=exec.name==='edit'
+      const prior=await ctx.waterfall(edit?'fs/edit-intent':'fs/write-intent',current.target,exec,()=>undefined)
+      need(prior===undefined||agrees(prior,expected(exec.name,version)),reread)
+      const snap=await read(p,exec,current)
+      need(snap.version===current.version&&snap.text===current.text&&latest()?.stamp===p.stamp,reread)
+      exec.signal.throwIfAborted()
+      p.verifiedEqual=p.stamp
+      return {isError:false,value:{path:p.target,before:snap.text,after:snap.text,...edit?{}:{operation:'update'}}}
+    }
     if(exec.name==='write'&&exec===p.exec){
       need(!exec.parent,reread)
       const id='merge-'+randomUUID()
@@ -547,7 +601,7 @@ export function mergeBridge(ctx,canRead,db){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,cover,record,draft,prepare,apply,child,eligible,forget,original,evidence,reserve:history.reserve,invalidate(p){
+  return {capture,cover,record,draft,prepare,apply,child,eligible,verifyLeader,forget,original,evidence,reserve:history.reserve,invalidate(p){
     proofs.delete(slot(p))
     // A refusal revokes the read. Retain its bytes solely as a comparison
     // point if the same reader later supplies a new authorized observation.

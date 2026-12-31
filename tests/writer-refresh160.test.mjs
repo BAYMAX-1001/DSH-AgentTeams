@@ -41,7 +41,10 @@ test('160 leader preserves the delivered version '+[cross,nativePolicy,method],h
   await f.ok(x,method,method==='write'?{content:first}:{old_string:'first=old',new_string:'first=new'})
   assert.equal((await f.deliver(one,'已更新首行')).status,'done')
   const old={content:last(base)}
-  assert.equal((await f.run(y,'write',old)).isError,true)
+  // An exact, independent old draft may now merge directly. A competing
+  // first-line change must still fail, including before the first refresh.
+  assert.match((await f.run(y,'write',{content:base.replace('first=old','first=competing')})).error.message,/冲突/)
+  assert.equal(f.text(),first)
   await f.ok(y,'read',{limit:1})
   assert.match((await f.run(y,'write',old)).error.message,/完整读取/)
   await f.ok(y,'read',{offset:2})
