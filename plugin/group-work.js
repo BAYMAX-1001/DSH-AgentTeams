@@ -303,7 +303,7 @@ export class GroupWork{
       need(p.digest===cmd.digest&&p.binding===binding,changed)
       p.seq=committed.seq??events.lastIndexOf(committed)
       need(p.op!=='release'||latest===committed,changed)
-      const abort=[]
+      const afterCommit=[]
       const result=this.db.tx(()=>{
         this.validate(session,p)
         need(this.room.group.workflow.replay.unchanged(sid,p.source),changed)
@@ -311,10 +311,10 @@ export class GroupWork{
           this.record(p,'choose')
           return this.notice(this.event(sid,binding,p.source))
         }
-        return this.change(p,p.choices[0],abort)
+        return this.change(p,p.choices[0],afterCommit)
       })
       this.errors.delete(sid)
-      this.after(p,abort)
+      this.after(p,afterCommit)
       return result
     }catch{
       const route=this.room.workspace.route(sid)
@@ -337,14 +337,14 @@ export class GroupWork{
     group.dispatch?.wake(sid)
     await group.workflow?.wake(sid,only)
   }
-  after(p,abort){
+  after(p,afterCommit){
     if(this.pending.get(p.sid)===p)this.pending.delete(p.sid)
-    for(const controller of abort)controller.abort()
+    for(const apply of afterCommit)apply()
     return this.wake(p.sid,p.choices,p.only).catch(()=>this.room.ctx.logger?.warn?.('工作控制已生效，等待重新调度'))
   }
   // Chat and panel both enter here under the same BEGIN IMMEDIATE as
   // workflow claims. Never infer permission from assistant replies.
-  change(p,target,abort){
+  change(p,target,afterCommit){
     const {room,db,control}=this,{sid,team,binding,op,source}=p,key=target.anchor
     const chat=source.startsWith('u:')
     const rows=this.rows(sid,team).get(key)
@@ -369,7 +369,7 @@ export class GroupWork{
         const job=room.flow.active.get(row.thread)
         if(this.inFlight(row.run)){
           target.issued=true
-          if(job)abort.push(job.controller)
+          if(job)afterCommit.push(()=>job.controller.abort())
         }
         audit(db,row.thread,'用户','更新操作范围',row.run)
       }
@@ -430,11 +430,11 @@ export class GroupWork{
       const job=room.flow.active.get(thread)
       if(status==='running'&&job&&(mode==='halt'||op==='hold'&&this.inFlight(run)&&writeTask(this.task(run))&&
         heldNode({mode,scope:p.scope,stepIds:target.stepIds},this.task(run))))
-        abort.push(job.controller)
+        afterCommit.push(()=>job.controller.abort())
       if(mode==='halt'){
         if(status==='approval'){
-          db.sql("INSERT INTO decisions VALUES(?,?,?,?)",run,JSON.parse(row.waiting).slot,'reject','本次分工已停止')
-          db.sql("UPDATE jobs SET waiting=NULL WHERE run=?",run)
+          const wake=control.cancelApproval(run,JSON.parse(row.waiting).slot,'本次分工已停止')
+          if(wake)afterCommit.push(wake)
         }
         if(status!=='running')db.sql("UPDATE threads SET status='cancelled',updated=?,pid=NULL WHERE id=? AND run=?",Date.now(),thread,run)
         db.sql(`INSERT INTO group_controls(run,stopped) VALUES(?,1) ON CONFLICT(run)
@@ -454,7 +454,7 @@ export class GroupWork{
     const source=await room.workspace.checkSource(sid)
     need(source?.kind==='team'&&source.bindingId===binding&&source.team===team,changed)
     const {session}=await room.sessions.check(sid,team)
-    const abort=[],events=session.snapshotEvents?.()||[]
+    const afterCommit=[],events=session.snapshotEvents?.()||[]
     const action={sid,binding,team,source:'panel:'+randomUUID(),op:p.op,scope:'all',version:p.version,run:p.run,
       choices:[],seq:events.findLast(human)?.seq??events.findLastIndex(human)}
     const result=db.tx(()=>{
@@ -465,7 +465,7 @@ export class GroupWork{
         const m=events.findLast(human)?.data,req=error.request
         need('u:'+m?.id===p.source&&command(session,m)?.digest===req.digest&&room.group.workflow.replay.unchanged(sid,p.source),changed)
         action.choices=req.choices
-        if(!req.choose&&req.choices.length===1)return this.change(req,req.choices[0],abort)
+        if(!req.choose&&req.choices.length===1)return this.change(req,req.choices[0],afterCommit)
         this.record(req,'choose')
         return this.notice(this.event(sid,binding,p.source))
       }
@@ -488,11 +488,11 @@ export class GroupWork{
           return {source:row.source,anchor:p.anchor,message:'已选定原问题。'}
         }
         db.sql("DELETE FROM group_work_events WHERE session=? AND binding=? AND source=? AND state='choose'",sid,binding,row.source)
-        return this.change({...action,source:row.source,op:row.op,scope:row.scope,seq:row.seq},target,abort)
+        return this.change({...action,source:row.source,op:row.op,scope:row.scope,seq:row.seq},target,afterCommit)
       }
       const target={anchor:field(p.anchor,256)}
       action.choices.push(target)
-      const result=this.change(action,target,abort)
+      const result=this.change(action,target,afterCommit)
       if(p.op==='release'&&p.resumePlanId!=null){
         const flow=room.group.workflow,w=flow.read(field(p.resumePlanId,50))
         need(w?.anchor===target.anchor&&w.session===sid&&w.team===team&&w.binding===binding,changed)
@@ -502,7 +502,7 @@ export class GroupWork{
       return result
     })
     this.errors.delete(sid)
-    await this.after(action,abort)
+    await this.after(action,afterCommit)
     return result
   }
 }

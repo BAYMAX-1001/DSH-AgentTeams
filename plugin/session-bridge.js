@@ -18,6 +18,48 @@ const visible=new Set(['user','reply','step','notice','approval','plan','interve
 const samePath=(a,b)=>!!a&&!!b&&relative(a,b)===''
 const leaderBinding=b=>b&&['native-team','room','ws-team','ws-task'].includes(b.scope)&&b.signature&&JSON.parse(b.signature)[0]===true
 
+// DSH claims a message before appending user/message. During that gap it is
+// absent from BOTH queues. A splice is evidence of submission even on a
+// pre-upgrade session. Never resurrect a removed or interrupted message.
+function submitted(agent,session,rpcId){
+  const match=m=>m?.source?.rpcId===rpcId
+  const queued=agent.inbox?.nextStep?.find(match)||agent.inbox?.nextTurn?.find(match)
+  if(queued)return queued
+  const history=session.snapshotEvents()
+  for(let i=history.length-1;i>=0;i--){
+    const {type,data}=history[i]
+    if(type==='session/end-seed'&&data?.inherited)break
+    if(type==='user/message'&&match(data))return data
+    if(type==='agent/inbox/spliced'){
+      const item=data?.inserted?.find(match)
+      if(item)return item
+    }
+  }
+}
+
+// Store only digests. The receipt acknowledges delivery to DSH, not completion
+// of the plan. Do not open histories or scan the ledger on plugin startup.
+function reserveLeader(db,rpcId,stamp,prior,content){
+  db.db.exec('CREATE TABLE IF NOT EXISTS group_leader_requests(rpc TEXT PRIMARY KEY,stamp TEXT NOT NULL) WITHOUT ROWID')
+  const different='相同的发送编号对应不同内容，请核对原消息'
+  const saved=db.get('SELECT stamp FROM group_leader_requests WHERE rpc=?',rpcId)
+  if(saved){
+    need(saved.stamp===stamp,different)
+    need(prior,'原消息已登记，尚未核实送达。请先核对会话记录和计划，未重复发送。')
+    return false
+  }
+  if(prior){
+    need(prior.content?.[0]?.text===content[0].text&&prior.content.length===content.length&&
+      prior.content.every((v,i)=>v.type===content[i].type&&v.attachment?.attachmentId===content[i].attachment?.attachmentId&&
+        v.attachment?.name===content[i].attachment?.name),different)
+    return false
+  }
+  // Another connection may win after the lookup. It alone may enqueue.
+  need(db.sql('INSERT OR IGNORE INTO group_leader_requests VALUES(?,?)',rpcId,stamp).changes===1,
+    '原消息正在提交，请核对原会话，未重复发送。')
+  return true
+}
+
 // Commands receive DSH-admitted attachments, never arbitrary identifiers or
 // filesystem paths supplied by the browser. Keep the project's upload limits.
 export async function readAttachments(store,items,signal){
@@ -288,23 +330,32 @@ export class SessionBridge {
     if(p.quote)need((this.db.get('SELECT version FROM group_marks WHERE session=? AND item=?',sid,p.quote.key)?.version||0)===p.quote.version,'消息已经改变，请重新选择')
     signal?.throwIfAborted()
     const receipt={team:snap.id,mainSession:sid,target:leader.id,name:leader.name}
-    const prior=session.snapshotEvents().find(e=>e.type==='user/message'&&e.data?.source?.rpcId===rpcId)?.data||
-      [...agent.inbox?.nextStep||[],...agent.inbox?.nextTurn||[]].find(m=>m.source?.rpcId===rpcId)
-    if(prior){
-      need(prior.content[0]?.text===content[0].text&&prior.content.length===content.length&&
-        prior.content.every((v,i)=>v.type===content[i].type&&v.attachment?.attachmentId===content[i].attachment?.attachmentId&&
-          v.attachment?.name===content[i].attachment?.name),'相同的发送编号对应不同内容，请核对原消息')
-      return receipt
-    }
+    // Fresh uploads may receive new attachment IDs on retries. Use their
+    // validated bytes and names, or stable references for admitted media.
+    const mediaKey=attachments.length?attachments.map(({type,attachment:a})=>[type,a.attachmentId,a.name,a.mediaType,a.bytes]):
+      [...[parts.image||[]].flat(),...parts.file?[parts.file]:[]].map(a=>[a.name,a.mediaType,a.data])
+    const stamp=createHash('sha256').update(JSON.stringify([snap.id,actor.id,content[0].text,mediaKey])).digest('hex')
+    if(!reserveLeader(this.db,rpcId,stamp,submitted(agent,session,rpcId),content))return receipt
     const input=Object.freeze({role:'user',id:randomUUID(),source:Object.freeze({kind:'user',rpcId}),
       content:Object.freeze(content.map(part=>Object.freeze(part)))})
     // A prompt sent immediately after saving can race the previous turn's
     // final step. Queue it for the new leader, never steer the retiring one.
-    const submit=()=>agent.status==='running'&&!this.room.workspace.switching.has(agent)?agent.steer(input):agent.followup(input)
+    let attempted=false
+    const submit=()=>{
+      attempted=true
+      return agent.status==='running'&&!this.room.workspace.switching.has(agent)?agent.steer(input):agent.followup(input)
+    }
     const media=this.room.group?.media
     const send=()=>media?.sendLeader?media.sendLeader(sid,route.bindingId,actor.id,input,parts,submit):submit()
-    if(admit)admit(send,input)
-    else send()
+    try{
+      if(admit)admit(send,input)
+      else send()
+    }catch(error){
+      // A rejected handoff before the inbox call is safe to retry. Once
+      // submission began, its outcome can be unknown even on an exception.
+      if(!attempted)this.db.sql('DELETE FROM group_leader_requests WHERE rpc=? AND stamp=?',rpcId,stamp)
+      throw error
+    }
     return receipt
   }
 

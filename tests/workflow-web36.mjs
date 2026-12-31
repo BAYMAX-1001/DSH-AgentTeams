@@ -1,10 +1,13 @@
 // DSH_BIN=... node tests/workflow-web36.mjs [--host-tool] [--installed] [--denied|--writes|--staged|--wide]
 // WEB36_SESSIONS=4 runs four concurrent team sessions. With --writes, optional
 // --scope probes undeclared paths and --slow-read delays three actual reads.
+// --resend sends concurrent duplicates and retries during and after the plan.
+// --reopen also replays the same request after two disposable Web restarts.
 // Each Web profile and all project data are disposable. DSH runs actual plans,
 // worker sessions, private PTC scripts and the default team policy. The only
 // external service is a simulated model on a random loopback port.
 import assert from 'node:assert/strict'
+import {listenFixture,reserveWebPort} from './workflow-loopback37.mjs'
 import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs'
@@ -26,6 +29,10 @@ assert.ok(writes||!scope&&!slow,'--scope and --slow-read are file cases')
 const barrier=process.argv.includes('--barrier')
 const staged=process.argv.includes('--staged')
 const wide=process.argv.includes('--wide')
+const reopens=process.argv.includes('--reopen')?2:0
+const replay=reopens>0||process.argv.includes('--resend')
+const attempts=Number(process.env.WEB37_COPIES??12)
+assert.ok(!replay||Number.isInteger(attempts)&&attempts>=2&&attempts<=64)
 assert.ok(!wide||!writes&&!staged&&!denied,'--wide tests additional queued copies')
 const count=denied?0:wide?5:3
 const slots=new Map()
@@ -50,6 +57,7 @@ const jobs=id=>[
 ]
 const model=createServer(async(req,res)=>{
   try{
+    if(req.method==='HEAD'&&req.url==='/health')return res.writeHead(204,{connection:'close'}).end()
     const chunks=[]
     for await(const chunk of req)chunks.push(chunk)
     const {model,messages,tools}=JSON.parse(Buffer.concat(chunks))
@@ -97,7 +105,7 @@ const model=createServer(async(req,res)=>{
           assert.match(receipt,/只可写入|写入范围|未声明/)
           blockedPaths.add(key+'-write')
         }else if(index>=0)assert.ok(receipt.includes('child-checked-'+(index+1)+'-'+(index+2)),receipt)
-        else if(actor!=='lead')assert.equal(receipt,expected.get(key))
+        else if(actor!=='lead')assert.equal(delivery(receipt,0),expected.get(key))
         delta=call('read',{file_path:path})
       }else if(i===offset+1){
         assert.ok(receipt.includes(row+'0'),key+' '+receipt)
@@ -178,8 +186,8 @@ const model=createServer(async(req,res)=>{
       }else{
         assert.ok(receipt.includes('joined-'+id),key+' '+receipt)
         for(let n=0;n<count;n++)assert.ok(receipt.includes('VALUE36_'+id+'_'+n),receipt)
-        if(i===2)expected.set(key,receipt)
-        else assert.equal(receipt,expected.get(key))
+        if(i===2)expected.set(key,delivery(receipt,count))
+        else assert.equal(delivery(receipt,0),expected.get(key))
       }
       if(i<=2){
         // Resubmit equivalent arguments with another call ID and verify that
@@ -211,10 +219,11 @@ const model=createServer(async(req,res)=>{
   }
 })
 
-async function listen(server){
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  return server.address().port
+function delivery(receipt,started){
+  if(!host)return receipt
+  const match=receipt.match(/completed \((\d+) agents?\)/)
+  assert.equal(Number(match?.[1]),started,receipt)
+  return receipt.replace(match[0],'completed')
 }
 async function until(label,read,timeout=30000){
   const end=Date.now()+timeout
@@ -232,7 +241,7 @@ mkdirSync(resolve(root,'.sandbox/web36'),{recursive:true})
 const tmp=realpathSync.native(mkdtempSync(resolve(root,'.sandbox/web36/host-')))
 const home=resolve(tmp,'home'),cwd=resolve(tmp,'work'),watch=resolve(tmp,'observer')
 const trace=resolve(tmp,'workflow.jsonl')
-const events=()=>existsSync(trace)?readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[]
+const events=()=>existsSync(trace)?readFileSync(trace,'utf8').split('\n').slice(0,-1).map(line=>JSON.parse(line)):[]
 const env={DSH_HOME:home,DSH_AGENTS_HOME:resolve(home,'agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only',
   NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',HOME:home,USERPROFILE:home,
   npm_config_offline:'true',npm_config_cache:resolve(tmp,'npm-cache')}
@@ -251,6 +260,11 @@ try{
     export function apply(ctx){
       const write=row=>appendFileSync(${JSON.stringify(trace)},JSON.stringify(row)+'\\n')
       write({name:'ready'})
+      ctx.on('session/event',(s,e)=>{
+        if(e.type==='user/message'&&e.data?.source?.rpcId?.startsWith('leader-'))write({name:'command',session:s.id})
+        if(e.type==='turn/end'&&e.data?.reason?.kind==='error')
+          write({name:'turn-error',session:s.id,error:e.data.reason.error?.message?.slice(0,240)})
+      },{global:true})
       if(${slow}){
         let reads=0
         ctx.on('tools/execute',async(exec,next)=>{
@@ -271,7 +285,7 @@ try{
           write({name,id,runId,provider,parentSessionId,stopReason}),{global:true})
     }
   `)
-  const modelPort=await listen(model)
+  const modelPort=await listenFixture(model,'model')
   const patch=resolve(tmp,'fixture.yml')
   const config=readFileSync(resolve(root,'tests/fixture.yml'),'utf8')
     .replace(':39183/v1',':'+modelPort+'/v1').replace('id: denied','id: stock').replace('Denied Test','Stock Test')
@@ -295,18 +309,23 @@ try{
   for(const path of [packageRoot,watch])
     execFileSync(process.execPath,[cli,'plugin','--profile','web','add',path,'--offline','--ignore-scripts'],
       {env,cwd,windowsHide:true,timeout:45000})
-  const reserve=createServer(),port=await listen(reserve)
-  await new Promise(done=>reserve.close(done))
-  const origin='http://127.0.0.1:'+port
-  server=spawn(process.execPath,[cli,'web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],
-    {env,cwd,windowsHide:true})
-  for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{output+=chunk})
-  const token=await until('DSH web',()=>output.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w.%-]+/)?.[0],60000)
-  assert.equal(new URL(token).origin,origin)
-  const response=await fetch(token,{redirect:'manual'})
-  const cookie=response.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ')
-  assert.ok(cookie)
-  assert.equal(events()[0]?.name,'ready')
+  let origin,cookie
+  const boot=async()=>{
+    output=''
+    const port=await reserveWebPort()
+    console.log('Fixture ports',JSON.stringify({modelPort,port}))
+    origin='http://127.0.0.1:'+port
+    server=spawn(process.execPath,[cli,'web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],
+      {env,cwd,windowsHide:true})
+    for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{output+=chunk})
+    const token=await until('DSH web',()=>output.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=[\w.%-]+/)?.[0],60000)
+    assert.equal(new URL(token).origin,origin)
+    const response=await fetch(token,{redirect:'manual'})
+    cookie=response.headers.getSetCookie().map(s=>s.split(';')[0]).join('; ')
+    assert.ok(cookie)
+    assert.equal(events()[0]?.name,'ready')
+  }
+  await boot()
   async function api(action,p={}){
     const r=await fetch(origin+'/plugins/dsh-agent-teams-local/api',{method:'POST',redirect:'error',
       headers:{cookie,origin,'x-dsh-teams':'1','content-type':'application/json'},
@@ -340,17 +359,37 @@ try{
   try{
     const records=()=>db.prepare('SELECT r.run,r.team,r.thread,r.session,r.member,g.sender,g.parent,t.status FROM team_session_runs r JOIN threads t ON r.thread=t.id LEFT JOIN group_jobs g ON g.run=r.run').all()
     const audit=action=>db.prepare('SELECT count(*) n FROM events WHERE action=?').get(action).n
+    const repeat=[]
     const check=async({index,session,bindingId,team})=>{
       const copies=wide?'四个':'两个'
-      await api('sessionPost',{session,team,bindingId,target:lead,text:'ROOT36_'+index+' 请用工作流制定并执行计划，订单员与库存员并行核对并各自使用复核员和'+copies+'副本核对数据，最后交验收员汇总。'+(writes?'负责人、订单员、库存员和各自的子任务都必须修改 src/orders.txt 中本人一行。':''),requestId:'web36-'+index})
+      const request={session,team,bindingId,target:lead,text:'ROOT36_'+index+' 请用工作流制定并执行计划，订单员与库存员并行核对并各自使用复核员和'+copies+'副本核对数据，最后交验收员汇总。'+(writes?'负责人、订单员、库存员和各自的子任务都必须修改 src/orders.txt 中本人一行。':''),requestId:'web36-'+index}
+      const post=()=>api('sessionPost',request)
+      repeat.push(post)
+      const receipts=await Promise.all(Array.from({length:replay?attempts:1},post))
+      assert.ok(receipts.every(r=>r.mainSession===session&&r.target===lead))
+      if(replay)await assert.rejects(api('sessionPost',{...request,text:request.text+' 更换内容'}),/相同的发送编号/)
       let projects
+      let retried=false
       const done=await until('nested plan '+index,async()=>{
         const s=await api('sessionInfo',{session})
         assert.ok(s.workflows.length<=1)
         const w=s.workflows[0]
+        if(!w){
+          const failure=events().find(e=>e.name==='turn-error'&&e.session===session)
+          if(failure)assert.fail('Leader failed before creating plan: '+failure.error)
+        }else if(replay&&!retried){
+          retried=true
+          await Promise.all(Array.from({length:4},post))
+        }
         if(w?.state==='done'){projects=s.projects;return w}
         if(w?.tasks.some(t=>['failed','interrupted','blocked'].includes(t.status)))assert.fail(JSON.stringify(w.tasks.map(t=>[t.id,t.status,t.reason])))
       },75000)
+      if(replay){
+        assert.ok(retried)
+        await Promise.all(Array.from({length:4},post))
+        assert.equal((await api('sessionInfo',{session})).workflows.length,1)
+      }
+      assert.equal(events().filter(e=>e.name==='command'&&e.session===session).length,1)
       assert.deepEqual(done.tasks.map(t=>t.member),[roster.A,roster.B,roster.C])
       assert.deepEqual(done.tasks.map(t=>[t.status,t.versions.length]),Array(3).fill(['done',1]))
       const rows=records().filter(r=>r.session===session)
@@ -375,6 +414,25 @@ try{
       }
     }
     await Promise.all(cases.map(check))
+    if(reopens){
+      const initial=records(),calls=attempted.length
+      for(let i=0;i<reopens;i++){
+        const exiting=once(server,'exit')
+        server.kill('SIGKILL')
+        await exiting
+        await boot()
+        await Promise.all(repeat.flatMap(post=>Array.from({length:4},post)))
+        await delay(450)
+        assert.deepEqual(records(),initial)
+        assert.equal(attempted.length,calls,'model was called again after restart')
+        assert.equal(events().filter(e=>e.name==='command').length,sessions)
+        assert.equal(db.prepare('SELECT COUNT(*) n FROM group_leader_requests').get().n,sessions)
+        for(const {session} of cases){
+          const info=await api('sessionInfo',{session})
+          assert.deepEqual(info.workflows.map(w=>w.state),['done'])
+        }
+      }
+    }
     const items=[]
     let offset=0
     do{
@@ -418,7 +476,7 @@ try{
     const batches=data.filter(e=>e.name==='end'&&e.workflow==='agent-teams-batch')
     assert.equal(batches.length,sessions*2)
     assert.ok(batches.every(e=>e.data.stopReason==='completed'))
-    console.log(JSON.stringify({version,host,sessions,barrier,staged,slow,blockedPaths:blockedPaths.size,installed:process.argv.includes('--installed'),batches:batches.length,
+    console.log(JSON.stringify({version,host,sessions,barrier,staged,slow,reopens,posts:sessions*(replay?attempts+8+reopens*4:1),blockedPaths:blockedPaths.size,installed:process.argv.includes('--installed'),batches:batches.length,
       native:native.length,children:sessions*count*2,denials:denials.size,replays:expected.size,peak,completed:results.size,writes:changed.size,fallback:0}))
   }catch(error){
     console.error(JSON.stringify({attempted:attempted.slice(-18),states:db.prepare('SELECT status,count(*) n FROM threads GROUP BY status').all(),

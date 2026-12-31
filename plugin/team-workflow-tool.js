@@ -60,7 +60,7 @@ export async function teamWorkflow(room,exec,authorize){
   need(!args.run_in_background,'团队内的脚本在前台运行，请移除 run_in_background。后台分工请使用团队计划。')
   need(typeof args.script==='string'&&args.script.trim()&&Buffer.byteLength(args.script)<=64000,'工作流正文为空或过长。')
   const {executeScript}=await import('./external-script.js')
-  let runId
+  let runId,agentsStarted=0
   const receipts=[],source=adapt(args.script,branch?first.actor.name:null)
   let packet
   for(;;){
@@ -70,8 +70,10 @@ export async function teamWorkflow(room,exec,authorize){
     need(key(scope())===initial,stale)
     if(!branch||!packet.requests.length)break
     need(receipts.length+packet.requests.length<=16,'一个工作流最多请求 16 项子任务。')
-    const {submitChildren}=await import('./child-workflow.js')
-    receipts.push(...await submitChildren(group,agent,branch,packet.requests,signal))
+    const {submitChildBatch}=await import('./child-workflow.js')
+    const batch=await submitChildBatch(group,agent,branch,packet.requests,signal)
+    agentsStarted+=batch.agentsStarted
+    receipts.push(...batch.receipts)
   }
   let result=packet.value
   if(packet.requests.length){
@@ -87,7 +89,7 @@ export async function teamWorkflow(room,exec,authorize){
     if(one.result.isError)return one.result
     result={plan:one.result.value,notice:'已通过团队计划入口处理本批分工，请按实际回执核对。未执行脚本后续阶段，不要重新派单。'}
   }
-  return {isError:false,value:{kind:'foreground',runId,agentsStarted:receipts.length,result}}
+  return {isError:false,value:{kind:'foreground',runId,agentsStarted,result}}
 }
 
 // Preserve the native args object. The existing private engine accepts only

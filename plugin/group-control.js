@@ -601,13 +601,21 @@ export class GroupControl{
     this.work.pin(sid,run)
     task.controlRevision=this.work.revision(sid,run)
   }
+  // Called inside the stop transaction. An approval has no active job
+  // to abort. Wake only this ticket, after commit, so a rollback leaves
+  // the original approval and its waiting parent intact.
+  cancelApproval(run,slot,note){
+    this.db.sql("INSERT INTO decisions VALUES(?,?,?,?)",run,slot,'reject',note)
+    this.db.sql("UPDATE jobs SET waiting=NULL WHERE run=?",run)
+    return this.room.flow.childApprovals?.get(run)?.wake
+  }
   intervene(p,session,onNote,attachmentLabel){
     const {db,room}=this
     const {op,run,thread}=p
     need(op!=='recheckWrites',stale)
     const stop=op==='stop'
     const text=op==='supplement'?field(p.text,4000)+(attachmentLabel?'\n'+attachmentLabel:''):''
-    let active,noteId
+    let active,noteId,wakeApproval
     db.tx(()=>{
       const {row,snap}=this.validate(p,session)
       // A composer chip pins both a member and a specific run. Never infer a
@@ -638,10 +646,7 @@ export class GroupControl{
         db.sql("UPDATE group_notes SET status='cancelled' WHERE run=? AND status='queued'",run)
         db.sql("UPDATE group_mail SET status='cancelled' WHERE (dstRun=? OR srcRun=?) AND status='queued'",run,run)
         if(row.status!=='running'){
-          if(row.status==='approval'){
-            db.sql('INSERT INTO decisions VALUES(?,?,?,?)',run,d.waiting.slot,'reject','用户停止')
-            db.sql("UPDATE jobs SET waiting=NULL WHERE run=?",run)
-          }
+          if(row.status==='approval')wakeApproval=this.cancelApproval(run,d.waiting.slot,'用户停止')
           db.sql("UPDATE threads SET status='cancelled',pid=NULL WHERE id=? AND run=?",thread,run)
         }
       }else if(op==='supplement'){
@@ -663,7 +668,10 @@ export class GroupControl{
       audit(db,thread,'用户',operations[op],member.name)
     })
     if(op==='priority')return {run,thread,member:p.member,priority:p.priority}
-    if(stop)active?.controller.abort()
+    if(stop){
+      active?.controller.abort()
+      wakeApproval?.()
+    }
     this.wakeWaiting(p.session)
     room.group.plan?.settle?.(run)
     if(stop)room.group.dispatch?.settle(run)

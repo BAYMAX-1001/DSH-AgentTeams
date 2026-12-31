@@ -665,14 +665,21 @@ export class GroupWorkflow{
       // Only a new proposal from the current user turn is eligible. Never
       // release a saved draft through an edit or a change of preference.
       const directScript=!!external&&!source&&fresh&&policy.mode==='direct'&&policy.autoPlan
-      const automatic=directScript||!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
+      let automatic=directScript||!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
         (p.draftOnly==null||p.draftOnly===false)&&!draftRequest(now.userText)
-      if(fresh&&!automatic)Object.assign(w.policy,{mode:'confirm',...policy.mode!=='confirm'&&{modeSource:'task'}})
       if(automatic&&!directScript){
-        this.group.intents.assertReady(now,session)
+        // An inferred confirmation on a new sensitive assignment can be
+        // resolved by showing the plan. It cannot authorize execution.
+        // Real questions, holds and withdrawn messages still fail closed.
+        this.group.intents.assertReady(now,session,()=>{
+          if(!w.draft.some(node=>taskOperations(node).length))return false
+          automatic=false
+          return true
+        })
         need(!this.group.followups.reserved(sid,binding,now.anchor)&&this.replay.unchanged(sid,now.anchor),stale)
         need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,now.anchor),'本次请求已有分工，请勿重复派发')
       }
+      if(fresh&&!automatic)Object.assign(w.policy,{mode:'confirm',...policy.mode!=='confirm'&&{modeSource:'task'}})
       if(automatic){
         w.tasks=w.draft.map(t=>({...t,automatic:true}))
         w.draft=[]

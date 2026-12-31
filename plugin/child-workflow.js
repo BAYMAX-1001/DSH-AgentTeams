@@ -33,7 +33,7 @@ function scheduler(group){
       })
     }
   }
-  queue=(owner,request,signal,run)=>{
+  queue=(owner,request,signal,run,recorded)=>{
     signal.throwIfAborted()
     const existing=jobs.get(request)
     if(existing){
@@ -44,6 +44,9 @@ function scheduler(group){
       existing.then(waiter.resolve,waiter.reject)
       return waiter.promise.finally(()=>signal.removeEventListener('abort',cancel))
     }
+    // A recorded submission may only read its original delivery or fail
+    // closed. An active job above still owns the only in-flight result.
+    if(recorded)return run()
     const item={...Promise.withResolvers(),owner,signal,run}
     item.cancel=()=>{
       if(waiting.delete(item))item.reject(signal.reason)
@@ -86,6 +89,10 @@ function available(scope,original,id){
 // The parent run (not a tool-call ID or the guest's step ID) is the durable
 // operation boundary. A lost receipt never authorizes an automatic replay.
 export async function submitChildren(group,agent,branch,requests,signal){
+  return (await submitChildBatch(group,agent,branch,requests,signal)).receipts
+}
+
+export async function submitChildBatch(group,agent,branch,requests,signal){
   signal=AbortSignal.any([branch.signal,signal].filter(Boolean))
   const initial=eligible(group,agent,branch,signal)
   const {sid,anchor,actor,parent,binding,snap}=initial
@@ -123,21 +130,27 @@ export async function submitChildren(group,agent,branch,requests,signal){
   })
   const prior=item=>db.get('SELECT thread,run,member,fingerprint FROM team_session_runs WHERE session=? AND request=?',sid,item.request)
   const count=()=>db.get('SELECT count(*) n FROM group_jobs WHERE session=? AND parent=?',sid,parent).n
-  need(count()+new Set(items.filter(t=>!prior(t)).map(t=>t.request)).size<=16,'一个父分工最多安排 16 项子任务。')
+  for(const item of items)item.saved=prior(item)
+  need(count()+new Set(items.filter(t=>!t.saved).map(t=>t.request)).size<=16,'一个父分工最多安排 16 项子任务。')
+  let agentsStarted=0
   const run=async item=>{
     verify(validate(),item)
     const {member,text,request,hash}=item
-    const saved=prior(item)
+    // A new submission may have waited in the queue. Recheck it on admission.
+    const saved=item.saved??prior(item)
     if(!saved)need(count()<16,'一个父分工最多安排 16 项子任务。')
     else need(saved.member===member.id&&saved.fingerprint===hash,unknown)
-    const thread=saved?.thread||room.flow.start({owner:snap.id,target:member.id,targetName:member.name,text},catalog,null,{
+    const thread=saved?saved.thread:room.flow.start({owner:snap.id,target:member.id,targetName:member.name,text},catalog,null,{
       parentSession:sid,groupTarget:true,onBegin:task=>{
         room.sessions.record(task,sid,'group',member.id,request,hash,{anchor,text,workflowParent:parent})
         db.sql('INSERT INTO group_jobs VALUES(?,?,?,?,?,?)',task.run,sid,anchor,parent,actor.id,
           JSON.stringify([snap.leader,actor.id,member.id]))
       }
     })
-    if(!saved)await waitForChild(room.flow,thread,signal,()=>verify(validate(),item))
+    if(!saved){
+      agentsStarted++
+      await waitForChild(room.flow,thread,signal,()=>verify(validate(),item))
+    }
     verify(validate(),item)
     const d=db.detail(thread)
     const receipt=group.control.summary(sid,d.run)
@@ -148,11 +161,11 @@ export async function submitChildren(group,agent,branch,requests,signal){
     return reply.text
   }
   const enqueue=scheduler(group)
-  const outcomes=await Promise.allSettled(items.map(item=>enqueue(owner,item.request,signal,()=>run(item))))
+  const outcomes=await Promise.allSettled(items.map(item=>enqueue(owner,item.request,signal,()=>run(item),!!item.saved)))
   signal.throwIfAborted()
   const failure=outcomes.find(r=>r.status==='rejected')
   if(failure)throw failure.reason
-  return requests.map((r,i)=>({...r,result:outcomes[i].value}))
+  return {agentsStarted,receipts:requests.map((r,i)=>({...r,result:outcomes[i].value}))}
 }
 
 // A DSH approval ends the current execution job. Await the decision, then

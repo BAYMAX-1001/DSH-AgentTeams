@@ -1,6 +1,7 @@
 // DSH_BIN=/path/to/@deepseek-ai/dsh/lib/bin.js node tests/native-host32.mjs [--without-ptc]
 // Real Web profile, group_plan tool, SQLite claims and PTC. Only the model is simulated.
 import assert from 'node:assert/strict'
+import {listenFixture,reserveWebPort} from './workflow-loopback37.mjs'
 import {execFileSync, spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs'
@@ -28,6 +29,7 @@ let drafted=false, fixtureError
 const gates={A:Promise.withResolvers(),B:Promise.withResolvers()}
 const teamTools=process.argv.includes('--team-tools')?await import('./workflow-tools35.mjs'):null
 const model=createServer(async(req,res)=>{
+  if(req.method==='HEAD'&&req.url==='/health')return res.writeHead(204,{connection:'close'}).end()
   try{
     const chunks=[]
     for await(const chunk of req)chunks.push(chunk)
@@ -67,11 +69,6 @@ const model=createServer(async(req,res)=>{
   }
 })
 
-async function listen(server){
-  server.listen(0,'127.0.0.1')
-  await once(server,'listening')
-  return server.address().port
-}
 async function until(label,read,timeout=30000){
   const end=Date.now()+timeout
   do{
@@ -88,7 +85,7 @@ mkdirSync(resolve(root,'.sandbox'),{recursive:true})
 const tmp=realpathSync.native(mkdtempSync(resolve(root,'.sandbox/host32-')))
 const home=resolve(tmp,'home'),cwd=resolve(tmp,'work'),watch=resolve(tmp,'observer')
 const trace=resolve(tmp,'workflow.jsonl')
-const events=()=>existsSync(trace)?readFileSync(trace,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[]
+const events=()=>existsSync(trace)?readFileSync(trace,'utf8').split('\n').slice(0,-1).map(line=>JSON.parse(line)):[]
 const env={DSH_HOME:home,DSH_AGENTS_HOME:resolve(home,'agents'),AGENT_TEAMS_FIXTURE_KEY:'test-only',
   NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',HOME:home,USERPROFILE:home,
   npm_config_offline:'true',npm_config_cache:resolve(tmp,'npm-cache')}
@@ -106,6 +103,10 @@ try{
     export function apply(ctx){
       const write=row=>appendFileSync(${JSON.stringify(trace)},JSON.stringify(row)+'\\n')
       write({name:'ready'})
+      ctx.on('session/event',(s,e)=>{
+        if(e.type==='turn/end'&&e.data?.reason?.kind==='error')
+          write({name:'turn-error',session:s.id,error:e.data.reason.error?.message?.slice(0,240)})
+      },{global:true})
       for(const name of ['start','phase','agent-start','agent-end','end'])
         ctx.on('workflow/'+name,({id,meta},data)=>write({name,id,workflow:meta.name,data}),{global:true})
       for(const name of ['subagent/start','subagent/end'])
@@ -113,7 +114,7 @@ try{
           write({name,id,runId,provider,parentSessionId,stopReason}),{global:true})
     }
   `)
-  const modelPort=await listen(model)
+  const modelPort=await listenFixture(model,'model')
   const patch=resolve(tmp,'fixture.yml')
   const config=readFileSync(resolve(root,'tests/fixture.yml'),'utf8')
     .replace(':39183/v1',':'+modelPort+'/v1').replace('id: denied','id: stock').replace('Denied Test','Stock Test')
@@ -126,8 +127,8 @@ try{
   for(const path of [packageRoot,watch])
     execFileSync(process.execPath,[cli,'plugin','--profile','web','add',path,'--offline','--ignore-scripts'],
       {env,cwd,windowsHide:true,timeout:45000})
-  const reserve=createServer(),port=await listen(reserve)
-  await new Promise(done=>reserve.close(done))
+  const port=await reserveWebPort()
+  console.log('Fixture ports',JSON.stringify({modelPort,port}))
   const origin='http://127.0.0.1:'+port
   server=spawn(process.execPath,[cli,'web','--patch',patch,'--no-open','--host','127.0.0.1','--port',String(port)],
     {env,cwd,windowsHide:true})
@@ -154,7 +155,14 @@ try{
   const workspace=(await api('workspaceInfo')).workspaces.find(w=>relative(room,realpathSync(w.path))==='')
   assert.ok(workspace)
   const {sessionId:session,bindingId}=await api('bindWorkspace',{workspaceId:workspace.id,team})
-  const info=async()=>snapshot=await api('sessionInfo',{session})
+  const info=async()=>{
+    snapshot=await api('sessionInfo',{session})
+    if(!snapshot.workflows?.length){
+      const failure=events().find(e=>e.name==='turn-error'&&e.session===session)
+      if(failure)assert.fail('Leader failed before creating plan: '+failure.error)
+    }
+    return snapshot
+  }
   if(teamTools){
     await teamTools.exercise({api,info,session,team,bindingId,lead,a,b,events,until,tasks,goal,home})
   }else if(process.argv.includes('--external')){
