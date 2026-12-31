@@ -5,7 +5,7 @@ import {withToolProgress} from './poll-version.js'
 import {toolEvents} from './task-evidence.js'
 import {delegation,userInstruction} from './delegation-scope.js'
 import {taskOperations,publicationTargets} from './operation-scope.js'
-import {toolEnvironment,publicationRule} from './publication.js'
+import {toolEnvironment,publicationRule,environmentName} from './publication.js'
 import {readTask} from './work-intent.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {readStamp} from './read-proof.js'
@@ -576,8 +576,40 @@ const safeDuringHold=new Set(['read','read_image','glob','grep','group_history',
 // A restricted repair can use local file tools under the existing DSH
 // permission checks. An opaque shell, host tool or remote action cannot be
 // verified as local and must not be used to publish on its behalf.
-function operationDenial(instructions,rules,exec,node,onPublish){
-  const scope=rules.find(r=>r.operations)?.operations
+function externalAction(exec){
+  if(exec.host||exec.parent?.host)return
+  const command=exec.arguments?.command
+  const exact=typeof command==='string'&&/^(?:bash|pwsh|exec|shell|powershell)$/iu.test(exec.name)&&
+    /^(?:git (commit|push)|(deploy|publish|release|upload)|npm (publish))(?: [a-zA-Z0-9_./:@=-]+| "[\p{L}0-9 _.:-]+")*$/u.exec(command)
+  const name=exact?exact[1]||exact[2]||exact[3]:exec.name
+  const action=/^(?:git[_-])?commit$/iu.test(name)?'commit':/^(?:git[_-])?push$/iu.test(name)?'push':
+    /^(?:deploy|publish|release)$/iu.test(name)?'publish':/^(?:upload|send_email|share)$/iu.test(name)?'share':null
+  if(action)return {action,command:exact&&command}
+}
+function operationDenial(instructions,rules,exec,node,onPublish,onAsk){
+  let scope=rules.find(r=>r.operations)?.operations
+  const {action,command}=externalAction(exec)||{}
+  if(action&&!node&&exec.callId&&instructions.approvals&&(scope||action==='publish')){
+    const context=instructions.context.get(rules)
+    const target=action==='publish'&&toolEnvironment(exec.arguments,command)
+    const bare=command?/^(?:deploy|publish|release|npm publish)$/u.test(command)&&Object.keys(exec.arguments).length===1:
+      !Object.keys(exec.arguments||{}).length
+    if(context&&!context.run&&(action!=='publish'||target||bare)&&!rules.some(r=>r.noPublish)){
+      const family=command&&/^(?:deploy|publish|release|npm publish)/u.exec(command)?.[0]
+      const tool={operationCall:[exec.name,action==='publish'?[family,target||'']:exec.arguments],operations:[action],targets:target?[target]:[],
+        task:'负责人调用 '+exec.name}
+      scope=instructions.approvals.effective(rules,tool)
+      if(target&&!scope?.native&&context.answers){
+        const prior=instructions.approvals.effective(rules,{operationCall:[exec.name,[family,'']]})
+        if(prior?.native)scope=prior
+      }
+      if(scope?.native?.reject)return scope.message
+      if(action==='publish'&&!target&&scope?.chosenTarget)
+        return '已选'+environmentName(scope.chosenTarget)+'，请在工具参数中明确指定此环境。当前调用未执行。'
+      if(!scope?.native&&onAsk&&instructions.approvals.collect(rules,[tool]).length)
+        onAsk({sid:context.sid,binding:context.binding,anchor:context.anchor,nodes:[tool]})
+    }
+  }
   const publishTool=/^(?:deploy|publish|release)$/iu.test(exec.name)||
     /^(?:deploy|publish|release|npm publish)(?:\s|$)/u.test(exec.arguments?.command||'')
   if(!scope&&!rules.some(rule=>rule.noPublish))return publishTool?'发布尚未获准，等待明确授权和目标环境':undefined
@@ -587,16 +619,14 @@ function operationDenial(instructions,rules,exec,node,onPublish){
   if(scope&&!remote){
     // A named external action must be both requested and assigned. Do
     // not guess an opaque command's effects from keywords in its payload.
-    const command=exec.arguments?.command
-    const exact=typeof command==='string'&&/^(?:bash|pwsh|exec|shell|powershell)$/iu.test(exec.name)&&
-      /^(?:git (commit|push)|(deploy|publish|release|upload)|npm (publish))(?: [a-zA-Z0-9_./:@=-]+| "[\p{L}0-9 _.:-]+")*$/u.exec(command)
-    const name=exact?exact[1]||exact[2]||exact[3]:exec.name
-    const action=/^(?:git[_-])?commit$/iu.test(name)?'commit':/^(?:git[_-])?push$/iu.test(name)?'push':
-      /^(?:deploy|publish|release)$/iu.test(name)?'publish':/^(?:upload|send_email|share)$/iu.test(name)?'share':null
     if(action&&scope.actions[action]==='allow'&&(!node||taskOperations(node).includes(action))){
-      if(action!=='publish')return
+      if(action!=='publish'){
+        if(scope.native)onPublish?.(()=>instructions.approvals.issue(scope,action))
+        return
+      }
       const targets=node&&publicationTargets(node)
-      const target=toolEnvironment(exec.arguments,exact&&command,targets?.length===1&&targets[0])
+      if(targets&&!targets.length&&scope.chosenTarget)targets.push(scope.chosenTarget)
+      const target=toolEnvironment(exec.arguments,command,targets?.length===1&&targets[0])
       const rule=target&&publicationRule(scope.publication,target)
       if(rule?.state!=='allow'||node&&(targets.length!==1||targets[0]!==target))
         return '发布目标环境不明确或与授权、分工不符。'
@@ -614,7 +644,7 @@ function operationDenial(instructions,rules,exec,node,onPublish){
 }
 // Each tool call crosses this guard, including a worker that was already
 // running when the user froze writes. This never grants new permissions.
-export function workToolDenial(control,link,exec,onPublish){
+export function workToolDenial(control,link,exec,onPublish,onAsk){
   if(!control?.work||(!exec.host&&!exec.parent?.host&&safeDuringHold.has(exec.name)))return
   const session=exec.agent?.session
   const instructions=control.room?.group?.instructions
@@ -647,7 +677,9 @@ export function workToolDenial(control,link,exec,onPublish){
     // A leader must not perform a restricted member's work via a direct tool.
     if(instructions&&!['group_plan','group_review','group_mention','group_self_check','group_send','group_intent'].includes(exec.name)){
       const rules=instructions.list(session.id,key)
-      const restricted=operationDenial(instructions,rules,exec,undefined,onPublish)
+      const restricted=operationDenial(instructions,rules,exec,undefined,onPublish,
+        !receipt&&!link.automation&&rules.every(rule=>rule.scope==='solo'||!rule.readOnly&&!rule.approval&&
+          (rule.scope==='approval'||rule.scope==='member'&&rule.members.some(a=>a.id===link.agent)))?onAsk:undefined)
       if(restricted)return restricted
       if(rules.some(rule=>rule.scope!=='solo'&&(rule.scope!=='approval'&&!rule.members.some(a=>a.id===link.agent)||
         rule.readOnly||rule.scope==='read'||rule.approval&&held?.mode!=='release')))
@@ -690,6 +722,23 @@ export function installPolicy(ctx,db,health) {
   ctx.on('tools/pre-execute',async(exec,next)=>{
     const decision=await next()
     if(!['allow','ask'].includes(decision.kind)||exec.host||exec.parent?.host)return decision
+    if(room.group&&exec.signal&&exec.callId&&externalAction(exec)){
+      const inspect=()=>{
+        const link=identity(exec.agent?.session)
+        if(!isLeader(link)||link.denied||toolDenial(ctx,db,link,exec,handoff(exec.agent)))return
+        let batch
+        const reason=workToolDenial(room.group.control,link,exec,undefined,b=>{batch=b})
+        if(reason&&batch)return batch
+      }
+      const batch=inspect()
+      if(batch)try{
+        const validate=()=>{
+          need(JSON.stringify(inspect())===JSON.stringify(batch),'当前操作已变化。')
+          return batch.anchor
+        }
+        await room.group.instructions.approvals.enqueueTool({...batch,signal:exec.signal,validate})
+      }catch(e){return {kind:'deny',reason:e instanceof Notice?e.message:'操作授权已失效。'}}
+    }
     if(room.group&&exec.signal&&exec.callId&&dispatchTool(exec)){
       const link=identity(exec.agent?.session)
       if(!isLeader(link)||link.denied||link.who?.policy==='none'||!veto(link.who,'team_dispatch',{}))return decision

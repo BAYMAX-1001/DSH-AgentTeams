@@ -409,7 +409,7 @@ export class Flow {
       need(cfg?.enabled,'智能体已停用或删除：'+a.name)
       const decisions=db.all('SELECT note FROM decisions WHERE run=?',run).map(x=>x.note).filter(Boolean)
       let bindRequirements
-      const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a,bind=>{bindRequirements=bind})
+      const group=task.parentSession&&workspace&&!task.workspaceBinding&&await this.team?.group?.workerPrompt(task,a,bind=>{bindRequirements=bind},stepSignal)
       const room=!group&&snap.kind==='team'?db.detail(id).messages.filter(m=>['user','reply','intervention'].includes(m.kind)&&!m.mailId&&m.run!==run).slice(-12).map(m=>(m.name||'用户')+'：'+m.text.slice(0,1200)).join('\n'):''
       if(groupControl)await groupControl.wait(task,stepSignal)
       // Existing images are raw DSH prompt input. In that case let the

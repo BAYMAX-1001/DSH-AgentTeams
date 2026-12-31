@@ -1,4 +1,5 @@
 import {taskSnapshot} from './task-snapshot.js'
+import {taskOperations} from './operation-scope.js'
 import {createHash,randomUUID} from 'node:crypto'
 import {audit,gate,signature,soloRequest,veto} from './policy.js'
 import {field,need,Notice,route} from './store.js'
@@ -301,7 +302,7 @@ export class GroupWorkflow{
   }
   // A direct assignment replaces only a never-started draft on this human turn.
   // Discard and reserve in the same transaction so a double click cannot start both paths.
-  skip(p,session,catalog){
+  async skip(p,session,catalog,signal){
     const {session:sid,bindingId:binding,team}=p
     const w=this.read(field(p.id,50)),snap=this.db.snapshot(team,sid,binding)
     need(w?.session===sid&&w.binding===binding&&w.team===team&&w.version===p.version&&p.confirmed===true&&
@@ -316,6 +317,19 @@ export class GroupWorkflow{
       w.draft.every(t=>this.eligible(snap,member,{...t,member:member.id},catalog)),'该成员无法独立执行全部要求，请核对模型、权限或成员配置')
     const text=field(p.text,16000)
     const request=JSON.stringify(['group',anchor,'',actor.id,'skip-'+w.id,0])
+    const assignment={member,text,request,parts:{},hash:hash([text,false]),spec:{acceptance:[]}}
+    if(taskOperations(assignment).length){
+      const validate=()=>{
+        const live=this.read(w.id)
+        need(live?.version===w.version&&live.state==='draft'&&!this.hold(live)&&
+          this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
+        this.verify(live)
+        return live.version
+      }
+      await this.group.instructions.approvals.request({sid,binding,anchor,nodes:[assignment],signal,validate})
+      signal?.throwIfAborted()
+      validate()
+    }
     const [receipt]=this.group.dispatch.transaction({sid,binding,anchor,snap,actor},catalog,reserve=>{
       this.group.control.assertDispatch(sid,anchor,null)
       need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,anchor),'原问题已有分工，请核对任务进度')
@@ -323,7 +337,7 @@ export class GroupWorkflow{
       w.draft=[]
       this.save(w)
       audit(this.db,'','用户','本次跳过计划',w.id+' '+member.id)
-      return reserve([{member,text,request,parts:{},hash:hash([text,false]),spec:{acceptance:[]}}])
+      return reserve([assignment])
     })
     return receipt
   }
@@ -488,7 +502,7 @@ export class GroupWorkflow{
     signal?.throwIfAborted()
     if(!source&&p.op==='suggest')return this.revisions.suggest(p,catalog,session,signal)
     if(!source&&p.op==='notifyStage')return this.focus.stage.notify(p,session)
-    if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog)
+    if(!source&&p.op==='skip')return this.skip({...p,session:sid,bindingId:binding,team},session,catalog,signal)
     const result=this.db.tx(()=>{
       const r=this.group.current(sid,binding),snap=this.db.snapshot(team,sid,binding)
       need(r.team===team&&this.room.sessions.current(this.room.sessions.binding(sid),session),stale)
@@ -1081,7 +1095,7 @@ export class GroupWorkflow{
     const pending=w.tasks.filter(t=>!started.has(t.id))
     if(!pending.length)return result
     const rules=this.group.instructions.list(w.session,w.anchor,w.binding)
-    if(!rules.length)return result
+    if(!rules.length&&!this.group.instructions.context.get(rules)?.answers)return result
     for(const node of pending){
       const block=this.group.instructions.block(rules,node)
       if(block?.denied)result.set(node.id,block.message)
@@ -1246,6 +1260,7 @@ export class GroupWorkflow{
       }
       const focus=this.focus.get(w)
       const waiting=[]
+      let needsApproval=false
       for(const node of w.tasks){
         if(pendingOnly?.files&&!Object.hasOwn(pendingOnly.files,node.id))continue
         if(target&&!selected?.has(node.id)&&(!target.local||fileReason(prior.get(node.id)?.reason)))continue
@@ -1295,6 +1310,7 @@ export class GroupWorkflow{
         if(!delay)try{launch=db.tx(()=>this.claim(w.id,node.id,catalog,pendingOnly))}
         catch(e){
           if(e instanceof LargeInspection)throw e
+          if(e.operationApproval)needsApproval=true
           // Share only a postponement. Never cache a review, an approval,
           // successful authorization, or anything across a launch/await.
           delay={reason:e instanceof Notice?e.message:'调度未完成，请刷新后核对',
@@ -1331,6 +1347,10 @@ export class GroupWorkflow{
           busy=this.busy(sid)
         }
       }
+      // Never hold the scheduling pass or a SQLite transaction open while
+      // the user decides. A fresh pass still has to claim every step.
+      if(needsApproval)this.group.instructions.approvals.plan(w)
+        .catch(()=>room.ctx?.logger?.warn?.('计划操作授权未生效，请在当前计划中重新核对。'))
     }
     return review??blocked
   }
@@ -1413,6 +1433,7 @@ export class GroupWorkflow{
         if(!attempts.has(r.node))attempts.set(r.node,[])
         attempts.get(r.node).push(r)
       }
+      let permissionRules
       const tasks=w.tasks.map(node=>{
         const row=current.get(node.id)
         const quality=row&&this.group.quality?.result(row.run)
@@ -1424,7 +1445,10 @@ export class GroupWorkflow{
         const versions=(attempts.get(node.id)||[]).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
-          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason,...fileTicket&&{fileTicket}}
+          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason,...fileTicket&&{fileTicket},
+          ...!row&&this.group.instructions.approvals.waiting(reason)&&
+            this.group.instructions.approvals.collect(permissionRules??=this.group.instructions.list(w.session,w.anchor,w.binding),[node]).length>0&&
+            {operationApproval:true}}
       })
       const progress=this.progress.inspect(w,rows)
       const stale=w.state==='done'&&(progress.blocked||tasks.some(t=>!excluded.has(t.id)&&(t.reason||!t.supersededBy&&t.quality&&t.quality.status!=='passed')))

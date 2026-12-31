@@ -99,6 +99,7 @@ function describe(room,r,snap){
   return summarize({team,workspace,session,planning,progress:policy.progress,version,approval:!!snap.approval,delegated,lean,
     leaderGrant:!!leader?.teamGrant,leaderName:leader?.name,canGrant:!!leader?.enabled&&leader.policy!=='none',
     sessionGrant:!!leader?.sessionGrant,toolDefaults:room.group.monitor?.toolGrants?.list(r,snap),
+    operationDefaults:room.group.instructions?.approvals?.defaults(r,snap),
     profileDelegates:!!leader?.enabled&&!veto({...leader,teamGrant:false,sessionGrant:false},'team_dispatch',{}),
     answer:answer.mode,timeout,totalTimeout,idleTimeout,retries})
 }

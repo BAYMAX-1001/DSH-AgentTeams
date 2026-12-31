@@ -143,20 +143,21 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
     if(body.current)body.current.scrollTop=0
     setScope(target)
   }
-  async function revokeTool(entry){
-    if(!matches()||request.current||!shown?.toolDefaults)return
+  async function revokeTool(entry,operation=false){
+    const key=operation?'operationDefaults':'toolDefaults'
+    if(!matches()||request.current||!shown?.[key])return
     const controller=new AbortController()
     request.current=controller
     const timeout=setTimeout(()=>controller.abort(),15000)
     wait('revoke');report('');tell('')
     try{
-      const defaults=await api('groupToolDefault',{session:sid,team,bindingId,op:'revoke',confirmed:true,
-        version:shown.toolDefaults.version,id:entry.id},controller.signal)
+      const defaults=await api(operation?'operationDefault':'groupToolDefault',{session:sid,team,bindingId,op:'revoke',confirmed:true,
+        version:shown[key].version,id:entry.id},controller.signal)
       if(request.current!==controller||!matches())return
       if(!defaults?.version||defaults.entries.some(x=>x.id===entry.id))throw Error('请刷新核对撤销结果。')
-      const update=v=>v&&({...v,toolDefaults:defaults})
+      const update=v=>v&&({...v,[key]:defaults})
       setCurrent(update);setPreview(update)
-      tell('已撤销'+entry.name+'的 '+entry.tool+' 默认授权')
+      tell('已撤销'+(operation?entry.label:entry.name+'的 '+entry.tool)+' 默认授权')
     }catch(e){if(request.current===controller)report(e.message||'请刷新核对撤销结果。')}
     finally{clearTimeout(timeout);if(request.current===controller){request.current=null;wait('')}}
   }
@@ -178,6 +179,12 @@ function SettingsCenter90({sid,data,close,initialScope='session'}){
       h('div',{role:'status'},'正在读取配置…')):
     h('div',{className:'at90-body',ref:body},
       box('at9-subtle',scopeInfo95[scope]),
+      shown.operationDefaults?.entries.some(e=>e.scope===scope)&&box('at16-grants',
+        h('strong',null,'操作默认授权'),
+        ...shown.operationDefaults.entries.filter(e=>e.scope===scope).map(entry=>h('div',{key:entry.id,className:'at9-row'},
+          box('at9-fill',entry.label),
+          h('button',{type:'button',className:'at9-link',disabled:disabled||!!ask,
+            'aria-label':'撤销'+entry.label+'默认授权',onClick:()=>revokeTool(entry,true)},'撤销')))),
       scope==='session'&&box('at95-fields',
         shown.canGrant&&typeof shown.sessionGrant==='boolean'&&settingsFields95({shown,draft,edit,disabled}).toggle('sessionGrant','本会话默认允许负责人委派'),
         shown.canGrant&&typeof shown.sessionGrant==='boolean'&&box('at9-subtle','只影响本会话后续委派。保留交付审批和单独要求的确认，其他会话不变。'),

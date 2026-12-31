@@ -146,6 +146,8 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'qqRouteStatus': return qqRouteStatus(env.ctx,p)
     case 'switchChannelSession': return channelSessions(env,db,p)
     case 'groupToolDefault': return env.team.group.monitor.toolGrants.change(p)
+    case 'operationDefault': return env.team.group.instructions.approvals.revoke(p)
+    case 'operationApproval': return env.team.group.instructions.approvals.retry(p,signal)
     case 'groupToolApproval': return env.team.group.monitor.toolApproval(p)
     case 'groupCompact': return env.team.group.monitor.compact(p)
     case 'groupExecutionLog': return groupExecutionLog(env.team.group,p)
@@ -278,14 +280,15 @@ export function handler(call) {
       const params = JSON.parse(Buffer.concat(chunks).toString())
       need(params && typeof params.action === 'string','参数错误')
       if(params.action==='approve'&&params.sessionGrant===true||
-        ['projectLookup','teamSettings','groupToolDefault','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
+        ['projectLookup','teamSettings','groupToolDefault','operationDefault','groupIntent','repositoryBinding','workspaceResources','projectReferences','acceptanceLibrary'].includes(params.action)){
         const origin=URL.parse(req.headers.origin)
         need(['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket?.remoteAddress)&&
           origin&&origin.host===req.headers.host&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname),
+          params.action==='operationDefault'?'撤销操作默认授权需在本机 DSH 中操作':
           params.action==='groupToolDefault'?'修改工具默认授权需在本机 DSH 中操作':
           params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
-      if(params.action==='archiveAdvice'||params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
+      if(params.action==='operationApproval'||params.action==='archiveAdvice'||params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)

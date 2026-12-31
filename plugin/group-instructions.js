@@ -4,6 +4,9 @@ import {readTask,writeTask,command,human} from './work-intent.js'
 import {userInput} from './group-followups.js'
 import {operationOrder,operationScope,operationBlock,taskOperations} from './operation-scope.js'
 import {PublicationChecks} from './publication-checks.js'
+import {OperationApprovals} from './operation-approvals.js'
+import {Notice} from './notice.js'
+import {createHash} from 'node:crypto'
 
 const applicable=/(?:仅|只|不要|不用|无需|不必|别|禁止|不许|不准|请勿|不得|不能|不再|不允许|不需要|不委派|不分工|不转派|本人|一人|独自|单独|自己|亲自|批准|授权|卡一下|同意|等待|确认|拍板|过我这关|点头|等我|未经|delegate|assign|involve|yourself|just|only)/iu
 const solo='用户要求亲自处理，不可转派'
@@ -17,6 +20,7 @@ export class GroupInstructions{
     this.seen=new WeakMap()
     this.context=new WeakMap()
     this.publications=new PublicationChecks(group)
+    this.approvals=new OperationApprovals(this)
     this.db.db.exec('CREATE TABLE IF NOT EXISTS group_instruction_limits('+
       'session TEXT,binding TEXT,team TEXT,source TEXT,anchor TEXT,rule TEXT NOT NULL,'+
       'PRIMARY KEY(session,binding,team,source));'+
@@ -115,13 +119,28 @@ export class GroupInstructions{
     if(operations&&operations.actions.repair==='allow')for(const rule of rules)
       if(rule.approval&&rule.scope==='approval')rule.message='已批准本地修复'
     if(operations)rules.push({scope:'approval',members:[],operations,message:operations.message})
-    this.context.set(rules,{sid,binding:r.bindingId,team:r.team,anchor})
+    const answers=!!this.db.get('SELECT 1 FROM group_operation_answers WHERE session=? AND binding=? AND team=? AND anchor=? LIMIT 1',
+      sid,r.bindingId,r.team,anchor)
+    this.context.set(rules,{sid,binding:r.bindingId,team:r.team,anchor,answers,pending:!!Object.keys(pending).length,
+      get limits(){return createHash('sha256').update(JSON.stringify([limits,rules.filter(r=>!r.operations)])).digest('hex')},
+      get explicit(){return limits.flatMap(row=>Object.keys(JSON.parse(row.actions)))}})
     return rules
   }
   forRun(sid,run,binding){
     const rules=this.list(sid,this.group.control.work.key(sid,run),binding)
     const context=this.context.get(rules)
     if(context)context.run=run
+    if(context?.answers){
+      const step=this.group.control.work.task(run)
+      const node=step.workflow?this.group.workflow.read(step.workflow)?.tasks.find(n=>n.id===step.node):
+        {...step,...this.db.get('SELECT member,fingerprint hash FROM team_session_runs WHERE run=?',run)}
+      const operations=this.approvals.effective(rules,node)
+      if(operations?.native){
+        const rule=rules.find(r=>r.operations)||{scope:'approval',members:[]}
+        if(!rule.operations)rules.push(rule)
+        Object.assign(rule,{operations,message:operations.message})
+      }
+    }
     return rules
   }
   pin(sid,run){
@@ -136,19 +155,25 @@ export class GroupInstructions{
   }
   block(rules,node){
     const context=this.context.get(rules)
-    for(const rule of rules){
-      const scope=rule.operations||(rule.noPublish&&operationScope([{publish:'deny',push:'deny',share:'deny'}]))
+    const approved=this.approvals.effective(rules,node)
+    if(approved?.native?.reject)return {denied:true,message:approved.message}
+    for(const scope of [rules.some(r=>r.noPublish)&&operationScope([{publish:'deny',push:'deny',share:'deny'}]),approved]){
+      if(!scope)continue
       const block=operationBlock(scope,node,(grant,step)=>context&&this.publications.check(context,grant,step).reason)
       if(block)return block
     }
-    if(context&&node&&!rules.some(r=>r.operations)&&taskOperations(node).includes('publish'))
+    if(context&&node&&!approved&&taskOperations(node).includes('publish'))
       return {denied:false,message:'发布尚未获准，等待明确授权和目标环境'}
   }
-  assert(rules,id,node,proposal=false){
+  assert(rules,id,node,proposal=false,preview=false){
     // Keep the dependency graph visible, including a declined action. Its
     // presence is never a reason to reject an independent investigation.
     const block=this.block(rules,node)
-    if(!proposal)need(!block,block?.message)
+    if(!proposal&&block){
+      const error=new Notice(block.message)
+      if(!block.denied&&this.approvals.collect(rules,[node]).length)error.operationApproval=true
+      if(!preview||!error.operationApproval)throw error
+    }
     for(const rule of rules){
       need(rule.scope!=='solo',solo)
       need(rule.scope!=='choose',rule.message)

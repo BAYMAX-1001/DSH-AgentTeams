@@ -170,6 +170,7 @@ export function operationBlock(scope,node,check){
   if(denied.length)return {denied:true,message:'用户已禁止'+denied.map(key=>labels[key]).join('、')}
   if(operations.includes('publish')&&scope.publication){
     const targets=publicationTargets(node)
+    if(!targets.length&&scope.chosenTarget)targets.push(scope.chosenTarget)
     if(targets.length!==1)return {denied:false,message:'发布目标不明确，请指定唯一的目标环境'}
     const target=targets[0],rule=publicationRule(scope.publication,target)
     if(rule?.state==='deny')return {denied:true,message:'用户已禁止发布到'+environmentName(target)}

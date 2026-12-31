@@ -16620,6 +16620,18 @@ window.__ModuleLoader__.load({
         }
         const selectedPlan=w&&box('at26-fields at42-flow',
           box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+          !deciding&&!w.held&&w.state==='active'&&!w.draft.length&&data.canPost&&w.tasks.some(t=>t.operationApproval)&&
+            offer(btn('确认操作授权',async()=>{
+              if(lock.current)return
+              lock.current=true
+              wait(true)
+              if(dialog)done?.()
+              try{
+                const result=await api('operationApproval',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version})
+                if(!result?.answered)report('尚未授权，请在当前主会话中核对操作与目标。')
+              }catch(e){report(e.message)}
+              finally{lock.current=false;wait(false);refresh(sid,true)}
+            },'at9-primary',pending)),
           replay&&rerunBox(),
           !deciding&&unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
             unclaimed.reason,offer(continuation||btn(unclaimed.reason?.includes('文件')?'继续计划':'重新检查并继续',checkPending,'at9-primary',pending))),
@@ -17827,20 +17839,21 @@ window.__ModuleLoader__.load({
           if(body.current)body.current.scrollTop=0
           setScope(target)
         }
-        async function revokeTool(entry){
-          if(!matches()||request.current||!shown?.toolDefaults)return
+        async function revokeTool(entry,operation=false){
+          const key=operation?'operationDefaults':'toolDefaults'
+          if(!matches()||request.current||!shown?.[key])return
           const controller=new AbortController()
           request.current=controller
           const timeout=setTimeout(()=>controller.abort(),15000)
           wait('revoke');report('');tell('')
           try{
-            const defaults=await api('groupToolDefault',{session:sid,team,bindingId,op:'revoke',confirmed:true,
-              version:shown.toolDefaults.version,id:entry.id},controller.signal)
+            const defaults=await api(operation?'operationDefault':'groupToolDefault',{session:sid,team,bindingId,op:'revoke',confirmed:true,
+              version:shown[key].version,id:entry.id},controller.signal)
             if(request.current!==controller||!matches())return
             if(!defaults?.version||defaults.entries.some(x=>x.id===entry.id))throw Error('请刷新核对撤销结果。')
-            const update=v=>v&&({...v,toolDefaults:defaults})
+            const update=v=>v&&({...v,[key]:defaults})
             setCurrent(update);setPreview(update)
-            tell('已撤销'+entry.name+'的 '+entry.tool+' 默认授权')
+            tell('已撤销'+(operation?entry.label:entry.name+'的 '+entry.tool)+' 默认授权')
           }catch(e){if(request.current===controller)report(e.message||'请刷新核对撤销结果。')}
           finally{clearTimeout(timeout);if(request.current===controller){request.current=null;wait('')}}
         }
@@ -17862,6 +17875,12 @@ window.__ModuleLoader__.load({
             h('div',{role:'status'},'正在读取配置…')):
           h('div',{className:'at90-body',ref:body},
             box('at9-subtle',scopeInfo95[scope]),
+            shown.operationDefaults?.entries.some(e=>e.scope===scope)&&box('at16-grants',
+              h('strong',null,'操作默认授权'),
+              ...shown.operationDefaults.entries.filter(e=>e.scope===scope).map(entry=>h('div',{key:entry.id,className:'at9-row'},
+                box('at9-fill',entry.label),
+                h('button',{type:'button',className:'at9-link',disabled:disabled||!!ask,
+                  'aria-label':'撤销'+entry.label+'默认授权',onClick:()=>revokeTool(entry,true)},'撤销')))),
             scope==='session'&&box('at95-fields',
               shown.canGrant&&typeof shown.sessionGrant==='boolean'&&settingsFields95({shown,draft,edit,disabled}).toggle('sessionGrant','本会话默认允许负责人委派'),
               shown.canGrant&&typeof shown.sessionGrant==='boolean'&&box('at9-subtle','只影响本会话后续委派。保留交付审批和单独要求的确认，其他会话不变。'),
@@ -18931,7 +18950,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.29',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.30',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

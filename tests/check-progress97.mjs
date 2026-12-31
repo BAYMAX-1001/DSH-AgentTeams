@@ -341,6 +341,48 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     if(process.argv.includes('--screenshots'))await writeFile('.sandbox/native-plan.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
     return view.nativePlanReview
   }
+  if(process.argv.includes('--operation30')){
+    const reject=process.argv.includes('--reject30')
+    await api('sessionPost',{...scope,target:lead,text:'OPS30 请让看图修复订单',requestId:'operation30'})
+    const question="document.querySelector('[data-question-key]')"
+    try{await until(question+"?.innerText.includes('提交、推送、发布、外发')")}
+    catch(error){const v=await data();console.log(v.group.map(m=>m.text),v.dispatchAlerts,v.projects.length);throw error}
+    assert.equal((await data()).projects.length,0)
+    const text=await read(question+'.innerText')
+    for(const label of ['本次允许','本会话默认允许，之后不再提醒','本团队默认允许，之后不再提醒','拒绝'])assert.ok(text.includes(label),text)
+    if(process.argv.includes('--screenshots'))await writeFile('.sandbox/operation30.png',Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64'))
+    await click(question+".querySelectorAll('[role=radio]')["+(reject?3:1)+"]")
+    if(process.argv.includes('--env30')){
+      if(!await read(question+"?.innerText.includes('发布目标')"))
+        await click(question+".querySelector('footer button:last-child:not(:disabled)')")
+      await until(question+"?.innerText.includes('预发环境')")
+      await click(question+".querySelectorAll('[role=radio]')[2]")
+    }
+    await click(question+".querySelector('footer button:last-child:not(:disabled)')")
+    await until('!'+question)
+    for(let i=0;i<50&&!reject&&!(await data()).projects.length;i++)await wait(100)
+    await wait(800)
+    const settings=await api('teamSettings',{...scope,workspaceId:child.workspaceId,op:'status',scope:'session'})
+    assert.equal(settings.operationDefaults.entries.length,reject?0:4)
+    if(!reject)assert.equal(settings.operationDefaults.entries.find(e=>e.action==='publish').target,
+      process.argv.includes('--env30')?'staging':'test')
+    if(process.argv.includes('--plan30'))assert.ok((await data()).workflows[0].tasks[0].run)
+    else assert.equal((await data()).projects.length,reject?0:1)
+    const extra=await read(question+'?.innerText')||''
+    if(extra)console.log('Follow-up question',extra)
+    assert.doesNotMatch(extra,/操作授权|本团队默认允许|该操作涉及/)
+    if(process.argv.includes('--plan30')){
+      await click("document.querySelector('.at9-side .at88-quick [data-action=tools]')")
+      await click("document.querySelector('.at90-open')")
+      const revoke="document.querySelector('dialog.at90-center[open] [aria-label=撤销推送默认授权]')"
+      await until(revoke+'?.clientWidth>0')
+      await click(revoke)
+      await until('!'+revoke)
+      const after=await api('teamSettings',{...scope,workspaceId:child.workspaceId,op:'status'})
+      assert.deepEqual(after.operationDefaults.entries.map(e=>e.action).sort(),['commit','publish','share'])
+    }
+    return
+  }
   if(process.argv.includes('--dispatch152')){
     const once=process.argv.includes('--once152'),decline=process.argv.includes('--decline152')
     assert.equal((await data()).groupDelegate,false)

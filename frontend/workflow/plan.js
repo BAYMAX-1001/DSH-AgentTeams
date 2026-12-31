@@ -1025,6 +1025,18 @@ function WorkflowPanel({sid,data,chain,sources=[],origin,configure,adjust=false,
   }
   const selectedPlan=w&&box('at26-fields at42-flow',
     box('at9-row',h('strong',{className:'at9-fill'},w.goal),span('at9-role','版本 '+w.version)),
+    !deciding&&!w.held&&w.state==='active'&&!w.draft.length&&data.canPost&&w.tasks.some(t=>t.operationApproval)&&
+      offer(btn('确认操作授权',async()=>{
+        if(lock.current)return
+        lock.current=true
+        wait(true)
+        if(dialog)done?.()
+        try{
+          const result=await api('operationApproval',{session:sid,team:data.team,bindingId:data.bindingId,id:w.id,version:w.version})
+          if(!result?.answered)report('尚未授权，请在当前主会话中核对操作与目标。')
+        }catch(e){report(e.message)}
+        finally{lock.current=false;wait(false);refresh(sid,true)}
+      },'at9-primary',pending)),
     replay&&rerunBox(),
     !deciding&&unclaimed&&dialog&&!legacy&&!w.draft.length&&!w.held&&data.canPost&&box('at9-error',
       unclaimed.reason,offer(continuation||btn(unclaimed.reason?.includes('文件')?'继续计划':'重新检查并继续',checkPending,'at9-primary',pending))),

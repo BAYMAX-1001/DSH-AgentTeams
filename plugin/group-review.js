@@ -1,4 +1,5 @@
 import {answeredSQL} from './prompt-replies.js'
+import {taskOperations} from './operation-scope.js'
 import {evidenceReview} from './requirement-evidence.js'
 import {createHash} from 'node:crypto'
 import {audit,gate,signature,soloRequest,veto} from './policy.js'
@@ -520,6 +521,14 @@ export class GroupReview{
       task.parts=reuse?await this.group.media.retryParts(from.sid,replace,member,{catalog,signal,sender:from.actor,mainSender:true}):{}
       need(!reuse?.image||task.parts.image,stale)
       need(!reuse?.file||task.parts.file,stale)
+    }
+    if(tasks.some(t=>taskOperations(t).length)){
+      const validate=()=>{
+        const live=this.current(agent,scope,decisions,signal)
+        need(!this.recorded(live,decisions,hash),stale)
+        return this.plan(live,decisions,catalog).map(t=>t.hash)
+      }
+      await this.group.instructions.approvals.request({sid:from.sid,binding:from.binding,anchor:from.anchor,nodes:tasks,signal,validate})
     }
     return JSON.stringify(this.group.dispatch.transaction(from,catalog,reserve=>{
       const live=this.current(agent,scope,decisions,signal)

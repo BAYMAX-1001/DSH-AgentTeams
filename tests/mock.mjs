@@ -314,6 +314,13 @@ export const mock=http.createServer(async(req,res)=>{
     }else if(!count&&asked&&!received)await new Promise(resolve=>setTimeout(resolve,6500))
     reply41=received?'BATCH1441-accepted':question
   }
+  if(process.argv.includes('--operation30')&&model==='coder'&&recent.includes('OPS30')){
+    const task='提交代码并推送，发布'+(process.argv.includes('--env30')?'':'到测试环境')+'，外发给客户'
+    invoke62=sent152++?undefined:process.argv.includes('--plan30')?
+      ['group_plan',{op:'draft',goal:'处理订单',tasks:[{id:'A',member:'看图',task,after:[]}]}]:
+      ['group_mention',{tasks:[{member:'看图',task}]}]
+    reply41='已收到工具回执。'
+  }
   if(process.argv.includes('--dispatch152')&&model==='coder'&&recent.includes('PERMIT152')){
     const asked=sent152++>=(process.argv.includes('--retry152')?2:1)
     invoke62=asked?undefined:['group_mention',{tasks:[{member:'看图',task:'核对订单列数'}]}]

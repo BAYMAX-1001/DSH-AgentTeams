@@ -47,11 +47,11 @@ function restriction(input){
     const scope=env.length===1?env[0]:''
     if(takeover.test(rest))return {state:'deny',target:scope,limited:!!scope}
     if(awaitOwner.test(rest)||deferred.test(rest)||later.test(rest)&&/(?:改到|改为|推到|延到|挪到|定在|等到|再发|再上|再部|再说|再投|再做)/u.test(rest))
-      return {state:'pending',target:scope,confirmation:true,limited:!!scope}
+      return {state:'pending',target:scope,confirmation:true,limited:!!scope,...!awaitOwner.test(rest)&&{deferred:true}}
   }
   if(/^(?:等到|挪到|改为|改到|推到|延到)?(?:明|后|今|下|周|稍后|晚|过几天|[0-9])/u.test(s)&&
       later.test(s)&&/(?:再|才)(?:发|上|发布|部署|上线|投产|发版)(?:到|至)?(?:生产|测试|预发|线上)?(?:环境|服)?(?:吧)?$/u.test(s))
-    return {state:'pending',target:environments(s)[0]||'',confirmation:true}
+    return {state:'pending',target:environments(s)[0]||'',confirmation:true,deferred:true}
 }
 
 export function publicationClause(input){
@@ -113,7 +113,7 @@ export function publicationOrder(clauses,{grants,negative,report}){
     const state=veto?'deny':pending||targets.length>1?'pending':direct?'allow':null
     if(!state)continue
     const target=targets.length===1?targets[0]:''
-    const decision={state,target,...needs,...pending&&{confirmation:true}}
+    const decision={state,target,...needs,...pending&&{confirmation:true},...deferred.test(s)&&{deferred:true}}
     if(state==='allow'&&/(?:我)?(?:确认|批准|允许|同意|授权|可以)/u.test(prefix))decision.approved=true
     if(targets.length>1)decision.ambiguous=true
     decisions.push(decision)

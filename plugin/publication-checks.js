@@ -101,6 +101,7 @@ export class PublicationChecks{
   }
   pin(context,scope,node){
     const targets=publicationTargets(node)
+    if(!targets.length&&scope?.chosenTarget)targets.push(scope.chosenTarget)
     if(targets.length!==1)return
     const rule=publicationRule(scope?.publication,targets[0])
     if(rule?.state!=='allow')return
