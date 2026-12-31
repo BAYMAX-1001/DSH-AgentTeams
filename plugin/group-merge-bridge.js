@@ -349,15 +349,23 @@ export function mergeBridge(ctx,canRead,db){
     const path=key(p)
     let body
     for(const [id,proof] of proofs){
-      if(proof.path!==path||proof.stamp!==p.stamp||snapshots.has(id)||!fullCoverage(proof))continue
+      if(proof.path!==path||proof.stamp!==p.stamp||!fullCoverage(proof))continue
+      const saved=snapshots.get(id)
+      if(saved&&(saved.stamp===p.stamp||saved.epoch!==before.epoch||saved.body.targetKey!==proof.targetKey))continue
       if(!body){
         const current=p.merge?.current
         body=before.stamp===p.stamp?before.body:
           {path,targetKey:current.target.targetKey,text:current.text,slots:new Set()}
       }
       if(!proof.targetKey||proof.targetKey!==body.targetKey)continue
+      // A leader may refresh between two peer commits. Rebase against
+      // that latest read, but still protect changes since the first one.
+      // Share the two endpoints under the existing byte and slot limits.
+      const origin=saved?.origin??saved?.body,firstProof=saved?.firstProof??proof
+      drop(id)
+      if(origin)retain(id,origin)
       retain(id,body)
-      snapshots.set(id,{owner:proof.owner,stamp:p.stamp,epoch:before.epoch,body,proof})
+      snapshots.set(id,{owner:proof.owner,stamp:p.stamp,epoch:before.epoch,body,origin,firstProof})
     }
     if(body)trim()
   }
@@ -461,12 +469,13 @@ export function mergeBridge(ctx,canRead,db){
     let local=args.content,prior,base=p.main?p.leaderBase:saved
     if(!edit){
       prior=p.main&&base?base.text:await requireFull(p,exec,previous,base)
-      const first=p.main?saved?.stamp:starts.get(p.session)?.get(id)
+      const first=p.main?saved?.firstProof.stamp:starts.get(p.session)?.get(id)
       if(!cacheRecord&&first&&first!==previous&&snapshotFile(p)){
         if(p.main){
           const targetKey=proofs.get(id)?.targetKey
-          need(targetKey===saved.body.targetKey&&await matches(saved.proof,[saved.body.text]),superseded)
-          base={origin:saved.body,epoch:saved.epoch,text:prior,stamp:previous,version:previous.split('\0')[1],target:{targetKey}}
+          const origin=saved.origin??saved.body
+          need(targetKey===origin.targetKey&&await matches(saved.firstProof,[origin.text]),superseded)
+          base={origin,epoch:saved.epoch,text:prior,stamp:previous,version:previous.split('\0')[1],target:{targetKey}}
         }
         need(base?.origin&&base.stamp===previous&&head?.stamp===p.stamp&&head.epoch===base.epoch,superseded)
         const compare=previous===p.stamp?mergeRefreshed:mergeText

@@ -105,7 +105,7 @@ function dispatchNotice154(check,sid,data,anchor){
     planContinuations144(data).filter(t=>t.w.anchor===anchor)
   return h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
     h('strong',null,check.title),
-    h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件。':check.detail),
+    h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件，再从计划中继续。':check.detail),
     plans?.length===1?h(ContinuePlan144,{sid,data,plans,inline:true}):
       check.interruptedFile&&data.canPost&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'))
 }

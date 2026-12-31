@@ -1,8 +1,37 @@
 import {createRequire} from 'node:module'
+import {setTimeout as delay} from 'node:timers/promises'
 import {providerName as fixedProvider} from './native-workflow-provider.js'
 
 const attached=new WeakMap()
 const unavailable=Object.freeze({get:()=>undefined,close:async()=>{}})
+
+// Other host tools can take the last slot while the VM starts. DSH raises
+// ACTIVATION_LIMIT_REACHED before it calls the provider, so this one case
+// can retain its unconsumed ticket and wait without restarting the script.
+function capacityAware(sub,waiting){
+  return {
+    getProvider:name=>sub.getProvider(name),
+    async startActivation(spec){
+      const ticket=spec.prompt[0].text
+      try{
+        for(;;){
+          spec.signal.throwIfAborted()
+          try{return await sub.startActivation(spec)}
+          catch(error){
+            if(error?.code!=='ACTIVATION_LIMIT_REACHED'||spec.provider!==fixedProvider)throw error
+            waiting.add(ticket)
+            for(let ms=150;;ms=Math.min(1500,ms*2)){
+              await delay(ms,undefined,{signal:spec.signal})
+              const capacity=sub.capacityOf?.(spec.parent)
+              if(!capacity||capacity.running<capacity.limit)break
+            }
+            waiting.delete(ticket)
+          }
+        }
+      }finally{waiting.delete(ticket)}
+    }
+  }
+}
 
 // Web presets have separate workflowEngine scopes. Load only the engine in
 // ours, sharing the host's PTC runtime and the parent session's sandbox policy.
@@ -19,16 +48,21 @@ export function attachWorkflowEngine(ctx){
     if(scope===ctx||scope.get('workflowEngine')!==undefined)return unavailable
     // Keep optional dependencies off the main plugin's required inject list.
     // Cordis tears down this child and reactivates it on service replacement.
+    const waiting=new Set()
     const owner=scope.inject(['subagents','ptcRuntime','sandboxPolicy','workingDirectory'],child=>{
       const runtime=child.ptcRuntime,sub=child.subagents
       if(runtime?.language!=='typescript'||typeof runtime.resolve!=='function'||typeof runtime.run!=='function'||
         typeof sub?.getProvider!=='function'||typeof sub.startActivation!=='function'||
         typeof child.sandboxPolicy?.resolve!=='function'||typeof child.workingDirectory?.ensure!=='function')return
-      child.plugin(Engine,{provider:fixedProvider})
+      const local=child.isolate('subagents')
+      if(local.get('subagents')!==undefined)return
+      local.provide('subagents',capacityAware(sub,waiting))
+      local.plugin(Engine,{provider:fixedProvider})
     })
     let closing
     const handle={
       get:()=>closing?undefined:scope.get('workflowEngine'),
+      waiting:ticket=>waiting.has(ticket),
       close(){
         if(!closing){
           attached.delete(ctx)

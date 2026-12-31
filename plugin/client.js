@@ -7678,7 +7678,7 @@ window.__ModuleLoader__.load({
           planContinuations144(data).filter(t=>t.w.anchor===anchor)
         return h('div',{className:'at9 at144-dispatch-check',role:'status','data-dispatch-check':check.state},
           h('strong',null,check.title),
-          h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件。':check.detail),
+          h('span',null,check.interruptedFile&&plans?.length===1?'原分工已中断。请先核对本计划的步骤和文件，再从计划中继续。':check.detail),
           plans?.length===1?h(ContinuePlan144,{sid,data,plans,inline:true}):
             check.interruptedFile&&data.canPost&&btn('查看任务记录',()=>openPanel(sid,{taskList:{}}),'at9-link'))
       }
@@ -19246,7 +19246,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.34',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.35',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

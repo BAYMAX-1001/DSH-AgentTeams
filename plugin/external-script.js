@@ -136,7 +136,7 @@ function step(entry,members){
 }
 
 const within=(data,bytes)=>Buffer.byteLength(JSON.stringify(data))<=bytes
-export async function executeScript({engine,parent,source,input='',params={},members,receipts=[],signal,name='工作流'}){
+export async function executeScript({engine,parent,source,input='',params={},members,receipts=[],signal,name='工作流',onStart}){
   signal?.throwIfAborted()
   need(privateEngines.get(engine)?.()&&parent?.session&&parent.id===parent.session.id,'DSH 只读工作流引擎或主会话暂不可用')
   need(typeof source==='string'&&source.trim()&&Buffer.byteLength(source)<=65536,'工作流正文为空或超过 64 KiB')
@@ -158,6 +158,7 @@ export async function executeScript({engine,parent,source,input='',params={},mem
   try{
     run=engine.start({parent,signal:combined,args,script:body(source),subagentProvider:route,maxTotalAgents:1,
       meta:{name:'team-script',description:String(name).trim().slice(0,100)||'工作流'}})
+    onStart?.(run.id)
     outcome=await run.result
   }catch(error){
     signal?.throwIfAborted()

@@ -1456,7 +1456,12 @@ export class GroupWorkflow{
         const versions=(attempts.get(node.id)||[]).map((r,i)=>({...this.replay.version(r,i+1),round:rounds.attempts.get(r.run)}))
         return {...publicTask(node),pool:!node.member,member:row?.member||node.replay?.member||node.member,run:row?.run,thread:row?.thread,
           versions,phaseRound,round:row?rounds.attempts.get(row.run):phaseRound,
-          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,reason,...fileTicket&&{fileTicket},
+          status:row?.status||(excluded.has(node.id)?'cancelled':'queued'),quality,
+          // Keep the original database reason in the signed wait ticket.
+          // This also presents waits recorded by earlier plugin versions.
+          reason:fileTicket&&reason.startsWith(writerWait+'，原分工已中断')?
+            '原分工已中断，文件待核对。请查看原分工记录并读回文件，确认后点「继续计划」。不会重跑原分工。':reason,
+          ...fileTicket&&{fileTicket},
           ...!row&&this.group.instructions.approvals.waiting(reason)&&
             this.group.instructions.approvals.collect(permissionRules??=this.group.instructions.list(w.session,w.anchor,w.binding),[node]).length>0&&
             this.group.instructions.approvals.view(w,node)}

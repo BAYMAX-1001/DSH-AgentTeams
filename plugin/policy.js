@@ -1,4 +1,5 @@
 import {need,Notice} from './notice.js'
+import {isTeamWorkflow,teamWorkflow} from './team-workflow-tool.js'
 import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
 import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
 import {withToolProgress} from './poll-version.js'
@@ -437,7 +438,7 @@ function toolDenial(ctx,db,link,exec,switching){
   if(exec.name==='group_plan'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent))reason='多步计划仅限本群负责人'
   if(exec.name==='group_repository'&&(link.scope!=='ws-team'||link.snap?.leader!==link.agent||resultTurn(exec.agent.session)))reason='仅限团队主会话负责人处理当前请求'
   if(groupTool&&link.workspace?.kind!=='team'&&link.project?.kind!=='team')reason='仅限当前团队群'
-  if(link.project?.kind==='team'&&outsideTeam.test(exec.name))
+  if(link.project?.kind==='team'&&outsideTeam.test(exec.name)&&!isTeamWorkflow(exec))
     reason='群内仅可 @ 固定成员，不能创建或引入新智能体'
   if(link.workspace){
     const main=isLeader(link)
@@ -459,7 +460,7 @@ function toolDenial(ctx,db,link,exec,switching){
       // delivery, host administration and scheduling behind their own gates.
       if(!receipt&&/^(?:subagent|spawn_agent|team_dispatch|resume_agent)/i.test(exec.name))
         reason=(reason?reason+'。':'')+'请使用 group_mention 委派本群固定成员，用 group_status 查询成员。此会话不支持直接调用宿主子智能体。'
-      else if(outsideTeam.test(exec.name))reason=reason||'请使用固定团队成员与本群调度，宿主管理及自动化需单独授权'
+      else if(outsideTeam.test(exec.name)&&!isTeamWorkflow(exec))reason=reason||'请使用固定团队成员与本群调度，宿主管理及自动化需单独授权'
     }else if(!['read','read_image','glob','grep'].includes(exec.name))reason='此任务记录窗口只能查阅资料，请返回团队主会话执行操作'
   }
   if(link.native&&!['read','read_image','glob','grep'].includes(exec.name))reason='原生项目仅允许读取本地项目资料'
@@ -695,7 +696,7 @@ export function installPolicy(ctx,db,health) {
   const trace=toolEvents(db,session=>ctx.workingDirectory?.get?.(session))
   const room=health?.team??{db,workspace:{route:sid=>workspaceRoute(ctx,db,sid)}}
   const commands=commandWrites(room,identity)
-  const replay=actionGuard(db)
+  const replay=actionGuard(db,(exec,outer)=>writers.rebaseOf(exec,outer))
   // No cache directories, databases, timers or skill discovery at startup.
   const cacheAccess=(exec,...also)=>{
     const link=identity(exec.agent?.session)
@@ -717,6 +718,15 @@ export function installPolicy(ctx,db,health) {
        !workToolDenial(health?.team?.group?.control,link,exec))return link
   })
   ctx.on('tools/execute',(exec,next)=>commands.execute(exec,()=>replay.execute(exec,()=>{
+    if(exec.name==='workflow'){
+      const current=identity(exec.agent?.session)
+      if(isTeamWorkflow(exec)||isLeader(current)||current?.project?.kind==='team')
+        return teamWorkflow(room,exec,()=>{
+          const link=identity(exec.agent.session)
+          return (isLeader(link)||link?.project?.kind==='team')&&!exec.host&&!exec.parent?.host&&
+            !toolDenial(ctx,db,link,exec,handoff(exec.agent))&&!workToolDenial(room.group.control,link,exec)
+        })
+    }
     const run=()=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next)
     return cache&&cache.managed(exec)?cache.execute(exec,run):run()
   })),{global:true})
@@ -786,7 +796,7 @@ export function installPolicy(ctx,db,health) {
     const link=authorized()
     if(!link)return decision // Existing guard records the policy denial.
     // An already completed operation needs no writer slot or wait queue.
-    const reason=replay.check(link,exec)||await writers.prepare(link,exec,authorized,decision.kind==='allow',cache&&cache.ticket(exec))
+    const reason=replay.check(link,exec,true)||await writers.prepare(link,exec,authorized,decision.kind==='allow',cache&&cache.ticket(exec))
     if(exec.signal?.aborted||health?.team?.closing||health?.team?.flow?.closing||db.db.isOpen===false)return {kind:'cancel'}
     if(!reason)return decision // In particular, preserve every DSH approval.
     audit(db,link.thread||'',link.who?.name||'已删除','拒绝工具',exec.name+' · '+reason)
@@ -831,7 +841,7 @@ export function installPolicy(ctx,db,health) {
   })
   ctx.on('tools/post-execute',async(exec,result,next)=>writers.present(exec,result,await next()),{global:true})
   ctx.on('tools/result',(exec,result)=>{
-    try{replay.finish(exec,result)}catch{ctx.logger?.warn?.('工具确认记录未更新，请核对原回执')}
+    try{replay.finish(exec,result,writers.unsent?.(exec))}catch{ctx.logger?.warn?.('工具确认记录未更新，请核对原回执')}
     forgetChoice(exec)
     const link=identity(exec.agent?.session)
     // Record the native proof while its reservation is live. Peer delivery

@@ -26,11 +26,13 @@ const goal='核对订单与库存'
 const requests=[]
 let drafted=false, fixtureError
 const gates={A:Promise.withResolvers(),B:Promise.withResolvers()}
+const teamTools=process.argv.includes('--team-tools')?await import('./workflow-tools35.mjs'):null
 const model=createServer(async(req,res)=>{
   try{
     const chunks=[]
     for await(const chunk of req)chunks.push(chunk)
     const {model,messages,tools}=JSON.parse(Buffer.concat(chunks))
+    if(teamTools)return teamTools.reply({model,messages,tools,res})
     const prompt=JSON.stringify(messages)
     const issue=model==='coder'&&!drafted&&prompt.includes('NATIVE32')
     if(issue){
@@ -116,7 +118,7 @@ try{
   const config=readFileSync(resolve(root,'tests/fixture.yml'),'utf8')
     .replace(':39183/v1',':'+modelPort+'/v1').replace('id: denied','id: stock').replace('Denied Test','Stock Test')
   assert.ok(config.includes('http://127.0.0.1:'+modelPort+'/v1'))
-  writeFileSync(patch,config+(withoutPTC?'\n- id: ptc-runtime\n  disabled: true\n':''))
+  writeFileSync(patch,config+(teamTools?.patch??'')+(withoutPTC?'\n- id: ptc-runtime\n  disabled: true\n':''))
   // Use the installed package only as code. DSH_HOME, the database,
   // model server, observer and all sessions stay in the temporary profile.
   const packageRoot=process.argv.includes('--installed')?
@@ -153,7 +155,9 @@ try{
   assert.ok(workspace)
   const {sessionId:session,bindingId}=await api('bindWorkspace',{workspaceId:workspace.id,team})
   const info=async()=>snapshot=await api('sessionInfo',{session})
-  if(process.argv.includes('--external')){
+  if(teamTools){
+    await teamTools.exercise({api,info,session,team,bindingId,lead,a,b,events,until,tasks,goal,home})
+  }else if(process.argv.includes('--external')){
     await (await import('./external-host33.mjs')).externalHost({api,info,session,team,bindingId,lead,a,b,gates,requests,events,until,root})
   }else{
   await api('sessionPost',{session,team,bindingId,target:lead,text:'NATIVE32 请按多步计划核对订单与库存，然后汇总。',requestId:'native32'})

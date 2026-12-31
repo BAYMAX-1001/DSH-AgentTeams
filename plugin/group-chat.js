@@ -18,6 +18,7 @@ import {leanContext} from './workspace-efficiency.js'
 import {fingerprint} from './workspace-knowledge.js'
 import {GroupPlan} from './group-plan.js'
 import {GroupWorkflow,planCapacity} from './group-workflow.js'
+import {installTeamWorkflow,teamWorkflowGuide} from './team-workflow-tool.js'
 import {proposalOnly} from './workflow-policy.js'
 import {GroupControl} from './group-control.js'
 import {remainingPrompt} from './group-remaining.js'
@@ -542,6 +543,7 @@ export class GroupChat{
         '本轮只能使用随附资料。若摘录不完整且影响结论，请说明缺少的内容。',
       projectAllowed&&repositoryHint(this.room,r,true),
       writerPrompt(this.db,task.run),
+      !veto(a,'workflow',{})&&teamWorkflowGuide(true),
       plan||(canRead&&!this.review.spec(task.run)?.cycle&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
       a.id===task.snap.leader?'用户已交接，请按需分工并汇总。':'只交付自己的工作，不要请负责人接管。',
       this.quality.prompt(task.run,canRead),canRead&&this.workflow.materials.guide(task.run),review,context,memory
@@ -595,7 +597,7 @@ export class GroupChat{
       (veto(leader,'group_history',{})?'':'收到新问题时，'+lookupGuide)+
       '相同操作已经有明确授权时，不重复询问。权限存疑时先用 group_permissions 核对本轮工具、具体技能或文件，不能根据历史拒绝推断当前只读。委派固定成员使用 group_mention，不用宿主的子智能体工具。遇到用户新的明确委派要求，重新核对当前权限，区分回执操作限制和实际授权。任务回执中只按原请求处理，若需交付文件，可在查询返回的 outputs 下写入；files 是用户另行指定的范围。'+
       '同批需要提交、推送、发布或外发的操作一起列入分工，注明已知目标。系统通过 DSH 原生问答合并确认缺少的授权，不再用文字重复索要许可，拒绝后停止。'+
-      planning+(veto(leader,'team_dispatch',{})?'':snap.approval?leader.sessionGrant?'本会话默认允许普通委派，最终交付仍需审批。':'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
+      planning+(veto(leader,'workflow',{})?'':teamWorkflowGuide(false))+(veto(leader,'team_dispatch',{})?'':snap.approval?leader.sessionGrant?'本会话默认允许普通委派，最终交付仍需审批。':'团队审批已开启，提交后只说明待确认，不得声称已接单。':'普通分工直接委派。')+
       '已登记的查明后直接修复按接续指令处理，不重复建计划。原问题已指定只派排查时，按本轮接续要求执行。'+
       '插件负责提供能力，负责人负责思考和调度，成员负责执行和反馈。你就在团队主会话中。用户点名你或交给你处理时，直接在此执行和回答，不要给自己开分支。用户要求亲自处理或禁止分派时，禁止转派、请同事协助或继续旧分工。读写文件和运行命令遵守你的工具权限和 DSH 审批。同一权限被拒绝后不要反复重试。'+reviewGuide+
       '已核实的附件会自动展示可点击入口，交付时写明文件名即可，不要拼接本地路径或虚构链接。不要调用 team_dispatch 或原生子智能体工具。名单及分工如下。\n'+
@@ -902,6 +904,8 @@ export class GroupChat{
     }))
     const dispose=()=>{open=false;for(const off of disposers.splice(0))off()}
     try{
+      if(!automated&&!followup&&!run?.request.startsWith('["remaining-only",'))
+        disposers.push(installTeamWorkflow(this,agent,ctx))
       if(ctx&&!automated&&!followup&&!run?.request.startsWith('["remaining-only",')&&agent.ctx.systemPrompt?.context){
         const off=agent.ctx.systemPrompt.context({name:'agentteams:worker-checkpoint',order:66,
           interpolate:false,required:true,text:()=>{

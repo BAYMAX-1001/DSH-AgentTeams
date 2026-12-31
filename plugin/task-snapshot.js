@@ -6,7 +6,7 @@ const labels={draft:'草案',running:'执行中',pending:'待处理',paused:'已
 const phaseOf=t=>t.phase||t.stageId||t.id
 const live=t=>['running','recovering'].includes(t.status)
 const order=['approval','decision','input','failed','attention','review','advance','archive','draft']
-const ordinaryWait=/^(?:等待调度|等待前置步骤 |前置步骤 \S+ (?:尚未通过验收|缺少可用的公开交付|已暂停或停止)|等待并行名额|等待指定成员空闲|等待符合条件的空闲成员领取|同一文件已有并行修改|等待用户确认当前步骤交付|等待用户在原消息下确认变更|等待变更 #)/u
+const ordinaryWait=/^(?:等待调度|等待前置步骤 |前置步骤 \S+ (?:尚未通过验收|缺少可用的公开交付|已暂停或停止)|等待并行名额|等待指定成员空闲|等待符合条件的空闲成员领取|同一文件已有并行修改|原分工已中断，文件待核对|等待用户确认当前步骤交付|等待用户在原消息下确认变更|等待变更 #)/u
 const failed={blocked:'执行受阻',failed:'执行失败',interrupted:'执行中断',rejected:'审批被拒绝',cancelled:'执行已取消',stopped:'执行已停止'}
 const idFor=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 

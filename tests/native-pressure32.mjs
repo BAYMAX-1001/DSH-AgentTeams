@@ -96,6 +96,8 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
     while(runner.stats().active)await delay(5,undefined,{signal:t.signal})
     for(const parent of parents)assert.equal(ctx.subagents.capacityOf(parent).running,0,parent.id)
     assert.equal(runner.pending.size,0)
+    assert.equal(runner.waiting.size,0)
+    assert.equal(runner.retry,undefined)
     assert.equal(running,0)
     for(const {controller} of jobs)assert.equal(getEventListeners(controller.signal,'abort').length,0)
     assert.equal(children.length,ends.length)
@@ -137,16 +139,12 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
     const groups=new Map()
     for(const [i,job] of jobs.entries()){
       if(outcomes[i].status==='rejected')throw outcomes[i].reason
-      const {parentSession,id}=job.task
-      if(i%roots.length>=limit){
-        assert.deepEqual(audit.get(id),[['沿用固定成员调度',planId+' · 原生工作流并发已满']])
-      }else{
-        const run=checkNative(job)
-        if(!groups.has(parentSession))groups.set(parentSession,run)
-        assert.equal(groups.get(parentSession),run)
-      }
+      const {parentSession}=job.task
+      const run=checkNative(job)
+      if(!groups.has(parentSession))groups.set(parentSession,run)
+      assert.equal(groups.get(parentSession),run)
     }
-    assert.equal(new Set(groups.values()).size,limit)
+    assert.equal(new Set(groups.values()).size,roots.length)
   }
   for(let r=0;r<rounds;r++){
     await wave('normal-'+r,list(limit,i=>parents[(r*limit+i)%parents.length]))
@@ -162,7 +160,7 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
 
   await wave('burst',parents)
   const overflow=(parents.length-limit)*members
-  assert.equal(runner.stats().fallback,overflow)
+  assert.equal(runner.stats().fallback,0)
   assert.equal(peakBatches,limit)
   t.diagnostic(JSON.stringify({burst:parents.length*members,overflow,peakBatches}))
 
@@ -181,7 +179,7 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
     checkNative(job,outcome.status==='fulfilled')
   }
   assert.equal(runner.stats().failed,2*limit)
-  assert.equal(runner.stats().fallback,overflow)
+  assert.equal(runner.stats().fallback,0)
 
   const cancelled=parents.slice(0,limit).flatMap(parent=>list(members,n=>submit(parent,'cancel',n,assert.fail)))
   for(const job of cancelled)job.controller.abort()
@@ -199,7 +197,7 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
   assert.equal(engine.get(),undefined)
   await provider.close()
   assert.equal(ctx.subagents.getProvider(providerName),undefined)
-  assert.equal(runner.stats().fallback,overflow)
+  assert.equal(runner.stats().fallback,0)
   assert.equal(runner.stats().started,runner.stats().completed+runner.stats().failed)
   assert.equal(runner.stats().failed,3*limit)
   assert.equal(workflows.length,runner.stats().batches)
@@ -207,7 +205,7 @@ test('native plan pressure across isolated parents, overflow, failed and cancell
   assert.equal(workflows.filter(w=>w.stopReason==='error').length,0)
   assert.equal(new Set(children.map(c=>c.id)).size,children.length)
   assert.deepEqual(children.map(c=>c.runId).sort(),ends.map(c=>c.runId).sort())
-  assert.equal(calls.size,runner.stats().started+overflow)
+  assert.equal(calls.size,runner.stats().started)
   for(const [id,count] of calls)assert.equal(count,1,id)
   t.diagnostic(JSON.stringify({final:runner.stats(),uniqueCallbacks:calls.size,cancelledBeforeDispatch:cancelled.length,
     activeMembers:running,hostInitialRSSMiB:mib(initialRSS),hostPeakRSSMiB:mib(process.resourceUsage().maxRSS*1024),
@@ -238,19 +236,18 @@ for(const plans of [1,2,3])test('shared DSH slot pressure with '+plans+' simulta
   assert.equal(ctx.subagents.capacityOf(parent).running,0)
   assert.deepEqual(calls.sort((a,b)=>a-b),list(count,i=>i))
   assert.deepEqual(errors,[])
-  const fallback=plans===3?4:0,completed=count-fallback
   assert.ok(peakSlots>0&&peakSlots<=slots)
-  assert.equal(runner.stats().completed,completed)
-  assert.equal(runner.stats().fallback,fallback)
-  assert.equal(workflows.length,Math.min(plans,2))
+  assert.equal(runner.stats().completed,count)
+  assert.equal(runner.stats().fallback,0)
+  assert.equal(workflows.length,plans)
   assert.ok(workflows.every(w=>w.stopReason==='completed'))
-  if(fallback)for(let i=2;i<count;i+=plans)
-    assert.deepEqual(audit.get('overflow-'+i),[['沿用固定成员调度','wide-2 · 当前主会话的原生成员名额已满']])
+  for(let i=0;i<count;i++)
+    assert.deepEqual(audit.get('overflow-'+i).map(([action])=>action),['原生工作流启动','原生工作流回执'])
   const probe={id:'after-pressure',parentSession:parent.id,planId:'recovery'}
   await runner.submit(probe,new AbortController(),async()=>{})
   while(runner.stats().active)await delay(5,undefined,{signal:t.signal})
-  assert.equal(runner.stats().completed,completed+1)
-  assert.equal(runner.stats().fallback,fallback)
+  assert.equal(runner.stats().completed,count+1)
+  assert.equal(runner.stats().fallback,0)
 })
 
 test('an already busy root reuses two free slots and skips a cancelled queued member',options,async t=>{
@@ -291,6 +288,91 @@ test('an already busy root reuses two free slots and skips a cancelled queued me
     }))
   }
   assert.equal(pool().running,0)
+})
+
+test('an unrelated activation can fill the root between VM admission and the first workflow child',options,async t=>{
+  const {ctx,runner,parents,provider,workflows,engine}=await fixture(t)
+  const parent=parents[0],pool=()=>ctx.subagents.capacityOf(parent)
+  const holders=[],gate=Promise.withResolvers(),calls=[]
+  const start=runner.start
+  // DSH can admit other callers after capacityOf but before PTC has
+  // reached agent(). Force this window with real DSH activation slots.
+  runner.start=(...args)=>{
+    for(let i=0,count=pool().limit;i<count;i++){
+      const ticket=provider.issue(parent,()=>gate.promise)
+      holders.push(ctx.subagents.startActivation({
+        parent,provider:providerName,label:'late-'+i,delivery:'caller',
+        prompt:[{type:'text',text:ticket.prompt}],signal:t.signal
+      }))
+    }
+    return start(...args)
+  }
+  runner.timeout=800
+  const results=Promise.allSettled([0,1].map(i=>runner.submit({
+    id:'late-'+i,parentSession:parent.id,planId:'late',
+  },new AbortController(),async()=>{calls.push(i)})))
+  try{
+    await nextTurn()
+    await Promise.all(holders)
+    assert.equal(pool().running,pool().limit)
+    await delay(1100,undefined,{signal:t.signal})
+    assert.deepEqual(calls,[])
+    assert.equal(runner.stats().fallback,0)
+    assert.ok(engine.get())
+  }finally{
+    gate.resolve(true)
+    await Promise.all(holders.map(async pending=>{
+      const run=await pending
+      try{await run.result}finally{await run.dispose()}
+    }))
+  }
+  for(const r of await results)assert.equal(r.status,'fulfilled')
+  while(runner.stats().active)await delay(10,undefined,{signal:t.signal})
+  assert.deepEqual(calls.sort(),[0,1])
+  assert.equal(runner.stats().completed,2)
+  assert.equal(runner.stats().fallback,0)
+  assert.deepEqual(workflows.map(w=>w.stopReason),['completed'])
+})
+
+test('capacity queue is FIFO for eligible waves and cancels stale or stopped members independently',options,async t=>{
+  const {ctx,runner,parents,workflows}=await fixture(t)
+  runner.limit=1
+  const reached=Promise.withResolvers(),gate=Promise.withResolvers(),order=[]
+  const jobs=[]
+  function enqueue(i,planId){
+    const controller=new AbortController()
+    const result=runner.submit({id:planId+'-'+i,parentSession:parents[i].id,planId},controller,async()=>{
+      order.push(planId)
+      if(i===0){reached.resolve();await gate.promise}
+    })
+    jobs.push({controller,result})
+  }
+  enqueue(0,'first')
+  await reached.promise
+  enqueue(1,'pair')
+  enqueue(1,'pair')
+  enqueue(2,'cancel')
+  enqueue(3,'replaced')
+  enqueue(4,'next')
+  const results=Promise.allSettled(jobs.map(j=>j.result))
+  try{
+    await nextTurn()
+    assert.equal(runner.waiting.size,4)
+    assert.equal(runner.stats().batches,1)
+    jobs[1].controller.abort()
+    jobs[3].controller.abort()
+    ctx.agents.set(parents[3].id,{...parents[3]})
+    assert.equal(runner.waiting.size,3)
+    assert.deepEqual(order,['first'])
+  }finally{gate.resolve()}
+  assert.deepEqual((await results).map(o=>o.status),['fulfilled','rejected','fulfilled','rejected','rejected','fulfilled'])
+  while(runner.stats().active)await delay(10,undefined,{signal:t.signal})
+  for(const {controller} of jobs)assert.equal(getEventListeners(controller.signal,'abort').length,0)
+  assert.deepEqual(order,['first','pair','next'])
+  assert.deepEqual(workflows.map(w=>w.agentsStarted),[1,1,1])
+  assert.equal(runner.stats().completed,3)
+  assert.equal(runner.stats().fallback,0)
+  assert.equal(runner.waiting.size,0)
 })
 
 // Unlike the audit comparison above, this loop drops all observed events

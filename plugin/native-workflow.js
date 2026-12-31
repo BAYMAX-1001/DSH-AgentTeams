@@ -30,6 +30,8 @@ export class NativePlanRunner {
   constructor(ctx,db,{engine,provider,start=startNativeBatch,timeout=15000,limit=8}){
     Object.assign(this,{ctx,db,engine,provider,start,timeout,limit})
     this.pending=new Map()
+    this.waiting=new Set()
+    this.retryDelay=200
     this.live=new Set()
     this.counts={batches:0,admitted:0,started:0,completed:0,failed:0,fallback:0}
     this.closed=false
@@ -96,40 +98,92 @@ export class NativePlanRunner {
       return false
     })
     if(!items.length)return
-    let engine,provider,parent
-    try{
-      engine=this.engine?.get()
-      provider=this.provider()
-      parent=this.ctx.agents.get(items[0].task.parentSession)
-    }catch{}
+    const parent=this.ctx.agents?.get(items[0].task.parentSession)
     // Older profiles and cold recovery may have no live parent. No new
     // agent or session is created to substitute for a missing parent.
-    if(!engine||!provider||!parent||this.live.size>=this.limit){
-      const reason=!parent?'主会话暂未激活':!engine||!provider?'宿主工作流不可用':'原生工作流并发已满'
-      for(const item of items)this.fallback(item,reason)
+    if(!parent){
+      for(const item of items)this.fallback(item,'主会话暂未激活')
       return
     }
+    // The persisted nativePending marker stays untouched until Flow admits
+    // the original run. Queued members own no VM, provider ticket or timeout.
+    const wave={parent,session:parent.session,items:new Set(items)}
+    const cancel=()=>{
+      for(const item of wave.items)if(item.controller.signal.aborted){
+        wave.items.delete(item)
+        item.result.reject(new Notice(stale))
+      }
+      if(!wave.items.size)this.dequeue(wave)
+    }
+    wave.cancel=cancel
+    for(const item of items)item.controller.signal.addEventListener('abort',cancel,{once:true})
+    this.waiting.add(wave)
+    this.pump()
+  }
+  dequeue(wave){
+    this.waiting.delete(wave)
+    for(const item of wave.items)item.controller.signal.removeEventListener('abort',wave.cancel)
+    if(!this.waiting.size){
+      clearTimeout(this.retry)
+      this.retry=undefined
+      this.retryDelay=200
+    }
+    return [...wave.items]
+  }
+  width(parent,count){
     // The DSH subagent ceiling is shared by all workflows under a root.
     // Account for launches not yet visible in capacityOf() before starting
     // another VM. Let the script feed a bounded number of parallel lanes.
-    let width=items.length
+    const sub=this.ctx.get?.('subagents')??this.ctx.subagents
+    if(!sub?.capacityOf)return count
+    const {limit,running}=sub.capacityOf(parent)
+    let available=limit-running
+    for(const active of this.live)if(active.parent===parent)
+      available-=Math.max(0,active.width-active.inFlight)
+    return Math.min(count,available)
+  }
+  pump(){
+    if(this.closed||this.pumping)return
+    this.pumping=true
     try{
-      const sub=this.ctx.get?.('subagents')??this.ctx.subagents
-      if(sub?.capacityOf){
-        const {limit,running}=sub.capacityOf(parent)
-        let available=limit-running
-        for(const active of this.live)if(active.parent===parent)
-          available-=Math.max(0,active.width-active.inFlight)
-        width=Math.min(width,available)
+      // FIFO among eligible waves. A saturated parent cannot block an
+      // independent session. Revalidate the parent before minting tickets.
+      for(const wave of this.waiting){
+        if(this.closed||this.live.size>=this.limit)break
+        const {parent}=wave
+        if(this.ctx.agents?.get(parent.id)!==parent||parent.session!==wave.session){
+          for(const item of this.dequeue(wave))item.result.reject(new Notice(stale))
+          continue
+        }
+        let engine,provider,width
+        try{
+          engine=this.engine?.get()
+          provider=this.provider()
+          width=this.width(parent,wave.items.size)
+        }catch{}
+        if(!engine||!provider||!Number.isSafeInteger(width)){
+          for(const item of this.dequeue(wave))this.fallback(item,'宿主工作流不可用')
+          continue
+        }
+        if(width<1)continue
+        const items=this.dequeue(wave)
+        this.retryDelay=200
+        const group={controller:new AbortController(),parent,width,inFlight:0}
+        this.live.add(group)
+        group.done=this.drive(group,items,parent,engine,provider).finally(()=>{
+          this.live.delete(group)
+          this.pump()
+        })
       }
-    }catch{width=0}
-    if(width<1){
-      for(const item of items)this.fallback(item,'当前主会话的原生成员名额已满')
-      return
-    }
-    const group={controller:new AbortController(),parent,width,inFlight:0}
-    this.live.add(group)
-    group.done=this.drive(group,items,parent,engine,provider).finally(()=>this.live.delete(group))
+      // External DSH activations may release a slot even without publishing
+      // a child, so a lifecycle event alone cannot wake every waiter. Use
+      // one backoff timer only when the VM pool itself still has room.
+      if(this.waiting.size&&this.live.size<this.limit&&!this.retry){
+        this.retry=setTimeout(()=>{this.retry=undefined;this.pump()},this.retryDelay)
+        this.retry.unref()
+        this.retryDelay=Math.min(2000,2*this.retryDelay)
+      }
+    }finally{this.pumping=false}
   }
   async drive(group,items,parent,engine,provider){
     const {controller}=group
@@ -158,15 +212,19 @@ export class NativePlanRunner {
       this.counts.admitted+=items.length
       // A slow startup must not hold file reservations forever. Never time
       // out an executing member here; Flow owns its task/approval deadlines.
-      timer=setTimeout(()=>{
+      const checkStartup=()=>{
         if(items.some(i=>i.native))return
+        if(items.some(i=>this.engine?.waiting?.(i.ticket.prompt))){
+          timer=setTimeout(checkStartup,this.timeout).unref()
+          return
+        }
         for(const item of items)if(!item.taken){
           item.ticket.revoke()
           this.fallback(item,'原生工作流启动超时')
         }
         controller.abort()
-      },this.timeout)
-      timer.unref()
+      }
+      timer=setTimeout(checkStartup,this.timeout).unref()
       outcome=await run.result
     }catch{}finally{
       clearTimeout(timer)
@@ -190,6 +248,8 @@ export class NativePlanRunner {
   }
   async close(){
     this.closed=true
+    for(const wave of this.waiting)
+      for(const item of this.dequeue(wave))item.result.reject(new Notice(stale))
     const live=[...this.live]
     for(const group of live)group.controller.abort()
     await Promise.allSettled(live.map(group=>group.done))

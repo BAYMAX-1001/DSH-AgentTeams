@@ -23,6 +23,7 @@ const changed='文件版本已变化或无法核实。本次未写入，请重�
 const unverified='无法安全核对必改文件的原始版本，本次未写入。请检查路径、读取权限和文件现状。'
 const elapsed='等待文件超时，本次未写入，请先核对当前文件和原分工。'
 const cycle='文件写入相互等待，本次未写入。请先完成已有分工，核对文件后再安排后续修改。'
+const reentry='同一写入方的上一次文件操作尚未完成，本次未写入。请等待上次操作返回，重新读取后再修改。'
 // Keep the public queue reason separate from the owner-only recovery details.
 export class WriterBlocked extends Notice{
   constructor(message,block){
@@ -320,6 +321,7 @@ async function waitUntilFree(room,run,signal,until,claim,waitingFor,postpone){
       return db.tx(claim)
     }catch(error){
       if(!(error instanceof WriterBusy))throw error
+      need(run!==error.owner,reentry)
       need(!circular(db,run,error.owner),cycle)
       postpone?.(error)
       waiting=true
@@ -1117,7 +1119,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
   const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap(),turns=new WeakMap()
-  const guardedCalls=new WeakSet()
+  const guardedCalls=new WeakSet(),beforeNative=new WeakSet()
   function describe(link,exec){
     const main=mainTeam(link),session=exec.agent.session
     const sid=main?session.id:session.header?.parentSession
@@ -1357,6 +1359,13 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       const timer=setTimeout(release,Math.max(1,until-Date.now())).unref()
       return release
     },
+    unsent:exec=>beforeNative.has(exec),
+    rebaseOf(exec,outer){
+      try{
+        const p=bridge?.child(exec)
+        return p?.exec===outer&&preparing.get(outer)===p&&active.has(p.token)
+      }catch{return false}
+    },
     evidence(link,exec){
       const p=preparing.get(exec)||bridge?.child(exec)
       if(!p?.token||!active.has(p.token)||p.main||!bridge?.evidence(p,exec,true)||!canRead(p,exec))return
@@ -1405,6 +1414,17 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         })
       }
       const p=bridge.child(exec)||preparing.get(exec)
+      // A rebase can ask DSH to approve a nested write. Only a failure
+      // before either request enters the native tool is safe to retry.
+      if(p?.token&&p.shared){
+        beforeNative.add(exec)
+        const native=next
+        next=()=>{
+          beforeNative.delete(exec)
+          if(p.exec!==exec)beforeNative.delete(p.exec)
+          return native()
+        }
+      }
       if(p?.branch){
         latest(p,exec)
         return next()
