@@ -73,6 +73,17 @@ export class OperationApprovals{
     const text=node.task||node.text
     return digest(['assignment',node.member?.id||node.member,legacy?text:normalizeTask(text),node.hash])
   }
+  // Only a real, interactive response for this batch can resolve a
+  // matching implicit intent check. Defaults alone are not such a response.
+  confirmedDispatch(rules,tasks){
+    const ctx=this.i.context.get(rules)
+    if(!ctx?.answers||!tasks.length)return false
+    const subjects=tasks.map(t=>this.subject(t))
+    return tasks.some(t=>{
+      const permit=this.lookup(ctx,t)
+      return permit&&!permit.reject&&subjects.every(key=>permit.dispatch?.includes(key))
+    })
+  }
   lookup(context,node){
     const {sid,binding,team,anchor,limits}=context
     const subject=this.subject(node)
@@ -199,9 +210,10 @@ export class OperationApprovals{
   pending(id){
     return this.db.get('SELECT * FROM group_operation_pending WHERE id=?',id)
   }
-  async request({sid,binding,anchor,nodes,signal,validate,manual=false,plan=false,previous}){
+  async request({sid,binding,anchor,nodes,signal,validate,manual=false,plan=false,previous,dispatch}){
     const {group,db}=this
     if(!nodes.length||group.room.closing)return false
+    const subjects=dispatch?.tasks.map(t=>this.subject(t)).sort()
     const agent=group.ctx.agents?.get(sid)
     if(!agent||agent.session.header?.origin)return false
     const read=()=>{
@@ -216,7 +228,8 @@ export class OperationApprovals{
       const defaults=this.defaults(r,snap)
       const state=validate?.(batch)
       const parts=batch.map(x=>[this.pendingId(ctx,x.node),x.items]).sort(([a],[b])=>a.localeCompare(b))
-      const stamp=digest([sid,binding,anchor,identity,ctx.limits,state,parts])
+      const stamp=digest([sid,binding,anchor,identity,ctx.limits,state,parts,
+        dispatch?.tasks.map(t=>this.subject(t)).sort()])
       return {stamp,batch,defaults,identity,ctx,r,snap}
     }
     const first=read()
@@ -229,7 +242,7 @@ export class OperationApprovals{
       // An overlapping batch must never spend another card's defaults.
       // Re-evaluate remaining work after the first decision.
       await running.job
-      return this.request({sid,binding,anchor,nodes,signal,validate,manual,plan,previous})
+      return this.request({sid,binding,anchor,nodes,signal,validate,manual,plan,previous,dispatch})
     }
     const pending=keys.map(k=>this.pending(k))
     if(plan&&!manual&&pending.some(p=>p?.status==='skipped'))return false
@@ -242,7 +255,7 @@ export class OperationApprovals{
         if(!pending[i]&&previous?.has(node.id))for(const item of items)required.add(keyOf(item))
       for(const {items} of batch)for(const item of items){
         const key=keyOf(item)
-        const prior=!item.confirm&&!required.has(key)&&defaults.entries.find(e=>keyOf(e)===key)
+        const prior=!dispatch?.required&&!item.confirm&&!required.has(key)&&defaults.entries.find(e=>keyOf(e)===key)
         if(prior)used.set(key,prior.id)
         else ask.set(key,item)
       }
@@ -256,20 +269,27 @@ export class OperationApprovals{
           const requested=JSON.stringify([...ask.keys()])
           for(const key of keys)db.sql('INSERT OR REPLACE INTO group_operation_pending VALUES(?,?,?,?)',key,ticket,requested,'open')
         })
-        if(!host?.ask)return false
+        if(!host?.ask){
+          if(dispatch)throw new Notice('操作未获授权，原生问答不可用。')
+          return false
+        }
         const list=[...ask.values()],missing=list.some(a=>a.action==='publish'&&!a.target)
         const id=randomUUID(),envId=randomUUID()
-        const detail=['团队 · '+plain(snap.name),...batch.map(({node,items})=>{
+        const shown=dispatch?dispatch.tasks.map(node=>({node,items:batch.find(x=>x.node===node)?.items||[]})):batch
+        const detail=['团队 · '+plain(snap.name),...shown.map(({node,items})=>{
           const member=snap.agents.find(a=>a.id===(node.member?.id||node.member))?.name
           const pub=items.find(a=>a.action==='publish')
           const destination=pub?.target?' · '+environmentName(pub.target):''
           return plain(member||node.operationCall&&'当前工具'||'计划分工')+' · '+plain(node.task||node.text)+
-            (destination&&!(node.task||node.text).includes(environmentName(pub.target))?destination:'')
+            (destination&&!(node.task||node.text).includes(environmentName(pub.target))?destination:'')+
+            (dispatch&&node.writeScopes?.length?' · 写入范围 '+plain(node.writeScopes):'')+
+            (dispatch&&node.spec?.acceptance?.length?' · 验收 '+plain(node.spec.acceptance):'')+
+            (dispatch&&(node.source||node.image)?' · 含附件或图片':'')
         })].join('  \n')
         // The native question supports a scrollable detail. Keep every task
         // visible and one batch choice even when the plan exceeds 30k.
         const question='该操作涉及“'+[...new Set(list.map(a=>names[a.action]))].join('、')+'”，是否允许？'
-        const questions=[{id,header:'操作授权',question,detail,options:labels.map(label=>({label}))}]
+        const questions=[{id,header:'操作授权',question,detail:dispatch?'允许后将按以下分工派单。默认授权仅适用于所选操作和环境。  \n'+detail:detail,options:labels.map(label=>({label}))}]
         const environments=[...targets.map(environmentName),'不发布，拒绝本批操作']
         if(missing)questions.push({id:envId,header:'发布目标',question:'本批未注明环境的发布发往哪里？',options:environments.map(label=>({label}))})
         const stop=AbortSignal.any([signal,group.monitor?.stop?.signal,group.room.flow?.health?.shutdown?.signal].filter(Boolean))
@@ -289,6 +309,8 @@ export class OperationApprovals{
         }
         catch(e){
           mark(e?.code==='ASK_CANCELLED'||/^(?:skip|ask skipped)$/i.test(e?.message)?'skipped':'failed')
+          if(dispatch&&!stop.aborted&&['ASK_CANCELLED','ASK_SKIPPED'].includes(e?.code))
+            throw new Notice('已跳过操作授权。')
           if(!plan)throw new Notice('操作未获授权，已取消或原生问答不可用。')
           return false
         }
@@ -330,7 +352,7 @@ export class OperationApprovals{
           const pub=items.find(a=>a.action==='publish')
           const approval=pub&&plan&&!reject&&this.delivery(group.workflow.read(plan),node)
           if(approval)need(approval.stamp,approval.reason||stale)
-          const decision={reject,defaults:reject?[]:items.map(item=>ids.get(keyOf(item))).filter(Boolean),
+          const decision={reject,...!reject&&ticket&&subjects&&{dispatch:subjects},defaults:reject?[]:items.map(item=>ids.get(keyOf(item))).filter(Boolean),
             items:items.map(a=>({action:a.action,target:a.action==='publish'?a.target||target||'':''})),stamp:approval?.stamp}
           db.sql('INSERT INTO group_operation_answers VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),sid,binding,r.team,anchor,this.subject(node),identity,ctx.limits,JSON.stringify(decision))
         }

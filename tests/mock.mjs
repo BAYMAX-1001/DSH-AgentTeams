@@ -388,7 +388,12 @@ export const mock=http.createServer(async(req,res)=>{
     console.log('Collaboration fixture',name,names?.includes(name))
     res.writeHead(200,{'content-type':'text/event-stream'})
     const f={name,arguments:JSON.stringify(args)}
-    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',tool_calls:[{index:0,id:'call_'+name,type:'function',function:f}]},finish_reason:null}]})+'\n\n')
+    const functions=[f]
+    if(name==='group_mention'&&process.argv.includes('--intent37')&&recent.includes('OPS30'))
+      functions.unshift({name:'group_intent',arguments:JSON.stringify({kind:'task',goal:'修复订单并发布',
+        scope:['订单'],acceptance:['核对交付'],prohibitions:[],next:['发布订单']})})
+    const tool_calls=functions.map((fn,index)=>({index,id:'call_'+fn.name,type:'function',function:fn}))
+    res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',tool_calls},finish_reason:null}]})+'\n\n')
     res.write('data: '+JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:'tool_calls'}]})+'\n\n')
     return res.end('data: [DONE]\n\n')
   }

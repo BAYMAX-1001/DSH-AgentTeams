@@ -32,6 +32,10 @@ export const dispatchReasons={
   refused:'你已拒绝本次委派，未执行。需要继续时请重新提出任务。',
   cancelled:'本次派单确认已取消，未执行。需要继续时请重新提出任务。',
   unavailable:'DSH 暂时无法打开派单确认。可先开启本会话授权，再请负责人继续原任务。',
+  hostDisabled:'DSH 已关闭本会话的工具审批，需要审批的派单会被自动拒绝。请检查本会话的 DSH 工具权限。团队操作授权不能更改此设置。',
+  operationSkipped:'本次操作授权未完成，分工尚未提交。请重新发起分工并答完授权范围和发布目标。',
+  operationUnavailable:'DSH 原生问答暂时不可用，本次操作未获授权。恢复后请重新提交原分工。',
+  operationDenied:'本次操作已被明确拒绝，未提交对应分工。',
   host:'DSH 已拒绝本次工具调用。请检查宿主的工具授权，团队默认委派权限无法替代它。',
   pending:'相同的派单确认正在等待处理，请先回答当前问题。'
 }
@@ -45,6 +49,10 @@ export function dispatchReason(value){
   if(/派单确认已取消|approval .*cancelled/i.test(reason))return 'cancelled'
   if(/无法打开派单确认/.test(reason))return 'unavailable'
   if(/相同的派单确认/.test(reason))return 'pending'
+  if(/approval prompts are disabled|approvals? (?:are |is )?disabled|审批(?:提示)?(?:已|被)?禁用/i.test(reason))return 'hostDisabled'
+  if(/^已跳过操作授权/.test(reason))return 'operationSkipped'
+  if(/^操作未获授权，.*原生问答不可用/.test(reason))return 'operationUnavailable'
+  if(/^已拒绝本次操作/.test(reason))return 'operationDenied'
   if(/user rejected tool|permission denied|approval denied|user denied|user declined|rejected by (?:the )?user/i.test(reason))return 'host'
   if(/亲自处理|不可转派|不要转派/.test(reason))return 'solo'
   if(/任务回执仅|正在核验成员回执|不能在回执中重新派单/.test(reason))return 'receipt'

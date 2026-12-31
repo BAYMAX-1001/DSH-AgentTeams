@@ -366,6 +366,15 @@ export async function checkProgress97({api,send,click,read,until,session,child,t
     assert.equal(settings.operationDefaults.entries.length,reject?0:4)
     if(!reject)assert.equal(settings.operationDefaults.entries.find(e=>e.action==='publish').target,
       process.argv.includes('--env30')?'staging':'test')
+    if(process.argv.includes('--intent37')){
+      const view=await data()
+      const intent=view.group.find(m=>m.mine&&m.text?.includes('OPS30'))?.intent
+      console.log('Native questions answered · environment',settings.operationDefaults.entries.find(e=>e.action==='publish')?.target,
+        'intent',intent?.state,'jobs',view.projects.length,'alerts',view.dispatchAlerts?.map(a=>a.code))
+      assert.equal(intent?.state,'started')
+      assert.equal(intent.requiresConfirmation,false)
+      assert.equal(view.dispatchAlerts?.length||0,0)
+    }
     if(process.argv.includes('--plan30'))assert.ok((await data()).workflows[0].tasks[0].run)
     else assert.equal((await data()).projects.length,reject?0:1)
     const extra=await read(question+'?.innerText')||''

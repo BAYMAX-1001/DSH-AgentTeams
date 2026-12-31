@@ -141,12 +141,17 @@ export class GroupIntent{
       ['started','done'].includes(result.state)?'已有分工，请核对任务进度，避免重复派发。':
       result.anchor!==anchor?'已关联原问题，请核对原分工，勿另派。':'已记录，未派发任务。请在本轮按原话、权限和当前模式落实可执行步骤。'})
   }
-  assertReady({sid,binding,anchor},session){
+  assertReady({sid,binding,anchor},session,confirmAssignment){
     const row=this.rows(sid,binding,anchor)[0]
     if(!row||row.attached)return
     const events=session.snapshotEvents()
     const current=this.resolve(row,humans(events),'u:'+events.findLast(human)?.data.id)
     need(current&&current.state!=='cancelled','这条指令已撤回，请等待新的用户要求。')
+    // A leader's summary may infer a generic confirmation from “发布” even
+    // while the user is answering the native card for this very assignment.
+    // An actual question, a hold, and plan review remain independent.
+    if(current.requiresConfirmation&&!row.plan&&row.proposal&&!current.question&&
+       ['task','repair'].includes(current.kind)&&confirmAssignment?.())return
     need(!current.requiresConfirmation&&!['expired','held','answered'].includes(current.state)&&
       !['cancel','hold','unclear'].includes(current.kind),'当前要求尚待确认或已暂停，先核对用户要求再继续。')
   }

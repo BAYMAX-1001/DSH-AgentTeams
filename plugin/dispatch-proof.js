@@ -25,7 +25,7 @@ function parameters(call){
   try{return typeof call.arguments==='string'?JSON.parse(call.arguments):call.arguments}
   catch{return null}
 }
-function recordCall(turn,call,result){
+function recordCall(turn,call,result,policy){
   const args=parameters(call)
   if(call.name==='group_plan'&&args?.op==='list')return
   if(call.name==='group_review'&&Array.isArray(args?.decisions)&&
@@ -40,6 +40,9 @@ function recordCall(turn,call,result){
   if(result.isError){
     const text=result.content?.find?.(part=>part?.type==='text')?.text
     turn.reason=dispatchReason(text)||dispatchReason(result.error?.message)||'dispatchFailed'
+    // DSH uses the same tool rejection for a manual rejection and policy=never.
+    if(policy==='never'&&turn.reason==='host'&&/user rejected tool/i.test(text||result.error?.message))
+      turn.reason='hostDisabled'
   }
   if(!result.isError)turn.failed=null
   else if(call.name==='group_send')turn.failed||='misrouted'
@@ -203,9 +206,10 @@ export function attachDispatchChecks(data,events){
   }
   for(const w of data.workflows||[])plans.set(w.anchor,w)
   for(const m of data.groupMail||[])if(!m.srcRun&&!m.dstRun&&m.intent==='message')notes.set(m.anchor,m)
-  let anchor,answer,turn,sources,user
+  let anchor,answer,turn,sources,user,policy
   for(const e of events){
     const d=e.data
+    if(e.type==='approval/policy')policy=d?.policy
     if(e.type==='turn/start'||e.type==='user/message'&&!isBackground(e)){
       const source=e.type==='user/message'&&d?.source
       sources=source?.kind==='agentteams-group-result'&&Array.isArray(source.runs)?new Set(source.runs):null
@@ -221,7 +225,7 @@ export function attachDispatchChecks(data,events){
     if(e.type==='tool/result'&&turn?.calls.has(d.message?.toolCallId)){
       const call=turn.calls.get(d.message.toolCallId)
       turn.calls.delete(d.message.toolCallId)
-      recordCall(turn,call,d.message)
+      recordCall(turn,call,d.message,policy)
     }
     if(e.type==='assistant/message'){
       answer=d.interrupted||d.message?.content?.some(b=>b.type==='tool-call')?null:answers.get('a:'+d.message?.id)

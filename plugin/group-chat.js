@@ -706,11 +706,13 @@ export class GroupChat{
     need(!decision,decision)
     need(!proposalOnly(scope.userText),draftOnly)
     this.mail.assertNoForward(scope)
-    this.intents.assertReady(scope,exec.agent.session)
     this.control.assertDispatch(sid,anchor)
     need(!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     const limits=this.instructions.list(sid,anchor,binding)
     const tasks=this.prepareAssignments(scope,exec.arguments,exec,await this.room.runtime.catalog())
+    // Preview may proceed to the operation question. It cannot authorize a
+    // launch. delegate() checks the actual answers before reserving any work.
+    this.intents.assertReady(scope,exec.agent.session,()=>tasks.some(t=>taskOperations(t).length))
     preventRedispatch(this,exec.agent.session,scope,tasks)
     const batch=new Set()
     for(const t of tasks){
@@ -768,14 +770,21 @@ export class GroupChat{
       }
       preventRedispatch(this,agent.session,from,tasks)
       preventRedispatch(this,agent.session,from,external,true)
+      const checkIntent=()=>{
+        let required=false
+        this.intents.assertReady(from,agent.session,()=>{required=true;return true})
+        return required
+      }
       const validate=()=>{
         const live=this.scope(agent)
         need(live.direct&&!live.notice&&live.anchor===anchor&&live.binding===from.binding&&live.actor.id===actor.id,stale)
         this.control.assertDispatch(sid,anchor)
         need(!this.workflow.count(sid,anchor),stale)
+        checkIntent()
         return live.userText
       }
-      await this.instructions.approvals.request({sid,binding:from.binding,anchor,nodes:external.filter(t=>!t.old),signal,validate})
+      await this.instructions.approvals.request({sid,binding:from.binding,anchor,nodes:external.filter(t=>!t.old),signal,validate,
+        dispatch:{tasks,required:checkIntent()}})
     }
     signal.throwIfAborted()
     const now=this.scope(agent,ctx)
@@ -814,7 +823,8 @@ export class GroupChat{
     const limit=checking?Math.max(16,snap.agents.length-1):16
     need(n+tasks.filter(t=>!t.old).length<=limit,'已达到单条消息的接力上限，请用户确认后继续')
     if(background){
-      this.intents.assertReady(now,agent.session)
+      this.intents.assertReady(now,agent.session,()=>external?.length&&
+        this.instructions.approvals.confirmedDispatch(limits,tasks))
       if(choice)now.dispatchChoice=choice
       const receipts=this.dispatch.submit(now,tasks,catalog,cycle,!!resume)
       if(choice?.remember)grantCommitted(exec,now)
