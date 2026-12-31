@@ -2142,7 +2142,7 @@ window.__ModuleLoader__.load({
           })))
         return box('at-box at-stack',h('h3',null,'工具和技能权限'),
           opts([['none','仅对话和图片'],['read','基础只读工具'],['custom','自定义工具清单'],['inherit','沿用 DSH 工具权限']],a.policy||'read',policy=>change({policy}),'工具权限'),
-          check('担任负责人时允许委派成员',a.policy!=='none'&&(a.allowDelegate??(a.policy==='inherit')),allowDelegate=>change({allowDelegate}),a.policy==='none'),
+          check('允许负责人委派或成员在工作流中安排子任务',a.policy!=='none'&&(a.allowDelegate??(a.policy==='inherit')),allowDelegate=>change({allowDelegate}),a.policy==='none'),
           hint('团队委派会生成独立任务。托管会话禁用原生 QQ 发送工具，外发文字须在 Web 预览确认。'),
           hint('权限实时生效。只读模式允许读取任务文件、搜索和项目内成员问答。开放终端或继承 DSH 时，工具可能访问任务目录外的文件。'),
           a.policy==='custom'&&tokens('tools','允许的工具','工具名，用逗号分隔',[...new Set(['read','read_image','glob','grep','edit','write','pwsh','bash','web_search','web_fetch','team_send','team_inbox','team_reply','group_send','group_inbox','group_reply',...(data.tools||[]).filter(t=>!t.startsWith('mcp__')&&t!=='skill'&&t!=='run_code')])]),
@@ -14011,6 +14011,7 @@ window.__ModuleLoader__.load({
               h('button',{type:'button',className:'at35-entry',onClick:()=>jump(row)},
                 span('at9-subtle',[row.workspace,row.teamName,format(row.updated)].filter(Boolean).join(' · ')),
                 h('strong',null,(row.name||'原成员')+' · '+row.label),
+                row.parent&&span('at9-subtle',(row.replica?'执行副本':'子任务')+' · 来自 '+(row.parentName||'原成员')+' #'+row.parent.slice(0,8)),
                 span('at9-ell',row.title),row.reason&&span('at9-subtle',row.reason),
                 span('at9-link',row.title==='此消息已移除'?'查找关联记录 ↖':'定位原问题 ↖')),
               btn('查看进度 ›',()=>jump(row,true),'at9-link at97-view-progress'))),
@@ -14103,7 +14104,11 @@ window.__ModuleLoader__.load({
           }catch(e){setIssue(e.message)}finally{setBusy(false)}
         }
         const reply=!approvalOnly&&data.messages.findLast(m=>m.run===p.run&&m.thread===p.thread&&m.kind==='reply')
+        const parent=p.parent&&data.projects?.find(t=>t.run===p.parent)
+        const children=!approvalOnly&&data.projects?.filter(t=>t.parent===p.run)
         return box('at9-taskBody',
+          !approvalOnly&&parent&&box('at9-subtle',(parent.member===p.member?'执行副本':'子任务')+' · 父任务 '+(parent.name||'原成员')+' #'+parent.run.slice(0,8)),
+          children?.length>0&&box('at9-subtle','子任务 '+children.filter(t=>t.status==='done').length+' / '+children.length+' 已完成'),
           mismatch&&box('at9-error','审批阶段已更新。',btn('刷新审批',()=>refresh(sid,true),'at9-link')),
           issue&&box('at9-error',issue,btn('重新读取',()=>reload(v=>v+1),'at9-link')),
           !d&&!issue&&box('at9-subtle','正在读取任务…'),
@@ -17280,11 +17285,21 @@ window.__ModuleLoader__.load({
           const ordinary=()=>{
             if(!visibleRuns.length)return null
             const admitted=new Set(visibleRuns.map(n=>n.run))
+            // The main graph renders plan steps separately. Include a compact
+            // parent node here so a workflow leaf never appears user-dispatched.
+            const sources=new Map()
             const rootId=':request',leadId=':leader'
             const branches=visibleRuns.map((n,i)=>{
               const p=projects.get(n.run),req=requests.get(n.run)
               const hidden=!!(req?.deleted||origin?.deleted||p.execution?.task===null)
               const after=(n.parents?.length?n.parents:n.parent?[n.parent]:[]).filter(id=>admitted.has(id))
+              const parent=p.parent&&projects.get(p.parent)
+              if(!after.length&&parent&&parent.workflow===plan?.id){
+                const id=':parent:'+parent.run
+                sources.set(id,{id,caption:'父任务',boundary:true,after:[],name:parent.name||people.get(parent.member)?.name||'原成员',
+                  task:'计划步骤 '+(parent.node||'#'+parent.run.slice(0,8)),displayState:['info',callState(parent)]})
+                after.push(id)
+              }
               if(!after.length)after.push(n.via==='dispatch'&&leader?leadId:rootId)
               const name=p.name||people.get(p.member)?.name||'原成员'
               const task=hidden?'此消息已移除':p.execution?.task||p.todo||req?.text||p.title||'等待分工'
@@ -17293,10 +17308,10 @@ window.__ModuleLoader__.load({
               return {id:n.run,run:n.run,after,member:p.member,name,task,hidden,status:p.status,
                 model:hidden?'':stats.actualModel||p.model||people.get(p.member)?.model,
                 metrics:hidden?'':[elapsed(stats.elapsedMs??fallback.elapsedMs),memberTokens(stats.tokens??fallback.tokens)].filter(Boolean).join(' · '),
-                displayState:[tone,callState(p)],caption:n.stage?'第 '+n.stage+' 步':action[n.via]||'分工 '+(i+1)}
+                displayState:[tone,callState(p)],caption:parent?(parent.member===p.member?'执行副本':'子任务'):n.stage?'第 '+n.stage+' 步':action[n.via]||'分工 '+(i+1)}
             })
             const fromLead=branches.filter(t=>t.after.includes(leadId))
-            const roots=[]
+            const roots=[...sources.values()]
             if(branches.some(t=>t.after.includes(rootId)))roots.push({id:rootId,caption:'来源',boundary:true,after:[],
               self:!origin?.automation&&!source,name:origin?.automation?'团队自动化':origin?.name||'我',task:label,displayState:['done','已发送']})
             if(fromLead.length)roots.push({id:leadId,caption:'负责人',boundary:true,member:leader.id,name:leader.name,
@@ -19246,7 +19261,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.35',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.36',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

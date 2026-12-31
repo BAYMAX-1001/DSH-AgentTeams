@@ -534,6 +534,7 @@ export class GroupChat{
           anchor,run:task.run,parents,taskSources:step?new Set([anchor,...parents]):scope?.keys})
       }
     }
+    const leaf=job.request.startsWith('["group",')&&JSON.parse(job.request)[4]==='workflow-child'
     return [
       '直接交付结果、依据和待解决问题。群里自动发回执。文件用反引号标注 deliverables/ 下的相对路径，每件限 6 MB。权限存疑先查 group_permissions，不沿用历史拒绝结论。',
       restrictions?.map(rule=>rule.message).join('。'),
@@ -543,8 +544,8 @@ export class GroupChat{
         '本轮只能使用随附资料。若摘录不完整且影响结论，请说明缺少的内容。',
       projectAllowed&&repositoryHint(this.room,r,true),
       writerPrompt(this.db,task.run),
-      !veto(a,'workflow',{})&&teamWorkflowGuide(true),
-      plan||(canRead&&!this.review.spec(task.run)?.cycle&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
+      !veto(a,'workflow',{})&&teamWorkflowGuide(true,leaf,a.allowDelegate),
+      plan||(!leaf&&canRead&&!this.review.spec(task.run)?.cycle&&'独立分工用 group_mention，传话用 group_send。仅限本群固定成员，不得增员或重复委派。'),
       a.id===task.snap.leader?'用户已交接，请按需分工并汇总。':'只交付自己的工作，不要请负责人接管。',
       this.quality.prompt(task.run,canRead),canRead&&this.workflow.materials.guide(task.run),review,context,memory
     ].filter(Boolean).join('\n')
@@ -639,7 +640,7 @@ export class GroupChat{
     const planned=this.plan.scope(task.run)
     return {sid,snap,actor,binding:r.bindingId,parent:task.run,anchor:info.anchor||planned?.anchor||'r:'+task.run,
       chain:info.chain?JSON.parse(info.chain):planned?.chain||[actor.id],images:live.snapshotEvents().findLast(e=>
-        e.type==='user/message'&&e.data.source?.rpcId===request)?.data.content.filter(b=>b.type==='image')||[]}
+        e.type==='user/message'&&e.data.source?.rpcId===request)?.data.content?.filter(b=>b.type==='image')||[]}
   }
   async selfCheck(agent,ctx,args,exec,signal,from){
     const {actor,snap,sid,anchor}=from
@@ -733,7 +734,8 @@ export class GroupChat{
     const background=!ctx&&!checking
     if(background)need(!this.followups.reserved(sid,from.binding,anchor),'追加已登记，等待原任务结果。不要重复派发。')
     need(ctx||(resume?resume():from.direct),'仅可按本轮用户的明确请求派发任务')
-    need(!parent||!this.workflow.step(parent),'多步计划由调度器统一派发，请直接交付本步骤')
+    need(!parent||!this.control.row(sid,parent)?.parent,'团队委派最多两级，请直接交付本步骤。')
+    need(!parent||!this.workflow.step(parent),'多步计划由调度器统一派发。步骤内可用 workflow 请求受控子任务。')
     need(parent||!this.workflow.count(sid,anchor),'本次请求已有计划，请在计划中调整分工')
     const leader=actor.id===snap.leader
     const allowed=leader?'team_dispatch':'group_mention'
@@ -905,7 +907,7 @@ export class GroupChat{
     const dispose=()=>{open=false;for(const off of disposers.splice(0))off()}
     try{
       if(!automated&&!followup&&!run?.request.startsWith('["remaining-only",'))
-        disposers.push(installTeamWorkflow(this,agent,ctx))
+        disposers.push(installTeamWorkflow(this,agent,ctx,run))
       if(ctx&&!automated&&!followup&&!run?.request.startsWith('["remaining-only",')&&agent.ctx.systemPrompt?.context){
         const off=agent.ctx.systemPrompt.context({name:'agentteams:worker-checkpoint',order:66,
           interpolate:false,required:true,text:()=>{

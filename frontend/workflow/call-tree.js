@@ -255,11 +255,21 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
     const ordinary=()=>{
       if(!visibleRuns.length)return null
       const admitted=new Set(visibleRuns.map(n=>n.run))
+      // The main graph renders plan steps separately. Include a compact
+      // parent node here so a workflow leaf never appears user-dispatched.
+      const sources=new Map()
       const rootId=':request',leadId=':leader'
       const branches=visibleRuns.map((n,i)=>{
         const p=projects.get(n.run),req=requests.get(n.run)
         const hidden=!!(req?.deleted||origin?.deleted||p.execution?.task===null)
         const after=(n.parents?.length?n.parents:n.parent?[n.parent]:[]).filter(id=>admitted.has(id))
+        const parent=p.parent&&projects.get(p.parent)
+        if(!after.length&&parent&&parent.workflow===plan?.id){
+          const id=':parent:'+parent.run
+          sources.set(id,{id,caption:'父任务',boundary:true,after:[],name:parent.name||people.get(parent.member)?.name||'原成员',
+            task:'计划步骤 '+(parent.node||'#'+parent.run.slice(0,8)),displayState:['info',callState(parent)]})
+          after.push(id)
+        }
         if(!after.length)after.push(n.via==='dispatch'&&leader?leadId:rootId)
         const name=p.name||people.get(p.member)?.name||'原成员'
         const task=hidden?'此消息已移除':p.execution?.task||p.todo||req?.text||p.title||'等待分工'
@@ -268,10 +278,10 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
         return {id:n.run,run:n.run,after,member:p.member,name,task,hidden,status:p.status,
           model:hidden?'':stats.actualModel||p.model||people.get(p.member)?.model,
           metrics:hidden?'':[elapsed(stats.elapsedMs??fallback.elapsedMs),memberTokens(stats.tokens??fallback.tokens)].filter(Boolean).join(' · '),
-          displayState:[tone,callState(p)],caption:n.stage?'第 '+n.stage+' 步':action[n.via]||'分工 '+(i+1)}
+          displayState:[tone,callState(p)],caption:parent?(parent.member===p.member?'执行副本':'子任务'):n.stage?'第 '+n.stage+' 步':action[n.via]||'分工 '+(i+1)}
       })
       const fromLead=branches.filter(t=>t.after.includes(leadId))
-      const roots=[]
+      const roots=[...sources.values()]
       if(branches.some(t=>t.after.includes(rootId)))roots.push({id:rootId,caption:'来源',boundary:true,after:[],
         self:!origin?.automation&&!source,name:origin?.automation?'团队自动化':origin?.name||'我',task:label,displayState:['done','已发送']})
       if(fromLead.length)roots.push({id:leadId,caption:'负责人',boundary:true,member:leader.id,name:leader.name,

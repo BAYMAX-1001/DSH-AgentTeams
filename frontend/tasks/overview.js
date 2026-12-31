@@ -60,6 +60,7 @@ function GroupOverview({sid,data,select,close,active=true,initial,scroll}){
         h('button',{type:'button',className:'at35-entry',onClick:()=>jump(row)},
           span('at9-subtle',[row.workspace,row.teamName,format(row.updated)].filter(Boolean).join(' · ')),
           h('strong',null,(row.name||'原成员')+' · '+row.label),
+          row.parent&&span('at9-subtle',(row.replica?'执行副本':'子任务')+' · 来自 '+(row.parentName||'原成员')+' #'+row.parent.slice(0,8)),
           span('at9-ell',row.title),row.reason&&span('at9-subtle',row.reason),
           span('at9-link',row.title==='此消息已移除'?'查找关联记录 ↖':'定位原问题 ↖')),
         btn('查看进度 ›',()=>jump(row,true),'at9-link at97-view-progress'))),
@@ -152,7 +153,11 @@ function TaskView({sid,data,project:p,approvalOnly=false,offer=node=>node}){
     }catch(e){setIssue(e.message)}finally{setBusy(false)}
   }
   const reply=!approvalOnly&&data.messages.findLast(m=>m.run===p.run&&m.thread===p.thread&&m.kind==='reply')
+  const parent=p.parent&&data.projects?.find(t=>t.run===p.parent)
+  const children=!approvalOnly&&data.projects?.filter(t=>t.parent===p.run)
   return box('at9-taskBody',
+    !approvalOnly&&parent&&box('at9-subtle',(parent.member===p.member?'执行副本':'子任务')+' · 父任务 '+(parent.name||'原成员')+' #'+parent.run.slice(0,8)),
+    children?.length>0&&box('at9-subtle','子任务 '+children.filter(t=>t.status==='done').length+' / '+children.length+' 已完成'),
     mismatch&&box('at9-error','审批阶段已更新。',btn('刷新审批',()=>refresh(sid,true),'at9-link')),
     issue&&box('at9-error',issue,btn('重新读取',()=>reload(v=>v+1),'at9-link')),
     !d&&!issue&&box('at9-subtle','正在读取任务…'),

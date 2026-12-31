@@ -186,7 +186,7 @@ export function veto(p,name,args) {
     const team=(p.teamGrant===true||p.sessionGrant===true)&&name!=='team_dispatch_batch'
     if(p.policy!=='none'&&(profile||team))return
     return '负责人未授权委派。请在「智能体与团队 → 我的智能体 → 编辑负责人 → 工具和技能权限」'+
-      (p.policy==='none'?'先退出仅文本和图片对话模式，再':'')+'启用「担任负责人时允许委派成员」并保存。'
+      (p.policy==='none'?'先退出仅文本和图片对话模式，再':'')+'启用「允许负责人委派或成员在工作流中安排子任务」并保存。'
   }
   if(!p.policy)p={...settings(p),enabled:true}
   if(p.policy==='none')return '仅允许文本和图片对话'
@@ -258,7 +258,7 @@ export function access(ctx,db,session,{wake=false}={}){
   const root=task?join(db.base,'workspaces',snap.kind==='team'?'teams':'agents',snap.id,task.thread):binding.root
   // Recheck the parent when a worker starts a turn or invokes a tool. A
   // stale managed branch may still be open in DSH after its project changed.
-  let project,automation
+  let project,automation,leaf
   if(task&&snap.kind==='team'&&db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_tasks'")){
     const row=db.get('SELECT session,binding,archived,fallback FROM workspace_tasks WHERE thread=?',task.thread)
     const parent=session.header?.parentSession
@@ -273,8 +273,26 @@ export function access(ctx,db,session,{wake=false}={}){
       if(row){
         if(row.archived||row.binding!==route.bindingId||(row.fallback?route.kind!=='team':
           row.session!==parent||route.kind!=='task'||route.thread!==task.thread))return {...binding,denied}
-      }else if(route.kind!=='team'||!db.get("SELECT 1 FROM team_session_runs WHERE session=? AND thread=? AND kind IN ('mention','group')",parent,task.thread))
-        return {...binding,denied}
+      }else{
+        const origin=db.get("SELECT request FROM team_session_runs WHERE session=? AND thread=? AND run=? AND kind IN ('mention','group')",parent,task.thread,task.run)
+        if(route.kind!=='team'||!origin)return {...binding,denied}
+        if(origin.request.startsWith('["group",')){
+          const parts=JSON.parse(origin.request)
+          if(parts[4]==='workflow-child'){
+            const upstream=db.get(`SELECT j.sender,j.parent,t.status FROM group_jobs j
+              JOIN threads t ON t.run=j.parent JOIN team_session_runs a ON a.run=j.parent AND a.thread=t.id
+              WHERE j.run=? AND j.session=? AND a.session=j.session AND a.team=? AND a.member=j.sender`,task.run,parent,snap.id)
+            if(!upstream||upstream.parent!==parts[2]||upstream.sender!==parts[3]||upstream.status!=='running')return {...binding,denied}
+            const source=snap.agents.find(a=>a.id===upstream.sender),leader=snap.agents.find(a=>a.id===snap.leader)
+            if(owner.leader!==snap.leader||owner.revision!==snap.revision||[source,leader,a].some(m=>!m?.enabled||
+              !profiles.some(p=>p.id===m.id&&p.enabled&&p.revision===m.revision)||!owner.members.some(x=>x.id===m.id))||
+              source.allowDelegate===false||veto(source,'workflow',{})||
+              veto(leader,'team_dispatch',{})&&!db.sessionGrant(parent,route.bindingId,snap,leader)?.enabled)
+              return {...binding,denied}
+            leaf={source,leader}
+          }
+        }
+      }
       project=route
     }
   }
@@ -285,7 +303,7 @@ export function access(ctx,db,session,{wake=false}={}){
     if(a.teamGrant)who.teamGrant=true
     if(a.sessionGrant)who.sessionGrant=true
   }
-  return {...binding,root,who,a,snap,workspace,project,automation:!!automation,denied:stale?denied:!who.enabled?'成员已停用':null}
+  return {...binding,root,who,a,snap,workspace,project,leaf,automation:!!automation,denied:stale?denied:!who.enabled?'成员已停用':null}
 }
 export function canDelegate(link,team){
   return link&&!link.denied&&link.owner===team&&link.snap.kind==='team'&&link.snap.leader===link.agent&&
@@ -390,6 +408,18 @@ function toolDenial(ctx,db,link,exec,switching){
     return reason||(!isLeader(link)&&link.project?.kind!=='team'?'仅限当前团队群':undefined)
   // A running task may lose a permission, but cannot gain one from a profile edit.
   if(!reason&&link.project)reason=veto(link.a,exec.name,exec.arguments)
+  if(link.leaf&&!reason){
+    if(exec.host||exec.parent?.host||!['read','read_image','glob','grep','edit','write','workflow','group_progress'].includes(exec.name))
+      return '团队委派最多两级，子任务只能执行工作流计算、受控读写和进度报告。'
+    for(const role of [link.leaf.source,link.leaf.leader]){
+      const block=veto(role,exec.name,exec.arguments)
+      if(block)return block
+      if(localFiles.has(exec.name)&&role.policy!=='inherit'){
+        const denied=fileVeto(link.root,ctx.workingDirectory.get(exec.agent.session),exec.arguments)
+        if(denied)return denied
+      }
+    }
+  }
   if(link.automation&&(!automationTool(exec.name)||exec.host||exec.parent?.host))
     reason='团队自动化仅可查阅本群已授权的记录、附件和知识'
   if(!reason&&link.project&&link.thread)reason=codeToolVeto(ctx,db,link,exec)

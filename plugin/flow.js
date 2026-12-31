@@ -260,12 +260,29 @@ export class Flow {
     try{this.windows?.onSettled(id,run)}
     catch{this.runtime.ctx?.logger?.warn?.('任务状态已保存，工作区通知等待重试')}
   }
+  expireChildApproval(id,run){
+    const changed=this.db.tx(()=>{
+      if(!this.db.sql("UPDATE threads SET status='interrupted',pid=NULL,updated=? WHERE id=? AND run=? AND status='approval'",
+        Date.now(),id,run).changes)return false
+      this.db.sql('UPDATE jobs SET waiting=NULL WHERE run=?',run)
+      this.db.log(id,{kind:'notice',run,text:'父任务已离开本次工作流，原审批已失效。请核对父子任务和文件，不会自动重派。'})
+      return true
+    })
+    if(changed&&!this.closing){this.settled(id,run);this.notify(id,run)}
+  }
   async recover() {
     const rows=this.db.all("SELECT t.id,t.run FROM threads t WHERE t.status='recovering' AND (NOT EXISTS(SELECT 1 FROM team_rooms r WHERE r.thread=t.id) OR EXISTS(SELECT 1 FROM jobs j WHERE j.run=t.run AND json_extract(j.payload,'$.mode')='lobby')) ORDER BY t.updated,t.rowid")
     for(const {id,run} of rows){
       if(this.closing)return
       const control=this.team?.group?.control
       if(control?.owns(run)){
+        // Only inspect children of the specific interrupted parent, using
+        // the parent index. Never scan dormant sessions during startup.
+        const origin=this.db.get('SELECT session FROM team_session_runs WHERE run=?',run)
+        if(origin)for(const child of this.db.all(`SELECT t.id,t.run FROM group_jobs g
+          JOIN threads t ON t.run=g.run AND t.status='approval' JOIN jobs j ON j.run=t.run
+          WHERE g.session=? AND g.parent=? AND json_extract(j.payload,'$.workflowFiles.parent')=?`,
+          origin.session,run,run))this.expireChildApproval(child.id,child.run)
         if(this.runtime.nativeWorkflow&&this.db.get(unissuedPlan,run,id)){
           try{this.resume(id,true,run,false,true);continue}catch{} // inspect instead of replaying
         }
@@ -364,6 +381,16 @@ export class Flow {
     const d=this.db.detail(id)
     need(d.run===run && d.status==='approval'&&d.waiting?.slot===slot,'审批已过期，请刷新任务')
     const why=field(noteText,3000,true)
+    const ticket=this.childApprovals?.get(run)
+    if(yes&&this.db.get("SELECT 1 FROM jobs WHERE run=? AND json_type(payload,'$.workflowFiles') IS NOT NULL",run)){
+      need(ticket&&!this.active.has(id)&&!remember,'子任务审批上下文已变化，请回到父任务核对。')
+      need(!this.approvalControl(run)?.controlHeld,'分工已暂停或停止，请先核对任务进度')
+      try{ticket.validate()}catch(error){
+        this.expireChildApproval(id,run)
+        ticket.wake()
+        throw error
+      }
+    }
     this.db.tx(()=>{
       need(this.db.get("SELECT 1 FROM threads t JOIN jobs j ON j.run=t.run WHERE t.id=? AND t.run=? AND t.status='approval' AND json_extract(j.waiting,'$.slot')=?",id,run,slot),'审批已过期，请刷新任务')
       const gate=this.approvalControl(run)
@@ -383,6 +410,7 @@ export class Flow {
       this.db.log(id,{kind:'notice',text:(yes?'已通过':'已拒绝')+' · '+d.waiting.title+' '+why})
       audit(this.db,id,actor,yes?'审批通过':'审批拒绝',why)
     })
+    ticket?.wake()
     if(yes){
       try{this.resume(id,false,run)}
       catch(e){

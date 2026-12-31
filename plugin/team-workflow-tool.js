@@ -9,10 +9,12 @@ export const isTeamWorkflow=exec=>exec.name==='workflow'&&installed.has(exec.age
 
 const guide='workflow 使用隔离的 DSH 引擎执行前台脚本。用 args 传数据，支持 phase、log、parallel、pipeline 和 return。文件操作用本人的 read、edit、write。'
 const ownerGuide='需要成员时用 group_plan 编排依赖。workflow 的 agent("任务",{label:"固定成员名"}) 只向原计划入口提交一批就绪分工，返回提交凭据。多阶段脚本请用已启用的团队工作流。'
-const memberGuide='在本步骤内执行计算，不要在工作流中创建新智能体或嵌套派单。'
-export const teamWorkflowGuide=member=>guide+(member?memberGuide:ownerGuide)
+const memberGuide='用 await agent("任务",{label:"固定成员名"}) 等待团队子任务，省略第二个参数使用本人临时副本。parallel 同时最多执行三个。不得指定其他模型。子任务只能在本步骤声明的文件范围内读后写，外发等操作交给负责人。'
+const leafGuide='已到团队委派第二级。只能用脚本处理数据，不得再次派单。只读写本分工允许的资料，不能执行命令或外发。'
+export const teamWorkflowGuide=(member,leaf=false,allowed=true)=>guide+(leaf?leafGuide:member?
+  allowed?memberGuide:'当前成员仅可在本步骤内执行工作流计算，分工请交给负责人。':ownerGuide)
 
-export function installTeamWorkflow(group,agent,branch){
+export function installTeamWorkflow(group,agent,branch,run){
   const tools=agent.ctx.tools
   const session=agent.session
   const handle={group,branch}
@@ -20,7 +22,8 @@ export function installTeamWorkflow(group,agent,branch){
   // same private route in tools/execute as calls to the local definition.
   const exists=tools.getAll?.(agent)?.some(t=>t.name==='workflow')
   const dispose=exists?null:tools.register({
-    name:'workflow',description:teamWorkflowGuide(!!branch),
+    name:'workflow',description:teamWorkflowGuide(!!branch,run?.request.startsWith('["group",')&&JSON.parse(run.request)[4]==='workflow-child',
+      branch?.task.snap.agents.find(m=>m.id===run?.member)?.allowDelegate),
     parameters:{type:'object',additionalProperties:false,required:['script','meta'],properties:{
       script:{type:'string',description:'JavaScript 函数体，最后用 return 返回可序列化结果。'},
       meta:{type:'object',additionalProperties:true,required:['name','description'],properties:{
@@ -58,12 +61,20 @@ export async function teamWorkflow(room,exec,authorize){
   need(typeof args.script==='string'&&args.script.trim()&&Buffer.byteLength(args.script)<=64000,'工作流正文为空或过长。')
   const {executeScript}=await import('./external-script.js')
   let runId
-  const packet=await executeScript({engine:group.external?.engine.get(),parent:agent,members,receipts:[],signal,
-    name:args.meta.name,params:args.args??{},source:adapt(args.script),onStart:id=>{runId=id}})
-  need(key(scope())===initial,stale)
+  const receipts=[],source=adapt(args.script,branch?first.actor.name:null)
+  let packet
+  for(;;){
+    need(key(scope())===initial,stale)
+    packet=await executeScript({engine:group.external?.engine.get(),parent:agent,members,receipts,signal,
+      name:args.meta.name,params:args.args??{},source,onStart:id=>{runId=id}})
+    need(key(scope())===initial,stale)
+    if(!branch||!packet.requests.length)break
+    need(receipts.length+packet.requests.length<=16,'一个工作流最多请求 16 项子任务。')
+    const {submitChildren}=await import('./child-workflow.js')
+    receipts.push(...await submitChildren(group,agent,branch,packet.requests,signal))
+  }
   let result=packet.value
   if(packet.requests.length){
-    need(!branch,'当前成员的工作流可使用 parallel 和 pipeline 处理数据。需要其他成员时请把依赖交给负责人，由原计划统一安排。')
     // Never invoke workflow.act with panel privileges. Route the proposed
     // assignments through the actual group_plan tool including all guards,
     // approvals, user-turn checks, deduplication and fixed-member validation.
@@ -76,21 +87,23 @@ export async function teamWorkflow(room,exec,authorize){
     if(one.result.isError)return one.result
     result={plan:one.result.value,notice:'已通过团队计划入口处理本批分工，请按实际回执核对。未执行脚本后续阶段，不要重新派单。'}
   }
-  return {isError:false,value:{kind:'foreground',runId,agentsStarted:0,result}}
+  return {isError:false,value:{kind:'foreground',runId,agentsStarted:receipts.length,result}}
 }
 
 // Preserve the native args object. The existing private engine accepts only
 // checkpoint RPCs. Its host also verifies the roster and every task after
 // the guest returns, irrespective of how the script constructs its request.
-function adapt(source){
+function adapt(source,self){
   return `
 let serial=0
 const enqueue=globalThis.agent
 const invoke=(task,opts={})=>{
   if(typeof task==='object'&&task!==null)return enqueue(task)
-  if(!opts||typeof opts.label!=='string'||Object.keys(opts).some(k=>!['label','phase'].includes(k)))
+  if(!opts||typeof opts!=='object'||Array.isArray(opts)||Object.keys(opts).some(k=>!['label','phase'].includes(k)))
     throw Error('请用 label 指定团队内的固定成员，不能指定模型或新建智能体。')
-  return enqueue({id:'step'+(++serial),member:opts.label,task})
+  const name=opts.label===undefined?${JSON.stringify(self)}:opts.label
+  if(typeof name!=='string')throw Error('请用 label 指定团队内的固定成员。')
+  return enqueue({id:'step'+(++serial),member:name,task})
 }
 const inputArgs=globalThis.args.params
 globalThis.args=inputArgs

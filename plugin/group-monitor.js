@@ -401,6 +401,8 @@ export class GroupMonitor{
     need(origin.kind==='team'&&origin.bindingId===p.bindingId&&origin.team===p.team,stale)
     const rows=this.db.all(`SELECT r.session,r.team,r.run,r.thread,r.member,r.created,c.binding,
       t.status,t.updated,g.parent,b.name teamName,
+      CASE WHEN g.parent IS NOT NULL THEN (SELECT json_extract(a.value,'$.name') FROM json_each(t.snapshot,'$.agents') a
+        WHERE json_extract(a.value,'$.id')=g.sender LIMIT 1) END parentName,
       (SELECT json_extract(a.value,'$.name') FROM json_each(t.snapshot,'$.agents') a
         WHERE json_extract(a.value,'$.id')=r.member LIMIT 1) name
       FROM team_session_runs r JOIN threads t ON t.id=r.thread AND t.owner=r.team AND t.run=r.run
@@ -437,6 +439,7 @@ export class GroupMonitor{
       const label=receipt.state==='accepted'&&retry?retry.phase==='waiting'?'等待请求重试':'请求重试中':
         receipt.state==='accepted'&&child?'等待回复':receipt.label
       items.push({session,team,bindingId:binding,run,thread,name:item.name,workspace:short(source.workspaceName),
+        ...item.parent&&{parent:item.parent,parentName:item.parentName,replica:row.member===row.sender},
         teamName:item.teamName,updated:row.updated,status:row.status,label,
         reason:label===receipt.label?short(receipt.detail):short(retry?.reason),
         title:input?.deleted?'此消息已移除':input?.title||'群内任务'})

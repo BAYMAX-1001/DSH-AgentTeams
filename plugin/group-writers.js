@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto'
 import {bindingInfo} from './browser-locations.js'
 import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
-import {fullCoverage,mergeBridge,mergeFile,mergeNotice,singleFile} from './group-merge-bridge.js'
+import {fullCoverage,mergeBridge,mergeFile,mergeNotice,sameLocal,singleFile} from './group-merge-bridge.js'
 import {reviewScope,confirmScope} from './group-writer-scope.js'
 import {completeRead,handoffRead,streamHandoff,recoverySource,inspectReviews} from './group-writer-inspect.js'
 import {syncProofLimit} from './stream-version.js'
@@ -123,6 +123,55 @@ function location(room,sid,route=room.workspace.route(sid)){
   catch{return {}}
 }
 export const writerRoot=(room,sid)=>location(room,sid).root
+
+const childDenied='工作流子任务只可写入上级已声明的仓库范围。请让上级明确文件或目录后再分工。'
+const childStale='工作流上级任务或仓库绑定已变化，请在原分工中核对。'
+const childRead='工作流子任务只可访问本分支和当前已绑定仓库内的普通本地文件。'
+const covers=(paths,path)=>paths.some(scope=>scope==='.'||scope===path||path.startsWith(scope+'/'))
+
+// Freeze the authority at creation, before a later tool call can expand the
+// parent's coordination claim. This is job metadata, not a new grant. The
+// original parent, team, binding and live holder are checked on every use.
+function declareChild(room,sid,run,parent,key,bound,paths,text){
+  const {db}=room
+  const row=db.get(`SELECT c.generation,c.paths FROM team_session_runs s
+    JOIN team_session_runs p ON p.run=? AND p.session=s.session AND p.team=s.team
+    JOIN threads t ON t.id=p.thread AND t.run=p.run AND t.status='running'
+    JOIN group_writer_claims c ON c.run=p.run AND c.root=?
+    WHERE s.run=? AND s.session=? AND s.kind='group' AND json_extract(s.request,'$[2]')=p.run
+    AND json_extract(s.request,'$[4]')='workflow-child'`,parent,key,run,sid)
+  const binding=room.workspace.route(sid)?.bindingId
+  need(row&&binding,childStale)
+  const allowed=bound?JSON.parse(row.paths):[]
+  need(paths.every(path=>covers(allowed,path)),childDenied)
+  const scope={binding,parent,generation:row.generation,paths:paths.length?paths:readOnly.test(text)?[]:allowed}
+  need(db.sql("UPDATE jobs SET payload=json_set(payload,'$.workflowFiles',json(?)) WHERE run=?",
+    JSON.stringify(scope),run).changes,childStale)
+}
+
+function childScope(room,sid,run){
+  const {db}=room
+  const child=db.get(`SELECT json_extract(j.payload,'$.workflowFiles') scope,g.parent,g.sender,s.team
+    FROM team_session_runs s LEFT JOIN jobs j ON j.run=s.run
+    LEFT JOIN group_jobs g ON g.run=s.run AND g.session=s.session
+    WHERE s.run=? AND s.kind='group' AND json_valid(s.request) AND json_extract(s.request,'$[2]')<>''
+    AND json_extract(s.request,'$[4]')='workflow-child'`,run)
+  if(!child)return
+  const scope=JSON.parse(child.scope)
+  const r=room.workspace.route(sid)
+  need(scope&&child.parent===scope.parent&&r?.team===child.team&&r.bindingId===scope.binding,childStale)
+  const row=db.get(`SELECT c.root,c.paths FROM team_session_runs p
+    JOIN threads t ON t.id=p.thread AND t.run=p.run AND t.status='running'
+    JOIN group_writer_claims c ON c.run=p.run AND c.generation=?
+    JOIN group_writer_claims a ON a.run=? AND a.root=c.root
+    WHERE p.run=? AND p.session=? AND p.team=? AND p.member=?
+    AND NOT EXISTS(SELECT 1 FROM group_replacements WHERE previousRun=p.run)
+    AND NOT EXISTS(SELECT 1 FROM group_main_handoffs WHERE run=p.run)`,
+    scope.generation,run,scope.parent,sid,child.team,child.sender)
+  const allowed=row&&JSON.parse(row.paths)
+  need(row&&scope.paths.every(path=>covers(allowed,path)),childStale)
+  return {...scope,root:row.root}
+}
 
 // An equal absolute path alone does not establish a shared collaboration
 // domain. Require an active team binding to this exact repository on both
@@ -276,14 +325,17 @@ export function wakeWriters(db,owner){
     current.forget?.(owner)
     // A finished branch cannot keep a live lock. Unconfirmed writes still
     // have a durable group_writer_checks marker until the team verifies them.
-    for(const [exec,p] of current.preparing)if(p.owner===owner)current.preparing.delete(exec)
+    for(const [exec,p] of current.preparing)if(p.owner===owner){
+      current.preparing.delete(exec)
+      p.publishing?.resolve()
+    }
     for(const [id,run] of current.active)if(run===owner)current.active.delete(id)
   }
   for(const w of current.waiters)if(!owner||owner===w.owner||owner===w.run)w.wake()
 }
 // Include synchronous group_mention calls. A parent cannot finish while its
 // child is waiting for it, even if the parent has no outstanding write call.
-function circular(db,run,owner){
+function circular(db,run,owner,transient=false){
   const seen=new Set(),todo=[owner]
   while(todo.length){
     const next=todo.pop()
@@ -291,6 +343,10 @@ function circular(db,run,owner){
     if(seen.has(next))continue
     seen.add(next)
     for(const w of state(db).waiters)if(w.run===next)todo.push(w.owner)
+    // A concurrent native tool invocation releases its reservation when
+    // that call settles. It does not wait for the entire parent task. Keep
+    // checking all real wait edges and all durable declaration owners.
+    if(transient&&next===owner)continue
     for(const child of db.all(`SELECT j.run FROM group_jobs j JOIN threads t ON t.run=j.run
       WHERE j.parent=? AND t.status='running'`,next))todo.push(child.run)
   }
@@ -322,7 +378,7 @@ async function waitUntilFree(room,run,signal,until,claim,waitingFor,postpone){
     }catch(error){
       if(!(error instanceof WriterBusy))throw error
       need(run!==error.owner,reentry)
-      need(!circular(db,run,error.owner),cycle)
+      need(!circular(db,run,error.owner,typeof error.watch==='symbol'),cycle)
       postpone?.(error)
       waiting=true
       const remaining=remainingMs()
@@ -599,7 +655,7 @@ export function claimCommand(room,sid,run,exec,preview){
   }
 }
 
-function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile,commandOwner,livePeers}={}){
+function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,exec,reviewed,paths,share,retained,recheckFile,commandOwner,livePeers,workflowParent}={}){
   const {db}=room
   const {preparing,active}=state(db)
   // A refresh has no native write yet. Protect its exact file from later
@@ -692,6 +748,15 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
       if(reviews?.blocked&&recovery)reviews.blocked.sources=[recovery.source]
       writerBlock(row,sid,paths,reviews?.blocked||(missing?{code:'readback',reason:missingWrite}:
         {code:'history',reason:'请先核对原分工的执行记录和文件，未自动重发。'}),missing)
+    }
+    // A synchronous workflow child cannot wait for its parent's *declared*
+    // directory to be released. Keep that directory exclusive to outsiders.
+    // The real writer mutex, checks and pending receipts are never skipped.
+    if(workflowParent===row.run&&row.session===sid&&row.status==='running'){
+      need(paths.every(path=>covers(JSON.parse(row.paths),path)),childDenied)
+      need(!peerConflict(db,row.run,root,keys)&&!missingPeerWrite(db,row.run,root,paths),missingWrite)
+      livePeers?.set(row.run,row.session)
+      continue
     }
     // Share only the planning reservation, never an in-flight tool write.
     // Directories, ambiguous aliases and untrusted sessions remain exclusive.
@@ -795,6 +860,7 @@ export function reserveWriter(room,sid,run,write={}){
     }else paths.push('.')
   }
   if(onDemand)need(!write.recheckFile?.approval&&!write.recheckFile?.inspect,'文件占用已变化，请重新核对后再派发。')
+  if(write.workflowParent&&!write.supplement)declareChild(room,sid,run,write.workflowParent,key,bound,paths,text)
   const {keys,existing}=root?aliases(root,paths):{keys:paths}
   // With no repository, actual shared file or declared scope, bare filenames
   // in unrelated questions may refer to independent private work.
@@ -888,7 +954,8 @@ export function waitForDeclaration(room,task,actor,signal){
     const root=writerRoot(room,sid)
     const keys=JSON.parse(c.aliases)
     if(root)keys.push(...aliases(root,JSON.parse(c.paths)).keys)
-    if(keys.length)checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor,paths:JSON.parse(c.paths),share:state(db).merge})
+    const workflowParent=!ticket.binding&&childScope(room,sid,run)?.parent
+    if(keys.length)checkOwners(room,sid,root,c.root,keys,{run,plan:c.plan,stage:c.stage,local:c.localAnchor,paths:JSON.parse(c.paths),share:state(db).merge,workflowParent})
     if(ticket.binding){
       const owner=memberOwner(db,sid,run)
       if(owner)throw new MemberBusy(owner)
@@ -1119,9 +1186,33 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   state(db).merge=!!bridge
   state(db).forget=bridge?.forget
   const pending=new WeakMap(),reads=new WeakMap(),seen=new WeakMap(),turns=new WeakMap()
+  const childReads=new WeakMap()
   const guardedCalls=new WeakSet(),beforeNative=new WeakSet()
+  function childFile(link,exec){
+    if(!link.leaf)return
+    const session=exec.agent.session,sid=session.header?.parentSession
+    const scope=childScope(room,sid,link.run)
+    need(scope,childStale)
+    const working=cwd(session)
+    // A branch retains private outputs. Inherit no unrestricted access to the
+    // rest of this machine even if both actor profiles use full permissions.
+    need(fileVeto&&working,childRead)
+    if(!fileVeto(link.root,working,exec.arguments))return scope
+    const {root,bound}=location(room,sid)
+    const raw=exec.arguments?.file_path??exec.arguments?.path??'.'
+    need(bound&&root&&hash(fold(root))===scope.root&&typeof raw==='string'&&
+      !/^~|^[/\\]{2}|^[A-Za-z]:[^/\\]|[\x00-\x1f]/.test(raw),childRead)
+    const original=resolve(working,raw.replaceAll('\\','/')),path=resolved(original)
+    need(sameLocal(original,path)&&!fileVeto(root,root,{file_path:path}),childRead)
+    if(writeTool(exec)){
+      const name=inside(root,path)
+      need(bridge&&name&&covers(scope.paths,name),childDenied)
+    }
+    return scope
+  }
   function describe(link,exec){
     const main=mainTeam(link),session=exec.agent.session
+    const scope=childFile(link,exec)
     const sid=main?session.id:session.header?.parentSession
     const file=exec.arguments?.file_path??exec.arguments?.path
     need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
@@ -1150,7 +1241,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     const peer=root&&resolve(root,observed)
     const stamp=[target,version(target),peer&&peer!==target?version(peer):''].join('\0')
     return {session,sid,main,name:link.who?.name,key,root,observed,keys,stamp,original,target,
-      shared:!!path,reader,
+      shared:!!path,reader,workflowParent:scope?.parent,
       mergeDomain:bridge?mergeDomain(room,sid,root,route,loc):undefined,owner:main?'main:'+sid:link.run}
   }
   // A refused shared edit must not turn into a successful delivery just
@@ -1221,7 +1312,8 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       if(p.request)need(p.request===row.request,invalid)
       p.request=row.request
       if(p.branch)return checkOwners(room,p.sid,p.branch,p.key,p.keys,{run:link.run,exec,paths:[p.observed]})
-      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,sharedTool:share,livePeers})
+      reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,
+        sharedTool:share,livePeers,workflowParent:p.workflowParent})
     }
     if(livePeers?.size)p.livePeers=livePeers
   }
@@ -1232,6 +1324,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     calls.delete(key)
     if(!calls.size)pending.delete(session)
     preparing.delete(p.exec)
+    p.publishing?.resolve()
     if(p.token){
       active.delete(p.token)
       if(confirmed)db.sql('DELETE FROM group_writer_checks WHERE id=? AND run IS ?',p.token,p.main?null:p.owner)
@@ -1307,6 +1400,50 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     if(exec.name==='write'&&p.stamp.split('\0')[1]!=='-')need(canRead(p,exec),changed)
     return next
   }
+
+  // A read between physical save and tools/result can otherwise publish a
+  // fresh snapshot epoch before the writer has attested the same change.
+  // Only synchronize native I/O on that exact path. Readers may overlap.
+  // Never wait for an approval or the rest of a parent/child task.
+  const readers=new Map()
+  async function settled(gate,signal){
+    signal.throwIfAborted()
+    const cancelled=Promise.withResolvers()
+    const abort=()=>cancelled.reject(signal.reason)
+    signal.addEventListener('abort',abort,{once:true})
+    try{await Promise.race([gate.promise,cancelled.promise])}
+    finally{signal.removeEventListener('abort',abort)}
+    signal.throwIfAborted()
+  }
+  async function readWindow(read,exec,run){
+    const {p}=read
+    if(!p.shared)return run(p)
+    let waited=false
+    for(;;){
+      let pending
+      for(const writer of preparing.values()){
+        if(writer.publishing&&writer.target===p.target){pending=writer.publishing;break}
+      }
+      if(!pending)break
+      await settled(pending,exec.signal)
+      waited=true
+    }
+    if(waited){
+      const now=describe(read.link,exec)
+      need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
+        now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec),invalid)
+    }
+    const window=readers.get(p.target)||{...Promise.withResolvers(),count:0}
+    readers.set(p.target,window)
+    window.count++
+    try{return await run(read.p)}
+    finally{
+      if(!--window.count){
+        readers.delete(p.target)
+        window.resolve()
+      }
+    }
+  }
   return {
     // No waiting inside either SQLite transaction. The actual native write
     // must still pass the full guard after the external work finishes.
@@ -1380,6 +1517,8 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         receipt:p.receipt??={}}
     },
     async execute(exec,next){
+      const child=childReads.get(exec)
+      if(child)need(childFile(child,exec),childStale)
       // A turn may end between the synchronous guard and dispatch. Losing
       // that reservation must not turn this call into an unguarded tool.
       if(guardedCalls.has(exec))need(active.has(preparing.get(exec)?.token),invalid)
@@ -1395,7 +1534,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
         const {p}=read
         // The local version tuple contains the source byte size after dev/ino.
         const size=p.shared?Number(p.stamp.split('\0')[1].split(':')[2]):undefined
-        return budget.schedule(size,exec.arguments.limit,exec.signal,async delayed=>{
+        return budget.schedule(size,exec.arguments.limit,exec.signal,delayed=>readWindow(read,exec,async p=>{
           if(delayed){
             const now=describe(read.link,exec)
             need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
@@ -1403,7 +1542,22 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
             need(now.stamp===p.stamp,changed)
           }
           const result=await next()
-          try{read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))}catch{}
+          try{
+            // The guard can precede actual I/O by an entire peer commit.
+            // Admit only the precise version attested by this native read;
+            // never let it release an earlier interruption review.
+            const version=p.shared&&!result.isError&&bridge.witnessed(p,exec)
+            if(version&&version!==p.stamp.split('\0')[1]){
+              const now=describe(read.link,exec)
+              need(now?.target===p.target&&now.key===p.key&&now.reader===p.reader&&now.sid===p.sid&&
+                now.session===p.session&&now.mergeDomain===p.mergeDomain&&canRead(p,exec)&&
+                version===now.stamp.split('\0')[1],invalid)
+              read.p=p=now
+              read.checks=[]
+              read.prior=[]
+            }
+            read.text=await bridge.capture(p,exec,result,()=>describe(read.link,exec))
+          }catch{}
           if(size>syncProofLimit&&!p.main&&!result.isError&&!exec.signal?.aborted)try{
             const row=readbackTarget(db,p)
             const proof=row?.required&&(!row.reviewed||row.stamp!==p.stamp.split('\0')[1])&&bridge.cover(p,exec,result,true)
@@ -1411,7 +1565,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
               read.checked=await streamHandoff(p,proof,row,()=>canRead(p,exec),exec.signal)
           }catch{/* No readback without a stable, authorized scan. */}
           return budget.compact(p,result)
-        })
+        }))
       }
       const p=bridge.child(exec)||preparing.get(exec)
       // A rebase can ask DSH to approve a nested write. Only a failure
@@ -1419,7 +1573,13 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       if(p?.token&&p.shared){
         beforeNative.add(exec)
         const native=next
-        next=()=>{
+        next=async()=>{
+          p.publishing??=Promise.withResolvers()
+          const pending=readers.get(p.target)
+          if(pending){
+            await settled(pending,exec.signal)
+            latest(p,exec)
+          }
           beforeNative.delete(exec)
           if(p.exec!==exec)beforeNative.delete(p.exec)
           return native()
@@ -1524,6 +1684,10 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
     },
     begin(link,exec){
       if(!localTool(link,exec))return
+      if(['read','read_image','glob','grep'].includes(exec.name)){
+        try{if(childFile(link,exec))childReads.set(exec,link)}
+        catch(error){return failure(error)}
+      }
       if(exec.name==='read'){
         try{recordRead(link,exec)}catch{/* A missing stamp must never deny a read. */}
         return

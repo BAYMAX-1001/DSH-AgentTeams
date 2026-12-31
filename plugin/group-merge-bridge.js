@@ -18,7 +18,7 @@ const service=ctx=>ctx?.get?ctx.get('fs'):ctx?.fs
 
 // Windows %TEMP% and DSH may expose an 8.3 spelling of the same path.
 // Accept that spelling only when no part of it is a link or junction.
-function sameLocal(path,target){
+export function sameLocal(path,target){
   if(!relative(path,target))return true
   if(process.platform!=='win32'||!path.includes('~'))return false
   // A new file has no directory entry yet. Expand the longest existing
@@ -610,7 +610,7 @@ export function mergeBridge(ctx,canRead,db){
     const version=witnessed(p,exec)
     return !!version&&version===p.stamp.split('\0')[1]
   }
-  return {capture,cover,record,draft,prepare,apply,child,eligible,verifyLeader,forget,original,evidence,reserve:history.reserve,invalidate(p){
+  return {capture,cover,witnessed,record,draft,prepare,apply,child,eligible,verifyLeader,forget,original,evidence,reserve:history.reserve,invalidate(p){
     proofs.delete(slot(p))
     // A refusal revokes the read. Retain its bytes solely as a comparison
     // point if the same reader later supplies a new authorized observation.

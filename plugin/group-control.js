@@ -307,6 +307,12 @@ export class GroupControl{
     }
     const changed=inputs.some(i=>i.mark&&(JSON.parse(i.mark).deleted||JSON.parse(i.mark).edited))
     if(changed||scopeHold?.stopped||scopeHold?.paused)state.actions=state.actions.filter(a=>!['retry','reassign','rework','takeover'].includes(a))
+    // A workflow leaf is identified by the parent run and its durable
+    // request. Replacing it independently would bypass the parent limits.
+    if(row.parent&&row.command.startsWith('["group",')&&JSON.parse(row.command)[4]==='workflow-child'){
+      state.actions=state.actions.filter(a=>['pause','continue','stop'].includes(a))
+      if(retryable.has(status))state.advice='请回到父任务核对交付和文件。子任务不会自动重派。'
+    }
     let reviewStamp
     if(state.actions.includes('retry')&&accepted&&!held&&!ctrl?.stopped&&!row.parent){
       const {stamp,recheckStamp,...review}=remainingReview(this,row)
