@@ -5,8 +5,8 @@ const command=/^(?:bash|pwsh|powershell|cmd|shell|exec|run_command|apply_patch)$
 const conflict='共享仓库中还有其他分工正在修改文件，无法安全合并命令的写入。读取请用 read，修改请先读取再用 edit 或 write，其他命令请等写入结束后再执行。'
 const stale='执行命令前团队或仓库已变化，请在当前会话重新核对。'
 
-// Only standalone inspections with a single plain path. Interpreter snippets,
-// expressions, patches, pipelines and redirects stay opaque.
+// Only inspections with a single plain path. The one supported output filter
+// is a bounded Select-Object preview. Other pipelines and redirects stay opaque.
 // This filter never grants a command that the host or another policy denied.
 export function inspection(cmd,tool){
   if(typeof cmd!=='string'||cmd.length>2048)return false
@@ -14,7 +14,7 @@ export function inspection(cmd,tool){
   if(/^git (?:status (?:-sb|-s|--branch|--short --branch|--branch --short|--porcelain)|branch --show-current)$/.test(text))return true
   if(/^git diff -- [\p{L}\p{N}_./][\p{L}\p{N}_./-]*$/u.test(text))return true
   if(/^(?:pwsh|powershell)$/i.test(tool)){
-    const read=/^Get-Content (?:-Raw )?(?:-Encoding UTF8 )?(?:-(?:LiteralPath|Path) )?(\S+)(?: -Raw| -TotalCount [0-9]{1,6})?$/i.exec(text)
+    const read=/^Get-Content (?:-Raw )?(?:-Encoding UTF8 )?(?:-(?:LiteralPath|Path) )?(\S+)(?: -Raw| -TotalCount [0-9]{1,6})?(?: +\| +Select-Object -(?:First|Last) [1-9][0-9]{0,5})?$/i.exec(text)
     const name=(read||/^Get-ChildItem -Name (\S+)$/i.exec(text))?.[1]
     if(name&&/^(["']?)(?:[A-Za-z]:)?[\p{L}\p{N}_./\\][\p{L}\p{N}_./\\-]*\1$/u.test(name))return true
   }

@@ -37,14 +37,18 @@ test('only standalone, simple inspection arguments avoid the repository command 
     'Get-Content -Raw src/orders.txt','Get-Content src/orders.txt -Raw','Get-Content -Raw "src/orders.txt"',
     'Get-Content -Path src/orders.txt -TotalCount 25','Get-Content -LiteralPath src/a.txt -Raw',
     'Get-ChildItem -Name src','Get-Content -Raw -Encoding UTF8 src/a.txt',
+    'Get-Content src/a.txt | Select-Object -First 3','Get-Content -LiteralPath "src/a.txt" | Select-Object -Last 12',
     'git status --porcelain','git branch --show-current','git diff -- src/a.txt'])assert.ok(inspection(cmd,'pwsh'),cmd)
   for(const cmd of ['git status -sb >log','git status --short --branch && build','git status -sb; git add .',
     'Get-Content -Raw src/orders.txt | Set-Content out','Get-Content -Raw src/orders.txt\nwrite',
     'Get-Content -Raw $(command)','Get-Content -Raw -Wait','Get-Content -Raw file*',
     'Get-Content -Raw "$(command)"','Get-Content -Path file -TotalCount 1 >out','git diff -- src/a.txt; cmd',
-    'Get-Content -Raw "file','Get-ChildItem -Name src | del','git branch --show-current > x'])
+    'Get-Content -Raw "file','Get-ChildItem -Name src | del','git branch --show-current > x',
+    'Get-Content file | Select-Object -First 1 > out','Get-Content file | Select-Object -First 1 | Set-Content copy',
+    'Get-Content x | Select-Object -First $n','Get-Content x | Select-Object -First 1; script'])
     assert.equal(inspection(cmd,'pwsh'),false,cmd)
   assert.equal(inspection('Get-Content -Raw file.txt','bash'),false)
+  assert.equal(inspection('Get-Content file | Select-Object -First 3','bash'),false)
 })
 
 test('an inspection does not promote an on-demand member to exclusive repository owner',hostOptions,async t=>{
@@ -57,7 +61,7 @@ test('an inspection does not promote an on-demand member to exclusive repository
   const claim=()=>f.db.get('SELECT paths,onDemand FROM group_writer_claims WHERE run=?',job.run)
   const initial=claim()
   assert.equal(initial.onDemand,1)
-  for(const cmd of ['git status --short --branch','Get-Content -Raw src/orders.txt']){
+  for(const cmd of ['git status --short --branch','Get-Content -Raw src/orders.txt','Get-Content src/orders.txt | Select-Object -First 3']){
     await f.ok(a,'pwsh',{command:cmd})
     assert.deepEqual(claim(),initial)
     assert.equal(active(f),0)
@@ -66,7 +70,7 @@ test('an inspection does not promote an on-demand member to exclusive repository
   await f.ok(b,'write',{file_path,content:'new'})
   assert.equal(readFileSync(file_path,'utf8'),'new')
   assert.equal((await issued(f,a,'Get-Content -Raw src/orders.txt >src/new.txt')).isError,true)
-  assert.equal(calls.length,2)
+  assert.equal(calls.length,3)
 })
 
 test('a command cannot overwrite a live peer, inspection and the native edit path remain available',hostOptions,async t=>{

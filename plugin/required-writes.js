@@ -101,10 +101,15 @@ function* writeLists(clean){
     if(!choice&&found.length)yield {header,found}
   }
 }
+// Match a complete instruction for a single bare name. Ambiguous locations,
+// lists and mixed repository tasks still use the normal scope parser.
+const privateName=/^(?:请)?在(?:自己(?:的)?|各自(?:的)?|你的|本成员的)(?:分支工作目录|工作目录|分支目录|独立目录)(?:中|下|里)?\s*(?:创建|新建|写入|生成|保存)\s*(?:文件\s*)?([\x60"']?)[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,240}\.[a-z][a-z0-9]{0,11}\1[。.]?$/iu
+export const branchOutput=text=>privateName.test(text.trim())
 export function requiredWrites(text,acceptance=[]){
   const paths=new Set()
   let mandatory=false
   for(const source of [text,...acceptance]){
+    if(branchOutput(source))continue
     const clean=source.split(/\n(?:原交付（资料）|原任务（资料）|本次由你接手前一分支|仅修订本分支)/u,1)[0]
       .replace(/^[ \t]*>.*$|\x60\x60\x60[\s\S]*?\x60\x60\x60/gmu,'')
       .replace(/(?:不得|不能|不要|请勿|禁止)(?:漏改|漏掉|遗漏|漏写)/gu,'缺一不可')

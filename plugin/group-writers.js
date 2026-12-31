@@ -13,7 +13,7 @@ import {currentDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
 import {advanceMerge,checkReadback,readbackTarget,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
-import {requiredWrites} from './required-writes.js'
+import {branchOutput,requiredWrites} from './required-writes.js'
 import {distributedWork} from './user-instruction.js'
 
 export const writerWait='同一文件已有并行修改'
@@ -65,8 +65,10 @@ const file=/[\x60"'“]([^\x60"'”\n]+)[\x60"'”]|(?<![\p{L}\p{N}_.@/\\-])(?:[
 
 // Extract candidate paths only from the assignment. Quoted history, private
 // output and the task's acceptance criteria never authorize a write.
-function intent(text){
+function intent(text,allowBranch=true){
   text=String(text??"")
+  // Later shared files and opaque commands still require real claims.
+  if(allowBranch&&branchOutput(text))return {paths:[],writes:true}
   const paths=new Set()
   let writes=false,privateOnly=false,advisory=false
   for(const clause of text.replace(/^\s*>.*$|\x60\x60\x60[\s\S]*?\x60\x60\x60/gmu,'').split(/[，,。；;\n]/u)){
@@ -735,7 +737,8 @@ export function reserveWriter(room,sid,run,write={}){
   const key=hash(root?fold(root):'session:'+sid)
   const text=write.text??db.get("SELECT json_extract(payload,'$.text') text FROM jobs WHERE run=?",run).text
   const before=write.replace&&db.get('SELECT * FROM group_writer_claims WHERE run=?',write.replace)
-  const inferred=write.observed?{paths:[write.observed]}:write.readOnly?{paths:[]}:intent(text)
+  const inferred=write.observed?{paths:[write.observed]}:write.readOnly?{paths:[]}:
+    intent(text,!!state(db).merge&&!write.legacy&&!write.supplement&&!write.replace)
   // A collaborative step has only one shared declaration. Its explicitly
   // read-only reviewer should not inherit the other members' write scope.
   const reviewing=write.collaborator&&!inferred.writes&&(inspection.test(text)||readOnly.test(text)||inferred.advisory)
