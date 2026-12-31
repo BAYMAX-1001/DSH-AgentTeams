@@ -1,6 +1,7 @@
 import {need,Notice} from './notice.js'
 import {isTeamWorkflow,teamWorkflow} from './team-workflow-tool.js'
 import {askDispatch,dispatchChoice,dispatchTool,expireDispatch,forgetChoice,hasDispatchChoice} from './dispatch-confirm.js'
+import {isBackground} from './compaction-context.js'
 import {dispatchReason,dispatchReasons as alertMessages} from './dispatch-reason.js'
 import {withToolProgress} from './poll-version.js'
 import {toolEvents} from './task-evidence.js'
@@ -543,11 +544,23 @@ export function clearDispatchAlert(db,scope,tool){
   db.sql(`UPDATE group_dispatch_alerts SET dismissed=1 WHERE session=? AND binding=? AND team=? AND leader=?
     AND tool=? AND turnKey=? AND dismissed=0`,scope.sid,scope.binding,scope.snap.id,scope.actor.id,tool,turnKey(scope.anchor))
 }
-export function dispatchAlerts(db,{sessionId,bindingId,team,leader,groupDelegate,canGrant}){
-  return db.all('SELECT tool,reason,ts FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND dismissed=0 AND ts>? ORDER BY ts',
+// A rejected tool attempt may be corrected in the same leader turn. Retain
+// the diagnostic until a real submission clears it. Decisions, access denials
+// and file safety warnings must remain actionable while the leader is busy.
+const correctable=new Set(['incomplete','member','designated','disabled','model','vision','limit','dispatchFailed'])
+function pendingDispatchKey(events){
+  const e=events.findLast(e=>e.type==='turn/start'||e.type==='turn/end'||e.type==='user/message'&&!isBackground(e))
+  if(e?.type==='user/message'&&e.data?.source?.kind==='user'&&e.data.id)return turnKey('u:'+e.data.id)
+}
+export function dispatchAlerts(db,{sessionId,bindingId,team,leader,groupDelegate,canGrant},liveEvents){
+  const rows=db.all('SELECT tool,reason,ts,turnKey FROM group_dispatch_alerts WHERE session=? AND binding=? AND team=? AND leader=? AND dismissed=0 AND ts>? ORDER BY ts',
     sessionId,bindingId,team,leader??null,Date.now()-600000)
+  const pending=liveEvents&&rows.length?pendingDispatchKey(liveEvents):undefined
+  return rows
     .filter(a=>Object.hasOwn(alertMessages,a.reason)&&(!groupDelegate||!['conversation','grant','unavailable'].includes(a.reason)))
-    .map(a=>({...a,canGrant:!!canGrant&&['grant','unavailable'].includes(a.reason),confirmation:['confirmation','direct','scope'].includes(a.reason),code:a.reason,reason:alertMessages[a.reason]}))
+    .filter(a=>!pending||a.turnKey!==pending||!correctable.has(a.reason))
+    .map(({tool,ts,reason:code})=>({tool,ts,code,reason:alertMessages[code],
+      canGrant:!!canGrant&&['grant','unavailable'].includes(code),confirmation:['confirmation','direct','scope'].includes(code)}))
 }
 // Dry run only: reuse the actual guard, without writing audit or usage records.
 // DSH and other guards retain the final decision, including interactive approval.

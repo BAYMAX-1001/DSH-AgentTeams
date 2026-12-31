@@ -71,7 +71,7 @@ function fixture(t,localStorage,unavailable){
   class FileReader {
     readAsDataURL(file){this.result='data:application/octet-stream;base64,'+file.data;this.onload()}
   }
-  runInNewContext(source,{localStorage,FileReader,ResizeObserver,TextEncoder,window:{__ModuleLoader__:{load:value=>{loaded=value}}},document,console,fetch,crypto:webcrypto,
+  runInNewContext(source,{localStorage,queueMicrotask,FileReader,ResizeObserver,TextEncoder,window:{__ModuleLoader__:{load:value=>{loaded=value}}},document,console,fetch,crypto:webcrypto,
     Event,EventTarget,CustomEvent,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){}})
   const app=loaded.factory(name=>name==='react'?React:name==='react-dom'?
     {createPortal:(child,target)=>React.createElement('portal',{target},child)}:
@@ -2847,6 +2847,47 @@ test('143 a denied call can be authorized for future delegations only, an existi
       scope:'session',patch:{sessionGrant:enable},version:'v',confirmation:'scope-token',confirmed:true})
     assert.ok(!f.calls.some(c=>['sessionPost','approve','groupWorkflow'].includes(c.action)))
   }
+})
+
+test('workflow dispatch feedback in the composer reflects the settled leader turn',
+  {skip:!process.env.DSH_BIN&&'Set DSH_BIN to the local DSH entry point',timeout:60000},async t=>{
+  const {mergeHost}=await import('./merge-host-fixture.mjs')
+  const {lifecycle,start,entry,until}=await import('./workflow-recover36-host.mjs')
+  const f=await mergeHost(t)
+  const env=await lifecycle(f)
+  t.after(()=>env.close())
+  const parent=await start(f,env)
+  const sample=async()=>{
+    const room=await f.room.sessionInfo('main')
+    const ui=fixture(t,undefined,ctx=>{
+      ctx.sessions.list={getSnapshot:()=>({byId:{}}),subscribe:()=>()=>{}}
+      ctx.workspaces={list:{getSnapshot:()=>({items:[]}),subscribe:()=>()=>{}}}
+    })
+    const route={active:true,kind:'team',leader:'lead',bindingId:'bind1',workspaceId:'ws1'}
+    Object.assign(ui.identity,route)
+    Object.assign(ui.feed,route,{group:[],projects:[],workflows:[],dispatchAlerts:room.dispatchAlerts??[]})
+    const dock=await dockActions143(ui)
+    const dialog=dock.scope.nodes.find(n=>n.type?.name==='DispatchDialog')
+    return dialog?childView(ui,dock,'DispatchDialog').find('at143-approval').props['aria-label']:null
+  }
+  const invalid=()=>f.send([{member:'库存核对员',task:'核对库存'}])
+  f.user('correct','请用工作流安排库存核对。')
+  await assert.rejects(invalid())
+  const before=await sample()
+  const [job]=await f.send([{member:'乙',task:'核对库存'}])
+  await f.pending(2)
+  await f.end('已派单。')
+  const after=await sample()
+  f.user('failure','请用工作流安排第二批核对。')
+  await assert.rejects(invalid())
+  await f.end('没有找到对应成员。')
+  const failed=await sample()
+  await f.deliver(job,'库存已查。')
+  await f.deliver(entry(parent),'订单已查。')
+  await until(()=>!f.flow.active.size&&!env.runner.stats().active)
+  assert.equal(env.runner.stats().fallback,0)
+  assert.equal(f.calls.length,2)
+  assert.deepEqual([before,after,failed],[null,null,'负责人未能派单'])
 })
 
 test('a confirmation alert can be closed in the main conversation without approval or re-dispatch',async t=>{

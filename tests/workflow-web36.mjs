@@ -1,6 +1,7 @@
 // DSH_BIN=... node tests/workflow-web36.mjs [--host-tool] [--installed] [--denied|--writes|--staged|--wide]
 // WEB36_SESSIONS=4 runs four concurrent team sessions. With --writes, optional
 // --scope probes undeclared paths and --slow-read delays three actual reads.
+// --correct-plan samples the composer while a leader revises an invalid plan.
 // --resend sends concurrent duplicates and retries during and after the plan.
 // --reopen also replays the same request after two disposable Web restarts.
 // Each Web profile and all project data are disposable. DSH runs actual plans,
@@ -28,6 +29,8 @@ const scope=process.argv.includes('--scope'),slow=process.argv.includes('--slow-
 assert.ok(writes||!scope&&!slow,'--scope and --slow-read are file cases')
 const barrier=process.argv.includes('--barrier')
 const staged=process.argv.includes('--staged')
+const correct=process.argv.includes('--correct-plan')
+const probes=new Map()
 const wide=process.argv.includes('--wide')
 const reopens=process.argv.includes('--reopen')?2:0
 const replay=reopens>0||process.argv.includes('--resend')
@@ -83,7 +86,7 @@ const model=createServer(async(req,res)=>{
     }
     const script=(source,args={})=>call('workflow',{meta:{name:'verify-'+key.replaceAll('_','-').toLowerCase(),description:'复核明细'},script:source,args})
     let delta
-    const offset=index>=0?scope?5:2:actor==='lead'?2:3
+    const offset=index>=0?scope?5:2:actor==='lead'?(correct?3:2):3
     const edit=writes&&actor!=='C'&&i>=offset
     if(scope&&index>=0&&i>=2&&i<=4){
       if(i===2){
@@ -131,7 +134,17 @@ const model=createServer(async(req,res)=>{
       if(i===0)delta=script('return await pipeline([1,2,3],async n=>n*2,async n=>n+1)')
       else if(i===1){
         assert.match(receipt,/3\D+5\D+7/)
-        delta=call('group_plan',{op:'draft',goal:'核对订单与库存 '+session,tasks:jobs(session)})
+        const tasks=jobs(session)
+        if(correct)tasks[0].kind='verify' // missing acceptance criteria
+        delta=call('group_plan',{op:'draft',goal:'核对订单与库存 '+session,tasks})
+      }else if(correct&&i===2){
+        assert.match(receipt,/验收条件/)
+        const probe={...Promise.withResolvers(),samples:0,notices:[]}
+        probes.set(session,probe)
+        await Promise.race([probe.promise,delay(15000,undefined,{ref:false}).then(()=>assert.fail('missing room snapshots'))])
+        const tasks=jobs(session)
+        // This is a general tally. Remove the invalid verification classification.
+        delta=call('group_plan',{op:'draft',goal:'核对订单与库存 '+session,tasks})
       }else delta={content:'已安排核对。'}
     }else if(index>=0){
       assert.ok(!denied,'unexpected child for member with delegation disabled')
@@ -373,6 +386,14 @@ try{
       const done=await until('nested plan '+index,async()=>{
         const s=await api('sessionInfo',{session})
         assert.ok(s.workflows.length<=1)
+        const probe=correct&&probes.get(String(index))
+        if(probe&&probe.samples<3&&!s.workflows.length){
+          probe.notices.push(...(s.dispatchAlerts||[]).map(a=>a.code))
+          if(++probe.samples===3){
+            console.log('Before correction',index,JSON.stringify(probe.notices))
+            probe.resolve()
+          }
+        }
         const w=s.workflows[0]
         if(!w){
           const failure=events().find(e=>e.name==='turn-error'&&e.session===session)
@@ -468,6 +489,18 @@ try{
         assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0)
     }
     assert.equal(db.prepare("SELECT count(*) n FROM jobs WHERE json_extract(payload,'$.nativePending') IS NOT NULL").get().n,0)
+    if(correct){
+      assert.equal(probes.size,sessions)
+      const samples=[...probes.values()].map(({samples,notices})=>({samples,notices}))
+      console.log('Dispatch snapshots',JSON.stringify(samples))
+      for(const {session} of cases){
+        assert.deepEqual((await api('sessionInfo',{session})).dispatchAlerts??[],[])
+        const alert=db.prepare("SELECT reason,dismissed FROM group_dispatch_alerts WHERE session=? AND tool='group_plan'").get(session)
+        assert.equal(alert?.reason,'incomplete')
+        assert.equal(alert.dismissed,1)
+      }
+      assert.ok(samples.every(p=>p.samples===3&&!p.notices.length),'premature dispatch alert before successful correction')
+    }
     const data=events(),native=data.filter(e=>e.name==='subagent/start')
     assert.equal(data.filter(e=>e.name==='delayed-read').length,slow?3:0)
     assert.equal(native.length,sessions*3)

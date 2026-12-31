@@ -358,7 +358,8 @@ export class GroupChat{
     data.groupDelegate=!!leader&&!veto(leader,'team_dispatch',{})
     data.sessionGrant=!!leader?.sessionGrant
     data.canGrant=!!data.canPost&&!!leader?.enabled&&leader.policy!=='none'&&leader.id===snap.leader
-    const alerts=dispatchAlerts(this.db,data)
+    const live=this.ctx.agents?.get?.(data.sessionId)
+    const alerts=dispatchAlerts(this.db,data,live?.status==='running'?events:undefined)
     if(alerts.length)data.dispatchAlerts=alerts
     const review=nativeReviewState(this.ctx,data)
     if(review)data.nativePlanReview=review
