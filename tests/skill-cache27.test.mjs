@@ -7,13 +7,14 @@ import {pathToFileURL} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {mergeHost,hostOptions} from './merge-host-fixture.mjs'
 import {locations,saveBinding} from '../plugin/browser-locations.js'
-import {checkWriterDelivery} from '../plugin/group-writers.js'
+import {checkWriterDelivery,reserveWriter,writerWaiting} from '../plugin/group-writers.js'
+import {cacheRules} from '../plugin/skill-cache.js'
 
 const names=['甲','乙','丙','丁']
 const file='shared/sample-cache.json'
 const base='{\n  "revision": 0,\n  "other": 0\n}\n'
 const summary={name:'sample-refresh',provider:'test-fixture',description:'demo',invocation:{modelInvocable:true,userInvocable:true}}
-async function setup(t,{cross=true,n=2,missing=false,mode='read',outside=false,options={},load=true,mandatory=false}={}){
+async function setup(t,{cross=true,n=2,missing=false,mode='read',outside=false,options={},load=true,mandatory=false,firstClaim}={}){
   const skillTool=await import(pathToFileURL(createRequire(process.env.DSH_BIN).resolve('@deepseek-ai/dsh-tool-skill')))
   let path
   const f=await mergeHost(t,{file,base,beforePolicy(f){
@@ -50,7 +51,8 @@ async function setup(t,{cross=true,n=2,missing=false,mode='read',outside=false,o
       const route=f.room.group.current(sid)
       f.db.tx(()=>saveBinding(f.room,route,{path:f.repo,confirmed:true,scope:'session',locationVersion:locations(f.room,route).locationVersion}))
     }
-    const job=await f.room.sessionPost(sid,{text:'@'+names[i%4]+' '+(mandatory?'必须修改 '+file:'处理演示数据'),...mandatory&&{writeScopes:[file]}})
+    const job=await f.room.sessionPost(sid,{text:'@'+names[i%4]+' '+(mandatory?'必须修改 '+file:'处理演示数据'),
+      ...mandatory&&{writeScopes:[file]},...!i&&firstClaim&&{writeScopes:[firstClaim]}})
     jobs.push({...job,sid})
   }
   await f.pending(n)
@@ -73,6 +75,61 @@ const clear=f=>{
   for(const table of ['group_writer_checks','group_merge_conflicts','group_writer_queue'])
     assert.equal(f.db.get('SELECT COUNT(*) n FROM '+table).n,0,table)
 }
+const operationOf=r=>ok(r).value.match(/[\da-f-]{36}/)?.[0]
+const holdDirectory=(f,job)=>f.db.tx(()=>reserveWriter(f.room,job.sid,job.run,
+  {text:'',replace:job.run,supplement:true,observed:'shared'}))
+for(const mode of ['read','explicit']){
+  for(const cross of [false,true])test('no cache reservation under an existing directory claim '+mode+' cross='+cross,hostOptions,async t=>{
+    const {f,jobs,actors:[a,b],run,tool}=await setup(t,{cross,mode,firstClaim:'shared'})
+    const {slot}=cacheRules(f.path).byName.get('demo')
+    const acquire=x=>mode==='explicit'?tool(x,'acquire'):run(x)
+    fails(await acquire(b),/缓存写入范围已被占用/)
+    assert.equal((await slot.status()).phase,'expired')
+    assert.equal(f.text(),base)
+    assert.ok(!writerWaiting(f.db,jobs[1].run))
+    assert.deepEqual(f.db.all('SELECT paths FROM group_writer_claims ORDER BY generation').map(r=>JSON.parse(r.paths)),[['shared'],[]])
+    const grant=await acquire(a)
+    if(mode==='explicit'){
+      ok(await tool(a,'begin',operationOf(grant)))
+      assert.equal(revision(await run(a)),0)
+    }else assert.equal(revision(grant),0)
+    ok(await run(a,'write',proposal(1)))
+    if(mode==='explicit')assert.match(ok(await tool(b,'acquire')).value,/^ready/)
+    assert.equal(revision(await run(b)),1)
+    assert.equal((await slot.status()).phase,'ready')
+    assert.equal(f.db.get("SELECT count(*) n FROM workspace_tool_events WHERE name='write' AND state='done'").n,1)
+    clear(f)
+  })
+  test('late exclusive owner cannot wait on a refresh it blocks '+mode,hostOptions,async t=>{
+    const {f,jobs,actors:[a,b],run,tool}=await setup(t,{mode})
+    if(mode==='explicit')ok(await tool(b,'begin',operationOf(await tool(b,'acquire'))))
+    assert.equal(revision(await run(b)),0)
+    holdDirectory(f,jobs[0])
+    const write=run(b,'write',proposal(1))
+    try{
+      for(let n=0;n<100&&!writerWaiting(f.db,jobs[1].run);n++)await delay(10)
+      assert.ok(writerWaiting(f.db,jobs[1].run))
+      fails(await (mode==='read'?run(a):tool(a,'acquire')),/当前分工占用缓存/)
+      assert.equal(f.text(),base)
+      assert.equal((await cacheRules(f.path).byName.get('demo').slot.status()).phase,'refreshing')
+    }finally{await f.deliver(jobs[0],'已完成')}
+    ok(await write)
+    assert.equal(JSON.parse(f.text()).revision,1)
+    clear(f)
+  })
+}
+test('exclusive scope arriving between acquire and begin returns the unstarted reservation',hostOptions,async t=>{
+  const {f,jobs,actors:[a,b],run,tool}=await setup(t,{mode:'explicit'})
+  const ticket=operationOf(await tool(b,'acquire'))
+  holdDirectory(f,jobs[0])
+  fails(await tool(b,'begin',ticket),/缓存写入范围已被占用/)
+  assert.equal(f.text(),base)
+  ok(await tool(a,'begin',operationOf(await tool(a,'acquire'))))
+  assert.equal(revision(await run(a)),0)
+  ok(await run(a,'write',proposal(1)))
+  assert.equal(revision(await run(b)),1)
+  clear(f)
+})
 for(const variant of ['write','edit','create','outside','same team'])test('27 old skill '+variant,hostOptions,async t=>{
   const missing=variant==='create',cross=variant!=='same team',n=cross?8:3
   const {f,jobs,actors,path,run}=await setup(t,{n,missing,cross,outside:variant==='outside'})

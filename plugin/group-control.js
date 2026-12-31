@@ -507,7 +507,7 @@ export class GroupControl{
         const stage=db.get('SELECT root,stage FROM group_steps WHERE run=?',p.run)
         room.sessions.record(task,p.session,row.kind,member.id,request,digest([p.op,text,member.id]),
           {text,replace:p.op==='verify'?undefined:p.run,readOnly:p.op==='verify',plan:stage?.root,stage:stage?.stage,
-            reviewed:p.op==='reassign'&&p.confirmed===true})
+            reassign:p.op==='reassign',reviewed:p.op==='reassign'&&p.confirmed===true})
         if(row.kind==='group')db.sql('INSERT INTO group_jobs VALUES(?,?,?,?,?,?)',run,p.session,row.anchor,row.parent,row.sender,
           JSON.stringify([...JSON.parse(row.chain).slice(0,-1),member.id]))
         else db.sql('INSERT INTO group_references VALUES(?,?,?,?)',run,p.session,'m:'+input.seq,p.op)

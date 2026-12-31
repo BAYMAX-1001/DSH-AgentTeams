@@ -3,6 +3,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {setTimeout as delay} from 'node:timers/promises'
+import {join} from 'node:path'
+import {readFileSync} from 'node:fs'
 import {mergeHost,hostOptions} from './merge-host-fixture.mjs'
 import {locations,saveBinding} from '../plugin/browser-locations.js'
 
@@ -10,6 +12,7 @@ const sessions=Number(process.env.ROOM_COUNT||10),width=3
 const paddingKiB=Number(process.env.ROOM_PADDING_KIB||0)
 const rounds=Number(process.env.ROOM_ROUNDS||6)
 const refresh=process.env.ROOM_REFRESH==='1'
+const scratch=process.env.ROOM_PRIVATE==='1'
 const file='src/orders.txt'
 test(sessions+' live plans share one repository and '+sessions*width+' member branches without dropped edits',{...hostOptions,timeout:480000},async t=>{
   assert.ok(Number.isInteger(rounds)&&rounds>=1&&rounds<=30)
@@ -75,6 +78,24 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
   for(let n=0;n<rounds;n++){
     const then=performance.now()
     await Promise.all(actors.map(a=>f.ok(a,'read',{},AbortSignal.timeout(90000))))
+    // Reuse the same relative names in every task, including the name of
+    // the shared file just read. Adjacent branches take opposite orders.
+    if(scratch)for(const pass of [0,1]){
+      await Promise.all(actors.map(async (a,i)=>{
+        const file_path=join(a.session.header.cwd,(i+pass)%2?'notes.txt':file)
+        const content=a.id+' step '+n
+        const signal=AbortSignal.timeout(30000)
+        if(!n)await f.ok(a,'write',{file_path,content},signal)
+        else{
+          await f.ok(a,'read',{file_path},signal)
+          await f.ok(a,'edit',{file_path,old_string:'step '+(n-1),new_string:'step '+n},signal)
+        }
+        assert.equal(readFileSync(file_path,'utf8'),content)
+      }))
+      for(const room of rooms)for(const job of room.jobs)
+        assert.deepEqual(JSON.parse(f.db.get('SELECT paths FROM group_writer_claims WHERE run=?',job.run).paths),[file])
+      assert.equal(f.text(),format())
+    }
     for(let i=0;i<checkpoints.length;i+=6){
       await Promise.all(checkpoints.slice(i,i+6).map(async h=>{
         if(n)h.chunks()
@@ -115,7 +136,8 @@ test(sessions+' live plans share one repository and '+sessions*width+' member br
     }
     completed.push(Math.round(performance.now()-then))
   }
-  t.diagnostic(JSON.stringify({sessions,paddingKiB,branches:actors.length,writes:rounds*actors.length,ms:completed}))
+  t.diagnostic(JSON.stringify({sessions,paddingKiB,branches:actors.length,writes:rounds*actors.length,
+    privateWrites:scratch?rounds*actors.length*2:0,ms:completed}))
   for(const {jobs} of rooms)for(const job of jobs)await f.deliver(job,'修改完成')
   await Promise.all(rooms.flatMap(({sid})=>Array.from({length:4},()=>wf.wake(sid))))
   for(let i=0;i<100&&f.calls.length<sessions*(width+1);i++)await delay(10)

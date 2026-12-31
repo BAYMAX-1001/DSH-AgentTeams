@@ -92,11 +92,12 @@ export function cacheSlot(base,rule){
   }
   const valid=(s,ticket,stamp)=>s&&s.owner===ticket.owner&&s.generation===ticket.generation&&
     s.operation===ticket.operation&&s.version===stamp&&s.until>Date.now()
-  async function acquire(owner,signal,check,{wait=30000,readOnly=false,canRefresh}={}){
+  async function acquire(owner,signal,check,{wait=30000,readOnly=false,canRefresh,onWait}={}){
     const until=performance.now()+wait
     for(let attempt=0;;attempt++){
       if(local&&local.owner!==owner&&local.until>Date.now()){
         check()
+        onWait?.()
         const remaining=until-performance.now()
         need(remaining>0,'其他成员正在刷新缓存。请稍后重新读取，不要自行获取或写入。')
         await notified(Math.min(500,remaining,local.until-Date.now()),signal)
@@ -131,6 +132,7 @@ export function cacheSlot(base,rule){
         return ticket
       })
       if(result)return result
+      onWait?.()
       need(performance.now()<until,'其他成员正在刷新缓存。请稍后重新读取，不要自行获取或写入。')
       await delay(Math.min(250,15+attempt*12),undefined,{signal})
     }
@@ -146,9 +148,9 @@ export function cacheSlot(base,rule){
   }
   // Cancelling a reservation is safe. After begin, preserve the uncertain
   // operation even when the owner explicitly aborts or loses its turn.
-  function abandon(ticket){
+  function abandon(ticket,reservedOnly=false){
     return transaction(undefined,1000,({state:s,save})=>{
-      if(s?.owner===ticket.owner&&s.generation===ticket.generation)save({...s,until:0})
+      if(s?.owner===ticket.owner&&s.generation===ticket.generation&&(!reservedOnly||s.phase==='reserved'))save({...s,until:0})
     })
   }
   function publish(ticket,signal,check,next){

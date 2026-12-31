@@ -34,14 +34,18 @@ function sameLocal(path,target){
 
 // Only regular, single-link, already existing files in the same local root.
 // Metadata may be inspected at assignment time. Text requires an actual read.
-export function mergeFile(root,path){
+export function singleFile(root,path){
   if(!root||!path||path==='.'||path.startsWith(':'))return false
   try{
     const file=resolve(root,path)
     if(realpathSync.native(file)!==file)return false
     const info=statSync(file)
-    return info.isFile()&&info.nlink===1&&info.size>0&&info.size<=limit
+    if(info.isFile()&&info.nlink===1)return info
   }catch{return false}
+}
+export function mergeFile(root,path){
+  const info=singleFile(root,path)
+  return !!info&&info.size>0&&info.size<=limit
 }
 
 // Keep only hashes of the rows actually returned by successful native reads.

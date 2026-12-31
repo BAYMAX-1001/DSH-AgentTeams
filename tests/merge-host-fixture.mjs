@@ -12,7 +12,7 @@ export const hostOptions={skip:!process.env.DSH_BIN&&'Set DSH_BIN to the local D
 
 // Real DSH tools, versioned local file operations and execution pipeline.
 // Only host routing, user decisions and the model transport are simulated.
-export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false,beforePolicy}={}){
+export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extras=['丙','丁'],file='src/orders.js',nativePolicy=true,nativeReadLimits=false,beforePolicy,separateWorkspace=false}={}){
   const req=createRequire(process.env.DSH_BIN)
   const load=name=>import(pathToFileURL(req.resolve('@deepseek-ai/'+name)))
   const {ToolExecutionPipeline,executeToolBatch}=await load('dsh-tools/pipeline')
@@ -20,7 +20,7 @@ export async function mergeHost(t,{base='const first=1;\nconst second=2;\n',extr
   const {LocalFileSystem}=await load('dsh-fs-local')
   const toolFs=await load('dsh-tool-fs')
   const observations=nativePolicy&&await load('dsh-fs-observation-policy')
-  const f=fixture(t,{extras})
+  const f=fixture(t,{extras,separateWorkspace})
   const {ctx,hooks}=f
   const repo=f.repo=join(f.path,'repo')
   f.file=file

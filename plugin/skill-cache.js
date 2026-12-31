@@ -47,7 +47,7 @@ export function cacheRules(base){
 
 // The only opt-in is a local administrator's path + identity binding. No model
 // argument, guessed filename or "last skill" can register a cache or grant I/O.
-export function installSkillCache(ctx,db,authorize){
+export function installSkillCache(ctx,db,authorize,checkWriter){
   const base=db.base
   // Configuration is immutable for this backend lifetime. Never turn a bad
   // opt-in into a veto on every unrelated file in every conversation.
@@ -90,6 +90,7 @@ export function installSkillCache(ctx,db,authorize){
       (link.project?.kind==='team'||link.scope==='ws-team')&&
       (!rule.members.length||rule.members.includes(link.agent)),denied)
     if(exec.name!=='skill_cache')need(foldPath(pathOf(exec))===foldPath(rule.path),stale)
+    return link
   }
   function context(exec,rule){
     const who=state(exec.agent.session)
@@ -97,10 +98,28 @@ export function installSkillCache(ctx,db,authorize){
     check()
     return {rule,who,check}
   }
+  function canRefresh(exec,{rule,check}){
+    const link=check()
+    if(!['write','edit'].some(name=>authorize({...exec,name,arguments:{file_path:rule.path}})))return false
+    checkWriter?.(link,exec,rule.path,false)
+    return true
+  }
+  async function begin(exec,c,ticket){
+    try{
+      return await c.rule.slot.begin(ticket,exec.signal,()=>need(canRefresh(exec,c),denied))
+    }catch(error){
+      // A second begin may already have started this generation.
+      if(ticket.phase==='reserved'&&c.who.tickets.get(c.rule)===ticket){
+        c.who.tickets.delete(c.rule)
+        await c.rule.slot.abandon(ticket,true).catch(()=>{})
+      }
+      throw error
+    }
+  }
   async function reserve(exec,c,readOnly){
     const {rule,who,check}=c
-    const canRefresh=()=>['write','edit'].some(name=>authorize({...exec,name,arguments:{file_path:rule.path}}))
-    const ticket=await rule.slot.acquire(who.id,exec.signal,check,{readOnly,canRefresh})
+    const ticket=await rule.slot.acquire(who.id,exec.signal,check,{readOnly,canRefresh:()=>canRefresh(exec,c),
+      onWait:()=>checkWriter?.(check(),exec,rule.path,true)})
     check()
     if(ticket.phase!=='ready')who.tickets.set(rule,ticket)
     else who.tickets.delete(rule)
@@ -121,7 +140,7 @@ export function installSkillCache(ctx,db,authorize){
       need(ticket&&ticket.operation===args.operation,stale)
       if(args.op==='begin'){
         need(ticket.phase==='reserved',stale)
-        const started=await rule.slot.begin(ticket,exec.signal,check)
+        const started=await begin(exec,c,ticket)
         who.tickets.set(rule,started)
         return 'refresh · 仅执行一次，使用原生 read 和一次 write 或 edit 更新完整记录。操作标识 '+started.operation
       }
@@ -174,7 +193,7 @@ export function installSkillCache(ctx,db,authorize){
         need(observe(rule.path).version===ticket.version,stale)
         if(rule.mode==='read'&&ticket.phase==='reserved'&&(!result.isError||ticket.version==='-'&&
             /ENOENT|not found|does not exist|不存在/i.test(result.error?.message))){
-          who.tickets.set(rule,await rule.slot.begin(ticket,exec.signal,check))
+          who.tickets.set(rule,await begin(exec,c,ticket))
         }
         return result
       }catch(e){throw new Notice(message(e))}
@@ -198,7 +217,7 @@ export function installSkillCache(ctx,db,authorize){
         c.who.reads.set(c.rule,c.ticket.generation)
       if(c&&result.isError&&!c.ticket.joined&&c.who.tickets.get(c.rule)===c.ticket&&c.ticket.phase==='reserved'){
         c.who.tickets.delete(c.rule)
-        c.rule.slot.abandon(c.ticket).catch(()=>{})
+        c.rule.slot.abandon(c.ticket,true).catch(()=>{})
       }
     },
     close(session){

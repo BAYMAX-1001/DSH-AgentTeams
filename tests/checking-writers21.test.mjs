@@ -210,15 +210,25 @@ test('a pathless assignment interrupted before any write does not leave a reposi
   assert.equal(f.releases(),0)
 })
 
-test('a path discovered by native edit survives interruption and only a named confirmation can release it',hostOptions,async t=>{
+for(const lost of ['none','private','both'])test('a named confirmation releases only the shared target, lost='+lost,hostOptions,async t=>{
   const f=await shared(t)
   const old=await f.room.sessionPost('other',{text:'@乙 修改报表'})
   await f.pending(1)
   const b=f.peer(old)
+  const local=join(b.session.header.cwd,file)
+  if(lost!=='none'){
+    const result=f.hooks['tools/result']
+    f.hooks['tools/result']=(exec,value)=>result(exec,!value.isError&&
+      (exec.name==='write'||lost==='both'&&exec.name==='edit')?{}:value)
+    await f.ok(b,'write',{file_path:local,content:'scratch'})
+  }
   await f.ok(b,'read')
   await f.ok(b,'edit',{old_string:'first=old',new_string:'first=updated'})
   await f.reopen()
   assert.deepEqual(f.paths(old),[file])
+  const checks=()=>f.db.all('SELECT * FROM group_writer_checks WHERE run=? ORDER BY id',old.run)
+  const prior=checks()
+  assert.equal(prior.length,lost==='none'?0:lost==='private'?1:2)
   const get=f.ctx.get
   let command,accept=false,asks=0
   f.main.ctx.commands={register(def){command=def;return ()=>{}}}
@@ -233,6 +243,7 @@ test('a path discovered by native edit survives interruption and only a named co
     rawInput:JSON.stringify({text:'@甲 修改 '+file,requestId:key}),signal:new AbortController().signal})
   const rejected=await post('cancel')
   assert.equal(rejected.kind,'error')
+  assert.deepEqual(checks(),prior)
   assert.equal(asks,1,rejected.text)
   assert.equal(f.releases(),0)
   accept=true
@@ -241,10 +252,63 @@ test('a path discovered by native edit survives interruption and only a named co
   await f.pending(2)
   assert.equal(f.releases(),1)
   assert.equal(f.db.detail(old.thread).status,'interrupted')
+  assert.deepEqual(checks(),prior.filter(c=>c.root!==f.claim(old).root))
+  if(lost!=='none')assert.equal(readFileSync(local,'utf8'),'scratch')
   const a=f.agent(JSON.parse(accepted.text))
   await f.ok(a,'read')
   await f.ok(a,'edit',{old_string:'last=old',new_string:'last=new'})
   assert.equal(f.text(),'first=updated\nlast=new\n')
+})
+
+test('a lost private receipt survives restart and cannot be cleared by a namesake in the checkout',hostOptions,async t=>{
+  const f=await shared(t)
+  const old=await f.room.sessionPost('other',{text:'@乙 修改报表'})
+  await f.pending(1)
+  const b=f.peer(old),result=f.hooks['tools/result']
+  f.hooks['tools/result']=(exec,value)=>result(exec,exec.name==='write'&&!value.isError?{}:value)
+  await f.ok(b,'write',{file_path:file,content:'scratch'})
+  const path=join(b.session.header.cwd,file)
+  assert.equal(readFileSync(path,'utf8'),'scratch')
+  assert.equal(f.text(),base)
+  const checks=()=>f.db.all('SELECT * FROM group_writer_checks WHERE run=?',old.run)
+  const prior=checks()
+  assert.equal(prior.length,1)
+  assert.notEqual(prior[0].root,f.claim(old).root)
+  await f.reopen()
+  assert.deepEqual(f.paths(old),[])
+  const next=await f.room.sessionPost('main',{text:'@甲 修改订单'})
+  await f.pending(2)
+  const a=f.agent(next)
+  await f.ok(a,'read')
+  await f.ok(a,'edit',{old_string:'first=old',new_string:'first=new'})
+  assert.equal(f.text(),base.replace('first=old','first=new'))
+  assert.equal(readFileSync(path,'utf8'),'scratch')
+  assert.deepEqual(checks(),prior)
+  assert.equal(f.releases(),0)
+})
+
+test('reassigning an untouched stopped job does not claim unrelated files in a peer session',hostOptions,async t=>{
+  const f=await shared(t)
+  const old=await f.room.sessionPost('main',{text:'@甲 修改报表'})
+  await f.pending(1)
+  assert.equal(f.claim(old).onDemand,1)
+  await f.act(old,'stop')
+  await f.wait(old)
+  const peer=await f.room.sessionPost('other',{text:'@乙 修改页面'})
+  await f.pending(2)
+  const b=f.peer(peer)
+  await f.ok(b,'read',{file_path:f.report})
+  await f.ok(b,'edit',{file_path:f.report,old_string:'old',new_string:'peer'})
+  const next=await f.act(old,'reassign',{target:f.db.profiles().find(x=>x.name==='丙').id})
+  await f.pending(3)
+  assert.deepEqual(f.paths(next),[])
+  assert.equal(f.claim(next).onDemand,1)
+  const a=f.agent(next)
+  await f.ok(a,'read')
+  await f.ok(a,'edit',{old_string:'first=old',new_string:'first=updated'})
+  assert.deepEqual(f.paths(next),[file])
+  assert.equal(f.text(),base.replace('first=old','first=updated'))
+  assert.equal(readFileSync(f.report,'utf8'),'note=peer\n')
 })
 
 test('missing receipt on a discovered path survives restart without blocking a different file',hostOptions,async t=>{

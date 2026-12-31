@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {createRequire} from 'node:module'
 import {pathToFileURL} from 'node:url'
 import {writerWaiting} from '../plugin/group-writers.js'
-import {commandWrites} from '../plugin/command-writes.js'
+import {commandWrites,inspection} from '../plugin/command-writes.js'
 import {mergeHost,hostOptions} from './merge-host-fixture.mjs'
 
 const file='src/orders.txt'
@@ -31,6 +31,43 @@ async function command(f,execute){
 }
 const issued=(f,actor,cmd)=>f.run(actor,'pwsh',{command:cmd})
 const active=f=>f.db.get('SELECT count(*) n FROM group_main_writes').n
+
+test('only standalone, simple inspection arguments avoid the repository command scope',()=>{
+  for(const cmd of ['git status -sb','git status --branch --short','Get-Content -Raw -LiteralPath src/订单.txt',
+    'Get-Content -Raw src/orders.txt','Get-Content src/orders.txt -Raw','Get-Content -Raw "src/orders.txt"',
+    'Get-Content -Path src/orders.txt -TotalCount 25','Get-Content -LiteralPath src/a.txt -Raw',
+    'Get-ChildItem -Name src','Get-Content -Raw -Encoding UTF8 src/a.txt',
+    'git status --porcelain','git branch --show-current','git diff -- src/a.txt'])assert.ok(inspection(cmd,'pwsh'),cmd)
+  for(const cmd of ['git status -sb >log','git status --short --branch && build','git status -sb; git add .',
+    'Get-Content -Raw src/orders.txt | Set-Content out','Get-Content -Raw src/orders.txt\nwrite',
+    'Get-Content -Raw $(command)','Get-Content -Raw -Wait','Get-Content -Raw file*',
+    'Get-Content -Raw "$(command)"','Get-Content -Path file -TotalCount 1 >out','git diff -- src/a.txt; cmd',
+    'Get-Content -Raw "file','Get-ChildItem -Name src | del','git branch --show-current > x'])
+    assert.equal(inspection(cmd,'pwsh'),false,cmd)
+  assert.equal(inspection('Get-Content -Raw file.txt','bash'),false)
+})
+
+test('an inspection does not promote an on-demand member to exclusive repository owner',hostOptions,async t=>{
+  const f=await mergeHost(t,{file})
+  const job=await f.room.sessionPost('main',{text:'@甲 修改业务逻辑'})
+  const peer=await f.room.sessionPost('main',{text:'@乙 更新页面'})
+  await f.pending(2)
+  const a=f.agent(job),b=f.agent(peer),calls=[]
+  await command(f,cmd=>calls.push(cmd))
+  const claim=()=>f.db.get('SELECT paths,onDemand FROM group_writer_claims WHERE run=?',job.run)
+  const initial=claim()
+  assert.equal(initial.onDemand,1)
+  for(const cmd of ['git status --short --branch','Get-Content -Raw src/orders.txt']){
+    await f.ok(a,'pwsh',{command:cmd})
+    assert.deepEqual(claim(),initial)
+    assert.equal(active(f),0)
+  }
+  const file_path=join(f.repo,'src/new.txt')
+  await f.ok(b,'write',{file_path,content:'new'})
+  assert.equal(readFileSync(file_path,'utf8'),'new')
+  assert.equal((await issued(f,a,'Get-Content -Raw src/orders.txt >src/new.txt')).isError,true)
+  assert.equal(calls.length,2)
+})
 
 test('a command cannot overwrite a live peer, inspection and the native edit path remain available',hostOptions,async t=>{
   const {f,a,b}=await workers(t)

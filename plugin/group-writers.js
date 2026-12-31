@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto'
 import {bindingInfo} from './browser-locations.js'
 import {normalizeScopes,overlap} from './control.js'
 import {need,Notice} from './notice.js'
-import {fullCoverage,mergeBridge,mergeFile,mergeNotice} from './group-merge-bridge.js'
+import {fullCoverage,mergeBridge,mergeFile,mergeNotice,singleFile} from './group-merge-bridge.js'
 import {reviewScope,confirmScope} from './group-writer-scope.js'
 import {completeRead,handoffRead,streamHandoff,recoverySource,inspectReviews} from './group-writer-inspect.js'
 import {syncProofLimit} from './stream-version.js'
@@ -346,6 +346,15 @@ function sharedPaths(root,left,right){
   return match
 }
 
+// A refusal on a different ordinary file must still block that member's
+// delivery, but need not fence every other file the member has touched.
+// Ambiguous aliases, missing files and unbounded sets stay exclusive.
+function peerConflict(db,run,root,keys){
+  const rows=db.all('SELECT path FROM group_merge_conflicts WHERE run=? LIMIT 65',run)
+  return rows.length>64||rows.some(({path})=>!singleFile(root,path)||
+    overlap({writeScopes:keys},{writeScopes:[path]}))
+}
+
 // Keyset pagination keeps memory bounded and still checks the entire ledger,
 // including a failed or unconfirmed operation after a long series of reads.
 function* interruptedLedger(db,run){
@@ -418,10 +427,20 @@ function retireInterrupted(room,sid,row,reviews,recovery,pending){
   if(!receipt)return block('receipt','未找到匹配的接单及结束记录，请先核对原分工的执行日志。')
   if(busyBranch(room,receipt.branch))
     return block('active','原成员仍在执行或有排队消息，请等待处理完成。')
-  const checks=db.all('SELECT id,aliases,root,session FROM group_writer_checks WHERE run=? ORDER BY id',row.run)
-  if(checks.length){
-    if(checks.some(c=>state(db).active.has(c.id)))return block('active','原写入仍在执行，请等待工具返回结果。')
-    if(!recovery||checks.some(c=>c.root!==row.root||c.session!==row.session))return readback([...new Set(checks.map(c=>JSON.parse(c.aliases)[0]).filter(Boolean))])
+  const allChecks=db.all('SELECT id,aliases,root,session FROM group_writer_checks WHERE run=? ORDER BY id',row.run)
+  const checks=allChecks.filter(c=>c.root===row.root)
+  const privateChecks=allChecks.filter(c=>c.root!==row.root)
+  if(allChecks.length){
+    if(allChecks.some(c=>state(db).active.has(c.id)))return block('active','原写入仍在执行，请等待工具返回结果。')
+    if(!recovery||allChecks.some(c=>c.session!==row.session))return readback([...new Set(checks.map(c=>JSON.parse(c.aliases)[0]).filter(Boolean))])
+    // Only an explicit review may release a shared file independently of
+    // a lost branch receipt. Never pass private markers to confirmScope.
+    if(privateChecks.length){
+      let branch
+      try{branch=hash(fold(resolve(realpathSync.native(db.base),'workspaces','teams',row.team,row.thread)))}catch{}
+      if(!reviews||!branch||privateChecks.some(c=>c.root!==branch||JSON.parse(c.aliases).at(-1)!==':branch/'+branch))
+        return readback([])
+    }
   }
   // A native tool error already has an operation record. Its failed delivery
   // marker must not replace readback with a second, unrelated merge conflict.
@@ -433,7 +452,7 @@ function retireInterrupted(room,sid,row,reviews,recovery,pending){
     UNION ALL SELECT 1 FROM work_times WHERE run=? AND ended IS NULL
     UNION ALL SELECT 1 FROM jobs WHERE run=? AND waiting IS NOT NULL`,...Array(4).fill(row.run)))
     return block('pending','原分工仍有待确认事项或未结束的步骤，请先处理原分工。')
-  const digest=createHash('sha256').update(JSON.stringify([row,recovery?.identity]))
+  const digest=createHash('sha256').update(JSON.stringify([row,recovery?.identity,privateChecks]))
   let count=0,through=0,writes=0,orphan=0,unproven=0,unclassified=0,failedReads=0,uncertain=0
   const operations=[]
   for(const e of interruptedLedger(db,row.run)){
@@ -486,9 +505,9 @@ function retireInterrupted(room,sid,row,reviews,recovery,pending){
   if(orphan){
     const {n}=db.get('SELECT count(*) n FROM group_writer_readbacks WHERE generation=? AND interruptedAt=?',
       row.generation,row.updated)
-    if(n+checks.length<orphan)return block('receipt','写入回执待核对，缺少原写入记录，请检查原会话是否仍在执行。')
+    if(n+allChecks.length<orphan)return block('receipt','写入回执待核对，缺少原写入记录，请检查原会话是否仍在执行。')
   }
-  if(checks.length&&!orphan)return block('receipt','待核对标记与原写入记录不一致，请先核对原分工。')
+  if(allChecks.length&&!orphan)return block('receipt','待核对标记与原写入记录不一致，请先核对原分工。')
   let inspection
   if(orphan||unproven||conflicts.length){
     const root=writerRoot(room,row.session)
@@ -507,7 +526,7 @@ function retireInterrupted(room,sid,row,reviews,recovery,pending){
   }
   // Unlike the plan's explicit recheck, sending an @ is not consent to
   // retire an earlier writer. Even a ledger with no calls needs a decision.
-  if(uncertain||recovery?.direct){
+  if(uncertain||recovery?.direct||privateChecks.length){
     if(!pending?.files?.length)return block('scope',pending?.blocked?.reason||'请将待执行步骤的写入范围缩小到具体文件后再核对。')
     // An old command can lack a reliable target. Inspect only the incoming
     // concrete paths in the intersection, including newly created files.
@@ -671,7 +690,7 @@ function checkOwners(room,sid,root,key,keys,{run,replace,plan,stage,local,main,e
         // Admission checks a peer's evidence once. Existing participants
         // still revalidate file versions, permissions and active locks.
         if(domain&&row.team===team&&domain===domains.get(row.session)&&
-           (retained||!db.get('SELECT 1 FROM group_merge_conflicts WHERE run=? LIMIT 1',row.run)&&
+           (retained||!peerConflict(db,row.run,root,keys)&&
              !missingPeerWrite(db,row.run,root,paths)))continue
       }
     }
@@ -727,9 +746,14 @@ export function reserveWriter(room,sid,run,write={}){
   if(!paths.length&&bound&&(inferred.writes||['develop','fix'].includes(write.kind)&&
     !write.readOnly&&!inferred.advisory&&!readOnly.test(text)&&!inspection.test(text))){
     // Only new assignments with the native guarded tool pipeline may defer
-    // an *inferred* root. Explicit scopes, reassignments and old work stay
-    // conservative. Actual edit/write claims are made in the guard below.
-    if(state(db).merge&&!write.legacy&&!write.replace&&!write.supplement&&
+    // an *inferred* root. Keep that mode on reassignment only for a stopped,
+    // untouched native job on the same root. Old or uncertain work stays fenced.
+    const untouched=write.reassign&&before?.root===key&&before.onDemand===1&&before.paths==='[]'&&before.aliases==='[]'&&
+      db.get('SELECT 1 FROM group_controls WHERE run=? AND stopped=1',before.run)&&
+      !db.get('SELECT 1 FROM workspace_tool_events WHERE run=? AND name IN (\'write\',\'edit\') '+
+        'UNION ALL SELECT 1 FROM group_writer_checks WHERE run=? '+
+        'UNION ALL SELECT 1 FROM group_merge_conflicts WHERE run=? LIMIT 1',before.run,before.run,before.run)
+    if(state(db).merge&&!write.legacy&&(!write.replace||untouched)&&!write.supplement&&
       !/(?:整个|全部|全量|全)(?:仓库|项目|目录)|\b(?:entire|whole) (?:repo(?:sitory)?|project|directory)\b/iu.test(text)){
       paths.push(...requiredWrites(text,write.collaborator?[]:write.acceptance))
       onDemand=!paths.length
@@ -1039,7 +1063,7 @@ function readBudget(){
   return {schedule,present,compact}
 }
 
-export function writerGuard(room,cwd,ctx,canRead){
+export function writerGuard(room,cwd,ctx,canRead,fileVeto){
   const {db}=room,{preparing,active}=state(db)
   const bridge=mergeBridge(ctx,canRead,db)
   const {stage,release:discard,publish}=workspaceTools(db,canRead)
@@ -1060,21 +1084,30 @@ export function writerGuard(room,cwd,ctx,canRead){
     const sid=main?session.id:session.header?.parentSession
     const file=exec.arguments?.file_path??exec.arguments?.path
     need(typeof file==='string'&&file.trim()&&file.length<=4096&&!/[\x00-\x1f]/.test(file),'请提供可核对的本地写入路径')
-    const original=resolve(cwd(session)||link.root,file.replaceAll('\\','/'))
+    const working=cwd(session)
+    const original=resolve(working||link.root,file.replaceAll('\\','/'))
     const target=resolved(original)
-    const local=inside(resolved(link.root),target)
-    if(!main&&/^(?:deliverables|artifacts)\//i.test(local||''))return
+    const branch=resolved(link.root),local=inside(branch,target)
     // The same synchronous description needs only one route and binding.
     // Never keep this result across a wait, approval or native call.
     const route=room.workspace.route(sid),loc=location(room,sid,route)
     const {root}=loc,path=inside(root,target)
-    const observed=main?path:local||path
+    if(!main&&!path&&/^(?:deliverables|artifacts)\//i.test(local||''))return
+    const observed=path||(!main&&local)
     if(!observed)return
+    const reader=JSON.stringify([session.id,link.agent,link.workspace?.bindingId??link.project?.bindingId])
+    // A native tool targeting this task's own directory does not also write
+    // the same relative name in the checkout. Keep its actual file checks,
+    // but never use a branch file as a shared read, merge or delivery proof.
+    if(!path&&bridge&&root&&fileVeto&&!fileVeto(link.root,working,{file_path:file})){
+      const key=hash(fold(branch)),keys=aliases(branch,[observed]).keys
+      return {session,sid,main,name:link.who?.name,key,branch,observed,keys,original,target,
+        stamp:[target,version(target),''].join('\0'),shared:false,reader,owner:link.run}
+    }
     const key=hash(root?fold(root):'session:'+sid)
     const keys=root?aliases(root,[observed]).keys:[observed]
     const peer=root&&resolve(root,observed)
     const stamp=[target,version(target),peer&&peer!==target?version(peer):''].join('\0')
-    const reader=JSON.stringify([session.id,link.agent,link.workspace?.bindingId??link.project?.bindingId])
     return {session,sid,main,name:link.who?.name,key,root,observed,keys,stamp,original,target,
       shared:!!path,reader,
       mergeDomain:bridge?mergeDomain(room,sid,root,route,loc):undefined,owner:main?'main:'+sid:link.run}
@@ -1088,10 +1121,11 @@ export function writerGuard(room,cwd,ctx,canRead){
     if(previous&&previous!==p.stamp)bridge.invalidate(p)
     db.sql('INSERT OR REPLACE INTO group_merge_conflicts VALUES(?,?,?)',p.owner,p.observed,error.message)
   }
+  const seenPath=p=>p.branch?p.key+'\0'+fold(p.observed):fold(p.observed)
   function remember(p){
     const versions=seen.get(p.session)||new Map()
-    versions.delete(fold(p.observed))
-    versions.set(fold(p.observed),p.stamp)
+    versions.delete(seenPath(p))
+    versions.set(seenPath(p),p.stamp)
     if(versions.size>512)versions.delete(versions.keys().next().value)
     seen.set(p.session,versions)
   }
@@ -1099,7 +1133,7 @@ export function writerGuard(room,cwd,ctx,canRead){
     if(before)need(p&&before.owner===p.owner&&before.key===p.key&&before.observed===p.observed&&
       before.reader===p.reader&&before.mergeDomain===p.mergeDomain&&before.shared===p.shared,invalid)
     if(!p)return
-    const previous=seen.get(p.session)?.get(fold(p.observed))
+    const previous=seen.get(p.session)?.get(seenPath(p))
     if(before&&before.stamp!==p.stamp){
       remember(before)
       throw new Notice(changed)
@@ -1110,7 +1144,7 @@ export function writerGuard(room,cwd,ctx,canRead){
   // paths, not the file. Check unresolved native writes under each other
   // possible root. Only the original binding may attest or retire them.
   function otherRoot(p,exec){
-    if(!p.shared)return
+    if(!p.shared&&!p.branch)return
     for(const [call,held] of preparing){
       if(call!==exec&&held.key!==p.key&&held.target===p.target)
         throw new WriterBusy(held.owner,'其他成员',held.watch??=Symbol())
@@ -1137,6 +1171,7 @@ export function writerGuard(room,cwd,ctx,canRead){
       const row=currentWriter(room,link,p.session,p.sid)
       if(p.request)need(p.request===row.request,invalid)
       p.request=row.request
+      if(p.branch)return checkOwners(room,p.sid,p.branch,p.key,p.keys,{run:link.run,exec,paths:[p.observed]})
       reserveWriter(room,p.sid,link.run,{...row,text:'',replace:link.run,supplement:true,observed:p.observed,exec,preview,sharedTool:bridge?.eligible(p)})
     }
   }
@@ -1223,6 +1258,27 @@ export function writerGuard(room,cwd,ctx,canRead){
     return next
   }
   return {
+    // Never wait for a writer while reserving a refresh. The actual native
+    // write must still pass the full guard after the external work finishes.
+    checkCache(link,exec,path,waiting){
+      const probe={...exec,name:'write',arguments:{file_path:path}}
+      const p=describe(link,probe)
+      if(!p?.shared)return
+      if(waiting){
+        if(p.main)return
+        const held=db.get('SELECT paths,aliases FROM group_writer_claims WHERE run=? AND root=?',p.owner,p.key)
+        if(!held)return
+        const paths=JSON.parse(held.paths)
+        if(overlap({writeScopes:p.keys},{writeScopes:JSON.parse(held.aliases)})&&!sharedPaths(p.root,[p.observed],paths))
+          throw new Notice('当前分工占用缓存所在的文件或目录，其他成员无法完成刷新。请先完成当前分工，不要重复刷新。')
+        return
+      }
+      try{db.tx(()=>claim(p,link,probe,true))}
+      catch(error){
+        if(error instanceof WriterBusy)throw new Notice('缓存写入范围已被占用，尚未发起刷新。请等待文件释放后重新读取。')
+        throw error
+      }
+    },
     evidence(link,exec){
       const p=preparing.get(exec)||bridge?.child(exec)
       if(!p?.token||!active.has(p.token)||p.main||!bridge?.evidence(p,exec,true)||!canRead(p,exec))return
@@ -1270,6 +1326,10 @@ export function writerGuard(room,cwd,ctx,canRead){
         })
       }
       const p=bridge.child(exec)||preparing.get(exec)
+      if(p?.branch){
+        latest(p,exec)
+        return next()
+      }
       if(p?.token&&p.shared&&!p.main&&p.exec===exec)p.dispatched=true
       if(!p?.merge){
         if(!p?.guarded)return next()
@@ -1376,19 +1436,19 @@ export function writerGuard(room,cwd,ctx,canRead){
           p.request=before?.request
           p.merge=before?.merge;p.authorized=before?.authorized;p.proposal=before?.proposal
           p.guarded=!!bridge&&p.shared
-          if(p.guarded)need(before?.authorized,invalid)
+          if(p.guarded||p.branch)need(before?.authorized,invalid)
           claim(p,link,exec,false)
           if(p.guarded&&!p.main)startMergeCheck(db,p,(sid,binding)=>{
             const route=room.workspace.route(sid)
             return !!p.mergeDomain&&route?.bindingId===binding&&mergeDomain(room,sid,p.root,route)===p.mergeDomain
           })
-          const paths=JSON.stringify(p.keys)
+          const paths=JSON.stringify(p.branch?[...p.keys,':branch/'+p.key]:p.keys)
           if(p.main)p.mainToken=db.sql('INSERT INTO group_main_writes(session,root,aliases) VALUES(?,?,?)',p.sid,p.key,paths).lastInsertRowid
           p.token=db.sql('INSERT INTO group_writer_checks(session,run,root,aliases) VALUES(?,?,?,?)',
             p.sid,p.main?null:link.run,p.key,paths).lastInsertRowid
           if(p.guarded)bridge.reserve(p)
           active.set(p.token,p.owner)
-          if(p.shared)guardedCalls.add(exec)
+          if(p.shared||p.branch)guardedCalls.add(exec)
           p.exec=exec
           calls.set(id,p)
           pending.set(p.session,calls)
@@ -1439,7 +1499,7 @@ export function writerGuard(room,cwd,ctx,canRead){
             if(write.continuity)db.tx(()=>advanceMerge(db,write,post))
             db.sql('DELETE FROM group_merge_conflicts WHERE run=? AND path=?',write.owner,write.observed)
           }
-          if(!write.merge)seen.get(session)?.delete(fold(write.observed))
+          if(!write.merge)seen.get(session)?.delete(seenPath(write))
         }
       }catch{/* Unreadable or changing files remain unverified. */}
       release(session,id,typeof result?.isError==='boolean')

@@ -88,7 +88,7 @@ export function actionGuard(db){
     },
     check(link,exec){
       if(!exec.callId||!exec.arguments||!changes.has(exec.name)&&
-        (!command.test(exec.name)||inspection(exec.arguments.command)))return
+        (!command.test(exec.name)||inspection(exec.arguments.command,exec.name)))return
       const key=keyOf(link,exec)
       if(!key)return
       admitted.set(exec,key)

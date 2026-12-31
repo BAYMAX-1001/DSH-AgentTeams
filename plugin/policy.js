@@ -668,14 +668,14 @@ export function installPolicy(ctx,db,health) {
     const link=identity(exec.agent?.session)
     if(link&&[exec,...also].every(call=>!toolDenial(ctx,db,link,call,handoff(exec.agent))&&
       !workToolDenial(health?.team?.group?.control,link,call)))return link
-  })
+  },(...args)=>writers.checkCache(...args))
   const writers=writerGuard(room,session=>ctx.workingDirectory?.get?.(session),ctx,(p,exec)=>{
     const link=identity(p.session)
     if(!link||link.denied)return false
     if(p.main?(!isLeader(link)||p.owner!=='main:'+p.session.id):link.run!==p.owner)return false
     const read={...exec,name:'read',arguments:{file_path:p.target}}
     return !toolDenial(ctx,db,link,read,handoff(exec.agent))&&!workToolDenial(health?.team?.group?.control,link,read)
-  })
+  },fileVeto)
   const documents=documentReads(ctx,fileVeto,sid=>health?.team&&writerRoot(health.team,sid),exec=>{
     const link=identity(exec.agent.session)
     if(link&&!toolDenial(ctx,db,link,exec,handoff(exec.agent))&&
