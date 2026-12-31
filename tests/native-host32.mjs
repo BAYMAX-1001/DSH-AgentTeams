@@ -153,6 +153,9 @@ try{
   assert.ok(workspace)
   const {sessionId:session,bindingId}=await api('bindWorkspace',{workspaceId:workspace.id,team})
   const info=async()=>snapshot=await api('sessionInfo',{session})
+  if(process.argv.includes('--external')){
+    await (await import('./external-host33.mjs')).externalHost({api,info,session,team,bindingId,lead,a,b,gates,requests,events,until,root})
+  }else{
   await api('sessionPost',{session,team,bindingId,target:lead,text:'NATIVE32 请按多步计划核对订单与库存，然后汇总。',requestId:'native32'})
   await until('both fixed members',async()=>{
     await info()
@@ -244,6 +247,7 @@ try{
   console.log(JSON.stringify({version,baseline,withoutPTC,plan:done.id,requests,workflowRuns:traceRows.filter(r=>r.name==='end'),
     fixedChildren:traceRows.filter(r=>r.name==='subagent/start').length,
     nativeAudit:audit.filter(r=>r.action.startsWith('原生')).length,fallback:audit.filter(r=>r.action==='沿用固定成员调度').length}))
+  }
 }catch(e){
   console.error(output.replace(/token=\S+/g,'token=***').slice(-2500))
   console.error(JSON.stringify({requests,events:events(),workflows:snapshot?.workflows,group:snapshot?.group?.slice(-2)}).slice(-3400))

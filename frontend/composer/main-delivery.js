@@ -66,6 +66,8 @@ function MainDelivery96({sid,data,input,useAccess}){
   const request=useRef(null),[checking,setChecking]=useState(false),[error,warn]=useState(''),[failed,setFailed]=useState(null)
   const [rejection,setRejection]=useState(null),[notice,tell]=useState('')
   const history=data.mainDelivery,top=history?.items?.[0]
+  const lastScript=useRef(null),[hiddenScript,hideScript]=useState('')
+  const recent=data.externalRuns?.[0],script=recent&&recent.id!==hiddenScript&&recent.status!=='stopped'?recent:null
   const route=ctx.sessions.binding(sid)
   const guard=async(state,send,restore=false)=>{
     if(request.current)return
@@ -77,6 +79,22 @@ function MainDelivery96({sid,data,input,useAccess}){
     warn('');setFailed(null);tell('')
     try{
       if(!editable())throw Error('草稿或会话已变化，请核对后重新发送。')
+      // Only inspect an explicit user command. The server is authoritative
+      // about quoting, negations, membership, scope and enabled versions.
+      if(!restore&&!state.occurrences?.length&&!field.draftSnapshot?.quotes?.length&&
+        /^(?:\/(?:工作流|workflow)\s|(?:请|麻烦)?(?:帮我)?(?:使用|运行|执行|启动|调用)[^\n]{0,260}工作流)/iu.test(state.draft.trim())){
+        if(state.attachmentIds?.length)throw Error('请将附件存入工作区并在工作流参数中指定路径。')
+        if(lastScript.current?.rev!==state.draftRev||lastScript.current?.text!==state.draft)
+          lastScript.current={rev:state.draftRev,text:state.draft,id:newMessageId()}
+        const result=await api('externalWorkflow',{op:'command',session:sid,team:data.team,bindingId:data.bindingId,
+          requestId:lastScript.current.id,text:state.draft},token.signal)
+        if(result.matched){
+          if(editable())field.setDraft('')
+          refresh(sid,true)
+          return
+        }
+        if(!editable())throw Error('草稿已变化，请核对后重新发送。')
+      }
       model=await modelCall95(sid,data,restore?'select':'check',
         restore?{provider:restore.provider,model:restore.model,target:'inherit'}:{},token.signal)
       if(model.reason)throw Error(model.reason)
@@ -134,8 +152,17 @@ function MainDelivery96({sid,data,input,useAccess}){
   }
   const {item,summary}=useDeliveryRows96({sid,data,field,canSend,warn,tell,setFailed,rejection})
   const summaries=data.summaryAlerts||[]
-  if(!history&&!checking&&!error&&!notice&&!summaries.length)return null
+  if(!history&&!checking&&!error&&!notice&&!summaries.length&&!script)return null
   return box('at96-delivery',
+    script&&h('div',{key:script.id,className:'at33-progress','aria-live':'polite'},
+      box('at9-row',h('strong',{className:'at9-fill'},'工作流 · '+script.name),
+        span('at9-subtle',({done:'已完成',planning:'准备中',running:'运行中',waiting:'待处理',failed:'未完成'})[script.status]||''),
+        ['waiting','failed'].includes(script.status)&&btn('重新检查',async()=>{
+          try{await api('externalWorkflow',{op:'resume',run:script.id,session:sid,team:data.team,bindingId:data.bindingId});refresh(sid,true)}
+          catch(e){warn(e.message)}
+        },'at9-link'),
+        btn('收起',()=>hideScript(script.id),'at9-link')),
+      h('div',{className:'at33-output'},script.message)),
     checking&&h('div',{role:'status'},'正在检查主会话模型…'),
     error&&h('div',{role:'alert',className:'at96-problem'},
       box('at9-row',h('strong',{className:'at9-fill'},valid?'未发送 · 草稿已保留':'需要核对'),

@@ -1,3 +1,5 @@
+import {ExternalWorkflows} from './external-workflows.js'
+import {parseWorkflowCommand} from './external-library.js'
 import {nativePlanRunner} from './native-workflow.js'
 import {observeTeamInput} from './group-input.js'
 import {storageRoots} from './storage.js'
@@ -168,6 +170,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'archiveAdvice': return archiveAdvice(env.team,p,signal)
     case 'groupWork': return env.team.group.control.work.act(p)
     case 'groupQuality': return env.team.group.quality.confirm(p,signal)
+    case 'externalWorkflow': return env.team.group.external.act(p)
     case 'groupWorkflow': return env.team.group.workflow.act(p,undefined,signal)
     case 'groupMemory': return env.team.group.memory.act(p)
     case 'groupNotes': {
@@ -193,7 +196,15 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'identity': return env.team.identity(field(p.session,128))
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
     case 'sessionInfo': return sessionPacket(env,flow,field(p.session,128),p.run?field(p.run,128):undefined,p)
-    case 'sessionPost': return env.team.sessionPost(field(p.session,128),p)
+    case 'sessionPost': {
+      const sid=field(p.session,128)
+      if(env.team.group?.external&&typeof p.text==='string'&&parseWorkflowCommand(p.text)&&
+        p.team&&p.bindingId&&p.target===db.snapshot(p.team,sid,p.bindingId).leader){
+        need(!p.attachments?.length&&!p.attachmentIds?.length,'请将附件存入工作区并在工作流参数中指定路径。')
+        return env.team.group.external.act({...p,op:'command'})
+      }
+      return env.team.sessionPost(sid,p)
+    }
     case 'team': {
       const room=await env.team.info(field(p.id,50))
       return {...room,members:room.members.map(m=>({...m,...runtime.branches?.state(m.session)}))}
@@ -334,12 +345,14 @@ export function apply(ctx) {
   flow.automation=new GroupAutomation(team)
   runtime.team=team
   runtime.nativeWorkflow=nativePlanRunner(ctx,db)
+  team.group.external=new ExternalWorkflows(team.group)
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
   ctx.effect(() => async () => {
     serve=undefined
     try{
       flow.automation.close()
+      await team.group.external.close()
       team.group.dispatch.close()
       await team.group.quality.close()
       await flow.health.close()
@@ -496,6 +509,7 @@ export function apply(ctx) {
     const timer=setTimeout(()=>{
       flow.recover().then(()=>Promise.all([team.group.plan.recover(),team.group.dispatch.recover()]))
         .catch(e=>ctx.logger?.warn?.('Team task recovery failed: '+(e?.message||e)))
+      team.group.external.recover()
       team.start().catch(e=>ctx.logger?.warn?.('Team room start failed: '+(e?.message||e)))
     },1500)
     return ()=>{

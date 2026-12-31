@@ -41,11 +41,12 @@ function WorkspacePane({sid,data,options,nav,hide}){
   const [overview,showOverview]=useState(false)
   const overviewVisible=available?active==='overview':overview
   const [center,showCenter]=useState(null)
+  const [scripts,showScripts]=useState(null)
   const centerKey=available&&JSON.stringify([sid,data.team,data.bindingId,data.workspaceId])
   const quickButton=useRef(null),listTitle=useRef(null)
   const lock=useRef(false),mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
-  useEffect(()=>{showCenter(null);showFallbackTools(false)},[centerKey])
+  useEffect(()=>{showCenter(null);showScripts(null);showFallbackTools(false)},[centerKey])
   useEffect(()=>{
     showFallbackTools(false)
     setView(options?.remember||options?.summarize?'notes':
@@ -218,7 +219,8 @@ function WorkspacePane({sid,data,options,nav,hide}){
       quickAction('repo','folder','代码仓库'),quickAction('resources','file','项目资源'),
       canManage&&quickAction('attention','clock','提醒与自动化'),
       hasUsage?quickAction('usage','chart','成员用量'):null,
-      extra('branch','配置中心',()=>showCenter(centerKey),'at90-open')),
+      extra('branch','配置中心',()=>showCenter(centerKey),'at90-open'),
+      canManage&&extra('play','工作流',()=>showScripts(centerKey),'at33-open')),
     !available&&groupTools&&extra('grid','全部团队任务',()=>openView('overview'),'at35-open'),
     window&&allowed&&extra('team','团队会话',()=>go('team'),'at10-team',busy),
     (groupTools||available)&&section('会话偏好','at97-preferences',
@@ -248,6 +250,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
       window&&!data.sourceRetired&&t?.sourceSession&&extra('history','返回任务列表',()=>act(()=>navigate(t.sourceSession,{list:true})),'at10-back',busy),
       !available&&directoryTools),
     center&&center===centerKey&&h(SettingsCenter90,{key:center,sid,data,close:leaveCenter}),
+    scripts&&scripts===centerKey&&h(ExternalWorkflows33,{key:scripts,sid,data,close:()=>showScripts(null)}),
     h('div',{className:'at9-scroll',ref:scroll,'data-at97-view':active},
       available&&directoryTools,
       inTools&&active!=='tools'&&h('button',{type:'button',className:'at9-link at97-back-tools',

@@ -316,7 +316,11 @@ export class GroupChat{
     this.workflow.project(data,()=>{
       this.control.decorate(data)
       this.plan.decorate(data)
-      if(!sidebar)data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
+      if(!sidebar){
+        data.dispatchPolicy=this.workflow.policy(data.sessionId,data.bindingId,snap)
+        const scripts=this.external?.runs(data.sessionId,data.team,data.bindingId,3)
+        if(scripts?.length)data.externalRuns=scripts
+      }
       this.quality.decorate(data)
       const redirects=this.redirects(data.sessionId)
       for(const p of data.projects){

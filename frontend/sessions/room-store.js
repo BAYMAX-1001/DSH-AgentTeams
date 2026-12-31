@@ -194,7 +194,7 @@ const refresh=async(sid,force=false)=>{
       const current=st.view.data
       if(force&&current?.workflows?.some(w=>w.state==='active'||w.draft?.length))
         st.warm=Math.max(st.warm||0,Date.now()+7000)
-      const active=current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
+      const active=current?.externalRuns?.some(r=>r.status==='planning'||r.status==='running')||current?.projects.some(p=>currentRun(p.status)||p.status==='queued')||current?.tasks?.some(t=>!t.archived&&(currentRun(t.status)||t.queued))||
         currentRun(current?.currentTask?.status)||current?.currentTask?.validation?.state==='running'||current?.tasks?.some(t=>t.validation?.state==='running')
       const delay=st.again?0:st.view.error?Math.min(30000,3750*2**st.failures):active?1200:st.warm>Date.now()?1600:20000
       st.again=false

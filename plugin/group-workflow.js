@@ -493,7 +493,7 @@ export class GroupWorkflow{
     }
     return options
   }
-  async act(p,source,signal){
+  async act(p,source,signal,external){
     const sid=field(p.session,128),team=field(p.team,50),binding=field(p.bindingId,128)
     const root=await this.room.workspace.checkSource(sid)
     need(root?.kind==='team'&&root.team===team&&root.bindingId===binding,stale)
@@ -664,13 +664,16 @@ export class GroupWorkflow{
       }
       // Only a new proposal from the current user turn is eligible. Never
       // release a saved draft through an edit or a change of preference.
-      const automatic=!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
+      const directScript=!!external&&!source&&fresh&&policy.mode==='direct'&&policy.autoPlan
+      const automatic=directScript||!!source&&fresh&&policy.autoPlan&&policy.mode==='direct'&&!w.autoRepair&&
         (p.draftOnly==null||p.draftOnly===false)&&!draftRequest(now.userText)
       if(fresh&&!automatic)Object.assign(w.policy,{mode:'confirm',...policy.mode!=='confirm'&&{modeSource:'task'}})
-      if(automatic){
+      if(automatic&&!directScript){
         this.group.intents.assertReady(now,session)
         need(!this.group.followups.reserved(sid,binding,now.anchor)&&this.replay.unchanged(sid,now.anchor),stale)
         need(!this.db.get('SELECT 1 FROM group_jobs WHERE session=? AND anchor=?',sid,now.anchor),'本次请求已有分工，请勿重复派发')
+      }
+      if(automatic){
         w.tasks=w.draft.map(t=>({...t,automatic:true}))
         w.draft=[]
         w.state='active'
@@ -678,6 +681,7 @@ export class GroupWorkflow{
       if(fresh||p.op==='edit'||p.op==='append')this.materials.draft(r,w)
       const advice=source&&w.draft.length&&(fresh||p.op==='edit'||p.op==='append')?draftAdvice(p.recommendation):undefined
       this.save(w,advice)
+      external?.(w)
       if(automatic||firstConfirmation){
         const limits=this.group.instructions.list(sid,anchor,binding)
         this.group.instructions.start(sid,binding,team,anchor,limits)
