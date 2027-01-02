@@ -53,6 +53,7 @@ function LaneDetail40({row,model,until,sid,data,original,graph,close}){
     row.after.length>0&&box('at9-subtle','前置步骤 · '+row.after.join('、')),
     ...waiting.map(c=>h('div',{key:c.id,className:'at9-subtle'},'等待 '+c.name+' · '+c.task+' · '+c.label)),
     times.length>0&&box('at9-subtle',times.join(' – '),row.start&&until?' · '+laneElapsed40(until-row.start):''),
+    r.nativeAudit?.label&&box('at9-subtle',r.nativeAudit.label),
     row.partial&&box('at9-subtle','时间记录不完整，仅显示已记录的片段。'),
     summary.length>0&&box('at9-subtle',summary.join(' · ')),
     box('at9-links',btn('在流程图中查看',()=>graph(row),'at9-link'),
@@ -82,10 +83,10 @@ function laneBinding41(selection,plan,model){
   }else if(row.previousRun||row.project?.receipt?.attempt>1)return null
   return row.id
 }
-function Swimlanes40({chain,sid,data,index,graph,original,ended}){
+function Swimlanes40({chain,sid,data,index,graph,original,ended,initial,remember}){
   const model=React.useMemo(()=>laneModel40(chain,data,index),[chain,index])
   const {rows}=model
-  const [now,tick]=useState(()=>Date.now()),[selected,pick]=useState(null),[wide,expand]=useState(false)
+  const [now,tick]=useState(()=>Date.now()),[selected,pick]=useState(initial||null),[wide,expand]=useState(false)
   const [only,filter]=useState(false),dialog=useRef(null)
   const live=!ended&&rows.some(row=>row.live&&row.start)
   useEffect(()=>{if(live){tick(Date.now());return subscribeLane40(tick)}},[live])
@@ -102,6 +103,7 @@ function Swimlanes40({chain,sid,data,index,graph,original,ended}){
   const bound=laneBinding41(selected,chain.workflow,model)
   useEffect(()=>{
     if(bound!==selected)pick(value=>value===selected?bound:value)
+    remember?.(bound)
   },[bound,selected])
   const shown=only?pending:rows
   const current=shown.find(row=>row.id===(bound?.id||bound)&&!row.hidden)

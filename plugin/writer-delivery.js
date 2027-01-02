@@ -304,7 +304,7 @@ function current(root,path,stamp){
 
 // Settlement runs under SQLite's write transaction. Compare only pinned
 // metadata here. The guarded tool already hashed the actual file contents.
-export function verifyDelivery(db,run,getRoot){
+export function verifyDelivery(db,run,getRoot,publishing){
   const rows=db.all("SELECT t.*,e.state,e.ended,l.event AS local,p.result AS proof FROM group_writer_targets t "+
     "LEFT JOIN workspace_tool_events e ON e.id=t.event AND e.name IN ('write','edit') "+
     "LEFT JOIN workspace_local_file_actions l ON l.event=e.id LEFT JOIN workspace_write_proofs p ON p.event=e.id "+
@@ -319,6 +319,12 @@ export function verifyDelivery(db,run,getRoot){
         "LEFT JOIN workspace_local_file_actions l ON l.event=e.id LEFT JOIN workspace_write_proofs z ON z.event=e.id "+
         "WHERE e.state IS NOT 'done' OR e.ended IS NULL OR l.event IS NULL OR z.event IS NULL LIMIT 1",row.followups))
     const unchanged=row.initial===(row.finalDigest??row.result)
+    // A witnessed predecessor may see new bytes before the peer's native
+    // result advances its proof. Never defer missing or unreviewed evidence.
+    if(!fresh&&witnessed&&row.reviewed&&row.stamp&&!unchanged&&(required||business&&business!=='unrelated')){
+      const wait=publishing?.(root,row)
+      if(wait)return wait
+    }
     if(required&&(!witnessed||!fresh||unchanged)){
       const reason=!witnessed?'缺少本次分工成功写入的凭据。':unchanged?
         '写入后内容与修改前相同。':'交付版本已变化或尚未重新核对。'

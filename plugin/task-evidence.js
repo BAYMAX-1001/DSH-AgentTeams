@@ -2,6 +2,8 @@ import {watchScope} from './test-scope.js'
 import {recordTool,publicOperation,operationHint} from './execution-log.js'
 import {beginWrite} from './write-proof.js'
 import {beginVerification} from './peer-verification.js'
+import {computationStamp} from './team-workflow-tool.js'
+import {recordComputation} from './poll-version.js'
 import {relative,resolve,sep} from 'node:path'
 
 // Keep trace data within a managed workspace task. Never store tool inputs,
@@ -25,6 +27,10 @@ export function installEvidence(db){
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,kind TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS workspace_read_proofs(event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS workspace_workflow_proofs(
+    event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
+    run TEXT NOT NULL,request TEXT NOT NULL,branch TEXT NOT NULL,stamp TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS workspace_test_scopes(
     event INTEGER PRIMARY KEY REFERENCES workspace_tool_events(id) ON DELETE CASCADE,
     runner TEXT NOT NULL,area TEXT NOT NULL,base TEXT,inputs TEXT
@@ -91,6 +97,13 @@ export function toolEvents(db,cwd){
       }
       if(link.project.kind==='team')recordTool(db,ref,reason?'denied':'running',now)
     },
+    computed(exec,branch){
+      const ref=active.get(exec)
+      if(!ref||ref.name!=='workflow'||exec.host||exec.parent?.host||
+          ref.run!==branch.task.run||ref.request!==branch.request)return
+      ref.branch=exec.agent.session.id
+      ref.stamp=computationStamp(ref.request,exec.callId,exec.arguments)
+    },
     end(exec,failed,current){
       const ref=active.get(exec)
       if(!ref)return
@@ -101,6 +114,9 @@ export function toolEvents(db,cwd){
         if(stamp)db.sql('INSERT OR IGNORE INTO workspace_read_proofs VALUES(?,?)',ref.id,stamp)
       }
       if(db.sql("UPDATE workspace_tool_events SET state=?,ended=? WHERE id=? AND state='running'",state,at,ref.id).changes){
+        if(ref.stamp&&state==='done'&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&
+            exec.name===ref.name&&ref.branch&&ref.branch===exec.agent.session.id)
+          db.sql(recordComputation,ref.id,ref.run,ref.request,ref.branch,ref.stamp)
         if(failed===false&&ref.written)ref.written(ref.id,current)
         if((ref.operation||ref.scope)&&failed===false&&current?.run===ref.run&&!current.denied&&!exec.signal?.aborted&&exec.name===ref.name&&
             (ref.operation!=='test'||deliveryOperation(exec)===ref.operation)){

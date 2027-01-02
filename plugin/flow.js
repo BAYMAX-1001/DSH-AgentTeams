@@ -5,7 +5,7 @@ import {LiveWork} from './live.js'
 import {collectionBlocker,inspectionBlocker,resumeBlocker,resumeReason,retryLimit} from './group-resume.js'
 import {deadlineLimits,workerDeadline} from './deadline.js'
 import {resumeReadOnly} from './resume-runtime.js'
-import {waitForDeclaration,wakeWriters,checkWriterDelivery,restoreDeclaration,validateWriter} from './group-writers.js'
+import {waitForDeclaration,wakeWriters,checkWriterDelivery,waitForWriterDelivery,restoreDeclaration,validateWriter} from './group-writers.js'
 import {normalizeScopes} from './control.js'
 import {Collaboration} from './collab.js'
 import {fingerprint} from './workspace-knowledge.js'
@@ -590,11 +590,12 @@ export class Flow {
           const reply=inspect&&!resume
             ?await this.runtime.inspectRequest(task,a,callSignal,request,{...meta,slot})
             :await this.runtime.request(task,a,prompt,picture,callSignal,request,{...meta,slot,...recovery})
-          stepSignal.throwIfAborted()
-          deadline.check()
-          timer.throwIfAborted()
-          db.tx(()=>{
-            if(groupControl)checkWriterDelivery(this.team,task.parentSession,run)
+          // Retry only the read-only delivery check, never the model or
+          // its tools. The successful check and stage commit stay atomic.
+          const until=Date.now()+10000
+          const settle=()=>{
+            const peer=groupControl&&checkWriterDelivery(this.team,task.parentSession,run,Date.now()<until)
+            if(peer)return peer
             if(groupControl)this.team.group.workflow.materials.finish(run)
             if(groupControl)this.team.group.baseline.validate(run)
             if(inspect||resume){
@@ -616,7 +617,15 @@ export class Flow {
             log({...visible,kind:hide?'receipt':'reply',agentId:a.id,isLeader:snap.kind==='team'&&a.id===snap.leader,name:a.name,phase,text:hide?phase+'已返回':reply.text})
             if(!hide&&group)this.team.group.media.deliver(task,a,reply.text)
             audit(db,id,a.name,'完成步骤',phase+' · '+(Date.now()-start)+' ms',run+'-'+slot)
-          })
+          }
+          for(;;){
+            stepSignal.throwIfAborted()
+            deadline.check()
+            timer.throwIfAborted()
+            const peer=db.tx(settle)
+            if(!peer)break
+            await waitForWriterDelivery(db,run,request,peer,callSignal,until)
+          }
           deadline.emit('finished',{collected:inspect&&!resume})
           return reply.text
         }catch(e){

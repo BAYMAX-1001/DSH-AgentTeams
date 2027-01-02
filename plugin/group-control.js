@@ -1,4 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto'
+import {notifyWorkflow} from './workflow-watch.js'
+import {installNativeAudit} from './native-audit.js'
 import {audit,fileVeto,gate,signature,veto} from './policy.js'
 import {constants,copyFileSync,mkdirSync} from 'node:fs'
 import {dirname,join} from 'node:path'
@@ -21,6 +23,7 @@ const priorities={high:1,normal:0,low:-1}
 // Batch only the visible runs of one synchronous projection. Individual
 // action checks still read live rows and must produce identical signatures.
 const stageFields=`s.request,s.attempt,s.state,
+      CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.trackedDelivery') END tracked,
       CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.calledTools') END calledTools,CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.resume') END resume,
       CASE WHEN json_valid(s.info) THEN json_extract(s.info,'$.checkpoint') END point,w.started,w.ended,w.error,w.tokens,d.sent,d.accepted
       FROM stages s LEFT JOIN work_times w ON w.run=s.run AND w.slot=s.slot AND w.request=s.request AND w.agent=s.agent
@@ -117,6 +120,7 @@ export class GroupControl{
     this.db=room.db
     this.waiters=new Set()
     this.work=new GroupWork(this)
+    installNativeAudit(this.db)
     this.db.db.exec(`
       CREATE TABLE IF NOT EXISTS group_controls(
         run TEXT PRIMARY KEY REFERENCES team_session_runs(run), revision INTEGER DEFAULT 0,
@@ -166,6 +170,10 @@ export class GroupControl{
       const claim=this.db.get('SELECT anchor,revision FROM group_work_claims WHERE run=?',task.run)
       if(claim)need(this.work.key(row.session,task.run)===claim.anchor&&
         (task.controlRevision??claim.revision)===this.work.revision(row.session,task.run),paused)
+      // Keep the expectation independent of the receipt. A lost row for a
+      // tracked turn must not look like a pre-tracking legacy reply.
+      this.db.sql(`UPDATE stages SET info=json_set(coalesce(info,'{}'),'$.trackedDelivery',1)
+        WHERE run=? AND request=? AND agent=? AND state='running'`,task.run,request,a.id)
       need(this.db.sql('INSERT OR IGNORE INTO group_deliveries VALUES(?,?,?,?,NULL)',task.run,request,session.id,Date.now()).changes,
         '该成员请求已经发送，请核对原会话')
     }
@@ -185,7 +193,10 @@ export class GroupControl{
         JOIN stages s ON s.run=r.run AND s.agent=r.member AND s.request=group_deliveries.request AND s.state='running'
         JOIN threads t ON t.id=r.thread AND t.owner=r.team AND t.run=r.run AND t.status='running'
         WHERE r.run=group_deliveries.run AND r.session=?)`,
-      Date.now(),run,request,session.id,h.parentSession).changes)this.room.group.mail?.received(run,request,session.id)
+      Date.now(),run,request,session.id,h.parentSession).changes){
+      notifyWorkflow(this.db,h.parentSession)
+      this.room.group.mail?.received(run,request,session.id)
+    }
   }
   // A crashed prompt may already have called tools. Seal the old attempt and
   // require a user decision instead of resending an unacknowledged request.
@@ -245,7 +256,9 @@ export class GroupControl{
     const resumes=resumed?resumed.attempt-1:0
     const acceptedAt=resumed?db.get('SELECT min(accepted) ts FROM group_deliveries WHERE run=?',run).ts:stages.find(s=>s.accepted!=null)?.accepted
     const accepted=last?.accepted!=null||!!resumed&&acceptedAt!=null
-    const latestReply=!!reply&&last?.state==='done'&&(last.sent==null||last.accepted!=null)
+    const legacy=!!reply&&last?.state==='done'&&last.sent==null&&!last.tracked&&
+      !db.get('SELECT 1 FROM group_execution_logs WHERE run=? AND request=?',run,last.request)
+    const latestReply=!!reply&&last?.state==='done'&&(legacy||last.accepted!=null)
     const toolCount=summary?.toolCount??db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",thread).n
     const supplements=summary?.supplements??db.all('SELECT id,body text,status FROM group_notes WHERE run=? ORDER BY rowid',run)
     const state={state:'preparing',label:'准备发送',detail:'尚未确认成员接收',advice:'',code:'',actions:[]}
@@ -355,6 +368,7 @@ export class GroupControl{
     this.work.decorate(data)
     const rows=new Map(this.db.all(`SELECT r.run,r.thread,r.team,r.kind,r.member,r.session,r.request AS command,
       t.status,t.updated,j.waiting,g.anchor,g.sender,g.parent,g.chain,
+      EXISTS(SELECT 1 FROM group_native_audit a WHERE a.run=r.run AND a.thread=r.thread AND a.missing=1) auditGap,
       c.run AS control,c.revision,c.paused,c.stopped,p.level,n.run AS next,m.sent,v.previousRun,v.op`+sourceRows+`
       LEFT JOIN group_controls c ON c.run=r.run
       LEFT JOIN group_priorities p ON p.run=r.run
@@ -373,6 +387,8 @@ export class GroupControl{
         next:row.next?{run:row.next}:undefined,main:sent==null?undefined:{sent},
         prev:previousRun?{previousRun,op}:undefined
       })
+      if(row.auditGap)project.receipt.nativeAudit={state:'missing',
+        label:project.receipt.state==='done'?'已交付，宿主回执缺失':'宿主回执缺失，需核对分工'}
       project.accepted=project.receipt.accepted
       project.resumable=false
     }

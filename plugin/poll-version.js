@@ -94,9 +94,9 @@ function ownReservation(current,sql,args){
 export function recordProgress(db,sql,args,result){
   const state=progress.get(db)
   if(!state||!result.changes)return
-  // The private idempotency ledger has no UI projection. Discount exactly
+  // Idempotency and private calculation proofs have no UI projection. Discount exactly
   // the direct mutation, never a trigger's additional total_changes().
-  if(result.changes===1&&(sql===reserveOperation||sql===confirmOperation||sql===trackOperation)){
+  if(result.changes===1&&(sql===reserveOperation||sql===confirmOperation||sql===trackOperation||sql===recordComputation)){
     state.count++
     return
   }
@@ -146,6 +146,7 @@ export function recordProgress(db,sql,args,result){
   state.sessions.set(sid,(state.sessions.get(sid)||0)+result.changes)
 }
 
+export const recordComputation='INSERT OR IGNORE INTO workspace_workflow_proofs VALUES(?,?,?,?,?)'
 export const trackOperation='INSERT OR IGNORE INTO compact_scopes VALUES(?,?,?)'
 export const reserveOperation=`INSERT INTO compact_actions VALUES(?,?,?,0)
   ON CONFLICT(scope,operation) DO UPDATE SET receipt=excluded.receipt,confirmed=0 WHERE ?=0`

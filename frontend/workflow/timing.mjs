@@ -95,7 +95,7 @@ function laneModel40(chain,data,index=laneIndex40(data)){
     const parent=p?.parent||(call?.via==='delegate'&&call.parent)||''
     const row={id,run,member,name,hidden,...signal,task:hidden?'此消息已移除':e.task||t.task||p?.todo||req?.text||p?.title||'等待分工',
       node:t.id||p?.node,parent:parent===previousRun?'':parent,previousRun,successor,status:isDraft?'draft':p?.status||t.status,
-      start,end,events,partial:!hidden&&!!(m.truncated||m.waitsClipped||!start&&(end||events.length)||start&&!end&&!signal.live),
+      start,end,events,partial:!hidden&&!!(m.truncated||e.historyMissing||m.waitsClipped||!start&&(end||events.length)||start&&!end&&!signal.live),
       since:hidden||r.code==='writer_wait'||e.waitingFor?.length?null:laneTime40(m.activity?.since),after:t.after||[],project:hidden?null:p}
     if(declared?.length){
       for(const w of declared){

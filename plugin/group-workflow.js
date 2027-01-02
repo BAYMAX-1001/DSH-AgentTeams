@@ -1,3 +1,4 @@
+import {notifyWorkflow} from './workflow-watch.js'
 import {taskSnapshot} from './task-snapshot.js'
 import {taskOperations} from './operation-scope.js'
 import {createHash,randomUUID} from 'node:crypto'
@@ -773,6 +774,7 @@ export class GroupWorkflow{
     if(w.policy)this.db.sql('INSERT INTO group_workflow_policy VALUES(?,?,?)',w.id,w.version,JSON.stringify(advice?
       {...w.policy,draftRecommendation:{...advice,version:w.version}}:w.policy))
     this.revisions.rounds(w,this.runs(w.id),true)
+    notifyWorkflow(this.db,w.session)
   }
   install(add,agent){
     add('group_plan','针对单个任务制定计划。list 优先返回当前计划和待办，历史仅摘要。按 nextOffset 传 offset 翻页，传 id 查详情。按 state 和 reason 判断进度，executionState 只代表执行结果。出现 changeImpact 时对照需复核的交付、已有分工和未派发步骤，仅调整受影响部分。autoPlan 关闭时仅按用户明确要求拟草案。draft 或 use 新建计划，direct 模式会自动启动，用户只要草案时须传 draftOnly=true。新计划按依赖自动推进，policy.stepwise 为 true 时逐步验收。已有计划以自身的 stepwise 为准。复杂步骤用相同 phase 和 phaseTitle 拆出具体动作，按 after 连接，给出分工与验收。edit 替换草案，append 追加新步骤，均需用户确认。不能替用户确认。',toolProps,['op'],
@@ -1102,6 +1104,7 @@ export class GroupWorkflow{
     this.db.sql('DELETE FROM group_workflow_wait WHERE workflow=? AND node=?',id,nodeId)
     this.revisions.rounds(w,this.runs(id),true)
     audit(this.db,task.id,'调度器',node.member?'按计划派发':'领取待办',node.id+' · '+actor.name)
+    notifyWorkflow(this.db,w.session)
     return {task,input}
   }
   // A prohibited node is kept for audit only. Never synthesize a passing
@@ -1212,6 +1215,7 @@ export class GroupWorkflow{
       !!this.db.sql("UPDATE group_workflows SET state='done',updated=? WHERE id=? AND version=? AND state='active'",Date.now(),w.id,w.version).changes
     if(!(this.db.db.isTransaction?mark():this.db.tx(mark)))return false
     w.state='done'
+    notifyWorkflow(this.db,w.session)
     return true
   }
   schedule(sid,active,catalog,pendingOnly=false,target){

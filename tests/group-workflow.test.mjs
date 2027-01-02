@@ -75,6 +75,15 @@ function fixture(t){
 
 const node=(id,member='',after=[],rest={})=>({id,member,task:'完成 '+id,after,...rest})
 
+// A completed model response alone is not proof that the side session
+// received this request. Exercise both sides of the delivery protocol.
+function acknowledge(f,{task,member,request,branch}){
+  const session={id:branch,header:{origin:'side',parentSession:task.parentSession},
+    snapshotEvents:()=>[{type:'user/message',data:{source:{rpcId:request}}}]}
+  f.control.sending(task,member,request,{session})
+  f.control.received(task.run,request,session)
+}
+
 function revisionModel(f,tasks){
   const prompts=[]
   f.room.ctx.llm={stream:async function*({messages}){
@@ -213,6 +222,7 @@ test('collaborators must be distinct eligible members within the existing execut
 
 test('chain continuation pins the selected delivery across restart and launches only the two new steps',async t=>{
   const f=fixture(t)
+  f.execute=call=>acknowledge(f,call)
   f.reply=()=> '排查交付 63 号'
   const first=await f.post()
   await f.drain()
@@ -240,7 +250,9 @@ test('chain continuation pins the selected delivery across restart and launches 
 })
 
 test('a withdrawn source blocks continuation and the discarded draft cannot be reused',async t=>{
-  const f=fixture(t),first=await f.post()
+  const f=fixture(t)
+  f.execute=call=>acknowledge(f,call)
+  const first=await f.post()
   await f.drain()
   const create=()=>f.draft([node('Review',f.b)],{fromRun:first.run})
   const old=await create()
@@ -430,7 +442,7 @@ test('unapproved repairs and missing evidence do not release a dependent, a deli
     result:run=>run===original?{status:'pending',issues:['缺少证据']}:{status:'passed'},
     passed:run=>run!==original
   })
-  f.execute=({task})=>{original??=task.run}
+  f.execute=call=>{original??=call.task.run;acknowledge(f,call)}
   const draft=await f.draft([node('R',f.a,[],{kind:'review',acceptance:['检查']}),node('B',f.b,['R'])])
   await f.command('confirm',draft)
   await f.drain()

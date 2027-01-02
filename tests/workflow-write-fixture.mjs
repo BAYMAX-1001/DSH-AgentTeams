@@ -17,7 +17,7 @@ const format=list=>list.join('\n')+'\n'
 const entry=(member,field='stock',task='必须修改 '+file+' 的 '+field+' 行')=>({id:field,member,task})
 const edit=index=>({old_string:lines[index],new_string:lines[index].replace('=0','=1')})
 const done=(f,{task})=>f.deliver({run:task.run,thread:task.id},'已核对各项修改。')
-async function exercise(t,{sessions=['main'],scope=file,readOnly=false,second=false,sharedRepo,task,allowConflict=false,unbound=false}={},check){
+async function exercise(t,{sessions=['main'],scope=file,readOnly=false,second=false,sharedRepo,task,allowConflict=false,unbound=false,batchStop='completed'}={},check){
   const load=createRequire(resolve(process.env.DSH_BIN))
   const f=await mergeHost(t,{file,base:format(lines),sharedRepo,unbound})
   const {db,room,flow}=f
@@ -120,11 +120,11 @@ async function exercise(t,{sessions=['main'],scope=file,readOnly=false,second=fa
       await wait(()=>f.calls.some(c=>c.task.planId===plan.id&&c.member.id===f.a))
       parents.push(f.calls.find(c=>c.task.planId===plan.id&&c.member.id===f.a))
     }
-    await check({f,db,parents,actor,connect,script,child,count,wait})
+    await check({f,db,parents,actor,connect,script,child,count,wait,engine})
     await wait(()=>!runner.stats().active)
     assert.equal(runner.stats().fallback,0)
     assert.equal(batches.filter(([name])=>name==='agent-teams-batch').length,sessions.length)
-    assert.ok(batches.every(([,reason])=>reason==='completed'))
+    for(const [name,reason] of batches)assert.equal(reason,name==='agent-teams-batch'?batchStop:'completed')
     for(const table of ['group_writer_queue','group_main_writes','group_writer_checks',...(allowConflict?[]:['group_merge_conflicts'])])
       assert.equal(db.get('SELECT count(*) n FROM '+table).n,0,table)
     const stats={sessions:sessions.length,batches:batches.length,actors:f.calls.length,...count(),fallback:0}

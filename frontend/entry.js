@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
     const style = `
     // @part styles/management.css
     `
+    // @part shared/model-portraits.mjs
     // @part shared/controls.js
     const progressStyle143=`
     // @part styles/session-progress.css
@@ -243,7 +244,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.41',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.42',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

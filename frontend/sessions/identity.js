@@ -29,7 +29,15 @@ function decorate(root,speaker,mention,team){
     if(mention){node.type='button';node.title='@'+speaker.name;node.onclick=mention}
     const p=portrait(speaker)
     const img=document.createElement(p.src?'img':'span')
-    if(p.src){img.src=p.src;img.alt=''}else{img.textContent=p.symbol;img.style.background=p.tint}
+    if(p.src){
+      if(p.fallback){
+        img.style.background=p.tint
+        img.decoding='async'
+        img.loading='lazy'
+        img.onerror=()=>{img.onerror=null;img.src=p.fallback}
+      }
+      img.src=p.src;img.alt=''
+    }else{img.textContent=p.symbol;img.style.background=p.tint}
     node.append(img,document.createTextNode(speaker.name))
     if(speaker.isLeader){
       const role=document.createElement('small')

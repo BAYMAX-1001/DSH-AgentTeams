@@ -169,7 +169,9 @@ test('a legacy wait with a live owner first still checks the interrupted owner i
   assert.match(waiting(id),/等待其他成员/)
   assert.equal(f.db.sql("UPDATE group_workflow_wait SET reason=? WHERE workflow=? AND node='B'",legacy,id).changes,1)
   const target=await choice(id)
-  assert.equal(target.w.tasks[1].reason,legacy)
+  assert.equal(f.db.get("SELECT reason FROM group_workflow_wait WHERE workflow=? AND node='B'",id).reason,legacy)
+  assert.ok(target.w.tasks[1].fileTicket)
+  assert.equal(target.w.tasks[1].reason,'原分工已中断，文件待核对。请查看原分工记录并读回文件，确认后点「继续计划」。不会重跑原分工。')
   assert.equal(target.kind,'pending')
   assert.doesNotMatch(target.reason,/甲|payments|orders/)
   const action=continueAction144(target).body

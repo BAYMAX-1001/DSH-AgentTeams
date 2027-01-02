@@ -88,6 +88,13 @@ function progressIndex(data,view){
 function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focus,focusFlow,overviewOnly=false,dedicated=false}){
   // The progress tab has its own group toggles. Only embedded sections can be folded as a whole.
   const open=dedicated||expanded
+  useEffect(()=>{
+    if(dedicated&&data.canPost&&typeof watchProgress42==='function')
+      return watchProgress42(sid,data.team,data.bindingId)
+  },[dedicated,sid,data.team,data.bindingId,data.canPost])
+  // A lane unmounts on overview and when a plan moves between live and
+  // history. Keep its selected attempt with the scoped tree, never on disk.
+  const picks=useRef(new Map())
   const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
   const [saved,onSaved]=useState(null)
   const [originals,setOriginals]=useState(()=>new Set())
@@ -225,8 +232,16 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
         label+' · '+(people.get(other.member)?.name||other.name||'原成员')+' ↗')
     }
     const folded=fold.get(c.key)
-    const revision=[c.nodes.length,plan?.id,plan?.version].join('/')
-    const expanded=!!chosen||(folded?.size===revision?!folded.closed:live||linked===c||focused===c||retained===c)
+    const revision=plan?'plan:'+plan.id:'chain:'+c.nodes.length
+    const laneKey=JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id])
+    const remember=selection=>{
+      const saved=picks.current
+      saved.delete(laneKey)
+      if(!selection)return
+      if(saved.size>=64)saved.delete(saved.keys().next().value)
+      saved.set(laneKey,selection)
+    }
+    const expanded=!!chosen||(folded?.size===revision?!folded.closed:live||picks.current.has(laneKey)||linked===c||focused===c||retained===c)
     const toggle=()=>{
       if(chosen)select(null)
       if(c.nodes.some(n=>n.run===inspected))inspect(null)
@@ -372,7 +387,8 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
           c.turn?span('at9-role','第 '+c.turn+' 轮'):plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
           span('at19-status '+(ended?['已完成','已归档'].includes(ended)?'done':'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
         span('at19-message',label)))),
-      lanes&&h(Swimlanes40,{key:JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id]),chain:c,sid,data,index:laneIndex,graph,original,ended}),
+      lanes&&h(Swimlanes40,{key:laneKey,chain:c,sid,data,index:laneIndex,graph,original,ended,
+        initial:picks.current.get(laneKey),remember}),
       plan&&expanded&&h('div',null,
         (!showBasis||lanes)&&planSummary(),
         !lanes&&h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,

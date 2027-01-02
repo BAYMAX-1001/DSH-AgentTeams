@@ -66,15 +66,20 @@ function blocker(control,task,member,stage,source,inspect,saved=false){
     UNION ALL SELECT 1 FROM messages WHERE thread=? AND (json_extract(data,'$.kind')='intervention'
       OR (?=0 AND json_extract(data,'$.kind')='reply'))`,
     run,run,run,run,run,run,id,+saved))return 'handoff'
-  const evidence=db.all('SELECT e.state,e.name,e.request,e.agent,e.started,e.ended,d.accepted,d.branch,p.stamp '+
+  const evidence=db.all('SELECT e.state,e.name,e.request,e.agent,e.started,e.ended,d.accepted,d.branch,p.stamp,f.stamp computed '+
     'FROM workspace_tool_events e LEFT JOIN group_deliveries d ON d.run=e.run AND d.request=e.request '+
+    'LEFT JOIN workspace_workflow_proofs f ON f.event=e.id AND f.run=e.run AND f.request=e.request AND f.branch=d.branch '+
     'LEFT JOIN workspace_read_proofs p ON p.event=e.id WHERE e.run=?',run)
   // A stale/missing receipt in an earlier attempt must not disappear when
   // a later attempt contains no tools. An audit without a ledger also stops.
   const audited=db.get("SELECT count(*) n FROM events WHERE thread=? AND action='调用工具'",id).n
   if(audited>evidence.length||evidence.some(e=>e.agent!==member.id||e.branch!==source.sessionId||!e.accepted||
     e.state!=='done'||!e.ended||e.ended<e.started))return 'unconfirmed'
-  if(evidence.some(e=>e.name!=='group_progress'&&!resumeReadOnly(e.name)))return 'sideEffects'
+  // A completed private computation may be collected only for this exact
+  // RPC. It never grants permission to rerun a tool or send a continuation.
+  if(evidence.some(e=>e.name!=='group_progress'&&!resumeReadOnly(e.name)&&
+      !(inspect&&e.name==='workflow'&&e.request===stage.request&&/^[a-f0-9]{64}$/.test(e.computed)&&
+        !veto(member,'workflow',{})&&!veto(current,'workflow',{}))))return 'sideEffects'
   if(evidence.some(e=>['read','read_image'].includes(e.name)&&!e.stamp))return 'readChanged'
   const reports=evidence.filter(e=>e.name==='group_progress')
   if(reports.length||db.get('SELECT 1 FROM group_progress WHERE run=?',run)){

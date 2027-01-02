@@ -113,7 +113,7 @@ test('team-only leader grant resolves a visible denial, preserves the agent poli
   const profile=()=>f.db.profiles().find(a=>a.id===f.leader)
   f.db.save({...profile(),policy:'read',allowDelegate:false},f.models)
   f.user('grant','请让甲核查订单')
-  assert.match(f.guard('group_mention'),/担任负责人时允许委派成员/)
+  assert.match(f.guard('group_mention'),/允许负责人委派或成员在工作流中安排子任务/)
   const feed=()=>f.room.sessionInfo('main')
   assert.equal((await feed()).dispatchAlerts?.[0]?.tool,'group_mention')
   const {preview,save}=await draft('team',{approval:false,leaderGrant:true})
@@ -236,13 +236,30 @@ test('permission queries stay silent and only actionable denials generate scoped
   assert.equal(f.calls.length,0)
 })
 
+async function refusePublication(f,task){
+  const get=f.ctx.get
+  const cards=[]
+  f.ctx.get=name=>name==='userQuestions'?{async ask({questions}){
+    cards.push(...questions)
+    return {answers:questions.map(q=>({id:q.id,selected:['拒绝']}))}
+  }}:get?.call(f.ctx,name)
+  try{
+    await assert.rejects(f.send([{member:'甲',task}]),/已拒绝本次操作/)
+    assert.equal(cards.length,1)
+    assert.match(cards[0].question,/发布/)
+    assert.match(cards[0].detail,/生产环境/)
+    assert.deepEqual(cards[0].options.map(o=>o.label),['本次允许','本会话默认允许，之后不再提醒','本团队默认允许，之后不再提醒','拒绝'])
+    assert.equal(f.db.get('SELECT count(*) n FROM group_operation_defaults').n,0)
+  }finally{f.ctx.get=get}
+}
+
 test('direct assignment keeps human approval, publication and solo instructions in force',async t=>{
   const {f,draft,alerts}=restricted(t)
   await (await draft('team',{leaderGrant:true,approval:false},'auto')).save()
   f.user('publish','排查并修复订单，发布到生产环境前先让我确认一下。')
   observeTeamInput(f.room.group,f.main.session,f.events.at(-1).data,{warn:assert.fail})
-  await assert.rejects(f.send([{member:'甲',task:'发布订单 PRIVATE-CONTENT 到生产环境'}]),/等待你确认/)
-  assert.match((await alerts())[0].reason,/单独授权/)
+  await refusePublication(f,'发布订单 PRIVATE-CONTENT 到生产环境')
+  assert.match((await alerts())[0].reason,/已被明确拒绝，未提交对应分工/)
   assert.doesNotMatch(JSON.stringify(f.db.all('SELECT * FROM group_dispatch_alerts')),/PRIVATE-CONTENT/)
   f.user('draft','仅起草，等我确认')
   const plan=await f.call('group_plan',{op:'draft',goal:'检查订单',tasks:[{id:'A',member:'甲',task:'核查订单'}]})
@@ -345,7 +362,7 @@ test('a session grant covers ordinary workflow dispatches while preserving expli
   const [job]=f.room.group.workflow.runs(workflow.id)
   assert.equal((await f.deliver(job,'已核对')).waiting.slot,'final')
   f.user('third','查明订单异常')
-  await assert.rejects(f.send([{member:'甲',task:'部署到生产环境'}]),/未获准/)
+  await refusePublication(f,'部署到生产环境')
   assert.equal((await alerts())[0].canGrant,false)
   f.user('fourth','你亲自处理，不要转派')
   assert.ok(f.guard('group_mention'))

@@ -5,6 +5,7 @@ import { charge, gate, fileVeto, veto } from './policy.js'
 import {unchangedReads} from './read-proof.js'
 import {writeCheckpoint} from './write-proof.js'
 import {confirmedProgress} from './group-progress.js'
+import {computationStamp} from './team-workflow-tool.js'
 import {join} from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {realpathSync} from 'node:fs'
@@ -363,7 +364,17 @@ export class DshRuntime {
       signal.throwIfAborted()
       const relevant = accounted
       if(inspecting){
-        need(completedReceipt(agent.session,events,requestId,a,{progress:progress(requestId)})&&
+        let proofs
+        const computed=block=>{
+          if(!recover||!task.groupControl)return false
+          const stamp=computationStamp(requestId,block.id,JSON.parse(block.arguments))
+          proofs??=new Set(this.db.all(`SELECT p.stamp FROM workspace_tool_events e
+            JOIN workspace_workflow_proofs p ON p.event=e.id AND p.run=e.run AND p.request=e.request
+            WHERE e.run=? AND e.agent=? AND e.request=? AND e.name='workflow' AND e.state='done'
+              AND p.branch=?`,task.run,a.id,requestId,sessionId).map(p=>p.stamp))
+          return !!stamp&&proofs.delete(stamp)
+        }
+        need(completedReceipt(agent.session,events,requestId,a,{progress:progress(requestId),computed})&&
           matchingTools(task,relevant,requestId),stale)
         if(task.groupControl)verifyReads(this.db,task,events)
       }

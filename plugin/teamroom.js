@@ -57,8 +57,9 @@ export class TeamRoom {
     const route=binding.scope?.startsWith('ws-')?this.workspace.route(session):null
     if(binding.scope==='ws-assistant')return {isTeamRoot:false,canPost:false,denied:'此历史会话仅供查阅'}
     const group=task?snap.kind==='team':!!route||['native-team','room','legacy'].includes(binding.scope)
-    const speaker={id:binding.agent,name,avatar:this.db.portrait(binding.agent),
-      provider:historical?.provider||signature[5]||live?.provider,model:historical?.model||signature[6]||live?.model,
+    const model=historical?.model||signature[6]||live?.model
+    const speaker={id:binding.agent,name,avatar:this.db.portrait(binding.agent,model),
+      provider:historical?.provider||signature[5]||live?.provider,model,
       isLeader:group&&(task?snap.leader===binding.agent:!!signature[0])}
     // Project sessions must not accidentally route project material into the shared room.
     const team=!task&&group&&profiles.find(a=>a.id===binding.owner&&a.kind==='team')
@@ -68,7 +69,7 @@ export class TeamRoom {
     const roster=project?JSON.parse(project.snapshot):current
     const members=roster.agents.map(a=>({
       id:a.id,name:a.name,enabled:a.enabled&&!!current.agents.find(m=>m.id===a.id)?.enabled,model:a.model,
-      isLeader:a.id===roster.leader,avatar:this.db.portrait(a.id)
+      isLeader:a.id===roster.leader,avatar:this.db.portrait(a.id,a.model)
     }))
     const liveSession=this.ctx.agents?.get?.(session)?.session||this.ctx.sessions?.get?.(session)
     const isTeamRoot=speaker.isLeader&&(!!route||['native-team','room'].includes(binding.scope))&&!['side','subagent'].includes(liveSession?.header?.origin)

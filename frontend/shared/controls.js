@@ -59,6 +59,8 @@ const faces=['🐟','🐠','🐱','🐶','🦊','🐼','🐧','🐰','🐻','�
 const tints=['#cdeaff','#fff0bd','#ffe0cf','#e9dbff','#ffdac8','#d5f0e1','#d3e2ff','#ffdeeb','#f2dec6','#c6eeee']
 function portrait(a){
   if(a.avatar?.startsWith('data:image/jpeg;base64,'))return {src:a.avatar}
+  const item=a.avatar?fixedPortrait(a.avatar):a.modelAvatar&&modelPortrait(a.model)
+  if(item)return {src:'/plugins/dsh-agent-teams-local/portrait?v=1&id='+item.id,tint:item.tint,fallback:portraits.lead}
   const label=a.name||''
   const hash=Array.from(label).reduce((n,c)=>(n*31+c.codePointAt(0))>>>0,0)
   if(a.avatar?.startsWith('face-')){
@@ -75,7 +77,10 @@ function face(a,size=40){
   const p=portrait(a)
   const style={display:'inline-grid',placeItems:'center',flex:'none',width:size,height:size,fontSize:typeof size==='number'?Math.round(size*.62):'calc(var(--av,38px)*.62)',lineHeight:1,
     background:p.tint,borderRadius:typeof size==='number'?Math.round(size*.25):'inherit',objectFit:'cover',verticalAlign:'middle'}
-  return p.src?h('img',{style,src:p.src,alt:a.name?a.name+'的头像':''}):h('span',{style,'aria-hidden':true},p.symbol)
+  return p.src?h('img',{style,src:p.src,alt:a.name?a.name+'的头像':'',
+    ...p.fallback&&{loading:'lazy',decoding:'async',onError:e=>{
+      if(e.currentTarget.getAttribute('src')===p.src)e.currentTarget.src=p.fallback
+    }}}):h('span',{style,'aria-hidden':true},p.symbol)
 }
 // Personal appearance stays in this browser. Never include these bytes in
 // an agent profile, message, exported workflow, or model context.
@@ -164,6 +169,7 @@ function SelfAvatar({size=26,place}){
 }
 function PortraitEditor({agent,change,report,personal=false,wait}){
   const picker=useRef(null),ticket=useRef(0)
+  const [models,showModels]=useState(()=>!!fixedPortrait(agent.avatar)||!agent.avatar&&!!agent.modelAvatar)
   useEffect(()=>()=>{ticket.current++},[])
   const select=avatar=>{ticket.current++;change({avatar});report('');wait?.(false)}
   async function choose(file){
@@ -197,7 +203,21 @@ function PortraitEditor({agent,change,report,personal=false,wait}){
   if(personal)return h(React.Fragment,null,box('self-sample',myFace(agent.avatar,76),
     box('',file,box('self-ops',...buttons),box('self-note','PNG、JPEG 或 WebP，最大 6 MB',h('br'),'自动居中裁为正方形'))),
     box('',box('self-note','或选择一个内置头像'),box('self-options',...choices)))
-  return box('at-stack',row(face(agent,56),h('strong',null,'智能体头像'),file,...buttons),row(...choices))
+  const automatic=!agent.avatar&&agent.modelAvatar
+  const matched=automatic&&modelPortrait(agent.model)
+  const mode=automatic?'跟随模型'+(matched?' · '+matched.name:agent.model?' · 使用经典头像':''):
+    !agent.avatar?'经典默认':agent.avatar.startsWith('data:')?'自定义上传':'手动选择'
+  const tab=(label,on)=>h('button',{type:'button','aria-pressed':models===on,onClick:()=>showModels(on)},label)
+  return box('at-stack at-portrait-editor',
+    row(face(agent,56),box('at-fill',h('strong',null,'智能体头像'),hint(mode)),file,...buttons),
+    line(box('at-portrait-tabs',tab('模型头像',true),tab('经典头像',false)),
+      models&&h('a',{className:'at-sub',href:'https://github.com/lokicorvus/crosspet/blob/397864f8b1d9b20f15181ad26bc5e738cddf3fe6/characters/LICENSE.md',
+        target:'_blank',rel:'noopener noreferrer',title:'CrossPet · 上善无形、ZipZipPipe 及社区作者 · CC BY-NC-SA 4.0'},'CrossPet · 非商用授权')),
+    models?box('at-portrait-grid',...modelPortraits.map(({id,name})=>{
+      const avatar='model-'+id
+      return h('button',{type:'button',className:'at-choose',key:id,'aria-label':'使用头像 '+name,title:'固定使用 '+name,
+        'aria-pressed':agent.avatar===avatar,onClick:()=>select(avatar)},face({avatar},32))
+    })):box('at-portrait-grid',...choices))
 }
 function addressed(text,people){
   if(!/^\s*[@＠]/.test(text))return

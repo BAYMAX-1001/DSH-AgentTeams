@@ -2,6 +2,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
   const [data,setData]=useState({profiles:[],models:[],threads:[],peers:[]})
   const [view,setView]=useState(initialView||'agent'),[draft,setDraft]=useState(null),[chat,setChat]=useState(null)
   const [builder,setBuilder]=useState(null)
+  const [avatarPending,setAvatarPending]=useState(false)
   const draftTitle=useRef(null)
   useEffect(()=>{
     const title=draftTitle.current
@@ -22,7 +23,11 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
   const pendingDirect=useRef(null),revision=useRef(0)
   const {profiles,threads,models}=data
   const find=id=>profiles.find(p=>p.id===id)
-  const avatar=(a,size=40)=>a.kind==='team'?box('at-avatar group',h(Icon,{size:22})):face({...a,avatar:find(a.id)?.avatar},size)
+  const avatar=(a,size=40)=>{
+    if(a.kind==='team')return box('at-avatar group',h(Icon,{size:22}))
+    const profile=find(a.id)
+    return face({...a,model:a.model||profile?.model,avatar:profile?.avatar,modelAvatar:profile?.modelAvatar},size)
+  }
   const agents=profiles.filter(p=>p.kind==='agent')
   const modelOf=a=>models.find(m=>route(m)===route(a))
   // A bound task can only be inspected or changed through its own DSH
@@ -70,6 +75,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
   },[chat?.id,chat?.status,busy])
   useEffect(()=>{if(chat?.messages?.length)bottom.current?.scrollIntoView({block:'nearest'})},[chat?.messages?.length,chat?.id])
   const reset=()=>{
+    setAvatarPending(false)
     setBuilder(null)
     pendingDirect.current=null
     setHandoffs([])
@@ -84,6 +90,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
   }
   const previewAgent=(state,profile)=>{setBuilder(state);setDraft(profile);setError('')}
   const reviseAgent=()=>{
+    setAvatarPending(false)
     setBuilder({...builder,previous:{state:builder,draft}})
     setDraft(null);setError('')
   }
@@ -266,7 +273,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
         builder.needsImages&&!info?.image&&h('p',{role:'alert'},'这项工作需要看图，请在下方选择支持图片的模型。'),
         agents.some(p=>p.name.toLowerCase()===a.name.trim().toLowerCase())&&h('p',{role:'alert'},'已有同名智能体，请修改名称。'),
         hint('写入、终端、技能和成员委派需要在下方手动授权。')),
-      !team&&h(PortraitEditor,{agent:a,change,report:setError}),
+      !team&&h(PortraitEditor,{agent:a.id?a:{...a,modelAvatar:true},change,report:setError,wait:setAvatarPending}),
       field(label+'名称',input(a.name,name=>change({name}),team?'例如，产品研发组':'例如，视觉分析师')),
       field(team?'团队职责（可选）':'角色与工作要求（可选）',input(a.role,role=>change({role}),'说明擅长的工作、交付要求或需要注意的事项',team?3000:5000,true)),
       builder&&a.role.length>5000&&h('div',{className:'at-error',role:'alert'},'已完整保留输入。保存前请将工作要求缩短 '+(a.role.length-5000)+' 字。'),
@@ -320,7 +327,7 @@ function Panel({open,openWorkspace,enterNative,renderFactorySlot,initialView,rou
       alert,
       !confirm&&invalidTimeout&&h('div',{className:'at-error',role:'alert'},'请在「预算、超时与重试」中将无进展超时和分工总时限设为 0 或 15 至 86400 的整数。'),
       confirm?box('at-box',h('p',null,'确认删除“'+a.name+'”？历史任务保留为只读记录。'),row(btn('返回',()=>{setConfirm(false);setHandoffs([])},'border',busy),btn('确认删除',submit,'danger',busy||incomplete||!!others.length))):
-      line(a.id?btn('删除'+label,()=>{setConfirm(true);setHandoffs([])},'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,submit,'primary',busy||incomplete||invalidTimeout||!a.name.trim()||!!builder&&a.role.length>5000||(team?!find(a.leader)?.enabled:(!info&&a.enabled)))))
+      line(a.id?btn('删除'+label,()=>{setConfirm(true);setHandoffs([])},'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,submit,'primary',busy||avatarPending||incomplete||invalidTimeout||!a.name.trim()||!!builder&&a.role.length>5000||(team?!find(a.leader)?.enabled:(!info&&a.enabled)))))
   }
   function logs(list) {
     return list.map(t=>h('button',{className:'at-log',key:t.id,onClick:()=>resume(t.id),disabled:busy},

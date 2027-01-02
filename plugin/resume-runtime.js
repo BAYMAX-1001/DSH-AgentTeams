@@ -183,7 +183,8 @@ function checkedTurn(session,events,requestId,a,options,collect){
           if(block.type==='text'||block.type==='reasoning')continue
           if(block.type!=='tool-call'||data.interrupted||!block.id||seen.has(block.id)||
             typeof block.arguments!=='string'||!reads.has(block.name)&&
-              !(block.name==='group_progress'&&typeof options?.progress==='function'))return
+              !(block.name==='group_progress'&&typeof options?.progress==='function')&&
+              !(collect&&block.name==='workflow'&&options?.computed?.(block)===true))return
           seen.add(block.id)
           calls.set(block.id,{block})
         }

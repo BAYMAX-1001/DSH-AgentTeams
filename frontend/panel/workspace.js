@@ -155,7 +155,7 @@ function WorkspacePane({sid,data,options,nav,hide}){
     h('div',{'data-at88-tool':'calls',className:'at88-calls',
       hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!data.workflows?.some(w=>w.state==='active')&&!selected&&!options?.workflow&&!focusFlow,
       onClickCapture:e=>{if(home&&!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
-      h(CallTree,{key:sid,sid,data,overviewOnly:available&&home,dedicated:active==='calls',selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
+      h(CallTree,{key:JSON.stringify([sid,data.team,data.bindingId]),sid,data,overviewOnly:available&&home,dedicated:active==='calls',selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
         toggleSection:()=>{toggleCalls();if(home)keep(v=>({...v,calls:!callsOpen}))}})))
   const groupTools=data.group&&data.canPost
   const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&

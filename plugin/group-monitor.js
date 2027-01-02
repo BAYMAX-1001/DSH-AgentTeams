@@ -289,6 +289,8 @@ export class GroupMonitor{
         quality:quality?{status:quality.status,label:short(quality.label),issue:short(quality.issues?.[0])}:null,
         leaderReview:decisions.get(p.run),followupOf:previous.get(p.run),actions:[...r.actions]}
       attachLog(p.execution,p.progress?.at(-1))
+      if(task!==null&&r.request&&r.started&&r.ended&&!p.execution.monitor?.events?.length)
+        p.execution.historyMissing=true
       const phase=phases.get(p.run),activity=p.execution.monitor?.activity
       if(p.status==='running'&&!['paused','stopping','replaced'].includes(r.state)){
         const wait=['writer_wait','member_wait'].includes(r.code)?r.label:pending?.phase==='waiting'||!pending&&children.length?label:

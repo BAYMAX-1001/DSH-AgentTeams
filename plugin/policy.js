@@ -770,7 +770,7 @@ export function installPolicy(ctx,db,health) {
           const link=identity(exec.agent.session)
           return (isLeader(link)||link?.project?.kind==='team')&&!exec.host&&!exec.parent?.host&&
             !toolDenial(ctx,db,link,exec,handoff(exec.agent))&&!workToolDenial(room.group.control,link,exec)
-        })
+        },trace.computed)
     }
     const run=()=>writers.execute(exec,exec.name==='read'?()=>documents.read(exec,next):next)
     return cache&&cache.managed(exec)?cache.execute(exec,run):run()

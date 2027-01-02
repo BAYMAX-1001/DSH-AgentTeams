@@ -1,6 +1,8 @@
+import {workflowPacket,watchWorkflow,closeWorkflowWatch} from './workflow-watch.js'
 import {ExternalWorkflows} from './external-workflows.js'
 import {parseWorkflowCommand} from './external-library.js'
 import {nativePlanRunner} from './native-workflow.js'
+import {recoverNativeAudit} from './native-audit.js'
 import {observeTeamInput} from './group-input.js'
 import {storageRoots} from './storage.js'
 import { homedir } from 'node:os'
@@ -9,6 +11,7 @@ import { writeFileSync,renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import {checkPath,uiCheck} from './ui-check.js'
+import {modelPortraits} from './model-portraits.js'
 import {archiveInbox} from './inbox-archive.js'
 import {confirmDelivery} from './delivery-close.js'
 import {archiveAdvice} from './native-archive.js'
@@ -102,7 +105,7 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
       if(flow.windows){
         for(const item of db.all("SELECT thread FROM workspace_tasks UNION SELECT s.thread FROM team_session_runs s JOIN conversation_routes c ON c.session=s.session"))hidden.add(item.thread)
       }
-      return {profiles:db.profiles().map(a=>a.kind==='agent'?{...a,avatar:db.portrait(a.id)}:a),
+      return {profiles:db.profiles().map(a=>a.kind==='agent'?{...a,...db.appearance(a.id)}:a),
         threads:db.list().filter(t=>!hidden.has(t.id)),models:await runtime.catalog(),...await runtime.capabilities(),
         native:flow.native.capabilities(),peers:flow.qq.list(),usage:stats(db)}
     }
@@ -195,7 +198,12 @@ export async function dispatch(db,flow,runtime,p,env={},signal) {
     case 'createTask': case 'followTask': return flow.windows[p.action](p,await runtime.catalog())
     case 'identity': return env.team.identity(field(p.session,128))
     case 'openTeam': return env.team.openTeam(field(p.id,50),p.session?field(p.session,128):undefined)
-    case 'sessionInfo': return sessionPacket(env,flow,field(p.session,128),p.run?field(p.run,128):undefined,p)
+    case 'watchWorkflow': return watchWorkflow(env.team,p,signal)
+    case 'sessionInfo': {
+      const sid=field(p.session,128)
+      const read=()=>sessionPacket(env,flow,sid,p.run?field(p.run,128):undefined,p)
+      return p.watchWorkflow===true&&p.protocol===1&&!p.run?workflowPacket(db,sid,read):read()
+    }
     case 'sessionPost': {
       const sid=field(p.session,128)
       if(env.team.group?.external&&typeof p.text==='string'&&parseWorkflowCommand(p.text)&&
@@ -300,7 +308,7 @@ export function handler(call) {
           params.action==='groupToolDefault'?'修改工具默认授权需在本机 DSH 中操作':
           params.action==='repositoryBinding'?'仓库绑定仅向本机 DSH 所有者开放':'项目资料仅向本机 DSH 所有者开放')
       }
-      if(params.action==='operationApproval'||params.action==='archiveAdvice'||params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
+      if(params.action==='watchWorkflow'||params.action==='operationApproval'||params.action==='archiveAdvice'||params.action==='groupQuality'&&params.decision==='recheck'||params.action==='generateAgent'||params.action==='groupModelCheck'||params.action==='groupWorkflow'&&params.op==='suggest'){
         const controller=new AbortController()
         const abort=()=>controller.abort()
         res.once('close',abort)
@@ -318,6 +326,21 @@ export function handler(call) {
   }
 }
 
+// Serve only packaged artwork. Nothing is read at plugin load or on list calls.
+export async function portraitImage(req,res,peer){
+  const headers={'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'}
+  const fail=status=>{res.writeHead(status,{...headers,'Cache-Control':'no-store'});res.end()}
+  if(peer?.principal?.kind!=='owner')return fail(403)
+  if(req.method!=='GET')return fail(405)
+  const id=URL.parse(req.url,'http://localhost')?.searchParams.get('id')
+  const item=modelPortraits.find(p=>p.id===id)
+  if(!item)return fail(404)
+  const data=await readFile(new URL('./avatars/'+item.id+'.webp',import.meta.url)).catch(()=>null)
+  if(!data)return fail(404)
+  res.writeHead(200,{...headers,'Content-Type':'image/webp','Cache-Control':'private, max-age=604800, immutable'})
+  res.end(data)
+}
+
 export function apply(ctx) {
   // DSH can resolve the same bundle under another entry id or install path.
   // The shared state also exists in older versions. Never replace a live owner.
@@ -330,6 +353,8 @@ export function apply(ctx) {
   let serve
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path,auth:'required',
     handler:handler((p,signal)=>{need(serve,'团队服务正在初始化');return serve(p,signal)})}),'teams.api')
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/plugins/dsh-agent-teams-local/portrait',
+    auth:'required',handler:portraitImage}),'teams.portraits')
   const storage=storageRoots(process.env.DSH_HOME||join(homedir(),'.dsh'))
   const db=new Store(storage.files,storage.database)
   try{storage.pin?.()}catch(err){db.close();throw err}
@@ -345,12 +370,15 @@ export function apply(ctx) {
   flow.automation=new GroupAutomation(team)
   runtime.team=team
   runtime.nativeWorkflow=nativePlanRunner(ctx,db)
+  const stopAuditRecovery=recoverNativeAudit(db,()=>ctx.logger?.warn?.('原生工作流回执暂未核对'))
   team.group.external=new ExternalWorkflows(team.group)
   const state={db,flow,runtime,presets,team,controller:team,ctx,version:manifest.version}
   flow.health=new MemberHealth(team)
   ctx.effect(() => async () => {
     serve=undefined
+    stopAuditRecovery()
     try{
+      closeWorkflowWatch(db)
       flow.automation.close()
       await team.group.external.close()
       team.group.dispatch.close()

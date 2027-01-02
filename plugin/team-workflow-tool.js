@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {need} from './notice.js'
 
 // Only an installed team session may consume this definition. Never enable
@@ -40,7 +40,14 @@ export function installTeamWorkflow(group,agent,branch,run){
   }
 }
 
-export async function teamWorkflow(room,exec,authorize){
+// Retain no script, arguments, tool result or raw call ID. The private
+// engine attests the absence of child requests, never the guest's output.
+export function computationStamp(request,id,args){
+  if(!request||typeof id!=='string'||!id||typeof args?.script!=='string'||args.run_in_background)return
+  return createHash('sha256').update(JSON.stringify([request,id,args.script,args.args??{},args.meta])).digest('hex')
+}
+
+export async function teamWorkflow(room,exec,authorize,computed){
   const {agent,arguments:args}=exec,session=agent.session
   const handle=installed.get(session)
   need(handle&&handle.group===room.group,stale)
@@ -89,6 +96,7 @@ export async function teamWorkflow(room,exec,authorize){
     if(one.result.isError)return one.result
     result={plan:one.result.value,notice:'已通过团队计划入口处理本批分工，请按实际回执核对。未执行脚本后续阶段，不要重新派单。'}
   }
+  if(branch&&!packet.requests.length&&!receipts.length&&!agentsStarted)computed?.(exec,branch)
   return {isError:false,value:{kind:'foreground',runId,agentsStarted,result}}
 }
 

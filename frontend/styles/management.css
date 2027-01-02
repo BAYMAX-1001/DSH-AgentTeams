@@ -106,6 +106,12 @@
 .at-home code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
 .at-home button.at-choose{padding:3px;display:inline-flex;align-items:center;gap:6px}
 .at-home button.at-choose[aria-pressed=true]{border-color:#159879;background:var(--pale)}
+.at-home .at-portrait-editor{gap:8px}
+.at-home .at-portrait-tabs,.at-home .at-portrait-grid{display:flex;gap:4px;flex-wrap:wrap}
+.at-home .at-portrait-tabs button{padding:3px 8px;font-size:13px;color:var(--muted)}
+.at-home .at-portrait-tabs button[aria-pressed=true]{color:inherit;background:var(--pale);font-weight:600}
+.at-home .at-portrait-editor a{text-decoration:none}
+.at-home .at-portrait-editor a:hover{text-decoration:underline}
 .at-home .at-room-wrap{height:100%;max-width:1100px;margin:auto;padding:12px 3%;box-sizing:border-box}
 .at-room{height:100%;display:flex;flex-direction:column;gap:10px;min-height:0}
 .at-room>.at-section{max-height:32%;overflow:auto;flex-shrink:0}

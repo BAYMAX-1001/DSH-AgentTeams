@@ -1,4 +1,5 @@
 import {audit} from './policy.js'
+import {openNativeAudit,closeNativeAudit} from './native-audit.js'
 import {need,Notice} from './notice.js'
 import {attachWorkflowEngine,startNativeBatch} from './native-workflow-engine.js'
 import {installNativeProvider,providerName} from './native-workflow-provider.js'
@@ -74,7 +75,11 @@ export class NativePlanRunner {
       if(id){
         item.native=true
         this.counts.started++
-        this.note(item,'原生工作流启动',id)
+        if(this.db.tx&&task.run){
+          try{item.auditToken=openNativeAudit(this.db,task,id)}
+          catch{this.ctx.logger?.warn?.('计划运行记录未能保存')}
+        }
+        if(!item.auditToken)this.note(item,'原生工作流启动',id)
       }
       await item.execute()
       controller.signal.throwIfAborted()
@@ -83,7 +88,10 @@ export class NativePlanRunner {
     }catch(error){
       result.reject(error)
       return false
-    }finally{signal?.removeEventListener('abort',stop)}
+    }finally{
+      item.settled=true
+      signal?.removeEventListener('abort',stop)
+    }
   }
   fallback(item,reason){
     if(item.taken)return
@@ -168,7 +176,7 @@ export class NativePlanRunner {
         if(width<1)continue
         const items=this.dequeue(wave)
         this.retryDelay=200
-        const group={controller:new AbortController(),parent,width,inFlight:0}
+        const group={controller:new AbortController(),parent,width,inFlight:0,items}
         this.live.add(group)
         group.done=this.drive(group,items,parent,engine,provider).finally(()=>{
           this.live.delete(group)
@@ -240,7 +248,11 @@ export class NativePlanRunner {
         if(item.native){
           const ok=outcome?.stopReason==='completed'&&outcome.value?.[index]===true
           this.counts[ok?'completed':'failed']++
-          this.note(item,'原生工作流回执',run.id+(ok?' · 已返回':' · 请以分工状态为准'))
+          const detail=run.id+(ok?' · 已返回':' · 请以分工状态为准')
+          if(item.auditToken){
+            try{closeNativeAudit(this.db,item.auditToken,item.task,detail)}
+            catch{this.ctx.logger?.warn?.('原生工作流回执未能保存')}
+          }else this.note(item,'原生工作流回执',detail)
         }
       }
       try{await run?.dispose()}catch{this.ctx.logger?.warn?.('原生工作流清理未完成')}
@@ -251,7 +263,20 @@ export class NativePlanRunner {
     for(const wave of this.waiting)
       for(const item of this.dequeue(wave))item.result.reject(new Notice(stale))
     const live=[...this.live]
-    for(const group of live)group.controller.abort()
+    // Give finished providers a short chance to publish their real outcome.
+    // A still executing wave is cancelled immediately, as before.
+    const settling=[]
+    for(const group of live){
+      if(group.items.every(i=>i.settled))settling.push(group.done)
+      else group.controller.abort()
+    }
+    if(settling.length){
+      let timer
+      try{
+        await Promise.race([Promise.allSettled(settling),new Promise(resolve=>{timer=setTimeout(resolve,500)})])
+      }finally{clearTimeout(timer)}
+    }
+    for(const group of live)if(this.live.has(group))group.controller.abort()
     await Promise.allSettled(live.map(group=>group.done))
     await this.engine?.close()
   }

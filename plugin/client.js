@@ -575,6 +575,12 @@ window.__ModuleLoader__.load({
     .at-home code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
     .at-home button.at-choose{padding:3px;display:inline-flex;align-items:center;gap:6px}
     .at-home button.at-choose[aria-pressed=true]{border-color:#159879;background:var(--pale)}
+    .at-home .at-portrait-editor{gap:8px}
+    .at-home .at-portrait-tabs,.at-home .at-portrait-grid{display:flex;gap:4px;flex-wrap:wrap}
+    .at-home .at-portrait-tabs button{padding:3px 8px;font-size:13px;color:var(--muted)}
+    .at-home .at-portrait-tabs button[aria-pressed=true]{color:inherit;background:var(--pale);font-weight:600}
+    .at-home .at-portrait-editor a{text-decoration:none}
+    .at-home .at-portrait-editor a:hover{text-decoration:underline}
     .at-home .at-room-wrap{height:100%;max-width:1100px;margin:auto;padding:12px 3%;box-sizing:border-box}
     .at-room{height:100%;display:flex;flex-direction:column;gap:10px;min-height:0}
     .at-room>.at-section{max-height:32%;overflow:auto;flex-shrink:0}
@@ -610,6 +616,35 @@ window.__ModuleLoader__.load({
     .at105-compare tbody th{font-weight:400}
     .at105-compare thead{background:var(--pale)}
     `
+    // Shared with the Web picker. Only the model ID participates in matching.
+    // In particular an OpenAI-compatible gateway does not imply a GPT model.
+    const modelPortraits=[
+      ['deepseek','DeepSeek','#daefff',/deep[-_ ]?seek|深度求索/],
+      ['claude','Claude','#ffe6d7',/claude/],
+      ['gemini','Gemini','#eadfff',/gemini/],
+      ['gpt','GPT','#e1e7fc',/(?:chat[-_ ]?)?gpt|codex|o[134](?!\d)/],
+      ['qwen','通义千问','#d7f2f1',/qwen|qwq|千问/],
+      ['glm','智谱 GLM','#e5e4f4',/(?:chat[-_ ]?)?glm|智谱/],
+      ['kimi','Kimi','#f6e2f4',/kimi|moonshot|月之暗面/],
+      ['grok','Grok','#fce8d1',/grok/],
+      ['doubao','豆包','#dae7ff',/dou[-_ ]?bao|豆包/],
+      ['minimax','MiniMax','#ffe0e6',/mini[-_ ]?max/],
+      ['hunyuan','腾讯混元','#dfefec',/hun[-_ ]?yuan|混元/]
+    ].map(([id,name,tint,pattern])=>({id,name,tint,match:new RegExp('(?:^|[^a-z0-9])(?:'+pattern.source+')(?![a-z])','i')}))
+
+    function modelPortrait(model){
+      const id=String(model||'').split('/').pop()
+      let first=Infinity,result
+      for(const item of modelPortraits){
+        const index=id.search(item.match)
+        if(index>=0&&index<first){first=index;result=item}
+      }
+      return result
+    }
+
+    function fixedPortrait(value){
+      if(typeof value==='string'&&value.startsWith('model-'))return modelPortraits.find(item=>'model-'+item.id===value)
+    }
     const iconPaths={
       pencil:'M4 16 16.5 3.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L8 20l-5 1 1-5ZM14.5 5.5l4 4',
       expand:'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5',minus:'M5 12h14',
@@ -671,6 +706,8 @@ window.__ModuleLoader__.load({
     const tints=['#cdeaff','#fff0bd','#ffe0cf','#e9dbff','#ffdac8','#d5f0e1','#d3e2ff','#ffdeeb','#f2dec6','#c6eeee']
     function portrait(a){
       if(a.avatar?.startsWith('data:image/jpeg;base64,'))return {src:a.avatar}
+      const item=a.avatar?fixedPortrait(a.avatar):a.modelAvatar&&modelPortrait(a.model)
+      if(item)return {src:'/plugins/dsh-agent-teams-local/portrait?v=1&id='+item.id,tint:item.tint,fallback:portraits.lead}
       const label=a.name||''
       const hash=Array.from(label).reduce((n,c)=>(n*31+c.codePointAt(0))>>>0,0)
       if(a.avatar?.startsWith('face-')){
@@ -687,7 +724,10 @@ window.__ModuleLoader__.load({
       const p=portrait(a)
       const style={display:'inline-grid',placeItems:'center',flex:'none',width:size,height:size,fontSize:typeof size==='number'?Math.round(size*.62):'calc(var(--av,38px)*.62)',lineHeight:1,
         background:p.tint,borderRadius:typeof size==='number'?Math.round(size*.25):'inherit',objectFit:'cover',verticalAlign:'middle'}
-      return p.src?h('img',{style,src:p.src,alt:a.name?a.name+'的头像':''}):h('span',{style,'aria-hidden':true},p.symbol)
+      return p.src?h('img',{style,src:p.src,alt:a.name?a.name+'的头像':'',
+        ...p.fallback&&{loading:'lazy',decoding:'async',onError:e=>{
+          if(e.currentTarget.getAttribute('src')===p.src)e.currentTarget.src=p.fallback
+        }}}):h('span',{style,'aria-hidden':true},p.symbol)
     }
     // Personal appearance stays in this browser. Never include these bytes in
     // an agent profile, message, exported workflow, or model context.
@@ -776,6 +816,7 @@ window.__ModuleLoader__.load({
     }
     function PortraitEditor({agent,change,report,personal=false,wait}){
       const picker=useRef(null),ticket=useRef(0)
+      const [models,showModels]=useState(()=>!!fixedPortrait(agent.avatar)||!agent.avatar&&!!agent.modelAvatar)
       useEffect(()=>()=>{ticket.current++},[])
       const select=avatar=>{ticket.current++;change({avatar});report('');wait?.(false)}
       async function choose(file){
@@ -809,7 +850,21 @@ window.__ModuleLoader__.load({
       if(personal)return h(React.Fragment,null,box('self-sample',myFace(agent.avatar,76),
         box('',file,box('self-ops',...buttons),box('self-note','PNG、JPEG 或 WebP，最大 6 MB',h('br'),'自动居中裁为正方形'))),
         box('',box('self-note','或选择一个内置头像'),box('self-options',...choices)))
-      return box('at-stack',row(face(agent,56),h('strong',null,'智能体头像'),file,...buttons),row(...choices))
+      const automatic=!agent.avatar&&agent.modelAvatar
+      const matched=automatic&&modelPortrait(agent.model)
+      const mode=automatic?'跟随模型'+(matched?' · '+matched.name:agent.model?' · 使用经典头像':''):
+        !agent.avatar?'经典默认':agent.avatar.startsWith('data:')?'自定义上传':'手动选择'
+      const tab=(label,on)=>h('button',{type:'button','aria-pressed':models===on,onClick:()=>showModels(on)},label)
+      return box('at-stack at-portrait-editor',
+        row(face(agent,56),box('at-fill',h('strong',null,'智能体头像'),hint(mode)),file,...buttons),
+        line(box('at-portrait-tabs',tab('模型头像',true),tab('经典头像',false)),
+          models&&h('a',{className:'at-sub',href:'https://github.com/lokicorvus/crosspet/blob/397864f8b1d9b20f15181ad26bc5e738cddf3fe6/characters/LICENSE.md',
+            target:'_blank',rel:'noopener noreferrer',title:'CrossPet · 上善无形、ZipZipPipe 及社区作者 · CC BY-NC-SA 4.0'},'CrossPet · 非商用授权')),
+        models?box('at-portrait-grid',...modelPortraits.map(({id,name})=>{
+          const avatar='model-'+id
+          return h('button',{type:'button',className:'at-choose',key:id,'aria-label':'使用头像 '+name,title:'固定使用 '+name,
+            'aria-pressed':agent.avatar===avatar,onClick:()=>select(avatar)},face({avatar},32))
+        })):box('at-portrait-grid',...choices))
     }
     function addressed(text,people){
       if(!/^\s*[@＠]/.test(text))return
@@ -1951,6 +2006,7 @@ window.__ModuleLoader__.load({
       const [data,setData]=useState({profiles:[],models:[],threads:[],peers:[]})
       const [view,setView]=useState(initialView||'agent'),[draft,setDraft]=useState(null),[chat,setChat]=useState(null)
       const [builder,setBuilder]=useState(null)
+      const [avatarPending,setAvatarPending]=useState(false)
       const draftTitle=useRef(null)
       useEffect(()=>{
         const title=draftTitle.current
@@ -1971,7 +2027,11 @@ window.__ModuleLoader__.load({
       const pendingDirect=useRef(null),revision=useRef(0)
       const {profiles,threads,models}=data
       const find=id=>profiles.find(p=>p.id===id)
-      const avatar=(a,size=40)=>a.kind==='team'?box('at-avatar group',h(Icon,{size:22})):face({...a,avatar:find(a.id)?.avatar},size)
+      const avatar=(a,size=40)=>{
+        if(a.kind==='team')return box('at-avatar group',h(Icon,{size:22}))
+        const profile=find(a.id)
+        return face({...a,model:a.model||profile?.model,avatar:profile?.avatar,modelAvatar:profile?.modelAvatar},size)
+      }
       const agents=profiles.filter(p=>p.kind==='agent')
       const modelOf=a=>models.find(m=>route(m)===route(a))
       // A bound task can only be inspected or changed through its own DSH
@@ -2019,6 +2079,7 @@ window.__ModuleLoader__.load({
       },[chat?.id,chat?.status,busy])
       useEffect(()=>{if(chat?.messages?.length)bottom.current?.scrollIntoView({block:'nearest'})},[chat?.messages?.length,chat?.id])
       const reset=()=>{
+        setAvatarPending(false)
         setBuilder(null)
         pendingDirect.current=null
         setHandoffs([])
@@ -2033,6 +2094,7 @@ window.__ModuleLoader__.load({
       }
       const previewAgent=(state,profile)=>{setBuilder(state);setDraft(profile);setError('')}
       const reviseAgent=()=>{
+        setAvatarPending(false)
         setBuilder({...builder,previous:{state:builder,draft}})
         setDraft(null);setError('')
       }
@@ -2215,7 +2277,7 @@ window.__ModuleLoader__.load({
             builder.needsImages&&!info?.image&&h('p',{role:'alert'},'这项工作需要看图，请在下方选择支持图片的模型。'),
             agents.some(p=>p.name.toLowerCase()===a.name.trim().toLowerCase())&&h('p',{role:'alert'},'已有同名智能体，请修改名称。'),
             hint('写入、终端、技能和成员委派需要在下方手动授权。')),
-          !team&&h(PortraitEditor,{agent:a,change,report:setError}),
+          !team&&h(PortraitEditor,{agent:a.id?a:{...a,modelAvatar:true},change,report:setError,wait:setAvatarPending}),
           field(label+'名称',input(a.name,name=>change({name}),team?'例如，产品研发组':'例如，视觉分析师')),
           field(team?'团队职责（可选）':'角色与工作要求（可选）',input(a.role,role=>change({role}),'说明擅长的工作、交付要求或需要注意的事项',team?3000:5000,true)),
           builder&&a.role.length>5000&&h('div',{className:'at-error',role:'alert'},'已完整保留输入。保存前请将工作要求缩短 '+(a.role.length-5000)+' 字。'),
@@ -2269,7 +2331,7 @@ window.__ModuleLoader__.load({
           alert,
           !confirm&&invalidTimeout&&h('div',{className:'at-error',role:'alert'},'请在「预算、超时与重试」中将无进展超时和分工总时限设为 0 或 15 至 86400 的整数。'),
           confirm?box('at-box',h('p',null,'确认删除“'+a.name+'”？历史任务保留为只读记录。'),row(btn('返回',()=>{setConfirm(false);setHandoffs([])},'border',busy),btn('确认删除',submit,'danger',busy||incomplete||!!others.length))):
-          line(a.id?btn('删除'+label,()=>{setConfirm(true);setHandoffs([])},'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,submit,'primary',busy||incomplete||invalidTimeout||!a.name.trim()||!!builder&&a.role.length>5000||(team?!find(a.leader)?.enabled:(!info&&a.enabled)))))
+          line(a.id?btn('删除'+label,()=>{setConfirm(true);setHandoffs([])},'danger',busy):hint('模型凭证由 DSH 管理'),btn('保存'+label,submit,'primary',busy||avatarPending||incomplete||invalidTimeout||!a.name.trim()||!!builder&&a.role.length>5000||(team?!find(a.leader)?.enabled:(!info&&a.enabled)))))
       }
       function logs(list) {
         return list.map(t=>h('button',{className:'at-log',key:t.id,onClick:()=>resume(t.id),disabled:busy},
@@ -2421,7 +2483,15 @@ window.__ModuleLoader__.load({
         if(mention){node.type='button';node.title='@'+speaker.name;node.onclick=mention}
         const p=portrait(speaker)
         const img=document.createElement(p.src?'img':'span')
-        if(p.src){img.src=p.src;img.alt=''}else{img.textContent=p.symbol;img.style.background=p.tint}
+        if(p.src){
+          if(p.fallback){
+            img.style.background=p.tint
+            img.decoding='async'
+            img.loading='lazy'
+            img.onerror=()=>{img.onerror=null;img.src=p.fallback}
+          }
+          img.src=p.src;img.alt=''
+        }else{img.textContent=p.symbol;img.style.background=p.tint}
         node.append(img,document.createTextNode(speaker.name))
         if(speaker.isLeader){
           const role=document.createElement('small')
@@ -5403,7 +5473,7 @@ window.__ModuleLoader__.load({
           // A closed room can drop it even if the transport ignores abort().
           const workspace=st.view.data?.workspaceId
           const reviewWorkspace=enabled59(workspace)?workspace:undefined
-          const packet=await api('sessionInfo',{session:sid,protocol:1,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
+          const packet=await api('sessionInfo',{session:sid,protocol:1,watchWorkflow:true,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
           if(disposed||streams.get(sid)!==st||!st.listeners.size)return
           const data=unpack49(st.view,packet)
           if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
@@ -5431,6 +5501,7 @@ window.__ModuleLoader__.load({
               throw Error('任务窗口已变更，请重新打开。')
             Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
           }
+          st.workflowCursor=packet.workflowCursor
           if(packet.format!=='same')result={sid,data,revision:packet.format?packet.revision:undefined}
           st.failures=0
         }catch(e){
@@ -5467,7 +5538,61 @@ window.__ModuleLoader__.load({
           }
         }
       }
+      // Only an open task-progress tab waits for a plan change. A single request
+      // serves every such tab on this room stream. No timer fetches extra snapshots
+      // on idle rooms. Keep the ordinary poller for legacy and offline backends.
+      function watchProgress42(sid,team,bindingId){
+        const st=streams.get(sid)
+        if(!st?.workflowCursor||!team||!bindingId||typeof AbortController==='undefined')return
+        if(st.watch?.team!==team||st.watch?.bindingId!==bindingId){
+          st.watch?.dispose()
+          const watch=st.watch={team,bindingId,users:0}
+          let timer,controller,deadline
+          const active=()=>!disposed&&!document.hidden&&streams.get(sid)===st&&st.watch===watch&&
+            st.listeners.size&&st.view.data?.bindingId===bindingId&&st.view.data.team===team
+          const wait=async()=>{
+            if(!active()||!st.workflowCursor)return
+            const request=controller=new AbortController()
+            deadline=setTimeout(()=>request.abort(),18000)
+            let delay=3000
+            try{
+              const cursor=st.workflowCursor
+              const reply=await api('watchWorkflow',{session:sid,team,bindingId,cursor},request.signal)
+              if(!active()||controller!==request||request.signal.aborted)return
+              if(reply.changed===true&&cursor===st.workflowCursor){
+                // One read after the batch. Newer changes during this read will
+                // invalidate its cursor even if a poll was already in flight.
+                await refresh(sid,true)
+              }
+              if(typeof reply.changed==='boolean')delay=reply.changed?320:40
+            }catch{/* retain the normal snapshot on a dropped notification */}
+            finally{
+              if(controller===request){
+                clearTimeout(deadline)
+                controller=null
+                if(active())timer=setTimeout(wait,delay)
+              }
+            }
+          }
+          const stop=()=>{
+            clearTimeout(timer);clearTimeout(deadline)
+            controller?.abort();controller=null
+          }
+          const sync=()=>{stop();if(active())timer=setTimeout(wait,0)}
+          watch.dispose=()=>{
+            document.removeEventListener('visibilitychange',sync)
+            stop()
+            if(st.watch===watch)st.watch=null
+          }
+          document.addEventListener('visibilitychange',sync)
+          sync()
+        }
+        const watch=st.watch
+        watch.users++
+        return ()=>{if(!--watch.users)watch.dispose()}
+      }
       function releaseStream149(st){
+        st.watch?.dispose()
         clearTimeout(st.timer);clearTimeout(st.nativeTimer);clearTimeout(st.deadline)
         st.listeners.clear()
         st.nextRead?.resolve();st.nextRead=null
@@ -15162,7 +15287,7 @@ window.__ModuleLoader__.load({
           const parent=p?.parent||(call?.via==='delegate'&&call.parent)||''
           const row={id,run,member,name,hidden,...signal,task:hidden?'此消息已移除':e.task||t.task||p?.todo||req?.text||p?.title||'等待分工',
             node:t.id||p?.node,parent:parent===previousRun?'':parent,previousRun,successor,status:isDraft?'draft':p?.status||t.status,
-            start,end,events,partial:!hidden&&!!(m.truncated||m.waitsClipped||!start&&(end||events.length)||start&&!end&&!signal.live),
+            start,end,events,partial:!hidden&&!!(m.truncated||e.historyMissing||m.waitsClipped||!start&&(end||events.length)||start&&!end&&!signal.live),
             since:hidden||r.code==='writer_wait'||e.waitingFor?.length?null:laneTime40(m.activity?.since),after:t.after||[],project:hidden?null:p}
           if(declared?.length){
             for(const w of declared){
@@ -15340,6 +15465,7 @@ window.__ModuleLoader__.load({
           row.after.length>0&&box('at9-subtle','前置步骤 · '+row.after.join('、')),
           ...waiting.map(c=>h('div',{key:c.id,className:'at9-subtle'},'等待 '+c.name+' · '+c.task+' · '+c.label)),
           times.length>0&&box('at9-subtle',times.join(' – '),row.start&&until?' · '+laneElapsed40(until-row.start):''),
+          r.nativeAudit?.label&&box('at9-subtle',r.nativeAudit.label),
           row.partial&&box('at9-subtle','时间记录不完整，仅显示已记录的片段。'),
           summary.length>0&&box('at9-subtle',summary.join(' · ')),
           box('at9-links',btn('在流程图中查看',()=>graph(row),'at9-link'),
@@ -15369,10 +15495,10 @@ window.__ModuleLoader__.load({
         }else if(row.previousRun||row.project?.receipt?.attempt>1)return null
         return row.id
       }
-      function Swimlanes40({chain,sid,data,index,graph,original,ended}){
+      function Swimlanes40({chain,sid,data,index,graph,original,ended,initial,remember}){
         const model=React.useMemo(()=>laneModel40(chain,data,index),[chain,index])
         const {rows}=model
-        const [now,tick]=useState(()=>Date.now()),[selected,pick]=useState(null),[wide,expand]=useState(false)
+        const [now,tick]=useState(()=>Date.now()),[selected,pick]=useState(initial||null),[wide,expand]=useState(false)
         const [only,filter]=useState(false),dialog=useRef(null)
         const live=!ended&&rows.some(row=>row.live&&row.start)
         useEffect(()=>{if(live){tick(Date.now());return subscribeLane40(tick)}},[live])
@@ -15389,6 +15515,7 @@ window.__ModuleLoader__.load({
         const bound=laneBinding41(selected,chain.workflow,model)
         useEffect(()=>{
           if(bound!==selected)pick(value=>value===selected?bound:value)
+          remember?.(bound)
         },[bound,selected])
         const shown=only?pending:rows
         const current=shown.find(row=>row.id===(bound?.id||bound)&&!row.hidden)
@@ -17596,6 +17723,13 @@ window.__ModuleLoader__.load({
       function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focus,focusFlow,overviewOnly=false,dedicated=false}){
         // The progress tab has its own group toggles. Only embedded sections can be folded as a whole.
         const open=dedicated||expanded
+        useEffect(()=>{
+          if(dedicated&&data.canPost&&typeof watchProgress42==='function')
+            return watchProgress42(sid,data.team,data.bindingId)
+        },[dedicated,sid,data.team,data.bindingId,data.canPost])
+        // A lane unmounts on overview and when a plan moves between live and
+        // history. Keep its selected attempt with the scoped tree, never on disk.
+        const picks=useRef(new Map())
         const [history,showHistory]=useState(false),[fold,setFold]=useState(()=>new Map())
         const [saved,onSaved]=useState(null)
         const [originals,setOriginals]=useState(()=>new Set())
@@ -17733,8 +17867,16 @@ window.__ModuleLoader__.load({
               label+' · '+(people.get(other.member)?.name||other.name||'原成员')+' ↗')
           }
           const folded=fold.get(c.key)
-          const revision=[c.nodes.length,plan?.id,plan?.version].join('/')
-          const expanded=!!chosen||(folded?.size===revision?!folded.closed:live||linked===c||focused===c||retained===c)
+          const revision=plan?'plan:'+plan.id:'chain:'+c.nodes.length
+          const laneKey=JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id])
+          const remember=selection=>{
+            const saved=picks.current
+            saved.delete(laneKey)
+            if(!selection)return
+            if(saved.size>=64)saved.delete(saved.keys().next().value)
+            saved.set(laneKey,selection)
+          }
+          const expanded=!!chosen||(folded?.size===revision?!folded.closed:live||picks.current.has(laneKey)||linked===c||focused===c||retained===c)
           const toggle=()=>{
             if(chosen)select(null)
             if(c.nodes.some(n=>n.run===inspected))inspect(null)
@@ -17880,7 +18022,8 @@ window.__ModuleLoader__.load({
                 c.turn?span('at9-role','第 '+c.turn+' 轮'):plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
                 span('at19-status '+(ended?['已完成','已归档'].includes(ended)?'done':'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
               span('at19-message',label)))),
-            lanes&&h(Swimlanes40,{key:JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id]),chain:c,sid,data,index:laneIndex,graph,original,ended}),
+            lanes&&h(Swimlanes40,{key:laneKey,chain:c,sid,data,index:laneIndex,graph,original,ended,
+              initial:picks.current.get(laneKey),remember}),
             plan&&expanded&&h('div',null,
               (!showBasis||lanes)&&planSummary(),
               !lanes&&h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,
@@ -18952,7 +19095,7 @@ window.__ModuleLoader__.load({
           h('div',{'data-at88-tool':'calls',className:'at88-calls',
             hidden:!home&&active!=='calls','data-hidden':home&&!show('calls')&&!data.workflows?.some(w=>w.state==='active')&&!selected&&!options?.workflow&&!focusFlow,
             onClickCapture:e=>{if(home&&!e.target.closest('.at26-fold'))keep(v=>v.calls?v:{...v,calls:true})}},
-            h(CallTree,{key:sid,sid,data,overviewOnly:available&&home,dedicated:active==='calls',selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
+            h(CallTree,{key:JSON.stringify([sid,data.team,data.bindingId]),sid,data,overviewOnly:available&&home,dedicated:active==='calls',selected,select,nav,focusFlow,focus:options?.workflow,open:callsOpen,
               toggleSection:()=>{toggleCalls();if(home)keep(v=>({...v,calls:!callsOpen}))}})))
         const groupTools=data.group&&data.canPost
         const workerAlerts=canManage&&data.group?data.projects.filter(p=>p.execution?.task!==null&&
@@ -19763,7 +19906,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.41',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.42',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

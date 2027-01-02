@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import {fixedPortrait,modelPortrait} from './model-portraits.js'
 
 import {Notice,need} from './notice.js'
 export {Notice,need}
@@ -54,6 +55,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS portraits(
         agent TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE, value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS model_portrait_defaults(
+        agent TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS roster(
         team TEXT REFERENCES profiles(id) ON DELETE CASCADE,
         agent TEXT REFERENCES profiles(id) ON DELETE RESTRICT,
@@ -135,13 +139,20 @@ export class Store {
     }
   }
   // Display-only data must stay out of runtime snapshots, prompts and preset signatures.
-  portrait(id) {
-    return this.get('SELECT value FROM portraits WHERE agent=?',id)?.value || ''
+  appearance(id) {
+    const row=this.get('SELECT (SELECT value FROM portraits WHERE agent=?) avatar, EXISTS(SELECT 1 FROM model_portrait_defaults WHERE agent=?) useModel',id,id)
+    return {avatar:row.avatar||'',modelAvatar:!!row.useModel}
+  }
+  portrait(id,model) {
+    const {avatar,modelAvatar}=this.appearance(id)
+    if(avatar||!modelAvatar||!model)return avatar
+    const item=modelPortrait(model)
+    return item?'model-'+item.id:''
   }
   setPortrait(id,value) {
     need(typeof value==='string' && value.length<=65536,'头像过大或格式错误')
     if(!value)return this.sql('DELETE FROM portraits WHERE agent=?',id)
-    if(!/^face-[0-9]$/.test(value)){
+    if(!/^face-[0-9]$/.test(value)&&!fixedPortrait(value)){
       need(/^data:image\/jpeg;base64,[a-zA-Z0-9+/]+=*$/.test(value),'请使用头像上传功能选择图片')
       const bytes=Buffer.from(value.slice(23),'base64')
       need(bytes.length>32 && bytes.subarray(0,3).toString('hex')==='ffd8ff' &&
@@ -244,6 +255,9 @@ export class Store {
       audit(this,'','Web',old?'编辑档案':'创建档案',name+' · '+(p.kind==='team'?'团队':data.provider+' / '+data.model))
       this.sql('INSERT INTO profiles VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, data=excluded.data, revision=excluded.revision',
         id, p.kind, name, revision, JSON.stringify(data))
+      // Absence of a custom avatar also describes legacy agents. Only creation
+      // opts in, independently of uploads, edits and restore-default actions.
+      if(p.kind==='agent'&&!old)this.sql('INSERT INTO model_portrait_defaults(agent) VALUES(?)',id)
       if(p.kind==='agent' && p.avatar!==undefined)this.setPortrait(id,p.avatar)
       if (p.kind === 'team') {
         this.sql('DELETE FROM roster WHERE team=?', id)

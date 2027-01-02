@@ -1009,14 +1009,59 @@ export function writerPrompt(db,run){
 }
 
 const failedWrite='共享文件写入失败，请核对已写入的部分，再补齐当前文件。'
-export function checkWriterDelivery(room,sid,run){
+// Only a native write already publishing this exact predecessor can
+// advance its proof. Never wait for a declaration, approval or task.
+function publishingPeer(db,run,root,row){
+  if(!root)return
+  const target=resolve(root,row.path)
+  const {preparing,active}=state(db)
+  for(const p of preparing.values()){
+    if(p.owner===run||!p.publishing||!p.guarded||active.get(p.token)!==p.owner||
+      p.target!==target||p.observed!==row.path||p.stamp.split('\0')[1]!==row.stamp)continue
+    if(p.main?p.livePeers?.has(run):p.predecessors?.get(run)?.event===row.event)
+      return {owner:p.owner}
+  }
+  // A different Web process sharing this ledger cannot signal our local
+  // waiters. Its exact in-flight member check is a hint to poll, not proof.
+  // The tool event may already be done while advanceMerge is still pending.
+  const peer=db.get(`SELECT c.run FROM group_writer_claims a
+    JOIN group_writer_checks c ON c.root=a.root AND c.run<>a.run
+    JOIN team_session_runs s ON s.run=c.run
+    JOIN threads t ON t.id=s.thread AND t.run=c.run AND t.status='running' AND t.pid<>?
+    JOIN stages g ON g.run=c.run AND g.state='running'
+    JOIN workspace_tool_events e ON e.run=c.run AND e.request=g.request AND e.name IN ('write','edit') AND e.state IN ('running','done')
+    WHERE a.run=? AND json_extract(c.aliases,'$[0]')=? LIMIT 1`,process.pid,run,row.path)
+  if(peer)return {owner:peer.run,remote:true}
+}
+export function checkWriterDelivery(room,sid,run,allowWait=false){
   const {db}=room
   const pending=db.get('SELECT path,reason FROM group_merge_conflicts WHERE run=? ORDER BY path LIMIT 1',run)
   if(pending)throw new Notice((pending.reason===failedWrite?'文件写入待核对 · ':'文件合并待核对 · ')+pending.path+'。'+pending.reason)
-  verifyDelivery(db,run,()=>{
+  return verifyDelivery(db,run,()=>{
     validateWriter(room,sid,run)
     return writerRoot(room,sid)
-  })
+  },allowWait?(root,row)=>publishingPeer(db,run,root,row):null)
+}
+
+// release() wakes the local waiter after advanceMerge. A wake-up (including
+// cancellation or a missed signal) can only trigger a fresh validation.
+export async function waitForWriterDelivery(db,run,request,peer,signal,until){
+  signal.throwIfAborted()
+  const {waiters}=state(db)
+  const finish=observeFileWait(db,run,request)
+  try{
+    await new Promise(resolve=>{
+      const entry={run,owner:peer.owner,reason:writerWait+'，等待写入回执后自动核对交付。',wake(){
+        waiters.delete(entry)
+        clearTimeout(timer)
+        signal.removeEventListener('abort',entry.wake)
+        resolve()
+      }}
+      const timer=setTimeout(entry.wake,Math.min(until-Date.now(),peer.remote?100:2000))
+      waiters.add(entry)
+      signal.addEventListener('abort',entry.wake,{once:true})
+    })
+  }finally{finish?.()}
 }
 
 export function validateWriter(room,sid,run){

@@ -138,7 +138,7 @@ const refresh=async(sid,force=false)=>{
     // A closed room can drop it even if the transport ignores abort().
     const workspace=st.view.data?.workspaceId
     const reviewWorkspace=enabled59(workspace)?workspace:undefined
-    const packet=await api('sessionInfo',{session:sid,protocol:1,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
+    const packet=await api('sessionInfo',{session:sid,protocol:1,watchWorkflow:true,revision:st.view.revision,indexSections:true,messageRows:true,sparseRows:true,reviewWorkspace},ctrl?.signal)
     if(disposed||streams.get(sid)!==st||!st.listeners.size)return
     const data=unpack49(st.view,packet)
     if(data.kind==='team'&&data.workspaceId!==workspace&&enabled59(data.workspaceId))st.again=true
@@ -166,6 +166,7 @@ const refresh=async(sid,force=false)=>{
         throw Error('任务窗口已变更，请重新打开。')
       Object.assign(data,{detail:d,currentTask:d.window,run:d.run,revision:archiveVersion(d.window),archived:d.window.archived})
     }
+    st.workflowCursor=packet.workflowCursor
     if(packet.format!=='same')result={sid,data,revision:packet.format?packet.revision:undefined}
     st.failures=0
   }catch(e){
@@ -202,7 +203,61 @@ const refresh=async(sid,force=false)=>{
     }
   }
 }
+// Only an open task-progress tab waits for a plan change. A single request
+// serves every such tab on this room stream. No timer fetches extra snapshots
+// on idle rooms. Keep the ordinary poller for legacy and offline backends.
+function watchProgress42(sid,team,bindingId){
+  const st=streams.get(sid)
+  if(!st?.workflowCursor||!team||!bindingId||typeof AbortController==='undefined')return
+  if(st.watch?.team!==team||st.watch?.bindingId!==bindingId){
+    st.watch?.dispose()
+    const watch=st.watch={team,bindingId,users:0}
+    let timer,controller,deadline
+    const active=()=>!disposed&&!document.hidden&&streams.get(sid)===st&&st.watch===watch&&
+      st.listeners.size&&st.view.data?.bindingId===bindingId&&st.view.data.team===team
+    const wait=async()=>{
+      if(!active()||!st.workflowCursor)return
+      const request=controller=new AbortController()
+      deadline=setTimeout(()=>request.abort(),18000)
+      let delay=3000
+      try{
+        const cursor=st.workflowCursor
+        const reply=await api('watchWorkflow',{session:sid,team,bindingId,cursor},request.signal)
+        if(!active()||controller!==request||request.signal.aborted)return
+        if(reply.changed===true&&cursor===st.workflowCursor){
+          // One read after the batch. Newer changes during this read will
+          // invalidate its cursor even if a poll was already in flight.
+          await refresh(sid,true)
+        }
+        if(typeof reply.changed==='boolean')delay=reply.changed?320:40
+      }catch{/* retain the normal snapshot on a dropped notification */}
+      finally{
+        if(controller===request){
+          clearTimeout(deadline)
+          controller=null
+          if(active())timer=setTimeout(wait,delay)
+        }
+      }
+    }
+    const stop=()=>{
+      clearTimeout(timer);clearTimeout(deadline)
+      controller?.abort();controller=null
+    }
+    const sync=()=>{stop();if(active())timer=setTimeout(wait,0)}
+    watch.dispose=()=>{
+      document.removeEventListener('visibilitychange',sync)
+      stop()
+      if(st.watch===watch)st.watch=null
+    }
+    document.addEventListener('visibilitychange',sync)
+    sync()
+  }
+  const watch=st.watch
+  watch.users++
+  return ()=>{if(!--watch.users)watch.dispose()}
+}
 function releaseStream149(st){
+  st.watch?.dispose()
   clearTimeout(st.timer);clearTimeout(st.nativeTimer);clearTimeout(st.deadline)
   st.listeners.clear()
   st.nextRead?.resolve();st.nextRead=null
