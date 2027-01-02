@@ -159,16 +159,28 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
   const [at,seek]=useState(null),[playing,play]=useState(false)
   const [popup,pop]=useState(null),[hover,over]=useState(null)
   const drag=useRef(null),pinch=useRef(null),menuSerial=useRef(0)
+  const draft=new Set(plan.draft)
+  const signalFor=(t,project)=>{
+    if(t.boundary)return null
+    if(!t.aggregate?.steps)return signal40(t,project,plan,draft.has(t)||t.displayState?.[0]==='draft')
+    const blockers=t.aggregate.steps.map(step=>signal40(step,projectOf(step,step.run),plan,draft.has(step)))
+      .filter(s=>s.tone==='error'||s.tone==='wait')
+    const first=blockers.find(s=>s.tone==='error')||blockers[0]
+    return first&&{...first,reason:[blockers.length+' 项等待或异常',first.reason||first.label].join(' · ')}
+  }
   const rows=tasks.map(t=>{
     const project=t.aggregate||(t.run?projectOf(t.sourceNode?{...t,id:t.sourceNode}:t,t.run):null)
-    const state=workflowState(t,project,plan.draft.includes(t))
+    const state=workflowState(t,project,draft.has(t))
     const live=state[0]==='running'
     const monitor=project?.execution?.monitor
     const report=state[0]==='wait'&&project?.execution?.waiting&&project.execution.task!==null&&project.progress?.at(-1)
     const waitingFocus=report&&(report.steps?.length||report.blocker)&&progressFocus101(report)
     const activity=t.activity||waitingFocus||live&&project?.execution?.task!==null&&
       (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
-    return {t,project,state,activity:activity||t.reason||''}
+    const signal=signalFor(t,project)
+    const issue=signal&&['wait','error'].includes(signal.tone)&&signal
+    const reason=!waitingFocus&&issue?.reason
+    return {t,project,state,issue,activity:reason||activity||t.reason||''}
   })
   const times=mode==='step'?[]:workflowTimes(rows)
   const frame=wide?times.indexOf(at):-1,replaying=frame>=0
@@ -328,6 +340,7 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       b==='downstream'&&['downstream','selected'].includes(a)?'downstream':'other'
     const done=byId.get(from.s.id).state[0]==='done',active=byId.get(to.s.id).state[0]==='running'
     return h('g',{key:JSON.stringify([from.s.id,to.s.id]),className:'at50-trace',
+      'data-obstacle':!replaying&&!done&&byId.get(to.s.id).issue?.tone||undefined,
       'data-tone':active?'running':done?'done':'wait','data-relation':side,'data-from':from.s.id,'data-to':to.s.id},
       h('path',{d}),active&&h('path',{d,className:'at50-stream'}),
       h('path',{className:'at50-arrow',d:arrow}))
@@ -352,6 +365,7 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
     return h('div',{key:t.id,className:'at75-anchor',style:{left:e.x,top:e.y,width:layout.w,height:layout.h},
       onMouseEnter:()=>{if(!t.boundary&&!popup)over(t.id)},onMouseLeave:()=>over(null)},
       h(t.boundary&&!source?'div':'button',{type:t.boundary&&!source?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
+      'data-obstacle':!replaying&&row.issue?.tone||undefined,
       'data-workflow-pick':t.boundary?undefined:t.id,'data-relation':r?.side,'data-distance':r?.depth,
       'data-current':mode==='plan'&&!replaying&&(t.current||row.state[0]==='running')||undefined,
       ...job?{'data-call-run':t.run,'data-call-state':t.status,'aria-expanded':expanded}:{},
@@ -433,11 +447,18 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
       'aria-label':'回放进度',onChange:e=>slide(Number(e.target.value))}),
     replaying&&h('time',{title:recordDate(at)},clockTime(at)),
     replaying?control('reset','返回当前状态',rewind,false,'返回当前'):span('at50-muted','回放执行记录'))
+  const obstacles=!replaying&&rows.filter(row=>row.issue)
+  const focus=obstacles?.length&&(selected?.issue?selected:obstacles.find(r=>r.issue.tone==='error')||
+    obstacles.find(r=>/文件|授权|审批|暂停|核对|补充|确认/.test(r.issue.label))||obstacles[0])
+  const explanation=focus&&[focus.issue.label,focus.issue.reason!==focus.issue.label&&focus.issue.reason].filter(Boolean).join(' · ')
   return h('div',{className:'at50-wrap','data-diagram':mode},
     box('at50-row at50-summary',glyph('branch'),h('strong',{className:'at9-ell'},label),
       span('at9-fill',done+' / '+jobs.length+(mode==='plan'?' 步':' 项')),
       h('button',{type:'button',className:'at50-control at50-open',
         'aria-haspopup':'dialog',onClick:()=>expand(true)},glyph('expand'),'展开')),
+    !wide&&!!focus&&h('button',{type:'button',className:'at40-hint','data-signal':focus.issue.tone,
+      title:member(focus)+' · '+explanation,onClick:()=>pick(focus.t.id,false)},
+      glyph(focus.issue.tone==='error'?'info':'clock'),span('at9-ell',member(focus)+' · '+short(explanation)),glyph('chev')),
     menu,
     h('div',{className:'at50-surface',ref:surface,tabIndex:0,role:'group','aria-label':label,...canvas},
       wide?h('div',{style:{height:144}}):map()),

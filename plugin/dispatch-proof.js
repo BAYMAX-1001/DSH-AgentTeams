@@ -125,7 +125,10 @@ function scopedClaims(raw,user,roster,hasWork){
 function discrepancy(claims,answer,work,all,sources,replies,inputs){
   const listed=sources&&new Set(answer.replySources)
   const assigned=currentRuns(work)
-  const reports=sources?currentRuns([...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]):assigned
+  // A queued plan can acquire its members after the leader's answer. It
+  // validates dispatch only, never a claim of execution or delivery then.
+  const reports=sources?currentRuns([...work,...all.filter(p=>listed.has(p.workStatus?.evidence?.source))]):
+    assigned.filter(p=>!(p.created>answer.time))
   const names=new Map()
   for(const {kind,members,people,jobs,ordinal,each,all:collective,topic} of claims){
     // A review may report an original delivery, but only a new branch can
@@ -235,9 +238,20 @@ export function attachDispatchChecks(data,events){
     anchor=null
     if(d?.reason?.kind!=='completed'||!answer||answer.originKey!==key||!!answer.replyTo!==!!sources)continue
     const all=jobs.get(key)||[]
-    const work=all.filter(p=>!(p.created>answer.time)&&(sources?sources.has(p.execution?.followupOf):!p.execution?.followupOf))
     const plan=!sources&&plans.get(key)
     const failed=turn?.failed
+    let steps
+    const work=all.filter(p=>{
+      if(sources)return !(p.created>answer.time)&&sources.has(p.execution?.followupOf)
+      if(p.execution?.followupOf)return false
+      if(!(p.created>answer.time))return true
+      // The same anchor may also contain later manual dispatches. Accept
+      // only a current, fully matched run of this turn's confirmed plan.
+      if(failed||!plan?.id||p.workflow!==plan.id||!['active','done'].includes(plan.state)||!p.run||!p.thread)return false
+      steps??=new Map(plan.tasks?.map(t=>[t.run,t]))
+      const t=steps.get(p.run)
+      return !!t&&!t.supersededBy&&t.id===p.node&&t.thread===p.thread&&t.member===p.member
+    })
     let state,counts
     if(work.length){
       if(partial(turn,work))state='partial'

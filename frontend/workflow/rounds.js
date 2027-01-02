@@ -77,7 +77,7 @@ function planGraphs(tasks,plan,who,projectOf){
       ended:receipts.every(r=>r?.ended>0)?Math.max(...receipts.map(r=>r.ended)):null}
     return {...base,name:count+' · '+done+' / '+list.length+' 项 · '+[...new Set(list.map(t=>who(t.member)))].join('、'),
       activity:current?'当前 · '+list.filter(t=>state(t)[0]==='running').map(t=>t.duty||t.task).join('、'):'',
-      aggregate:{receipt},status:key}
+      aggregate:{receipt,steps:list},status:key}
   })
   function diagram(id){
     const group=stages.get(id)||[],local=[],edges=new Set(),gates=new Map()

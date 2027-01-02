@@ -18,7 +18,7 @@ const by=(tree,cls)=>all(tree).find(n=>n.props.className?.split(' ').includes(cl
 const text=node=>Array.isArray(node)?node.map(text).join(''):node?.type?text(node.children):typeof node==='string'?node:''
 const logs=tree=>all(tree).filter(n=>n.type?.name==='WorkerLog')
 const noop=()=>{}
-const helpers={h,box,roundExcerpt37,span:box,btn,elapsed:n=>Math.floor(n/1000)+' 秒',React:{Fragment:'fragment'},format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
+const helpers={h,box,roundExcerpt37,span:box,btn,elapsed:n=>Math.floor(n/1000)+' 秒',React:{Fragment:'fragment',useMemo:fn=>fn()},TeamButton146:'button',format:String,glyph:noop,face:noop,tick:noop,stamp:noop}
 
 function fixture(){
   let open=false

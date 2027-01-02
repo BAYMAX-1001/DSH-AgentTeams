@@ -60,6 +60,7 @@ window.__ModuleLoader__.load({
       // @part styles/knowledge.css
       // @part styles/workflow.css
       // @part styles/call-tree.css
+      // @part styles/timeline.css
       // @part styles/native.css
       // @part styles/composer.css
       // @part styles/layout.css
@@ -145,6 +146,8 @@ window.__ModuleLoader__.load({
       // @part tasks/window.js
       // @part knowledge/library.js
       // @part workflow/layout.js
+      // @part workflow/timing.mjs
+      // @part workflow/timeline.js
       // @part workflow/graph.js
       // @part workflow/rounds.js
       // @part workflow/plan.js
@@ -240,7 +243,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.39',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.40',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

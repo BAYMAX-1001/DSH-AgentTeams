@@ -180,7 +180,7 @@ function harness(initial,events){
   const pendingActions55={subscribe:R.subscribe('approvals'),getSnapshot:()=>new Map()}
   const {mount,...hooksApi}=hooks()
   const ui=runInNewContext(source+';({CallTree,LeaderRows55,watchFilter43,filter43,jump43,useDisplay43,progressIndex})',{
-    ...hooksApi,teamRounds37,roundExcerpt37,pendingActions55,streams,changes,parts:{timeline:true},
+    ...hooksApi,React:{useMemo:fn=>fn()},TeamButton146:'button',teamRounds37,roundExcerpt37,pendingActions55,streams,changes,parts:{timeline:true},
     fire:(name,detail)=>changes.dispatchEvent(new CustomEvent(name,{detail})),
     ctx:{sessions:{binding:()=>binding}},right:null,latest:()=>streams.get(sid)?.view.data,
     setTimeout:R.schedule,clearTimeout:R.clear,Date:R.Clock,MutationObserver:R.Observer,

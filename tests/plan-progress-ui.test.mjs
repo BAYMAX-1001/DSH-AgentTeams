@@ -17,7 +17,7 @@ function ui(data){
   const calls=[],state=[]
   let hook
   const app=runInNewContext(source+';({CallTree,progressIndex,planGraphs,locatePlanNode144})',{
-    teamRounds37,roundExcerpt37,h,box,span:box,btn:(label,onClick,className)=>h('button',{className,onClick},label),
+    React:{useMemo:fn=>fn()},TeamButton146:'button',teamRounds37,roundExcerpt37,h,box,span:box,btn:(label,onClick,className)=>h('button',{className,onClick},label),
     glyph:noop,SelfAvatar:noop,WorkflowPanel:noop,sectionHeading:noop,stamp:String,format:String,tick:String,statusName:String,
     useState(initial){
       const i=hook++

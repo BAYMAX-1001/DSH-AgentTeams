@@ -95,7 +95,8 @@ function fixture(t,localStorage,unavailable){
     sidebarRightTabs:{register:()=>()=>{}},
     sidebarRight:{openResource:(url,options)=>memberTabs.push({url,...options}),mounted:{getSnapshot:()=>sid},active:()=>undefined,isExpanded:()=>false,openTab:(...p)=>navigation.push(p)},
     inputTriggers:{registerSource:src=>{triggerSources.set(src.name,src);sourceOfMention=src;return ()=>{}}},
-    sessions:{binding:id=>id===sid?{ctx:sessionContext}:undefined},
+    sessions:{binding:id=>id===sid?{ctx:sessionContext}:undefined,list:{getSnapshot:()=>({byId:{}}),subscribe:()=>()=>{}}},
+    workspaces:{list:{getSnapshot:()=>({items:[]}),subscribe:()=>()=>{}}},
     conversation:{input:{for:()=>({state:{getSnapshot:()=>input}})}},
     remote:{commands:{execute:async(...args)=>{remote.push(args);return {ok:true,value:{result:command.outcome}}}}}
   }
@@ -2602,6 +2603,38 @@ test('native parallel assignments, nested handoffs and leader replies stay bound
   assert.equal(answers.length,4)
   assert.equal(answers.at(-1).children[0].props.text,'完整回复 d')
   assert.equal(byClass('at18-result').at(-1).children[1].children[1],answers.at(-1))
+})
+
+test('workflow timeline is opt-in, follows run identity and returns to the original node without posting',async t=>{
+  const f=workspaceFixture(t)
+  const tasks=[{id:'A',run:'parent',member:'writer',status:'running',after:[],task:'核对订单'},
+    {id:'B',member:'writer',status:'queued',after:['A'],task:'复核',reason:'等待前置步骤 A'}]
+  const data={group:[],workflows:[{id:'plan',anchor:'w:1',state:'active',version:1,goal:'核对库存',draft:[],tasks}],
+    projects:[{...tasks[0],workflow:'plan',node:'A',name:'甲',execution:{task:'核对订单',waiting:true,waitingFor:['child']}},
+      {run:'child',parent:'parent',member:'writer',name:'甲',status:'running',execution:{task:'明细表',waiting:true,label:'等待文件'}}],
+    callChains:[{key:'w:1',source:'w:1',nodes:[{run:'parent'},{run:'child',parent:'parent'}]}]}
+  Object.assign(f.feed,data)
+  const pane=await f.side(),home=childView(f,pane,'CallTree')
+  assert.equal(home.find('at40-view'),undefined)
+  const tree=taskProgress(f,pane)
+  assert.equal(tree.scope.nodes.some(n=>n.type?.name==='Swimlanes40'),false)
+  const count=f.calls.length
+  tree.scope.nodes.find(n=>n.props['data-progress-view']==='timeline').props.onClick()
+  tree.render()
+  assert.equal(tree.scope.nodes.some(n=>n.type?.name==='WorkflowPanel'),false)
+  const timeline=childView(f,tree,'Swimlanes40')
+  assert.equal(timeline.scope.nodes.filter(n=>n.props['data-timeline-run']).length,3)
+  assert.match(timeline.scope.text,/等待回复.*副本.*等待文件.*等待前置/)
+  const select=run=>{timeline.scope.nodes.find(n=>n.props['data-timeline-run']===run).props.onClick();timeline.render()}
+  select('child')
+  assert.match(childView(f,timeline,'LaneDetail40').scope.text,/明细表.*上级分工/)
+  select('parent')
+  const detail=childView(f,timeline,'LaneDetail40')
+  assert.match(detail.scope.text,/等待 1 项子任务回复/)
+  detail.scope.nodes.find(n=>n.label==='在流程图中查看').props.onClick()
+  tree.render()
+  assert.equal(tree.scope.nodes.find(n=>n.type?.name==='WorkflowPanel').props.selectedRun,'parent')
+  assert.equal(f.calls.length,count)
 })
 
 test('overview only includes running plans, progress keeps actionable work and isolates closed tasks',async t=>{

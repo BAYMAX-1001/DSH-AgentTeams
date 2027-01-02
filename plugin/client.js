@@ -3492,6 +3492,77 @@ window.__ModuleLoader__.load({
       .at143-chat-review .at144-editor,.at144-editor .at26-fields{grid-template-columns:minmax(0,1fr)}
       .at144-editor .at35-node{padding:10px 12px;border:1px solid var(--at9-border);border-radius:10px}
       .at144-editor .at144-preferences{padding-block:4px;gap:6px}
+      .at40-view{display:flex;gap:3px;padding:3px;border-radius:10px;background:var(--at9-wash);margin:0 0 8px}
+      .at19-tree .at40-view button{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--at9-dim);border:1px solid transparent;background:none;flex:1;font:inherit;cursor:pointer;padding:4px 6px;border-radius:7px;min-height:29px}
+      .at19-tree .at40-view button[aria-pressed=true]{background:light-dark(white,#34363a);border-color:var(--at9-border);box-shadow:0 1px 2px #00000009;color:inherit;font-weight:550}
+      .at40-timeline,.at40-dialog{container-type:inline-size;min-width:0}
+      .at50-wrap{--signal:var(--hold)}
+      .at50-wrap [data-signal=error]{--signal:var(--bad)}
+      .at40-timeline{margin:3px 10px 10px}
+      .at40-timeline .at40-dialog{box-sizing:border-box;margin:auto;inset:0;width:min(1140px,96vw);max-height:90dvh;max-width:96vw;overflow:auto;background:light-dark(#fff,#202124);border:1px solid var(--at9-border);color:inherit;border-radius:15px;box-shadow:0 16px 70px #0002;padding:14px 18px}
+      .at40-dialog::backdrop{background:#16191c55}
+      .at40-chart{--who:clamp(96px,35cqi,152px);--cols:var(--who) minmax(0,1fr);font-size:12px;font-variant-numeric:tabular-nums}
+      .at40-head,.at40-legend,.at40-scale,.at40-hint,.at40-legend>span{display:flex;align-items:center;gap:6px}
+      .at40-head{margin-bottom:6px}
+      .at40-head .at40-filter{font-size:12px;color:var(--at9-dim);padding:3px 6px;border-radius:6px}
+      .at40-head .at40-filter[aria-pressed=true],.at40-head .at40-filter:hover{background:var(--at9-pale);color:var(--at9-sea)}
+      .at40-axis,.at19-tree .at40-lane{display:grid;grid-template-columns:var(--cols);align-items:center;gap:9px;padding:5px 8px;min-width:0}
+      .at40-axis{font-size:11px;background:var(--at9-wash);color:var(--at9-dim);border-radius:7px}
+      .at40-scale{justify-content:space-between;white-space:nowrap;overflow:hidden}
+      .at40-caption,.at40-desc,.at40-mid{display:none}
+      .at40-list{overflow:auto;max-height:min(55dvh,536px)}
+      .at19-tree .at40-lane{position:relative;width:100%;text-align:left;background:none;border:0;font:inherit;color:inherit;border-bottom:1px solid var(--at9-wash);cursor:pointer;border-radius:6px}
+      .at19-tree .at40-lane:is(:hover,:focus-visible),.at19-tree .at40-view button:hover{background:var(--at9-wash)}
+      .at19-tree .at40-lane[aria-expanded=true]{background:var(--at9-pale)}
+      .at19-tree .at40-lane:focus-visible{outline:2px solid var(--at9-sea);outline-offset:-2px}
+      .at19-tree .at40-lane:disabled{cursor:default;opacity:.65}
+      .at40-who,.at40-desc{min-width:0;line-height:1.5}
+      .at40-who .at9-row{gap:4px}
+      .at40-who strong{font-weight:550}
+      .at40-tag,.at40-state,.at40-desc span+span,.at40-indent{font-size:11px;color:var(--at9-dim)}
+      .at40-tag{flex:none;max-width:42%}
+      .at40-state,.at40-desc span,.at40-missing{display:block}
+      .at40-track{height:37px;position:relative;display:flex;align-items:center;background:linear-gradient(to right,var(--at9-wash) 1px,transparent 1px) 0 0/25% 100%;border-right:1px solid var(--at9-wash)}
+      .at40-missing{max-width:100%;font-size:11px;color:var(--signal)}
+      .at40-length,.at40-band,.at40-point,.at40-mark{position:absolute;pointer-events:auto;min-width:1px}
+      .at40-length{height:12px;border-radius:3px;background:light-dark(#e1e6e9,#464d53)}
+      .at40-band{height:12px;border-radius:2px;background:var(--signal)}
+      .at40-band[data-signal=wait]{background:repeating-linear-gradient(125deg,transparent 0 3px,color-mix(in srgb,var(--signal) 25%,transparent) 3px 5px),color-mix(in srgb,var(--signal) 42%,transparent)}
+      .at40-point{height:8px;width:8px;border-radius:50%;background:var(--signal);transform:translateX(-50%);box-shadow:0 0 0 1px light-dark(white,#222)}
+      .at40-mark{height:18px;width:2px;transform:translateX(-50%);background:var(--signal)}
+      .at40-legend{flex-wrap:wrap;gap:4px 12px;padding:9px 2px 3px;color:var(--at9-dim);font-size:11px}
+      .at40-legend>span{gap:4px}
+      .at40-legend>span:before{content:'';background:var(--signal);width:9px;height:7px;border-radius:2px}
+      .at40-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;padding:10px 12px;border-radius:9px;background:var(--at9-wash);margin-top:8px;overflow-wrap:anywhere}
+      .at40-detail .at9-links{flex-wrap:wrap}
+      .at40-empty{padding:10px}
+      .at19-tree [data-signal=idle]{--signal:light-dark(#9ea9b1,#8a969f)}
+      .at19-tree [data-signal=done],.at19-tree [data-signal=run]{--signal:var(--at9-sea)}
+      .at19-tree [data-signal=error]{--signal:var(--at9-warn)}
+      .at19-tree [data-signal=retry]{--signal:light-dark(#bd5540,#ff9681)}
+      .at19-tree [data-signal=compact]{--signal:light-dark(#8063be,#be9cf8)}
+      .at19-tree [data-signal=wait]{--signal:light-dark(#975f0b,#efbd65)}
+      .at40-state,.at40-reason{color:var(--signal)}
+      .at50-wrap .at40-hint{background:var(--at9-wash);color:var(--signal);border:0;border-radius:7px;padding:5px 8px;margin:0 0 5px;width:100%;min-width:0;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+      .at40-hint .at9-ell{flex:1}
+      .at50-wrap .at50-trace[data-obstacle]:not([data-relation=other]){color:var(--hold);stroke-width:2;stroke-dasharray:4 4}
+      .at50-wrap .at50-node[data-obstacle] .at50-label{color:var(--hold)}
+      .at50-wrap .at50-node[data-obstacle=error] .at50-label{color:var(--bad)}
+      @container (min-width:410px){.at40-mid{display:inline}}
+      @container (min-width:570px){
+        .at40-chart{--cols:var(--who) minmax(0,1fr) minmax(140px,28%)}
+        .at40-caption,.at40-desc{display:block}
+        .at40-dialog .at40-lane,.at40-dialog .at40-axis{gap:18px;padding:7px 12px}
+        .at40-dialog .at40-list{max-height:65dvh}
+        .at40-dialog .at40-chart{font-size:13px}
+        .at40-dialog .at40-legend,.at40-dialog .at40-state,.at40-dialog .at40-axis,.at40-dialog .at40-desc span+span{font-size:12px}
+      }
+      @container (max-width:245px){
+        .at40-chart{--who:88px}
+        .at40-scale>span,.at40-who .at9-row>:first-child:not(strong){display:none}
+        .at40-scale{justify-content:end}
+        .at40-tag{max-width:34%}
+      }
       [data-chat-flow-kind="assistant-step"]:has(> .at-native-sender):not(:has(> [data-slot="conversation.chat.node"]:empty)){padding-inline-start:50px;position:relative}
       [data-chat-flow-kind="assistant-step"]:has(> [data-slot="conversation.chat.node"]:empty)>.at-native-sender{display:none}
       [data-chat-flow-kind="assistant-step"]>.at-native-sender{min-height:25px;position:relative}
@@ -14994,6 +15065,289 @@ window.__ModuleLoader__.load({
         }
         return [...times].sort((a,b)=>a-b)
       }
+      // One interpretation of the existing room snapshot for both progress views.
+      // No history reads, commands, wall-clock guesses about inactivity or shared state.
+      function signal40(t,p,plan,draft=false,control){
+        const r=p?.receipt||{},e=p?.execution||{},a=e.monitor?.activity||{}
+        const status=p?.status||t.status,review=e.leaderReview,quality=t.quality||e.quality||p?.quality
+        const result=(tone,label,reason='',advice='')=>({tone,label,reason:typeof reason==='string'?reason:'',
+          advice:typeof advice==='string'?advice:'',live:!r.ended&&['running','recovering'].includes(status)&&
+            !r.nextRun&&!t.supersededBy&&!['paused','replaced','stopped','done'].includes(r.state)&&!draft})
+        if(t.hidden||e.task===null)return {tone:'idle',label:'已移除',reason:'',advice:'',live:false}
+        if(draft)return result('idle','待确认','计划草案，确认后才能开始。')
+        if(t.supersededBy||r.nextRun||r.state==='replaced')return result('idle',t.supersededBy?'已转复审':'已转交')
+        if(['cancelled','stopped','history'].includes(status)||r.state==='stopped')return result('idle',status==='history'?'历史记录':'已停止')
+        if(['failed','blocked','rejected','interrupted'].includes(status)||r.state==='unconfirmed')
+          return result('error',r.state==='unconfirmed'?'交付待核对':({failed:'失败',blocked:'受阻',rejected:'未获批准',interrupted:'已中断'})[status],
+            t.reason||p?.workStatus?.blocker||e.reason||r.detail||a.notice,r.advice||a.advice)
+        const todo=plan?.snapshot?.todos?.find(item=>item.node===t.id&&item.run===t.run)
+        if(todo?.kind==='attention'||todo?.kind==='input')return result(todo.kind==='input'?'wait':'error',
+          todo.kind==='input'?'待补充':'需核对',todo.reason||todo.text||t.reason||plan.snapshot.reason)
+        if(status==='done'){
+          if(review?.action==='ask'&&!review.answered&&!review.nextRun)return result('wait','等待你确认',review.reason)
+          if(quality&&quality.status!=='passed')return result('error',quality.status==='failed'?'验收失败':'待复验',quality.issue||quality.issues?.[0]||t.reason)
+          return t.reason?result('error','待核对',t.reason):result('done','已完成')
+        }
+        if(status==='approval'||e.label==='待工具授权')return result('wait',e.approval||e.label||'待审批',e.reason||t.reason||r.detail,r.advice)
+        if(['paused','stopping'].includes(r.state))return result('wait',r.label||'已暂停',r.detail,r.advice)
+        if(t.fileTicket||['writer_wait','member_wait'].includes(r.code))return result('wait',r.code==='member_wait'?'等待成员':'等待文件',
+          t.reason||r.detail||e.reason||'等待写入范围可用。',r.advice||a.next)
+        if(status==='recovering')return result('run','恢复中',r.detail||t.reason,r.advice)
+        if(status==='running'){
+          if(e.llmRetry?.current?.phase==='waiting')return result('wait','等待请求重试',e.llmRetry.current.reason||e.reason,a.next)
+          if(e.waitingFor?.length)return result('wait','等待回复','等待 '+e.waitingFor.length+' 项子任务回复',a.next)
+          if(e.waiting)return result('wait',e.label||'等待中',e.label==='等待模型响应'?a.action||e.label:e.reason||a.action,a.next)
+          const blocker=p?.progress?.at(-1)?.blocker||p?.workStatus?.blocker
+          if(a.blocked||blocker)return result('wait','受阻',blocker||a.notice||a.action,a.advice||a.next)
+          const accepted=(r.accepted||e.accepted)&&a.action==='等待成员接单'
+          return result('run',accepted?'执行中':a.phase||'执行中',!accepted&&a.action||e.progress||r.label,!accepted&&(a.notice||a.next))
+        }
+        if(plan?.held||control==='hold'||control==='halt')return result('wait',control==='halt'?'已停止':'已暂停',plan?.held||t.reason)
+        if(t.reason?.includes('成员空闲'))return result('wait','等待成员',t.reason)
+        if(t.reason?.includes('并行名额'))return result('wait','等待名额',t.reason)
+        if(t.reason?.includes('前置'))return result('wait','等待前置',t.reason)
+        if(status==='queued'||status==='pending'||!status)return result('wait',e.label||'待调度',t.reason||e.reason||r.detail,r.advice)
+        return result('idle',r.label||'暂无记录',t.reason)
+      }
+      function laneIndex40(data,existing){
+        const projects=existing?.projects||new Map(),children=new Map()
+        if(!existing)for(const p of data.projects||[])projects.set(p.run,projects.has(p.run)?null:p)
+        for(const p of projects.values())if(p?.parent){
+          if(!children.has(p.parent))children.set(p.parent,[])
+          children.get(p.parent).push(p.run)
+        }
+        return {projects,children,people:existing?.people||new Map((data.members||[]).map(m=>[m.id,m])),
+          messages:existing?.messages||new Map((data.group||[]).map(m=>[m.key,m])),
+          requests:existing?.requests||new Map((data.group||[]).filter(m=>m.kind==='user'&&m.run).map(m=>[m.run,m])),
+          controls:existing?.controls||new Map((data.workControls||[]).map(c=>[c.anchor,c.mode]))}
+      }
+      function laneTime40(value){
+        return Number.isFinite(value)&&value>0&&value<8640000000000000?value:null
+      }
+      function laneModel40(chain,data,index=laneIndex40(data)){
+        const {projects,people,messages,requests,controls,children}=index
+        const plan=chain.workflow,removed=messages.get(chain.source)?.deleted
+        const tasks=plan?.tasks||[],draft=plan?.draft||[],rows=[],byRun=new Map(),seen=new Set()
+        const nodes=new Map((chain.nodes||[]).map(n=>[n.run,n]))
+        const append=(t,isDraft=false)=>{
+          const run=isDraft?'':t.run||'',id=run||JSON.stringify([isDraft?'draft':'step',t.id])
+          if(seen.has(id))return
+          seen.add(id)
+          const p=run?projects.get(run):null
+          if((run&&projects.has(run)&&!p)||(p?.workflow&&plan&&p.workflow!==plan.id)||
+            (p&&t.id&&(t.thread&&t.thread!==p.thread||p.node&&t.id!==p.node)))return
+          const e=p?.execution||{},m=e.monitor||{},r=p?.receipt||{},req=requests.get(run)
+          const hidden=!!(removed||req?.deleted||t.hidden||e.task===null)
+          const member=p?.member||t.member
+          const name=p?.name||people.get(member)?.name||(member?'原成员':'待分配')
+          const signal=signal40(hidden?{hidden}:t,p,plan,isDraft,controls.get(chain.key))
+          const start=!hidden&&(laneTime40(r.started)||laneTime40(m.startedAt)||laneTime40(r.acceptedAt))||null
+          const ended=hidden?null:laneTime40(r.ended)
+          const end=ended&&ended>=start?ended:null
+          const events=hidden?[]:(m.events||[]).filter(item=>laneTime40(item.at))
+            .sort((a,b)=>a.at-b.at)
+          const row={id,run,member,name,hidden,...signal,task:hidden?'此消息已移除':e.task||t.task||p?.todo||req?.text||p?.title||'等待分工',
+            node:t.id||p?.node,parent:p?.parent||nodes.get(run)?.parent||'',status:isDraft?'draft':p?.status||t.status,
+            start,end,events,partial:!hidden&&!!(m.truncated||!start&&(end||events.length)||start&&!end&&!signal.live),
+            since:hidden?null:laneTime40(m.activity?.since),after:t.after||[],project:hidden?null:p}
+          if(run)byRun.set(run,row)
+          rows.push(row)
+        }
+        for(const t of tasks)append(t)
+        for(const t of draft)append(t,true)
+        for(const run of nodes.keys())if(projects.get(run))append({run})
+        // Older snapshots may omit indirect descendants from the chain. Follow only
+        // explicit parent links in this room, once per run, even for cyclic records.
+        for(let i=0;i<rows.length;i++){
+          const run=rows[i].run
+          if(run)for(const child of children.get(run)||[])append({run:child})
+        }
+        const branches=new Map()
+        for(const row of rows){
+          const parent=byRun.get(row.parent)
+          if(!parent)continue
+          if(!branches.has(parent))branches.set(parent,[])
+          branches.get(parent).push(row)
+          row.replica=!!row.member&&parent.member===row.member
+        }
+        const ordered=[],placed=new Set(),counts=new Map()
+        const visit=root=>{
+          const stack=[[root,0]]
+          while(stack.length){
+            const [row,depth]=stack.pop()
+            if(placed.has(row))continue
+            placed.add(row)
+            row.depth=depth
+            const n=(counts.get(row.member)||0)+1
+            counts.set(row.member,n)
+            row.index=row.member?n:0
+            ordered.push(row)
+            const subs=branches.get(row)||[]
+            for(let i=subs.length-1;i>=0;i--)stack.push([subs[i],depth+1])
+          }
+        }
+        for(const row of rows)if(!byRun.has(row.parent))visit(row)
+        for(const row of rows)if(!placed.has(row))visit(row)
+        return {rows:ordered,byRun}
+      }
+
+      // Event timestamps can precede the receipt or follow it by a few ms. Keep
+      // the log intact, clip only what we draw, and never bridge a gap in history.
+      function laneSpans40(row,until){
+        const {start,events}=row,spans=[]
+        if(!start||until<=start)return spans
+        const add=(type,from,to,label)=>{
+          const left=Math.max(start,from),right=Math.min(until,to)
+          if(right<=left)return
+          const prev=spans.at(-1)
+          if(prev&&prev.type===type&&prev.label===label&&prev.to===left)prev.to=right
+          else spans.push({type,from:left,to:right,label})
+        }
+        const states={'等待模型响应':'wait','等待模型重试':'retry','模型正在生成':'run','正在重试模型请求':'retry',
+          '正在整理历史':'compact','开始计时':'wait'}
+        for(let i=0;i<events.length;i++){
+          const e=events[i],next=events[i+1]
+          if(e.elapsedMs>0&&['操作完成','操作未成功'].includes(e.label))
+            add(e.label==='操作完成'?'run':'error',e.at-e.elapsedMs,e.at,e.label)
+          if(states[e.label]&&next&&!row.partial&&e.attempt===next.attempt)
+            add(states[e.label],e.at,next.at,e.label)
+        }
+        if(row.live&&row.since)add(row.tone,row.since,until,row.label)
+        return spans
+      }
+      // Share one clock among visible, expanded live plans. It only advances the
+      // ruler. All state changes arrive through the normal sessionInfo updates.
+      let laneClock40
+      function subscribeLane40(listener){
+        if(!laneClock40){
+          const listeners=new Set()
+          let timer
+          const tick=()=>{const now=Date.now();for(const fn of listeners)fn(now)}
+          const stop=()=>{clearInterval(timer);timer=null}
+          const sync=()=>{
+            stop()
+            if(!document.hidden){tick();timer=setInterval(tick,1000)}
+          }
+          document.addEventListener('visibilitychange',sync)
+          laneClock40={listeners,dispose(){stop();document.removeEventListener('visibilitychange',sync)}}
+          sync()
+        }
+        const clock=laneClock40
+        clock.listeners.add(listener)
+        return ()=>{
+          clock.listeners.delete(listener)
+          if(!clock.listeners.size){clock.dispose();laneClock40=null}
+        }
+      }
+      function laneStamp40(at,dates=false){
+        if(!at)return '—'
+        const d=new Date(at)
+        return (dates?(d.getMonth()+1)+'/'+d.getDate()+' ':'')+d.toTimeString().slice(0,8)
+      }
+      function laneElapsed40(ms){
+        const s=Math.max(0,Math.floor(ms/1000))
+        return s>=3600?Math.floor(s/3600)+'时'+Math.floor(s%3600/60)+'分':
+          s>=60?Math.floor(s/60)+'分'+s%60+'秒':s?s+'秒':Math.round(ms)+'毫秒'
+      }
+      function LaneDetail40({row,model,until,sid,data,original,graph,close}){
+        const panel=useRef(null)
+        useEffect(()=>{panel.current?.scrollIntoView?.({block:'nearest',behavior:'instant'})},[])
+        const p=row.project,e=p?.execution||{},r=p?.receipt||{}
+        const waiting=(e.waitingFor||[]).map(id=>model.byRun.get(id)).filter(child=>child&&!child.hidden)
+        const parent=model.byRun.get(row.parent),tokens=e.tokens??r.tokens,tools=e.toolCount??r.toolCount
+        const summary=[e.actualModel,Number.isFinite(tokens)&&tokens.toLocaleString()+' Token',Number.isFinite(tools)&&tools+' 次工具调用',
+          r.attempt>1&&'第 '+r.attempt+' 次尝试',r.resumes>0&&'续跑 '+r.resumes+' 次'].filter(Boolean)
+        const times=[row.start&&laneStamp40(row.start,true),row.end?laneStamp40(row.end,true):row.live?'现在':''].filter(Boolean)
+        return h('section',{ref:panel,className:'at40-detail','aria-label':'分工详情','data-signal':row.tone},
+          box('at9-row',h('strong',{className:'at9-fill at9-ell'},row.name+' · '+row.label),
+            h('button',{type:'button',className:'at9-icon','aria-label':'收起分工详情',onClick:close},glyph('x'))),
+          box('at9-plain',row.task),
+          row.reason&&row.reason!==row.label&&box('at40-reason',row.reason),
+          row.advice&&row.advice!==row.reason&&box('at9-subtle',row.advice),
+          parent&&!parent.hidden&&box('at9-subtle','上级分工 · '+parent.name+' · '+parent.task),
+          row.after.length>0&&box('at9-subtle','前置步骤 · '+row.after.join('、')),
+          ...waiting.map(c=>h('div',{key:c.id,className:'at9-subtle'},'等待 '+c.name+' · '+c.task+' · '+c.label)),
+          times.length>0&&box('at9-subtle',times.join(' – '),row.start&&until?' · '+laneElapsed40(until-row.start):''),
+          row.partial&&box('at9-subtle','时间记录不完整，仅显示已记录的片段。'),
+          summary.length>0&&box('at9-subtle',summary.join(' · ')),
+          box('at9-links',btn('在流程图中查看',()=>graph(row),'at9-link'),
+            p?.sessionId&&btn('成员会话 ↗',()=>original(p),'at9-link')),
+          e.monitor&&h(WorkerLog,{key:p.run,sid,data,p}))
+      }
+      function Swimlanes40({chain,sid,data,index,graph,original,ended}){
+        const model=React.useMemo(()=>laneModel40(chain,data,index),[chain,index])
+        const {rows}=model
+        const [now,tick]=useState(()=>Date.now()),[selected,pick]=useState(null),[wide,expand]=useState(false)
+        const [only,filter]=useState(false),dialog=useRef(null)
+        const live=!ended&&rows.some(row=>row.live&&row.start)
+        useEffect(()=>{if(live){tick(Date.now());return subscribeLane40(tick)}},[live])
+        useEffect(()=>{
+          if(!wide)return
+          const el=dialog.current
+          if(el&&!el.open)el.showModal()
+          return ()=>{if(el?.open)el.close()}
+        },[wide])
+        const needed=row=>row.tone==='error'||row.tone==='wait'
+        const pending=rows.filter(needed),working=rows.filter(r=>r.live).length
+        const shown=only?pending:rows
+        const current=shown.find(row=>row.id===selected&&!row.hidden)
+        const endOf=row=>row.end||(row.live&&live?Math.max(now,row.start,row.events.at(-1)?.at||0):null)
+        let left=Infinity,right=0
+        for(const row of rows)if(row.start){
+          left=Math.min(left,row.start)
+          right=Math.max(right,endOf(row)||row.events.at(-1)?.at||row.start)
+        }
+        const dated=right&&new Date(left).toDateString()!==new Date(right).toDateString()
+        const spanMs=Math.max(1,right-left)
+        const position=t=>Math.min(100,Math.max(0,(t-left)*100/spanMs))+'%'
+        const band=(from,to)=>({left:position(from),width:(to-from)*100/spanMs+'%'})
+        const range=(row,until)=>{
+          const last=until||row.events.at(-1)?.at
+          if(!row.start||!last||last<row.start)return span('at40-missing at9-ell',row.start||row.end||row.run&&!row.hidden&&!['queued','pending'].includes(row.status)?'无完整时间记录':row.reason||row.label)
+          const spans=laneSpans40(row,last)
+          return h(React.Fragment,null,
+            h('span',{className:'at40-length',style:band(row.start,last)}),
+            ...spans.map((s,i)=>h('span',{key:i,className:'at40-band','data-signal':s.type,style:band(s.from,s.to),
+              title:s.label+' · '+laneStamp40(s.from)+' – '+laneStamp40(s.to)+' · '+laneElapsed40(s.to-s.from)})),
+            ...row.events.filter(e=>/重试|历史整理|恢复|续跑|检查点|未成功/.test(e.label)).map((e,i)=>
+              h('span',{key:'m'+i,className:'at40-mark','data-signal':e.label.includes('历史')?'compact':'retry',
+                style:{left:position(Math.min(last,Math.max(row.start,e.at)))},title:laneStamp40(e.at)+' · '+e.label})),
+            h('span',{className:'at40-point',style:{left:position(last)}}))
+        }
+        const lane=row=>{
+          const agent=index.people.get(row.member)
+          const tag=[row.depth?(row.replica?'副本':'子任务'):row.node,row.index>1?'#'+(row.replica?row.index-1:row.index):''].filter(Boolean).join(' ')
+          const until=endOf(row)
+          const label=[row.name,tag,row.task,row.label,row.reason].filter(Boolean).join(' · ')
+          return h('button',{key:row.id,type:'button',className:'at40-lane','data-timeline-run':row.id,
+            'data-signal':row.tone,'aria-expanded':row===current,disabled:row.hidden,title:label,'aria-label':label,
+            onClick:()=>pick(row===current?null:row.id)},
+            span('at40-who',span('at9-row',row.depth>0&&span('at40-indent','↳'),agent&&face(agent,18),
+              h('strong',{className:'at9-ell'},row.name),tag&&span('at40-tag at9-ell',tag)),
+              span('at40-state at9-ell',row.label)),
+            span('at40-track',range(row,until)),
+            span('at40-desc',span('at9-ell',row.task),
+              span('at9-ell',row.reason||row.partial&&'记录不全'||row.start&&until&&laneElapsed40(until-row.start)||row.label)))
+        }
+        if(!rows.length)return box('at9-subtle at40-empty','暂无分工记录')
+        const chart=()=>h('div',{className:'at40-chart'},
+          box('at40-head',span('at9-fill at9-ell',rows.length+' 项分工'+(live?' · '+working+' 进行中':'')),
+            h('button',{type:'button',className:'at9-link at40-filter','aria-pressed':only,onClick:()=>filter(!only)},
+              only?'显示全部':'等待或异常 '+pending.length),
+            h('button',{type:'button',className:'at9-icon',title:wide?'关闭时间线':'放大时间线',
+              'aria-label':wide?'关闭时间线':'放大时间线',onClick:()=>expand(!wide)},glyph(wide?'x':'expand'))),
+          box('at40-axis',span('at9-ell','智能体'),span('at40-scale',right?laneStamp40(left,dated):'暂无时间记录',
+            right>left&&span('at40-mid',laneStamp40((left+right)/2)),right>left&&span('',laneStamp40(right,dated))),
+            span('at40-caption','分工与当前状态')),
+          h('div',{className:'at40-list'},...shown.flatMap(row=>row!==current?[lane(row)]:[lane(row),
+            h(LaneDetail40,{key:'detail:'+current.id,row:current,model,until:endOf(current),sid,data,
+              close:()=>pick(null),graph,original:p=>{expand(false);original(p)}})]),
+            !shown.length&&box('at9-subtle at40-empty','当前没有等待或异常的分工。')),
+          box('at40-legend',...[['run','执行'],['wait','等待'],['compact','压缩'],['retry','异常 / 重试 / 恢复'],['idle','分工跨度']].map(([type,label])=>
+            h('span',{key:type,'data-signal':type},label))))
+        return h('section',{className:'at40-timeline','aria-label':'智能体泳道时间线'},
+          wide?h('dialog',{ref:dialog,className:'at40-dialog','aria-label':'智能体泳道时间线',onCancel:()=>expand(false)},chart()):chart())
+      }
       // One menu for both the inline canvas and the fullscreen dialog. Resolve
       // the row by identity on every render so a refreshed graph cannot redirect a click.
       function FlowMenu({menu,row,flow,mode,dismiss,details,openSource,leaveWide}){
@@ -15155,16 +15509,28 @@ window.__ModuleLoader__.load({
         const [at,seek]=useState(null),[playing,play]=useState(false)
         const [popup,pop]=useState(null),[hover,over]=useState(null)
         const drag=useRef(null),pinch=useRef(null),menuSerial=useRef(0)
+        const draft=new Set(plan.draft)
+        const signalFor=(t,project)=>{
+          if(t.boundary)return null
+          if(!t.aggregate?.steps)return signal40(t,project,plan,draft.has(t)||t.displayState?.[0]==='draft')
+          const blockers=t.aggregate.steps.map(step=>signal40(step,projectOf(step,step.run),plan,draft.has(step)))
+            .filter(s=>s.tone==='error'||s.tone==='wait')
+          const first=blockers.find(s=>s.tone==='error')||blockers[0]
+          return first&&{...first,reason:[blockers.length+' 项等待或异常',first.reason||first.label].join(' · ')}
+        }
         const rows=tasks.map(t=>{
           const project=t.aggregate||(t.run?projectOf(t.sourceNode?{...t,id:t.sourceNode}:t,t.run):null)
-          const state=workflowState(t,project,plan.draft.includes(t))
+          const state=workflowState(t,project,draft.has(t))
           const live=state[0]==='running'
           const monitor=project?.execution?.monitor
           const report=state[0]==='wait'&&project?.execution?.waiting&&project.execution.task!==null&&project.progress?.at(-1)
           const waitingFocus=report&&(report.steps?.length||report.blocker)&&progressFocus101(report)
           const activity=t.activity||waitingFocus||live&&project?.execution?.task!==null&&
             (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
-          return {t,project,state,activity:activity||t.reason||''}
+          const signal=signalFor(t,project)
+          const issue=signal&&['wait','error'].includes(signal.tone)&&signal
+          const reason=!waitingFocus&&issue?.reason
+          return {t,project,state,issue,activity:reason||activity||t.reason||''}
         })
         const times=mode==='step'?[]:workflowTimes(rows)
         const frame=wide?times.indexOf(at):-1,replaying=frame>=0
@@ -15324,6 +15690,7 @@ window.__ModuleLoader__.load({
             b==='downstream'&&['downstream','selected'].includes(a)?'downstream':'other'
           const done=byId.get(from.s.id).state[0]==='done',active=byId.get(to.s.id).state[0]==='running'
           return h('g',{key:JSON.stringify([from.s.id,to.s.id]),className:'at50-trace',
+            'data-obstacle':!replaying&&!done&&byId.get(to.s.id).issue?.tone||undefined,
             'data-tone':active?'running':done?'done':'wait','data-relation':side,'data-from':from.s.id,'data-to':to.s.id},
             h('path',{d}),active&&h('path',{d,className:'at50-stream'}),
             h('path',{className:'at50-arrow',d:arrow}))
@@ -15348,6 +15715,7 @@ window.__ModuleLoader__.load({
           return h('div',{key:t.id,className:'at75-anchor',style:{left:e.x,top:e.y,width:layout.w,height:layout.h},
             onMouseEnter:()=>{if(!t.boundary&&!popup)over(t.id)},onMouseLeave:()=>over(null)},
             h(t.boundary&&!source?'div':'button',{type:t.boundary&&!source?undefined:'button',className:'at50-node',title,'aria-label':title,'data-tone':row.state[0],
+            'data-obstacle':!replaying&&row.issue?.tone||undefined,
             'data-workflow-pick':t.boundary?undefined:t.id,'data-relation':r?.side,'data-distance':r?.depth,
             'data-current':mode==='plan'&&!replaying&&(t.current||row.state[0]==='running')||undefined,
             ...job?{'data-call-run':t.run,'data-call-state':t.status,'aria-expanded':expanded}:{},
@@ -15429,11 +15797,18 @@ window.__ModuleLoader__.load({
             'aria-label':'回放进度',onChange:e=>slide(Number(e.target.value))}),
           replaying&&h('time',{title:recordDate(at)},clockTime(at)),
           replaying?control('reset','返回当前状态',rewind,false,'返回当前'):span('at50-muted','回放执行记录'))
+        const obstacles=!replaying&&rows.filter(row=>row.issue)
+        const focus=obstacles?.length&&(selected?.issue?selected:obstacles.find(r=>r.issue.tone==='error')||
+          obstacles.find(r=>/文件|授权|审批|暂停|核对|补充|确认/.test(r.issue.label))||obstacles[0])
+        const explanation=focus&&[focus.issue.label,focus.issue.reason!==focus.issue.label&&focus.issue.reason].filter(Boolean).join(' · ')
         return h('div',{className:'at50-wrap','data-diagram':mode},
           box('at50-row at50-summary',glyph('branch'),h('strong',{className:'at9-ell'},label),
             span('at9-fill',done+' / '+jobs.length+(mode==='plan'?' 步':' 项')),
             h('button',{type:'button',className:'at50-control at50-open',
               'aria-haspopup':'dialog',onClick:()=>expand(true)},glyph('expand'),'展开')),
+          !wide&&!!focus&&h('button',{type:'button',className:'at40-hint','data-signal':focus.issue.tone,
+            title:member(focus)+' · '+explanation,onClick:()=>pick(focus.t.id,false)},
+            glyph(focus.issue.tone==='error'?'info':'clock'),span('at9-ell',member(focus)+' · '+short(explanation)),glyph('chev')),
           menu,
           h('div',{className:'at50-surface',ref:surface,tabIndex:0,role:'group','aria-label':label,...canvas},
             wide?h('div',{style:{height:144}}):map()),
@@ -15535,7 +15910,7 @@ window.__ModuleLoader__.load({
             ended:receipts.every(r=>r?.ended>0)?Math.max(...receipts.map(r=>r.ended)):null}
           return {...base,name:count+' · '+done+' / '+list.length+' 项 · '+[...new Set(list.map(t=>who(t.member)))].join('、'),
             activity:current?'当前 · '+list.filter(t=>state(t)[0]==='running').map(t=>t.duty||t.task).join('、'):'',
-            aggregate:{receipt},status:key}
+            aggregate:{receipt,steps:list},status:key}
         })
         function diagram(id){
           const group=stages.get(id)||[],local=[],edges=new Set(),gates=new Map()
@@ -17135,8 +17510,13 @@ window.__ModuleLoader__.load({
         const [boundary,showBoundary]=useState(null)
         useEffect(()=>{if(selected)inspect(selected)},[selected,nav])
         const target=useRef(null)
-        const {projects,people,messages,requests,chains,active,past,outcome,byKey,byRun,byPlan,positions}=
-          progressIndex(data,overviewOnly?'overview':undefined)
+        const room=progressIndex(data,overviewOnly?'overview':undefined)
+        const {projects,people,messages,requests,chains,active,past,outcome,byKey,byRun,byPlan,positions}=room
+        const [view,changeView]=useState('graph')
+        const timeline=open&&!overviewOnly&&view==='timeline'
+        const laneIndex=React.useMemo(()=>timeline?laneIndex40(data,room):null,[timeline,room])
+        const [fromLane,locateLane]=useState(null)
+        const switchView=next=>{locateLane(null);changeView(next)}
         const [liveOpen,showLive]=useState(true),[page,setPage]=useState(0)
         const pageSize=20
         const pages=Math.max(1,Math.ceil(past.length/pageSize))
@@ -17161,6 +17541,7 @@ window.__ModuleLoader__.load({
         const jumpVisible=!!jump&&!overviewOnly&&(jumpPage<0?liveOpen:history&&currentPage===jumpPage)
         useEffect(()=>{
           if(!linked)return
+          switchView('graph')
           onSaved(null)
           showBoundary(null)
           pin(null)
@@ -17356,6 +17737,19 @@ window.__ModuleLoader__.load({
             (!m.srcRun&&!m.dstRun&&m.anchor===c.key))
           const showBasis=!!(plan&&visibleRuns.length&&originals.has(c.key))
           const ended=outcome.get(c)
+          const lanes=timeline&&expanded&&!!(plan||c.nodes.length)
+          const graph=row=>{
+            if(chosen)select(null)
+            pin(c.key)
+            const ordinary=!!row.run&&visibleRuns.some(n=>n.run===row.run)
+            showOriginal(c.key,ordinary&&!!plan)
+            showBoundary(null)
+            inspect(ordinary?row.run:null)
+            const pending=!ordinary&&plan&&!row.run&&[...plan.tasks,...plan.draft].find(t=>t.id===row.node)
+            locateLane(!ordinary&&plan?{key:c.key,run:row.run,link:pending?
+              {workflow:plan.id,view:'node',phase:phaseOf(pending),node:pending.id,nonce:row.id}:null}:null)
+            changeView('graph')
+          }
           const planSummary=()=>{
             if(!snapshot||ended)return null
             const stage=[...plan.tasks,...plan.draft].filter(t=>!t.supersededBy&&phaseOf(t)===snapshot.phase)
@@ -17383,16 +17777,18 @@ window.__ModuleLoader__.load({
                 c.turn?span('at9-role','第 '+c.turn+' 轮'):plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
                 span('at19-status '+(ended?['已完成','已归档'].includes(ended)?'done':'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
               span('at19-message',label)))),
+            lanes&&h(Swimlanes40,{key:JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id]),chain:c,sid,data,index:laneIndex,graph,original,ended}),
             plan&&expanded&&h('div',null,
-              !showBasis&&planSummary(),
-              h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,selectedRun:chosen?.run,
-                inactive:showBasis,focusFlow:linked===c?focusFlow:null})),
+              (!showBasis||lanes)&&planSummary(),
+              !lanes&&h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,
+                selectedRun:chosen?.run||(fromLane?.key===c.key?fromLane.run:null),
+                inactive:showBasis,focusFlow:fromLane?.key===c.key?fromLane.link:linked===c?focusFlow:null})),
             expanded&&c.turn>0&&box('at97-round',
               c.answer&&box('at9-plain',roundExcerpt37(c.answer.text)),
               box('at9-links',btn('定位提问',()=>locate43(sid,data,c.source,true),'at9-link'),
                 c.answer&&btn('查看回复',()=>locate43(sid,data,c.answer.key,true),'at9-link'))),
-            expanded&&(!plan||showBasis)&&ordinary(),
-            expanded&&plan&&visibleRuns.length>0&&btn(showBasis?'返回分步计划':'查看原始委派',()=>{
+            expanded&&!lanes&&(!plan||showBasis)&&ordinary(),
+            expanded&&!lanes&&plan&&visibleRuns.length>0&&btn(showBasis?'返回分步计划':'查看原始委派',()=>{
               if(chosen)select(null)
               showOriginal(c.key,!showBasis)
             },'at9-link at75-origin'),
@@ -17422,6 +17818,9 @@ window.__ModuleLoader__.load({
             overviewOnly?'正在运行的计划':'任务进度',overviewOnly?active.length:chains.length,open,toggleSection,null,notice),
           h('div',{className:'at19-chains',hidden:!open},
             openIssue&&box('at9-error',openIssue),
+            open&&!overviewOnly&&h('div',{className:'at40-view',role:'group','aria-label':'任务视图'},
+              ...[['graph','流程图','branch'],['timeline','时间线','clock']].map(([key,title,icon])=>
+                h(TeamButton146,{key,type:'button','aria-pressed':key===view,'data-progress-view':key,onClick:()=>switchView(key)},glyph(icon),title))),
             !overviewOnly&&group('active','正在执行的任务',active.length,liveOpen,()=>showLive(!liveOpen)),
             h('div',{className:'at19-live-list',hidden:!overviewOnly&&!liveOpen},
               !active.length&&box('at9-empty','暂无正在执行的任务。'),
@@ -19261,7 +19660,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.39',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.40',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

@@ -105,8 +105,13 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
   const [boundary,showBoundary]=useState(null)
   useEffect(()=>{if(selected)inspect(selected)},[selected,nav])
   const target=useRef(null)
-  const {projects,people,messages,requests,chains,active,past,outcome,byKey,byRun,byPlan,positions}=
-    progressIndex(data,overviewOnly?'overview':undefined)
+  const room=progressIndex(data,overviewOnly?'overview':undefined)
+  const {projects,people,messages,requests,chains,active,past,outcome,byKey,byRun,byPlan,positions}=room
+  const [view,changeView]=useState('graph')
+  const timeline=open&&!overviewOnly&&view==='timeline'
+  const laneIndex=React.useMemo(()=>timeline?laneIndex40(data,room):null,[timeline,room])
+  const [fromLane,locateLane]=useState(null)
+  const switchView=next=>{locateLane(null);changeView(next)}
   const [liveOpen,showLive]=useState(true),[page,setPage]=useState(0)
   const pageSize=20
   const pages=Math.max(1,Math.ceil(past.length/pageSize))
@@ -131,6 +136,7 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
   const jumpVisible=!!jump&&!overviewOnly&&(jumpPage<0?liveOpen:history&&currentPage===jumpPage)
   useEffect(()=>{
     if(!linked)return
+    switchView('graph')
     onSaved(null)
     showBoundary(null)
     pin(null)
@@ -326,6 +332,19 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       (!m.srcRun&&!m.dstRun&&m.anchor===c.key))
     const showBasis=!!(plan&&visibleRuns.length&&originals.has(c.key))
     const ended=outcome.get(c)
+    const lanes=timeline&&expanded&&!!(plan||c.nodes.length)
+    const graph=row=>{
+      if(chosen)select(null)
+      pin(c.key)
+      const ordinary=!!row.run&&visibleRuns.some(n=>n.run===row.run)
+      showOriginal(c.key,ordinary&&!!plan)
+      showBoundary(null)
+      inspect(ordinary?row.run:null)
+      const pending=!ordinary&&plan&&!row.run&&[...plan.tasks,...plan.draft].find(t=>t.id===row.node)
+      locateLane(!ordinary&&plan?{key:c.key,run:row.run,link:pending?
+        {workflow:plan.id,view:'node',phase:phaseOf(pending),node:pending.id,nonce:row.id}:null}:null)
+      changeView('graph')
+    }
     const planSummary=()=>{
       if(!snapshot||ended)return null
       const stage=[...plan.tasks,...plan.draft].filter(t=>!t.supersededBy&&phaseOf(t)===snapshot.phase)
@@ -353,16 +372,18 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
           c.turn?span('at9-role','第 '+c.turn+' 轮'):plan?span('at9-role','计划'):h('time',{className:'at19-stamp',title:format(c.created)},stamp(c.created)===stamp(Date.now())?tick(c.created):format(c.created)),
           span('at19-status '+(ended?['已完成','已归档'].includes(ended)?'done':'blocked':tone),ended||summary),glyph(expanded?'down':'chev')),
         span('at19-message',label)))),
+      lanes&&h(Swimlanes40,{key:JSON.stringify([sid,data.team,data.bindingId,c.key,plan?.id]),chain:c,sid,data,index:laneIndex,graph,original,ended}),
       plan&&expanded&&h('div',null,
-        !showBasis&&planSummary(),
-        h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,selectedRun:chosen?.run,
-          inactive:showBasis,focusFlow:linked===c?focusFlow:null})),
+        (!showBasis||lanes)&&planSummary(),
+        !lanes&&h(WorkflowPanel,{key:plan.id,graphOnly:true,sid,data,chain:c,nav,focus:saved||focus,onSaved,openSource:original,
+          selectedRun:chosen?.run||(fromLane?.key===c.key?fromLane.run:null),
+          inactive:showBasis,focusFlow:fromLane?.key===c.key?fromLane.link:linked===c?focusFlow:null})),
       expanded&&c.turn>0&&box('at97-round',
         c.answer&&box('at9-plain',roundExcerpt37(c.answer.text)),
         box('at9-links',btn('定位提问',()=>locate43(sid,data,c.source,true),'at9-link'),
           c.answer&&btn('查看回复',()=>locate43(sid,data,c.answer.key,true),'at9-link'))),
-      expanded&&(!plan||showBasis)&&ordinary(),
-      expanded&&plan&&visibleRuns.length>0&&btn(showBasis?'返回分步计划':'查看原始委派',()=>{
+      expanded&&!lanes&&(!plan||showBasis)&&ordinary(),
+      expanded&&!lanes&&plan&&visibleRuns.length>0&&btn(showBasis?'返回分步计划':'查看原始委派',()=>{
         if(chosen)select(null)
         showOriginal(c.key,!showBasis)
       },'at9-link at75-origin'),
@@ -392,6 +413,9 @@ function CallTree({sid,data,selected,select,nav,open:expanded,toggleSection,focu
       overviewOnly?'正在运行的计划':'任务进度',overviewOnly?active.length:chains.length,open,toggleSection,null,notice),
     h('div',{className:'at19-chains',hidden:!open},
       openIssue&&box('at9-error',openIssue),
+      open&&!overviewOnly&&h('div',{className:'at40-view',role:'group','aria-label':'任务视图'},
+        ...[['graph','流程图','branch'],['timeline','时间线','clock']].map(([key,title,icon])=>
+          h(TeamButton146,{key,type:'button','aria-pressed':key===view,'data-progress-view':key,onClick:()=>switchView(key)},glyph(icon),title))),
       !overviewOnly&&group('active','正在执行的任务',active.length,liveOpen,()=>showLive(!liveOpen)),
       h('div',{className:'at19-live-list',hidden:!overviewOnly&&!liveOpen},
         !active.length&&box('at9-empty','暂无正在执行的任务。'),
