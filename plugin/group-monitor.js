@@ -271,6 +271,7 @@ export class GroupMonitor{
         pending?.phase==='retrying'?'请求重试中':children.length?'等待回复':r.label
       const parentNames=upstream.map(id=>projects.get(id)?.name).filter(Boolean)
       const reason=label==='待工具授权'?'请在主会话核对成员申请的工具操作，若由其他 DSH 窗口接收，请到接收窗口处理。':
+        ['writer_wait','member_wait'].includes(r.code)?short(r.detail):
         label===r.label&&r.state==='queued'&&parentNames.length?'等待 '+parentNames.join('、')+' 交付':
         label==='等待回复'?'等待 '+children.map(id=>projects.get(id)?.name).join('、')+' 回复':
         pending?.reason||short(r.detail)

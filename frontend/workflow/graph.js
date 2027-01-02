@@ -174,13 +174,15 @@ function WorkflowGraph({tasks,relations,pick,who,plan,projectOf,members,label='�
     const live=state[0]==='running'
     const monitor=project?.execution?.monitor
     const report=state[0]==='wait'&&project?.execution?.waiting&&project.execution.task!==null&&project.progress?.at(-1)
-    const waitingFocus=report&&(report.steps?.length||report.blocker)&&progressFocus101(report)
+    const waitingFocus=report&&!report.blocker&&report.steps?.length&&progressFocus101(report)
+    const accepted=(project?.receipt?.accepted||project?.execution?.accepted)&&monitor?.activity?.action==='等待成员接单'
     const activity=t.activity||waitingFocus||live&&project?.execution?.task!==null&&
-      (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
+      (!accepted&&monitor?.activity?.action||project?.progress?.at(-1)?.text||!accepted&&monitor?.detail)
     const signal=signalFor(t,project)
     const issue=signal&&['wait','error'].includes(signal.tone)&&signal
-    const reason=!waitingFocus&&issue?.reason
-    return {t,project,state,issue,activity:reason||activity||t.reason||''}
+    const reason=(!waitingFocus||project?.workStatus?.blocker)&&issue?.reason
+    const waiting=live&&issue?.tone==='wait'&&!t.aggregate&&project?.status==='running'
+    return {t,project,state:waiting?['wait',issue.label]:state,issue,activity:reason||activity||t.reason||''}
   })
   const times=mode==='step'?[]:workflowTimes(rows)
   const frame=wide?times.indexOf(at):-1,replaying=frame>=0

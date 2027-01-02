@@ -154,7 +154,10 @@ function publicEvent({at,label,detail,level,attempt,elapsedMs}){
   return {at,label,detail,level,attempt,...Number.isSafeInteger(elapsedMs)&&elapsedMs>=0&&{elapsedMs}}
 }
 function append(log,at,label,detail='',level='info'){
-  log.events.push({at,label,detail,level,attempt:log.attempt})
+  // Sequence numbers survive clipping and distinguish equal timestamps.
+  // A legacy, already clipped prefix remains unknown.
+  const seq=(log.history?.total??log.events.length)+1
+  log.events.push({at,label,detail,level,attempt:log.attempt,seq})
   if(log.events.length>cap){
     // Short runs need no second copy. At first overflow seed the archive
     // before clipping. A pre-upgrade gap stays visible across every retry.
@@ -247,6 +250,10 @@ function display(log,execution,receipts,report){
   // progress message alone is never evidence of a completed operation.
   const lastProgressAt=receipts?.lastEffectiveAt||null
   const out={attempt,startedAt,lastProgressAt,deadlineAt,lastSuccess,events,truncated,
+    ...log.waitsClipped&&{waitsClipped:true},
+    ...execution.task!==null&&log.declarationWaits?.length&&{declarationWaits:log.declarationWaits},
+    ...execution.task!==null&&log.fileWaits?.length&&{
+      fileWaits:log.fileWaits.map(({from,to})=>({from,to}))},
     level:'info',title:'执行日志',detail:pending(log),advice:'',
     autoExtensions:log.autoExtensions||0,manualMinutes:log.manualMinutes||0}
   if(execution.task!==null)out.activity=activityView(log,execution,receipts,report)
@@ -288,6 +295,57 @@ function display(log,execution,receipts,report){
 // both IDs and the open attempt before allowing a sample to affect its clock.
 export function recordTool(db,row,state,at){
   try{traces.get(db)?.tool(row,state,at)}catch{} // diagnostics cannot fail tools
+}
+
+// No stage log exists before admission. Keep bounded, process-local
+// timings only, never a dispatch ticket or a claim. Adopt them on start.
+export function observeDeclaration(db,run,code){
+  try{
+    const trace=traces.get(db)
+    if(!trace)return
+    if(code==='cancel'){trace.declarations?.delete(run);return}
+    const pending=trace.declarations??=new Map()
+    let waits=pending.get(run)
+    if(!waits){
+      if(!code)return
+      if(pending.size>=512)pending.delete(pending.keys().next().value)
+      pending.set(run,waits=[])
+    }
+    const last=waits.at(-1),now=Date.now()
+    if(last&&last.to==null){
+      if(last.code===code)return
+      last.to=Math.max(last.from,now)
+    }
+    if(code){
+      if(waits.length>=cap)waits.shift()
+      waits.push({code,from:now})
+    }
+  }catch{/* Queue diagnostics must never affect admission. */}
+}
+
+// One interval per blocked native operation, not one per wake-up. This
+// observer never acquires a writer claim, extends a deadline or grants a retry.
+export function observeFileWait(db,run,request){
+  if(!run||!request)return
+  try{
+    const trace=traces.get(db),log=trace?.read(run,request)
+    if(!log||log.end||log.expired)return
+    const waits=log.fileWaits??=[]
+    const id=(waits.at(-1)?.id||0)+1
+    waits.push({id,from:Date.now()})
+    if(waits.length>cap){waits.shift();log.waitsClipped=true}
+    trace.save(run,request,log)
+    return ()=>{
+      try{
+        if(traces.get(db)!==trace)return
+        const current=trace.read(run,request)
+        const interval=current?.fileWaits?.find(w=>w.id===id)
+        if(!interval||interval.to!=null||current.end||current.expired)return
+        interval.to=Math.max(interval.from,Date.now())
+        trace.save(run,request,current)
+      }catch{/* An optional timing sample cannot change the outcome of a write. */}
+    }
+  }catch{/* The task or its execution log may already have closed. */}
 }
 
 export class ExecutionLog{
@@ -363,6 +421,10 @@ export class ExecutionLog{
       .map(row=>[row.run,row]))
     return (execution,report)=>{
       const row=entries.get(execution.run)
+      if(!row&&execution.task!==null&&execution.status==='running'){
+        const queued=this.declarations?.get(execution.run)
+        if(queued?.length)execution.declarationWaits=queued.map(w=>({...w}))
+      }
       if(row)try{
         const log=JSON.parse(row.data),clock=currentDeadline(row.run,row.request)
         if(clock&&!log.end&&!log.expired)log.deadlineAt=clock.deadline
@@ -383,7 +445,14 @@ export class ExecutionLog{
       const stage=this.db.get(`SELECT 1 FROM stages s JOIN team_session_runs r ON r.run=s.run AND r.member=s.agent
         WHERE s.run=? AND s.request=? AND s.state='running'`,run,request)
       if(!stage||log&&this.read(run,request))return
-      log={events:log?.events||[],truncated:!!log?.truncated,history:log?.history,attempt:e.attempt,tools:{},
+      // Never join an unfinished wait across attempts or a process restart.
+      const closed=log?.fileWaits?.filter(w=>w.to!=null)
+      const declarations=log?.declarationWaits||this.declarations?.get(run)?.filter(w=>w.to!=null)
+      this.declarations?.delete(run)
+      log={...declarations?.length&&{declarationWaits:declarations},
+        ...closed?.length&&{fileWaits:closed},
+        ...(log?.waitsClipped||closed?.length<log?.fileWaits?.length)&&{waitsClipped:true},
+        events:log?.events||[],truncated:!!log?.truncated,history:log?.history,attempt:e.attempt,tools:{},
         startedAt:asTime(e.attemptStarted,at),deadlineAt:asTime(e.deadline,null),lastProgressAt:null,
         lastSuccess:log?.lastSuccess||null,lastSuccessAt:log?.lastSuccessAt,
         checkpoint:{completedTools:log?.checkpoint?.completedTools||0,verified:log?.checkpoint?.verified,

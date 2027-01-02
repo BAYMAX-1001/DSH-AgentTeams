@@ -37,7 +37,8 @@ function LaneDetail40({row,model,until,sid,data,original,graph,close}){
   useEffect(()=>{panel.current?.scrollIntoView?.({block:'nearest',behavior:'instant'})},[])
   const p=row.project,e=p?.execution||{},r=p?.receipt||{}
   const waiting=(e.waitingFor||[]).map(id=>model.byRun.get(id)).filter(child=>child&&!child.hidden)
-  const parent=model.byRun.get(row.parent),tokens=e.tokens??r.tokens,tools=e.toolCount??r.toolCount
+  const parent=model.byRun.get(row.parent),previous=row.previousRun&&model.byRun.get(row.previousRun)
+  const tokens=e.tokens??r.tokens,tools=e.toolCount??r.toolCount
   const summary=[e.actualModel,Number.isFinite(tokens)&&tokens.toLocaleString()+' Token',Number.isFinite(tools)&&tools+' 次工具调用',
     r.attempt>1&&'第 '+r.attempt+' 次尝试',r.resumes>0&&'续跑 '+r.resumes+' 次'].filter(Boolean)
   const times=[row.start&&laneStamp40(row.start,true),row.end?laneStamp40(row.end,true):row.live?'现在':''].filter(Boolean)
@@ -48,6 +49,7 @@ function LaneDetail40({row,model,until,sid,data,original,graph,close}){
     row.reason&&row.reason!==row.label&&box('at40-reason',row.reason),
     row.advice&&row.advice!==row.reason&&box('at9-subtle',row.advice),
     parent&&!parent.hidden&&box('at9-subtle','上级分工 · '+parent.name+' · '+parent.task),
+    previous&&!previous.hidden&&box('at9-subtle','前次分工 · '+previous.name+' · '+previous.task),
     row.after.length>0&&box('at9-subtle','前置步骤 · '+row.after.join('、')),
     ...waiting.map(c=>h('div',{key:c.id,className:'at9-subtle'},'等待 '+c.name+' · '+c.task+' · '+c.label)),
     times.length>0&&box('at9-subtle',times.join(' – '),row.start&&until?' · '+laneElapsed40(until-row.start):''),
@@ -56,6 +58,29 @@ function LaneDetail40({row,model,until,sid,data,original,graph,close}){
     box('at9-links',btn('在流程图中查看',()=>graph(row),'at9-link'),
       p?.sessionId&&btn('成员会话 ↗',()=>original(p),'at9-link')),
     e.monitor&&h(WorkerLog,{key:p.run,sid,data,p}))
+}
+// A queued step has no run yet. The chart is keyed by room, binding and plan.
+// Keep just enough of the step to recognize the next attempt in this chart.
+function lanePick41(row,plan){
+  if(row.run||row.status==='draft')return row.id
+  const step=plan?.tasks?.find(t=>t.id===row.node&&!t.run)
+  if(!step)return row.id
+  return {id:row.id,plan:plan.id,node:step.id,task:step.task,member:step.member,
+    count:step.versions?.length||0,previous:step.versions?.at(-1)?.run}
+}
+function laneBinding41(selection,plan,model){
+  if(!selection||typeof selection==='string')return selection
+  const step=plan?.id===selection.plan&&plan?.tasks?.find(t=>t.id===selection.node)
+  if(!step||step.task!==selection.task||selection.member&&step.member!==selection.member)return null
+  const versions=step.versions||[],n=selection.count
+  if(n&&versions[n-1]?.run!==selection.previous)return null
+  if(!step.run)return versions.length===n?selection:null
+  const row=model.byRun.get(step.run)
+  if(!row||row.hidden||row.node!==step.id||row.parent)return null
+  if(versions.length){
+    if(versions.length!==n+1||versions[n]?.run!==step.run)return null
+  }else if(row.previousRun||row.project?.receipt?.attempt>1)return null
+  return row.id
 }
 function Swimlanes40({chain,sid,data,index,graph,original,ended}){
   const model=React.useMemo(()=>laneModel40(chain,data,index),[chain,index])
@@ -72,8 +97,14 @@ function Swimlanes40({chain,sid,data,index,graph,original,ended}){
   },[wide])
   const needed=row=>row.tone==='error'||row.tone==='wait'
   const pending=rows.filter(needed),working=rows.filter(r=>r.live).length
+  // Bind before filtering. A first dispatch may briefly leave the waiting
+  // subset, and a later retry must never inherit the original selection.
+  const bound=laneBinding41(selected,chain.workflow,model)
+  useEffect(()=>{
+    if(bound!==selected)pick(value=>value===selected?bound:value)
+  },[bound,selected])
   const shown=only?pending:rows
-  const current=shown.find(row=>row.id===selected&&!row.hidden)
+  const current=shown.find(row=>row.id===(bound?.id||bound)&&!row.hidden)
   const endOf=row=>row.end||(row.live&&live?Math.max(now,row.start,row.events.at(-1)?.at||0):null)
   let left=Infinity,right=0
   for(const row of rows)if(row.start){
@@ -99,12 +130,12 @@ function Swimlanes40({chain,sid,data,index,graph,original,ended}){
   }
   const lane=row=>{
     const agent=index.people.get(row.member)
-    const tag=[row.depth?(row.replica?'副本':'子任务'):row.node,row.index>1?'#'+(row.replica?row.index-1:row.index):''].filter(Boolean).join(' ')
+    const tag=row.successor||[row.depth?(row.replica?'副本':'子任务'):row.node,row.index>1?'#'+(row.replica?row.index-1:row.index):''].filter(Boolean).join(' ')
     const until=endOf(row)
     const label=[row.name,tag,row.task,row.label,row.reason].filter(Boolean).join(' · ')
     return h('button',{key:row.id,type:'button',className:'at40-lane','data-timeline-run':row.id,
       'data-signal':row.tone,'aria-expanded':row===current,disabled:row.hidden,title:label,'aria-label':label,
-      onClick:()=>pick(row===current?null:row.id)},
+      onClick:()=>pick(row===current?null:lanePick41(row,chain.workflow))},
       span('at40-who',span('at9-row',row.depth>0&&span('at40-indent','↳'),agent&&face(agent,18),
         h('strong',{className:'at9-ell'},row.name),tag&&span('at40-tag at9-ell',tag)),
         span('at40-state at9-ell',row.label)),

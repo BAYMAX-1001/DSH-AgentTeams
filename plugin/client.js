@@ -15090,14 +15090,16 @@ window.__ModuleLoader__.load({
         }
         if(status==='approval'||e.label==='待工具授权')return result('wait',e.approval||e.label||'待审批',e.reason||t.reason||r.detail,r.advice)
         if(['paused','stopping'].includes(r.state))return result('wait',r.label||'已暂停',r.detail,r.advice)
-        if(t.fileTicket||['writer_wait','member_wait'].includes(r.code))return result('wait',r.code==='member_wait'?'等待成员':'等待文件',
+        const blocker=status==='running'&&(p?.progress?.at(-1)?.blocker||!e.waitingFor?.length&&p?.workStatus?.blocker)
+        const waiting=(label,reason,advice)=>result('wait',label,
+          blocker?'遇到阻塞 · '+blocker+(reason&&reason!==blocker?' · '+reason:''):reason,advice)
+        if(t.fileTicket||['writer_wait','member_wait'].includes(r.code))return waiting(r.code==='member_wait'?'等待成员':'等待文件',
           t.reason||r.detail||e.reason||'等待写入范围可用。',r.advice||a.next)
         if(status==='recovering')return result('run','恢复中',r.detail||t.reason,r.advice)
         if(status==='running'){
-          if(e.llmRetry?.current?.phase==='waiting')return result('wait','等待请求重试',e.llmRetry.current.reason||e.reason,a.next)
-          if(e.waitingFor?.length)return result('wait','等待回复','等待 '+e.waitingFor.length+' 项子任务回复',a.next)
-          if(e.waiting)return result('wait',e.label||'等待中',e.label==='等待模型响应'?a.action||e.label:e.reason||a.action,a.next)
-          const blocker=p?.progress?.at(-1)?.blocker||p?.workStatus?.blocker
+          if(e.llmRetry?.current?.phase==='waiting')return waiting('等待请求重试',e.llmRetry.current.reason||e.reason,a.next)
+          if(e.waitingFor?.length)return waiting('等待回复','等待 '+e.waitingFor.length+' 项子任务回复',a.next)
+          if(e.waiting)return waiting(e.label||'等待中',e.label==='等待模型响应'?a.action||e.label:e.reason||a.action,a.next)
           if(a.blocked||blocker)return result('wait','受阻',blocker||a.notice||a.action,a.advice||a.next)
           const accepted=(r.accepted||e.accepted)&&a.action==='等待成员接单'
           return result('run',accepted?'执行中':a.phase||'执行中',!accepted&&a.action||e.progress||r.label,!accepted&&(a.notice||a.next))
@@ -15129,6 +15131,7 @@ window.__ModuleLoader__.load({
         const plan=chain.workflow,removed=messages.get(chain.source)?.deleted
         const tasks=plan?.tasks||[],draft=plan?.draft||[],rows=[],byRun=new Map(),seen=new Set()
         const nodes=new Map((chain.nodes||[]).map(n=>[n.run,n]))
+        const actions={retry:'重试',reassign:'改派',takeover:'接管',rework:'返工',verify:'复核',remaining:'续作'}
         const append=(t,isDraft=false)=>{
           const run=isDraft?'':t.run||'',id=run||JSON.stringify([isDraft?'draft':'step',t.id])
           if(seen.has(id))return
@@ -15141,15 +15144,41 @@ window.__ModuleLoader__.load({
           const member=p?.member||t.member
           const name=p?.name||people.get(member)?.name||(member?'原成员':'待分配')
           const signal=signal40(hidden?{hidden}:t,p,plan,isDraft,controls.get(chain.key))
-          const start=!hidden&&(laneTime40(r.started)||laneTime40(m.startedAt)||laneTime40(r.acceptedAt))||null
+          const started=!hidden&&(laneTime40(r.started)||laneTime40(m.startedAt)||laneTime40(r.acceptedAt))||null
+          // A registered child may queue before its first stage. Keep the real
+          // start on the receipt and include only observed queue time in its lane.
+          const declared=!hidden&&(m.declarationWaits||e.declarationWaits)
+          const queuedAt=laneTime40(declared?.[0]?.from)
+          const start=queuedAt&&(!started||queuedAt<started)?queuedAt:started
           const ended=hidden?null:laneTime40(r.ended)
           const end=ended&&ended>=start?ended:null
           const events=hidden?[]:(m.events||[]).filter(item=>laneTime40(item.at))
             .sort((a,b)=>a.at-b.at)
+          // Call chains also link replacements to earlier attempts. Only a real
+          // delegation supplies a parent for the lane's depth and replica number.
+          const call=nodes.get(run),op=r.op||call?.via
+          const previousRun=r.previousRun||(Object.hasOwn(actions,call?.via)&&call.parent)||''
+          const successor=previousRun?(Object.hasOwn(actions,op)?actions[op]:'续作'):''
+          const parent=p?.parent||(call?.via==='delegate'&&call.parent)||''
           const row={id,run,member,name,hidden,...signal,task:hidden?'此消息已移除':e.task||t.task||p?.todo||req?.text||p?.title||'等待分工',
-            node:t.id||p?.node,parent:p?.parent||nodes.get(run)?.parent||'',status:isDraft?'draft':p?.status||t.status,
-            start,end,events,partial:!hidden&&!!(m.truncated||!start&&(end||events.length)||start&&!end&&!signal.live),
-            since:hidden?null:laneTime40(m.activity?.since),after:t.after||[],project:hidden?null:p}
+            node:t.id||p?.node,parent:parent===previousRun?'':parent,previousRun,successor,status:isDraft?'draft':p?.status||t.status,
+            start,end,events,partial:!hidden&&!!(m.truncated||m.waitsClipped||!start&&(end||events.length)||start&&!end&&!signal.live),
+            since:hidden||r.code==='writer_wait'||e.waitingFor?.length?null:laneTime40(m.activity?.since),after:t.after||[],project:hidden?null:p}
+          if(declared?.length){
+            for(const w of declared){
+              const from=laneTime40(w.from),to=laneTime40(w.to)
+              if(from&&(to>=from||w.to==null&&signal.live&&r.code===w.code))
+                (row.waits??=[]).push({from,to,label:w.code==='writer_wait'?'等待文件':'等待成员'})
+            }
+          }
+          if(!hidden&&m.fileWaits?.length){
+            for(const wait of m.fileWaits){
+              const from=laneTime40(wait.from),to=laneTime40(wait.to)
+              const open=wait.to==null&&signal.live&&r.code==='writer_wait'
+              if(from&&(to>=from||open))(row.waits??=[]).push({from,to,label:'等待文件'})
+              else row.partial=true
+            }
+          }
           if(run)byRun.set(run,row)
           rows.push(row)
         }
@@ -15159,28 +15188,49 @@ window.__ModuleLoader__.load({
         // Older snapshots may omit indirect descendants from the chain. Follow only
         // explicit parent links in this room, once per run, even for cyclic records.
         for(let i=0;i<rows.length;i++){
-          const run=rows[i].run
+          const {run,previousRun,node}=rows[i]
+          if(previousRun&&!seen.has(previousRun)&&plan?.id&&node){
+            const prior=projects.get(previousRun)
+            if(prior?.workflow===plan.id&&prior.node===node&&prior.receipt?.nextRun===run)append({run:previousRun})
+          }
           if(run)for(const child of children.get(run)||[])append({run:child})
         }
         const branches=new Map()
         for(const row of rows){
           const parent=byRun.get(row.parent)
           if(!parent)continue
+          // A synchronous delegate starts blocking at registration, including
+          // the time before a worker gets a slot. Both receipts already belong to
+          // this room. Never infer a wait from a retry or an unrelated plan edge.
+          if(!row.hidden&&!parent.hidden&&!row.successor&&row!==parent&&
+             (nodes.get(row.run)?.via==='delegate'||row.project?.parent===parent.run)){
+            const from=laneTime40(row.project?.created)||row.start
+            const open=parent.live&&parent.project?.execution?.waitingFor?.includes(row.run)
+            if(from&&(row.end>from||open))
+              (parent.waits??=[]).push({from,to:row.end,label:'等待回复'})
+          }
           if(!branches.has(parent))branches.set(parent,[])
           branches.get(parent).push(row)
-          row.replica=!!row.member&&parent.member===row.member
+          row.replica=!row.successor&&!!row.member&&parent.member===row.member
         }
-        const ordered=[],placed=new Set(),counts=new Map()
+        const ordered=[],placed=new Set(),counts=new Map(),expanded=new Set()
         const visit=root=>{
           const stack=[[root,0]]
           while(stack.length){
             const [row,depth]=stack.pop()
             if(placed.has(row))continue
+            // The current step is listed first by the plan. Visit earlier attempts
+            // with their original delegates before showing this replacement.
+            const prior=byRun.get(row.previousRun)
+            if(prior&&prior.parent===row.parent&&!placed.has(prior)&&!expanded.has(row)){
+              expanded.add(row)
+              stack.push([row,depth],[prior,depth])
+              continue
+            }
             placed.add(row)
             row.depth=depth
-            const n=(counts.get(row.member)||0)+1
-            counts.set(row.member,n)
-            row.index=row.member?n:0
+            row.index=row.member&&!row.successor?(counts.get(row.member)||0)+1:0
+            if(row.index)counts.set(row.member,row.index)
             ordered.push(row)
             const subs=branches.get(row)||[]
             for(let i=subs.length-1;i>=0;i--)stack.push([subs[i],depth+1])
@@ -15196,12 +15246,12 @@ window.__ModuleLoader__.load({
       function laneSpans40(row,until){
         const {start,events}=row,spans=[]
         if(!start||until<=start)return spans
-        const add=(type,from,to,label)=>{
+        const boundaries=[]
+        const add=(type,from,to,label,priority=1)=>{
           const left=Math.max(start,from),right=Math.min(until,to)
           if(right<=left)return
-          const prev=spans.at(-1)
-          if(prev&&prev.type===type&&prev.label===label&&prev.to===left)prev.to=right
-          else spans.push({type,from:left,to:right,label})
+          const band={type,label,priority}
+          boundaries.push({at:left,band,open:true},{at:right,band,open:false})
         }
         const states={'等待模型响应':'wait','等待模型重试':'retry','模型正在生成':'run','正在重试模型请求':'retry',
           '正在整理历史':'compact','开始计时':'wait'}
@@ -15209,10 +15259,30 @@ window.__ModuleLoader__.load({
           const e=events[i],next=events[i+1]
           if(e.elapsedMs>0&&['操作完成','操作未成功'].includes(e.label))
             add(e.label==='操作完成'?'run':'error',e.at-e.elapsedMs,e.at,e.label)
-          if(states[e.label]&&next&&!row.partial&&e.attempt===next.attempt)
-            add(states[e.label],e.at,next.at,e.label)
+          // Clipping preserves scattered checkpoints. Only consecutive events
+          // in this attempt can prove a duration, even if timestamps are equal.
+          if(states[e.label]&&next&&e.attempt===next.attempt&&next.label!=='开始计时'&&
+             (Number.isSafeInteger(e.seq)?next.seq===e.seq+1:!row.partial))
+            add(states[e.label],e.at,next.at,e.label,states[e.label]==='compact'?5:2)
         }
-        if(row.live&&row.since)add(row.tone,row.since,until,row.label)
+        if(row.live&&row.since)add(row.tone,row.since,until,row.label,2)
+        for(const w of row.waits||[])add('wait',w.from,w.to??until,w.label,w.label==='等待文件'?6:4)
+        // The outer workflow call contains child waits. Draw their union over
+        // the tool duration, retaining the raw tool receipt in the log.
+        const active=new Set()
+        let last=start
+        for(const point of boundaries.sort((a,b)=>a.at-b.at)){
+          if(point.at>last&&active.size){
+            let top
+            for(const band of active)if(!top||band.priority>=top.priority)top=band
+            const {type,label}=top,prev=spans.at(-1)
+            if(prev&&prev.type===type&&prev.label===label&&prev.to===last)prev.to=point.at
+            else spans.push({type,label,from:last,to:point.at})
+          }
+          if(point.open)active.add(point.band)
+          else active.delete(point.band)
+          last=point.at
+        }
         return spans
       }
       // Share one clock among visible, expanded live plans. It only advances the
@@ -15254,7 +15324,8 @@ window.__ModuleLoader__.load({
         useEffect(()=>{panel.current?.scrollIntoView?.({block:'nearest',behavior:'instant'})},[])
         const p=row.project,e=p?.execution||{},r=p?.receipt||{}
         const waiting=(e.waitingFor||[]).map(id=>model.byRun.get(id)).filter(child=>child&&!child.hidden)
-        const parent=model.byRun.get(row.parent),tokens=e.tokens??r.tokens,tools=e.toolCount??r.toolCount
+        const parent=model.byRun.get(row.parent),previous=row.previousRun&&model.byRun.get(row.previousRun)
+        const tokens=e.tokens??r.tokens,tools=e.toolCount??r.toolCount
         const summary=[e.actualModel,Number.isFinite(tokens)&&tokens.toLocaleString()+' Token',Number.isFinite(tools)&&tools+' 次工具调用',
           r.attempt>1&&'第 '+r.attempt+' 次尝试',r.resumes>0&&'续跑 '+r.resumes+' 次'].filter(Boolean)
         const times=[row.start&&laneStamp40(row.start,true),row.end?laneStamp40(row.end,true):row.live?'现在':''].filter(Boolean)
@@ -15265,6 +15336,7 @@ window.__ModuleLoader__.load({
           row.reason&&row.reason!==row.label&&box('at40-reason',row.reason),
           row.advice&&row.advice!==row.reason&&box('at9-subtle',row.advice),
           parent&&!parent.hidden&&box('at9-subtle','上级分工 · '+parent.name+' · '+parent.task),
+          previous&&!previous.hidden&&box('at9-subtle','前次分工 · '+previous.name+' · '+previous.task),
           row.after.length>0&&box('at9-subtle','前置步骤 · '+row.after.join('、')),
           ...waiting.map(c=>h('div',{key:c.id,className:'at9-subtle'},'等待 '+c.name+' · '+c.task+' · '+c.label)),
           times.length>0&&box('at9-subtle',times.join(' – '),row.start&&until?' · '+laneElapsed40(until-row.start):''),
@@ -15273,6 +15345,29 @@ window.__ModuleLoader__.load({
           box('at9-links',btn('在流程图中查看',()=>graph(row),'at9-link'),
             p?.sessionId&&btn('成员会话 ↗',()=>original(p),'at9-link')),
           e.monitor&&h(WorkerLog,{key:p.run,sid,data,p}))
+      }
+      // A queued step has no run yet. The chart is keyed by room, binding and plan.
+      // Keep just enough of the step to recognize the next attempt in this chart.
+      function lanePick41(row,plan){
+        if(row.run||row.status==='draft')return row.id
+        const step=plan?.tasks?.find(t=>t.id===row.node&&!t.run)
+        if(!step)return row.id
+        return {id:row.id,plan:plan.id,node:step.id,task:step.task,member:step.member,
+          count:step.versions?.length||0,previous:step.versions?.at(-1)?.run}
+      }
+      function laneBinding41(selection,plan,model){
+        if(!selection||typeof selection==='string')return selection
+        const step=plan?.id===selection.plan&&plan?.tasks?.find(t=>t.id===selection.node)
+        if(!step||step.task!==selection.task||selection.member&&step.member!==selection.member)return null
+        const versions=step.versions||[],n=selection.count
+        if(n&&versions[n-1]?.run!==selection.previous)return null
+        if(!step.run)return versions.length===n?selection:null
+        const row=model.byRun.get(step.run)
+        if(!row||row.hidden||row.node!==step.id||row.parent)return null
+        if(versions.length){
+          if(versions.length!==n+1||versions[n]?.run!==step.run)return null
+        }else if(row.previousRun||row.project?.receipt?.attempt>1)return null
+        return row.id
       }
       function Swimlanes40({chain,sid,data,index,graph,original,ended}){
         const model=React.useMemo(()=>laneModel40(chain,data,index),[chain,index])
@@ -15289,8 +15384,14 @@ window.__ModuleLoader__.load({
         },[wide])
         const needed=row=>row.tone==='error'||row.tone==='wait'
         const pending=rows.filter(needed),working=rows.filter(r=>r.live).length
+        // Bind before filtering. A first dispatch may briefly leave the waiting
+        // subset, and a later retry must never inherit the original selection.
+        const bound=laneBinding41(selected,chain.workflow,model)
+        useEffect(()=>{
+          if(bound!==selected)pick(value=>value===selected?bound:value)
+        },[bound,selected])
         const shown=only?pending:rows
-        const current=shown.find(row=>row.id===selected&&!row.hidden)
+        const current=shown.find(row=>row.id===(bound?.id||bound)&&!row.hidden)
         const endOf=row=>row.end||(row.live&&live?Math.max(now,row.start,row.events.at(-1)?.at||0):null)
         let left=Infinity,right=0
         for(const row of rows)if(row.start){
@@ -15316,12 +15417,12 @@ window.__ModuleLoader__.load({
         }
         const lane=row=>{
           const agent=index.people.get(row.member)
-          const tag=[row.depth?(row.replica?'副本':'子任务'):row.node,row.index>1?'#'+(row.replica?row.index-1:row.index):''].filter(Boolean).join(' ')
+          const tag=row.successor||[row.depth?(row.replica?'副本':'子任务'):row.node,row.index>1?'#'+(row.replica?row.index-1:row.index):''].filter(Boolean).join(' ')
           const until=endOf(row)
           const label=[row.name,tag,row.task,row.label,row.reason].filter(Boolean).join(' · ')
           return h('button',{key:row.id,type:'button',className:'at40-lane','data-timeline-run':row.id,
             'data-signal':row.tone,'aria-expanded':row===current,disabled:row.hidden,title:label,'aria-label':label,
-            onClick:()=>pick(row===current?null:row.id)},
+            onClick:()=>pick(row===current?null:lanePick41(row,chain.workflow))},
             span('at40-who',span('at9-row',row.depth>0&&span('at40-indent','↳'),agent&&face(agent,18),
               h('strong',{className:'at9-ell'},row.name),tag&&span('at40-tag at9-ell',tag)),
               span('at40-state at9-ell',row.label)),
@@ -15524,13 +15625,15 @@ window.__ModuleLoader__.load({
           const live=state[0]==='running'
           const monitor=project?.execution?.monitor
           const report=state[0]==='wait'&&project?.execution?.waiting&&project.execution.task!==null&&project.progress?.at(-1)
-          const waitingFocus=report&&(report.steps?.length||report.blocker)&&progressFocus101(report)
+          const waitingFocus=report&&!report.blocker&&report.steps?.length&&progressFocus101(report)
+          const accepted=(project?.receipt?.accepted||project?.execution?.accepted)&&monitor?.activity?.action==='等待成员接单'
           const activity=t.activity||waitingFocus||live&&project?.execution?.task!==null&&
-            (monitor?.activity?.action||project?.progress?.at(-1)?.text||monitor?.detail)
+            (!accepted&&monitor?.activity?.action||project?.progress?.at(-1)?.text||!accepted&&monitor?.detail)
           const signal=signalFor(t,project)
           const issue=signal&&['wait','error'].includes(signal.tone)&&signal
-          const reason=!waitingFocus&&issue?.reason
-          return {t,project,state,issue,activity:reason||activity||t.reason||''}
+          const reason=(!waitingFocus||project?.workStatus?.blocker)&&issue?.reason
+          const waiting=live&&issue?.tone==='wait'&&!t.aggregate&&project?.status==='running'
+          return {t,project,state:waiting?['wait',issue.label]:state,issue,activity:reason||activity||t.reason||''}
         })
         const times=mode==='step'?[]:workflowTimes(rows)
         const frame=wide?times.indexOf(at):-1,replaying=frame>=0
@@ -19660,7 +19763,7 @@ window.__ModuleLoader__.load({
         // workspace, or if an optional conversation integration fails.
         const key=Symbol.for('dsh.agent-teams-local.ui')
         if(window[key])return
-        const state={version:'0.144.40',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
+        const state={version:'0.144.41',sidebar:false,settings:false,workspace:false,native:'waiting',pictures:'waiting',manager:false,parts:{}}
         ctx.effect(()=>{
           window[key]=state
           return ()=>{if(window[key]===state)delete window[key]}

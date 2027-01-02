@@ -11,6 +11,7 @@ import {reviewScope,confirmScope} from './group-writer-scope.js'
 import {completeRead,handoffRead,streamHandoff,recoverySource,inspectReviews} from './group-writer-inspect.js'
 import {syncProofLimit} from './stream-version.js'
 import {currentDeadline} from './deadline.js'
+import {observeDeclaration,observeFileWait} from './execution-log.js'
 import {resumeReadOnly} from './resume-runtime.js'
 import {missingPeerWrite} from './write-proof.js'
 import {advanceMerge,checkReadback,readbackTarget,declareDelivery,deliveryPrompt,initWriterDelivery,startMergeCheck,verifyDelivery} from './writer-delivery.js'
@@ -974,7 +975,9 @@ export function waitForDeclaration(room,task,actor,signal){
       const admitted=await waitUntilFree(room,run,signal,()=>until,claim,null,e=>{
         offered=false
         reason(e instanceof MemberBusy?'member':'file')
+        observeDeclaration(db,run,e instanceof MemberBusy?'member_wait':'writer_wait')
       })
+      observeDeclaration(db,run,null)
       if(admitted===true)return
       if(admitted==='plan'){
         // Offer the earlier node one ordinary scheduling pass. A paused,
@@ -988,6 +991,7 @@ export function waitForDeclaration(room,task,actor,signal){
     }
   }
   return enter().catch(error=>{
+    observeDeclaration(db,run,'cancel')
     if(db.db.isOpen!==false&&!room.closing&&!room.flow?.closing){
       db.sql('DELETE FROM group_writer_queue WHERE run=?',run)
       if(ticket.binding)db.sql('DELETE FROM group_dispatch_pending WHERE run=?',run)
@@ -1652,7 +1656,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
       if(!localTool(link,exec)||!writeTool(exec))return
       const wholeRecord=!!cacheTicket
       if(cacheTicket)cacheWrites.set(exec,cacheTicket)
-      let p
+      let p,finishWait
       try{
         const inner=bridge?.child(exec)
         if(inner){latest(inner,exec);return}
@@ -1692,7 +1696,11 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           calls.set(exec.callId||exec,p)
           pending.set(p.session,calls)
           preparing.set(exec,p)
-        },()=>p)
+        },()=>p,()=>{
+          if(!p.main)finishWait??=observeFileWait(db,p.owner,p.request)
+        })
+        finishWait?.()
+        finishWait=undefined
         if(bridge&&p.shared){
           if(approved&&network(p.target)){
             // Do not wait on a network lock inside a local DB transaction
@@ -1722,6 +1730,7 @@ export function writerGuard(room,cwd,ctx,canRead,fileVeto){
           }
         }
       }catch(e){
+        finishWait?.()
         discard(exec)
         if(rejectedWrite(e))refused(p,e)
         if(preparing.has(exec))release(exec.agent.session,exec.callId||exec,false)
